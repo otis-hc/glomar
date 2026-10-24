@@ -1,20 +1,26 @@
 # tachyon-crypto
 
-Pure-Rust, constant-time cryptography with a `ring` / `aws-lc-rs` compatible
-API.
+Constant-time cryptography in Rust, with formally verified assembly for
+elliptic curves, and a `ring` / `aws-lc-rs` compatible API.
 
 > **Status: unaudited, pre-release.** Do not use it to protect real data yet.
 
 ## Why
 
-- **Rust only.** No C, no assembly, no build script. `unsafe` is limited to
-  an empty `asm!` optimisation barrier, volatile writes for zeroization and,
-  on x86 / x86-64, calls into CPU-feature-gated intrinsics, unaligned vector
-  loads and stores, and `XGETBV`. Each use is allowed individually, with its
-  reason.
+- **Rust, plus proven assembly.** No C, no build script. The only assembly is
+  AWS's s2n-bignum for elliptic-curve scalar multiplication on x86-64 and
+  AArch64 Linux, vendored and linked with `global_asm!`; other targets, and
+  Miri, run the Rust implementation. `unsafe` is limited to an empty `asm!`
+  optimisation barrier, volatile writes for zeroization, the declarations of
+  s2n-bignum's functions and, on x86 / x86-64, calls into CPU-feature-gated
+  intrinsics, unaligned vector loads and stores, and `XGETBV`. Each use is
+  allowed individually, with its reason.
 - **Proven arithmetic where tests are weakest.** Curve25519 field and scalar
   arithmetic is fiat-crypto's generated Rust, machine-checked in Coq for
   functional correctness: the rare-carry bugs that test vectors miss.
+  X25519, Ed25519 and P-256/384/521 scalar multiplication on x86-64 and
+  AArch64 Linux is s2n-bignum's assembly, whose object code is proven
+  correct in HOL Light.
 - **Constant time checked on the machine code.** For eight compiler
   configurations (opt-levels, LTO, codegen units, target CPUs), the gate
   disassembles the binary and requires straight-line kernels and only
@@ -81,7 +87,7 @@ extension is used where available.
 
 ```
 src/        the library (`tachyon_crypto`)
-vendor/     fiat-crypto's generated Rust, pinned and hash-checked; never edited
+vendor/     fiat-crypto's Rust and s2n-bignum's preprocessed assembly, pinned and hash-checked; never edited
 vectors/    pinned NIST ACVP and Wycheproof test vectors (not packaged)
 fuzz/       cargo-fuzz targets: x25519, ed25519, hashing, aes (separate nightly workspace)
 tools/      ct-audit, asm-audit.py, ctgrind, panic-audit, vendor.sh
@@ -91,11 +97,11 @@ scripts/    the local gates
 ## Verifying locally
 
 ```sh
-tools/vendor.sh             # fetch vendor/ and vectors/ from pinned upstream (network)
-tools/vendor.sh --check     # ... and diff against what is checked in
-scripts/check.sh            # hashes, fmt, clippy, tests, panic audit
-scripts/ct.sh               # constant-time matrix: machine code + Valgrind
-scripts/miri.sh             # hardware paths under Miri, for CPUs this one lacks (nightly)
+tools/vendor.sh                     # fetch vendor/ and vectors/ from pinned upstream (network)
+tools/vendor.sh --check             # ... and diff against what is checked in
+scripts/check.sh                    # hashes, fmt, clippy, tests, panic audit
+scripts/ct.sh                       # constant-time matrix: machine code + Valgrind
+scripts/miri.sh                     # hardware paths under Miri, for CPUs this one lacks (nightly)
 scripts/fuzz.sh [secs] [target...]  # differential fuzzing (nightly + cargo-fuzz)
 ```
 

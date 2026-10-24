@@ -1,0 +1,593 @@
+# s2n-bignum x86/p384/bignum_montinv_p384.S at 330672965f9ee29eaa27df14c484806d7b8ef0bc, preprocessed by tools/vendor.sh.
+# SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+        .globl tachyon_bignum_montinv_p384
+        .type tachyon_bignum_montinv_p384, %function
+        .hidden tachyon_bignum_montinv_p384
+        .text
+        .balign 32
+tachyon_bignum_montinv_p384:
+        .cfi_startproc
+        .byte 0xf3,0x0f,0x1e,0xfa
+        push rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset rbx, 0
+        push rbp ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset rbp, 0
+        push r12 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset r12, 0
+        push r13 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset r13, 0
+        push r14 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset r14, 0
+        push r15 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset r15, 0
+        sub rsp, 42*8 ; .cfi_adjust_cfa_offset 42*8
+        mov QWORD PTR [rsp+(40*8)], rdi
+        mov eax, 0xffffffff
+        mov [rsp+0], rax
+        mov rbx, rax
+        not rbx
+        mov [rsp+0 +8], rbx
+        xor ebp, ebp
+        lea rcx, [rbp-2]
+        mov [rsp+0 +2*8], rcx
+        lea rdx, [rbp-1]
+        mov [rsp+0 +3*8], rdx
+        mov [rsp+0 +4*8], rdx
+        mov [rsp+0 +5*8], rdx
+        mov [rsp+0 +6*8], rbp
+        mov r8, [rsi]
+        sub r8, rax
+        mov r9, [rsi+8]
+        sbb r9, rbx
+        mov r10, [rsi+2*8]
+        sbb r10, rcx
+        mov r11, [rsi+3*8]
+        sbb r11, rdx
+        mov r12, [rsi+4*8]
+        sbb r12, rdx
+        mov r13, [rsi+5*8]
+        sbb r13, rdx
+        cmovc r8, [rsi]
+        cmovc r9, [rsi+8]
+        cmovc r10, [rsi+2*8]
+        cmovc r11, [rsi+3*8]
+        cmovc r12, [rsi+4*8]
+        cmovc r13, [rsi+5*8]
+        mov [rsp+(8*8)], r8
+        mov [rsp+(8*8)+8], r9
+        mov [rsp+(8*8)+2*8], r10
+        mov [rsp+(8*8)+3*8], r11
+        mov [rsp+(8*8)+4*8], r12
+        mov [rsp+(8*8)+5*8], r13
+        mov [rsp+(8*8)+6*8], rbp
+        xor eax, eax
+        mov [rsp+(16*8)], rax
+        mov [rsp+(16*8)+8], rax
+        mov [rsp+(16*8)+2*8], rax
+        mov [rsp+(16*8)+3*8], rax
+        mov [rsp+(16*8)+4*8], rax
+        mov [rsp+(16*8)+5*8], rax
+        mov [rsp+(24*8)], rax
+        mov rcx, 0xfffff00000000800
+        mov [rsp+(24*8)+8], rcx
+        mov rdx, 0x00001000000007ff
+        mov [rsp+(24*8)+2*8], rdx
+        btr rcx, 11
+        mov [rsp+(24*8)+3*8], rcx
+        mov [rsp+(24*8)+4*8], rdx
+        bts rax, 11
+        mov [rsp+(24*8)+5*8], rax
+        mov QWORD PTR [rsp+(34*8)], 15
+        mov QWORD PTR [rsp+(35*8)], 1
+        jmp Lbignum_montinv_p384_midloop
+Lbignum_montinv_p384_loop:
+        mov r9, r8
+        sar r9, 63
+        xor r8, r9
+        sub r8, r9
+        mov r11, r10
+        sar r11, 63
+        xor r10, r11
+        sub r10, r11
+        mov r13, r12
+        sar r13, 63
+        xor r12, r13
+        sub r12, r13
+        mov r15, r14
+        sar r15, 63
+        xor r14, r15
+        sub r14, r15
+        mov rax, r8
+        and rax, r9
+        mov rdi, r10
+        and rdi, r11
+        add rdi, rax
+        mov QWORD PTR [rsp+(32*8)], rdi
+        mov rax, r12
+        and rax, r13
+        mov rsi, r14
+        and rsi, r15
+        add rsi, rax
+        mov QWORD PTR [rsp+(33*8)], rsi
+        xor ebx, ebx
+        mov rax, [rsp+0]
+        xor rax, r9
+        mul r8
+        add rdi, rax
+        adc rbx, rdx
+        mov rax, [rsp+(8*8)]
+        xor rax, r11
+        mul r10
+        add rdi, rax
+        adc rbx, rdx
+        xor ebp, ebp
+        mov rax, [rsp+0]
+        xor rax, r13
+        mul r12
+        add rsi, rax
+        adc rbp, rdx
+        mov rax, [rsp+(8*8)]
+        xor rax, r15
+        mul r14
+        add rsi, rax
+        adc rbp, rdx
+        xor ecx, ecx
+        mov rax, [rsp+0 +8]
+        xor rax, r9
+        mul r8
+        add rbx, rax
+        adc rcx, rdx
+        mov rax, [rsp+(8*8)+8]
+        xor rax, r11
+        mul r10
+        add rbx, rax
+        adc rcx, rdx
+        shrd rdi, rbx, 59
+        mov [rsp+0], rdi
+        xor edi, edi
+        mov rax, [rsp+0 +8]
+        xor rax, r13
+        mul r12
+        add rbp, rax
+        adc rdi, rdx
+        mov rax, [rsp+(8*8)+8]
+        xor rax, r15
+        mul r14
+        add rbp, rax
+        adc rdi, rdx
+        shrd rsi, rbp, 59
+        mov [rsp+(8*8)], rsi
+        xor esi, esi
+        mov rax, [rsp+0 +2*8]
+        xor rax, r9
+        mul r8
+        add rcx, rax
+        adc rsi, rdx
+        mov rax, [rsp+(8*8)+2*8]
+        xor rax, r11
+        mul r10
+        add rcx, rax
+        adc rsi, rdx
+        shrd rbx, rcx, 59
+        mov [rsp+0 +8], rbx
+        xor ebx, ebx
+        mov rax, [rsp+0 +2*8]
+        xor rax, r13
+        mul r12
+        add rdi, rax
+        adc rbx, rdx
+        mov rax, [rsp+(8*8)+2*8]
+        xor rax, r15
+        mul r14
+        add rdi, rax
+        adc rbx, rdx
+        shrd rbp, rdi, 59
+        mov [rsp+(8*8)+8], rbp
+        xor ebp, ebp
+        mov rax, [rsp+0 +3*8]
+        xor rax, r9
+        mul r8
+        add rsi, rax
+        adc rbp, rdx
+        mov rax, [rsp+(8*8)+3*8]
+        xor rax, r11
+        mul r10
+        add rsi, rax
+        adc rbp, rdx
+        shrd rcx, rsi, 59
+        mov [rsp+0 +2*8], rcx
+        xor ecx, ecx
+        mov rax, [rsp+0 +3*8]
+        xor rax, r13
+        mul r12
+        add rbx, rax
+        adc rcx, rdx
+        mov rax, [rsp+(8*8)+3*8]
+        xor rax, r15
+        mul r14
+        add rbx, rax
+        adc rcx, rdx
+        shrd rdi, rbx, 59
+        mov [rsp+(8*8)+2*8], rdi
+        xor edi, edi
+        mov rax, [rsp+0 +4*8]
+        xor rax, r9
+        mul r8
+        add rbp, rax
+        adc rdi, rdx
+        mov rax, [rsp+(8*8)+4*8]
+        xor rax, r11
+        mul r10
+        add rbp, rax
+        adc rdi, rdx
+        shrd rsi, rbp, 59
+        mov [rsp+0 +3*8], rsi
+        xor esi, esi
+        mov rax, [rsp+0 +4*8]
+        xor rax, r13
+        mul r12
+        add rcx, rax
+        adc rsi, rdx
+        mov rax, [rsp+(8*8)+4*8]
+        xor rax, r15
+        mul r14
+        add rcx, rax
+        adc rsi, rdx
+        shrd rbx, rcx, 59
+        mov [rsp+(8*8)+3*8], rbx
+        mov rax, [rsp+0 +5*8]
+        xor rax, r9
+        mov rbx, [rsp+0 +6*8]
+        xor rbx, r9
+        and rbx, r8
+        neg rbx
+        mul r8
+        add rdi, rax
+        adc rbx, rdx
+        mov rax, [rsp+(8*8)+5*8]
+        xor rax, r11
+        mov rdx, [rsp+(8*8)+6*8]
+        xor rdx, r11
+        and rdx, r10
+        sub rbx, rdx
+        mul r10
+        add rdi, rax
+        adc rbx, rdx
+        shrd rbp, rdi, 59
+        mov [rsp+0 +4*8], rbp
+        shrd rdi, rbx, 59
+        sar rbx, 59
+        mov rax, [rsp+0 +5*8]
+        mov [rsp+0 +5*8], rdi
+        mov rdi, [rsp+0 +6*8]
+        mov [rsp+0 +6*8], rbx
+        xor rax, r13
+        xor rdi, r13
+        and rdi, r12
+        neg rdi
+        mul r12
+        add rsi, rax
+        adc rdi, rdx
+        mov rax, [rsp+(8*8)+5*8]
+        xor rax, r15
+        mov rdx, [rsp+(8*8)+6*8]
+        xor rdx, r15
+        and rdx, r14
+        sub rdi, rdx
+        mul r14
+        add rsi, rax
+        adc rdi, rdx
+        shrd rcx, rsi, 59
+        mov [rsp+(8*8)+4*8], rcx
+        shrd rsi, rdi, 59
+        mov [rsp+(8*8)+5*8], rsi
+        sar rdi, 59
+        mov [rsp+(8*8)+6*8], rdi
+        mov rbx, QWORD PTR [rsp+(32*8)]
+        mov rbp, QWORD PTR [rsp+(33*8)]
+        xor ecx, ecx
+        mov rax, [rsp+(16*8)]
+        xor rax, r9
+        mul r8
+        add rbx, rax
+        adc rcx, rdx
+        mov rax, [rsp+(24*8)]
+        xor rax, r11
+        mul r10
+        add rbx, rax
+        adc rcx, rdx
+        xor esi, esi
+        mov rax, [rsp+(16*8)]
+        xor rax, r13
+        mul r12
+        mov [rsp+(16*8)], rbx
+        add rbp, rax
+        adc rsi, rdx
+        mov rax, [rsp+(24*8)]
+        xor rax, r15
+        mul r14
+        add rbp, rax
+        adc rsi, rdx
+        mov [rsp+(24*8)], rbp
+        xor ebx, ebx
+        mov rax, [rsp+(16*8)+8]
+        xor rax, r9
+        mul r8
+        add rcx, rax
+        adc rbx, rdx
+        mov rax, [rsp+(24*8)+8]
+        xor rax, r11
+        mul r10
+        add rcx, rax
+        adc rbx, rdx
+        xor ebp, ebp
+        mov rax, [rsp+(16*8)+8]
+        xor rax, r13
+        mul r12
+        mov [rsp+(16*8)+8], rcx
+        add rsi, rax
+        adc rbp, rdx
+        mov rax, [rsp+(24*8)+8]
+        xor rax, r15
+        mul r14
+        add rsi, rax
+        adc rbp, rdx
+        mov [rsp+(24*8)+8], rsi
+        xor ecx, ecx
+        mov rax, [rsp+(16*8)+2*8]
+        xor rax, r9
+        mul r8
+        add rbx, rax
+        adc rcx, rdx
+        mov rax, [rsp+(24*8)+2*8]
+        xor rax, r11
+        mul r10
+        add rbx, rax
+        adc rcx, rdx
+        xor esi, esi
+        mov rax, [rsp+(16*8)+2*8]
+        xor rax, r13
+        mul r12
+        mov [rsp+(16*8)+2*8], rbx
+        add rbp, rax
+        adc rsi, rdx
+        mov rax, [rsp+(24*8)+2*8]
+        xor rax, r15
+        mul r14
+        add rbp, rax
+        adc rsi, rdx
+        mov [rsp+(24*8)+2*8], rbp
+        xor ebx, ebx
+        mov rax, [rsp+(16*8)+3*8]
+        xor rax, r9
+        mul r8
+        add rcx, rax
+        adc rbx, rdx
+        mov rax, [rsp+(24*8)+3*8]
+        xor rax, r11
+        mul r10
+        add rcx, rax
+        adc rbx, rdx
+        xor ebp, ebp
+        mov rax, [rsp+(16*8)+3*8]
+        xor rax, r13
+        mul r12
+        mov [rsp+(16*8)+3*8], rcx
+        add rsi, rax
+        adc rbp, rdx
+        mov rax, [rsp+(24*8)+3*8]
+        xor rax, r15
+        mul r14
+        add rsi, rax
+        adc rbp, rdx
+        mov [rsp+(24*8)+3*8], rsi
+        xor ecx, ecx
+        mov rax, [rsp+(16*8)+4*8]
+        xor rax, r9
+        mul r8
+        add rbx, rax
+        adc rcx, rdx
+        mov rax, [rsp+(24*8)+4*8]
+        xor rax, r11
+        mul r10
+        add rbx, rax
+        adc rcx, rdx
+        xor esi, esi
+        mov rax, [rsp+(16*8)+4*8]
+        xor rax, r13
+        mul r12
+        mov [rsp+(16*8)+4*8], rbx
+        add rbp, rax
+        adc rsi, rdx
+        mov rax, [rsp+(24*8)+4*8]
+        xor rax, r15
+        mul r14
+        add rbp, rax
+        adc rsi, rdx
+        mov [rsp+(24*8)+4*8], rbp
+        mov rax, [rsp+(16*8)+5*8]
+        xor rax, r9
+        mov rbx, r9
+        and rbx, r8
+        neg rbx
+        mul r8
+        add rcx, rax
+        adc rbx, rdx
+        mov rax, [rsp+(24*8)+5*8]
+        xor rax, r11
+        mov rdx, r11
+        and rdx, r10
+        sub rbx, rdx
+        mul r10
+        add rcx, rax
+        adc rdx, rbx
+        mov rax, [rsp+(16*8)+5*8]
+        mov [rsp+(16*8)+5*8], rcx
+        mov [rsp+(16*8)+6*8], rdx
+        xor rax, r13
+        mov rcx, r13
+        and rcx, r12
+        neg rcx
+        mul r12
+        add rsi, rax
+        adc rcx, rdx
+        mov rax, [rsp+(24*8)+5*8]
+        xor rax, r15
+        mov rdx, r15
+        and rdx, r14
+        sub rcx, rdx
+        mul r14
+        add rsi, rax
+        adc rdx, rcx
+        mov [rsp+(24*8)+5*8], rsi
+        mov [rsp+(24*8)+6*8], rdx
+        mov r8, 0xe000000000000000; xor eax, eax; add r8, [rsp+(16*8)]; mov r9, 0x000000001fffffff; lea rax, [rax-1]; adc r9, [rsp+(16*8)+8]; mov r10, 0xdfffffffe0000000; adc r10, [rsp+(16*8)+2*8]; mov r11, [rsp+(16*8)+3*8]; adc r11, rax; mov r12, [rsp+(16*8)+4*8]; adc r12, rax; mov r13, [rsp+(16*8)+5*8]; adc r13, rax; mov r14, 0x1fffffffffffffff; adc r14, [rsp+(16*8)+6*8]; mov rbx, r8; shl rbx, 32; add rbx, r8; xor ebp, ebp; mov rax, 0xffffffff00000001; mul rbx; mov r8, rdx; mov rax, 0x00000000ffffffff; mul rbx; add rax, r8; adc rdx, rbx; adc ebp, ebp; sub r9, rax; sbb r10, rdx; sbb r11, rbp; sbb r12, 0; sbb r13, 0; sbb r14, 0; sbb rax, rax; add r14, rbx; adc rax, 0; neg rax; mov rbx, 0x00000000ffffffff; and rbx, rax; mov rcx, 0xffffffff00000000; and rcx, rax; mov rdx, 0xfffffffffffffffe; and rdx, rax; sub r9, rbx; mov [rsp+(16*8)], r9; sbb r10, rcx; mov [rsp+(16*8)+8], r10; sbb r11, rdx; mov [rsp+(16*8)+2*8], r11; sbb r12, rax; mov [rsp+(16*8)+3*8], r12; sbb r13, rax; mov [rsp+(16*8)+4*8], r13; sbb r14, rax; mov [rsp+(16*8)+5*8], r14
+        mov r8, 0xe000000000000000; xor eax, eax; add r8, [rsp+(24*8)]; mov r9, 0x000000001fffffff; lea rax, [rax-1]; adc r9, [rsp+(24*8)+8]; mov r10, 0xdfffffffe0000000; adc r10, [rsp+(24*8)+2*8]; mov r11, [rsp+(24*8)+3*8]; adc r11, rax; mov r12, [rsp+(24*8)+4*8]; adc r12, rax; mov r13, [rsp+(24*8)+5*8]; adc r13, rax; mov r14, 0x1fffffffffffffff; adc r14, [rsp+(24*8)+6*8]; mov rbx, r8; shl rbx, 32; add rbx, r8; xor ebp, ebp; mov rax, 0xffffffff00000001; mul rbx; mov r8, rdx; mov rax, 0x00000000ffffffff; mul rbx; add rax, r8; adc rdx, rbx; adc ebp, ebp; sub r9, rax; sbb r10, rdx; sbb r11, rbp; sbb r12, 0; sbb r13, 0; sbb r14, 0; sbb rax, rax; add r14, rbx; adc rax, 0; neg rax; mov rbx, 0x00000000ffffffff; and rbx, rax; mov rcx, 0xffffffff00000000; and rcx, rax; mov rdx, 0xfffffffffffffffe; and rdx, rax; sub r9, rbx; mov [rsp+(24*8)], r9; sbb r10, rcx; mov [rsp+(24*8)+8], r10; sbb r11, rdx; mov [rsp+(24*8)+2*8], r11; sbb r12, rax; mov [rsp+(24*8)+3*8], r12; sbb r13, rax; mov [rsp+(24*8)+4*8], r13; sbb r14, rax; mov [rsp+(24*8)+5*8], r14
+Lbignum_montinv_p384_midloop:
+        mov rsi, QWORD PTR [rsp+(35*8)]; mov rdx, QWORD PTR [rsp]; mov rcx, QWORD PTR [rsp+(8*8)]; mov rbx, rdx; and rbx, 0xfffff; movabs rax, 0xfffffe0000000000; or rbx, rax; and rcx, 0xfffff; movabs rax, 0xc000000000000000; or rcx, rax; mov rax, 0xfffffffffffffffe; xor ebp, ebp; mov edx, 0x2; mov rdi, rbx; mov r8, rax; test rsi, rsi; cmovs r8, rbp; test rcx, 0x1; cmove r8, rbp; cmove rdi, rbp; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; sar rcx, 1; mov eax, 0x100000; lea rdx, [rbx+rax]; lea rdi, [rcx+rax]; shl rdx, 0x16; shl rdi, 0x16; sar rdx, 0x2b; sar rdi, 0x2b; movabs rax, 0x20000100000; lea rbx, [rbx+rax]; lea rcx, [rcx+rax]; sar rbx, 0x2a; sar rcx, 0x2a; mov [rsp+(36*8)], rdx; mov [rsp+(36*8)+0x8], rbx; mov [rsp+(36*8)+0x10], rdi; mov [rsp+(36*8)+0x18], rcx; mov r12, QWORD PTR [rsp]; imul rdi, r12; imul r12, rdx; mov r13, QWORD PTR [rsp+(8*8)]; imul rbx, r13; imul r13, rcx; add r12, rbx; add r13, rdi; sar r12, 0x14; sar r13, 0x14; mov rbx, r12; and rbx, 0xfffff; movabs rax, 0xfffffe0000000000; or rbx, rax; mov rcx, r13; and rcx, 0xfffff; movabs rax, 0xc000000000000000; or rcx, rax; mov rax, 0xfffffffffffffffe; mov edx, 0x2; mov rdi, rbx; mov r8, rax; test rsi, rsi; cmovs r8, rbp; test rcx, 0x1; cmove r8, rbp; cmove rdi, rbp; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; sar rcx, 1; mov eax, 0x100000; lea r8, [rbx+rax]; lea r10, [rcx+rax]; shl r8, 0x16; shl r10, 0x16; sar r8, 0x2b; sar r10, 0x2b; movabs rax, 0x20000100000; lea r15, [rbx+rax]; lea r11, [rcx+rax]; sar r15, 0x2a; sar r11, 0x2a; mov rbx, r13; mov rcx, r12; imul r12, r8; imul rbx, r15; add r12, rbx; imul r13, r11; imul rcx, r10; add r13, rcx; sar r12, 0x14; sar r13, 0x14; mov rbx, r12; and rbx, 0xfffff; movabs rax, 0xfffffe0000000000; or rbx, rax; mov rcx, r13; and rcx, 0xfffff; movabs rax, 0xc000000000000000; or rcx, rax; mov rax, [rsp+(36*8)]; imul rax, r8; mov rdx, [rsp+(36*8)+0x10]; imul rdx, r15; imul r8, [rsp+(36*8)+0x8]; imul r15, [rsp+(36*8)+0x18]; add r15, r8; lea r9, [rax+rdx]; mov rax, [rsp+(36*8)]; imul rax, r10; mov rdx, [rsp+(36*8)+0x10]; imul rdx, r11; imul r10, [rsp+(36*8)+0x8]; imul r11, [rsp+(36*8)+0x18]; add r11, r10; lea r13, [rax+rdx]; mov rax, 0xfffffffffffffffe; mov edx, 0x2; mov rdi, rbx; mov r8, rax; test rsi, rsi; cmovs r8, rbp; test rcx, 0x1; cmove r8, rbp; cmove rdi, rbp; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; cmovs r8, rbp; mov rdi, rbx; test rcx, rdx; cmove r8, rbp; cmove rdi, rbp; sar rcx, 1; xor rdi, r8; xor rsi, r8; bt r8, 0x3f; cmovb rbx, rcx; mov r8, rax; sub rsi, rax; lea rcx, [rcx+rdi]; sar rcx, 1; mov eax, 0x100000; lea r8, [rbx+rax]; lea r12, [rcx+rax]; shl r8, 0x15; shl r12, 0x15; sar r8, 0x2b; sar r12, 0x2b; movabs rax, 0x20000100000; lea r10, [rbx+rax]; lea r14, [rcx+rax]; sar r10, 0x2b; sar r14, 0x2b; mov rax, r9; imul rax, r8; mov rdx, r13; imul rdx, r10; imul r8, r15; imul r10, r11; add r10, r8; lea r8, [rax+rdx]; mov rax, r9; imul rax, r12; mov rdx, r13; imul rdx, r14; imul r12, r15; imul r14, r11; add r14, r12; lea r12, [rax+rdx]
+        mov QWORD PTR [rsp+(35*8)], rsi
+        dec QWORD PTR [rsp+(34*8)]
+        jnz Lbignum_montinv_p384_loop
+        mov rax, [rsp+0]
+        mov rcx, [rsp+(8*8)]
+        imul rax, r8
+        imul rcx, r10
+        add rax, rcx
+        sar rax, 63
+        mov r9, r8
+        sar r9, 63
+        xor r8, r9
+        sub r8, r9
+        xor r9, rax
+        mov r11, r10
+        sar r11, 63
+        xor r10, r11
+        sub r10, r11
+        xor r11, rax
+        mov r13, r12
+        sar r13, 63
+        xor r12, r13
+        sub r12, r13
+        xor r13, rax
+        mov r15, r14
+        sar r15, 63
+        xor r14, r15
+        sub r14, r15
+        xor r15, rax
+        mov rax, r8
+        and rax, r9
+        mov r12, r10
+        and r12, r11
+        add r12, rax
+        xor r13d, r13d
+        mov rax, [rsp+(16*8)]
+        xor rax, r9
+        mul r8
+        add r12, rax
+        adc r13, rdx
+        mov rax, [rsp+(24*8)]
+        xor rax, r11
+        mul r10
+        add r12, rax
+        mov [rsp+(16*8)], r12
+        adc r13, rdx
+        xor r14d, r14d
+        mov rax, [rsp+(16*8)+8]
+        xor rax, r9
+        mul r8
+        add r13, rax
+        adc r14, rdx
+        mov rax, [rsp+(24*8)+8]
+        xor rax, r11
+        mul r10
+        add r13, rax
+        mov [rsp+(16*8)+8], r13
+        adc r14, rdx
+        xor r15d, r15d
+        mov rax, [rsp+(16*8)+2*8]
+        xor rax, r9
+        mul r8
+        add r14, rax
+        adc r15, rdx
+        mov rax, [rsp+(24*8)+2*8]
+        xor rax, r11
+        mul r10
+        add r14, rax
+        mov [rsp+(16*8)+2*8], r14
+        adc r15, rdx
+        xor r14d, r14d
+        mov rax, [rsp+(16*8)+3*8]
+        xor rax, r9
+        mul r8
+        add r15, rax
+        adc r14, rdx
+        mov rax, [rsp+(24*8)+3*8]
+        xor rax, r11
+        mul r10
+        add r15, rax
+        mov [rsp+(16*8)+3*8], r15
+        adc r14, rdx
+        xor r15d, r15d
+        mov rax, [rsp+(16*8)+4*8]
+        xor rax, r9
+        mul r8
+        add r14, rax
+        adc r15, rdx
+        mov rax, [rsp+(24*8)+4*8]
+        xor rax, r11
+        mul r10
+        add r14, rax
+        mov [rsp+(16*8)+4*8], r14
+        adc r15, rdx
+        mov rax, [rsp+(16*8)+5*8]
+        xor rax, r9
+        and r9, r8
+        neg r9
+        mul r8
+        add r15, rax
+        adc r9, rdx
+        mov rax, [rsp+(24*8)+5*8]
+        xor rax, r11
+        mov rdx, r11
+        and rdx, r10
+        sub r9, rdx
+        mul r10
+        add r15, rax
+        mov [rsp+(16*8)+5*8], r15
+        adc r9, rdx
+        mov [rsp+(16*8)+6*8], r9
+        mov r8, 0xe000000000000000; xor eax, eax; add r8, [rsp+(16*8)]; mov r9, 0x000000001fffffff; lea rax, [rax-1]; adc r9, [rsp+(16*8)+8]; mov r10, 0xdfffffffe0000000; adc r10, [rsp+(16*8)+2*8]; mov r11, [rsp+(16*8)+3*8]; adc r11, rax; mov r12, [rsp+(16*8)+4*8]; adc r12, rax; mov r13, [rsp+(16*8)+5*8]; adc r13, rax; mov r14, 0x1fffffffffffffff; adc r14, [rsp+(16*8)+6*8]; mov rbx, r8; shl rbx, 32; add rbx, r8; xor ebp, ebp; mov rax, 0xffffffff00000001; mul rbx; mov r8, rdx; mov rax, 0x00000000ffffffff; mul rbx; add rax, r8; adc rdx, rbx; adc ebp, ebp; sub r9, rax; sbb r10, rdx; sbb r11, rbp; sbb r12, 0; sbb r13, 0; sbb r14, 0; sbb rax, rax; add r14, rbx; adc rax, 0; neg rax; mov rbx, 0x00000000ffffffff; and rbx, rax; mov rcx, 0xffffffff00000000; and rcx, rax; mov rdx, 0xfffffffffffffffe; and rdx, rax; sub r9, rbx; mov [rsp+(16*8)], r9; sbb r10, rcx; mov [rsp+(16*8)+8], r10; sbb r11, rdx; mov [rsp+(16*8)+2*8], r11; sbb r12, rax; mov [rsp+(16*8)+3*8], r12; sbb r13, rax; mov [rsp+(16*8)+4*8], r13; sbb r14, rax; mov [rsp+(16*8)+5*8], r14
+        mov eax, 0xffffffff
+        mov rbx, rax
+        not rbx
+        xor ebp, ebp
+        lea rcx, [rbp-2]
+        lea rdx, [rbp-1]
+        mov r8, [rsp+(16*8)]
+        sub r8, rax
+        mov r9, [rsp+(16*8)+8]
+        sbb r9, rbx
+        mov r10, [rsp+(16*8)+2*8]
+        sbb r10, rcx
+        mov r11, [rsp+(16*8)+3*8]
+        sbb r11, rdx
+        mov r12, [rsp+(16*8)+4*8]
+        sbb r12, rdx
+        mov r13, [rsp+(16*8)+5*8]
+        sbb r13, rdx
+        cmovc r8, [rsp+(16*8)]
+        cmovc r9, [rsp+(16*8)+8]
+        cmovc r10, [rsp+(16*8)+2*8]
+        cmovc r11, [rsp+(16*8)+3*8]
+        cmovc r12, [rsp+(16*8)+4*8]
+        cmovc r13, [rsp+(16*8)+5*8]
+        mov rdi, QWORD PTR [rsp+(40*8)]
+        mov [rdi], r8
+        mov [rdi+8], r9
+        mov [rdi+2*8], r10
+        mov [rdi+3*8], r11
+        mov [rdi+4*8], r12
+        mov [rdi+5*8], r13
+        add rsp, 42*8 ; .cfi_adjust_cfa_offset -42*8
+        pop r15 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore r15
+        pop r14 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore r14
+        pop r13 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore r13
+        pop r12 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore r12
+        pop rbp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore rbp
+        pop rbx ; .cfi_adjust_cfa_offset -8 ; .cfi_restore rbx
+        ret ; .cfi_endproc
+.size tachyon_bignum_montinv_p384, .-tachyon_bignum_montinv_p384

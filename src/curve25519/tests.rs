@@ -1,7 +1,7 @@
-use super::edwards::{D, Point, SQRT_M1};
+use super::edwards::{self, D, Point, SQRT_M1, decode_affine};
 use super::field::Fe;
 use super::scalar::Scalar;
-use super::{x25519, x25519_base};
+use super::{base_via_edwards, ladder, x25519, x25519_base};
 use crate::test_vectors::{hex_array as hex, wycheproof};
 
 fn small(n: u32) -> Fe {
@@ -24,7 +24,10 @@ fn curve_constants() {
     assert!(SQRT_M1.square().vartime_eq(Fe::ONE.negate()), "sqrt(-1)");
     let base = hex("5866666666666666666666666666666666666666666666666666666666666666");
     assert_eq!(Point::BASE.encode(), base);
-    assert_eq!(Point::decode(&base).unwrap().encode(), base);
+    assert_eq!(
+        Point::from_affine(decode_affine(&base).unwrap()).encode(),
+        base
+    );
 }
 
 /// The hand-written group code against the group laws, on random multiples
@@ -61,7 +64,7 @@ fn decode_rejects_non_canonical_y() {
             let mut encoded = [0xff; 32];
             encoded[0] = low;
             encoded[31] = 0x7f | sign;
-            assert!(Point::decode(&encoded).is_none(), "{low:02x} {sign:02x}");
+            assert!(decode_affine(&encoded).is_none(), "{low:02x} {sign:02x}");
         }
     }
 }
@@ -125,6 +128,25 @@ fn matches_x25519_dalek() {
         assert_eq!(
             x25519_base(&scalar),
             x25519_dalek::x25519(scalar, x25519_dalek::X25519_BASEPOINT_BYTES)
+        );
+    }
+}
+
+/// What runs (s2n-bignum's assembly, where linked) agrees with the Rust code
+/// that runs everywhere else.
+#[test]
+fn dispatch_matches_rust() {
+    for _ in 0..64 {
+        let (scalar, u) = (rand::random(), rand::random());
+        assert_eq!(x25519(&scalar, &u), ladder(&scalar, &u));
+        assert_eq!(x25519_base(&scalar), base_via_edwards(&scalar));
+
+        let (a, b) = (random_scalar(), random_scalar());
+        let q = decode_affine(&Point::mul_base(random_scalar()).encode()).unwrap();
+        assert_eq!(edwards::mul_base_encoded(a), Point::mul_base(a).encode());
+        assert_eq!(
+            edwards::mul_double_base_encoded(a, b, q),
+            Point::vartime_mul_double_base(a, b, &Point::from_affine(q)).encode()
         );
     }
 }

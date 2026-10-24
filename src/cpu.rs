@@ -181,6 +181,21 @@ tier!(
     detect: runtime::SHA512 | runtime::AVX2
 );
 
+#[cfg(target_arch = "x86_64")]
+tier!(
+    /// BMI2 and ADX (MULX, ADCX, ADOX), which s2n-bignum's x86-64 code uses
+    /// unless it takes the `_alt` form.
+    Adx,
+    possible: (all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "android"),
+        not(miri),
+        any(all(target_feature = "bmi2", target_feature = "adx"), not(tachyon_static_dispatch)),
+    )),
+    static: (all(target_feature = "bmi2", target_feature = "adx")),
+    detect: runtime::ADX
+);
+
 /// One implementation per family, best first.
 macro_rules! pick {
     ($family:ident { $($tier:ident),+ }) => {
@@ -352,6 +367,7 @@ mod runtime {
     pub(super) const AVX512: u32 = 1 << 5; // AVX-512 F and BW, ZMM and opmask state
     pub(super) const SHA: u32 = 1 << 6; // SHA-NI, SSE4.1, SSSE3
     pub(super) const SHA512: u32 = 1 << 7;
+    pub(super) const ADX: u32 = 1 << 8; // BMI2, ADX
     pub(super) const DETECTED: u32 = 1 << 31;
 
     pub(super) fn detected(bits: u32) -> bool {
@@ -413,6 +429,7 @@ mod runtime {
             (avx512, AVX512),
             (bit(leaf7.ebx, 29) && ssse3 && sse41, SHA),
             (bit(leaf7_1.eax, 0), SHA512),
+            (bit(leaf7.ebx, 8) && bit(leaf7.ebx, 19), ADX),
         ] {
             if on {
                 features |= feature;

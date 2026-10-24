@@ -79,42 +79,13 @@ impl Point {
         ]),
     };
 
-    /// RFC 8032 §5.1.3. `None` for non-canonical `y`, points off the curve,
-    /// and `x = 0` with the sign bit set. Variable time: public inputs only.
-    pub(crate) fn decode(encoded: &[u8; 32]) -> Option<Self> {
-        let y = Fe::from_bytes(encoded);
-        let sign = encoded[31] >> 7;
-        let mut canonical = *encoded;
-        canonical[31] &= 0x7f;
-        if y.to_bytes() != canonical {
-            return None;
-        }
-
-        // x^2 = u / v; candidate x = u v^3 (u v^7)^((p - 5) / 8).
-        let yy = y.square();
-        let u = yy - Fe::ONE;
-        let v = D * yy + Fe::ONE;
-        let v3 = v.square() * v;
-        let mut x = u * v3 * (u * v3.square() * v).pow_p58();
-        let vxx = v * x.square();
-        if vxx.vartime_eq(u.negate()) {
-            x = x * SQRT_M1;
-        } else if !vxx.vartime_eq(u) {
-            return None;
-        }
-
-        if x.vartime_eq(Fe::ZERO) && sign == 1 {
-            return None;
-        }
-        if x.sign_bit() != sign {
-            x = x.negate();
-        }
-        Some(Self {
+    pub(crate) const fn from_affine((x, y): Affine) -> Self {
+        Self {
             x,
             y,
             z: Fe::ONE,
-            t: x * y,
-        })
+            t: x.mul(y),
+        }
     }
 
     /// RFC 8032 §5.1.2.
@@ -226,6 +197,67 @@ impl Point {
     pub(crate) fn to_montgomery_u(self) -> [u8; 32] {
         ((self.z + self.y) * (self.z - self.y).invert()).to_bytes()
     }
+}
+
+/// An affine point `(x, y)`.
+pub(crate) type Affine = (Fe, Fe);
+
+/// RFC 8032 §5.1.3. `None` for non-canonical `y`, points off the curve, and
+/// `x = 0` with the sign bit set. Variable time: public inputs only.
+pub(crate) fn decode_affine(encoded: &[u8; 32]) -> Option<Affine> {
+    let y = Fe::from_bytes(encoded);
+    let sign = encoded[31] >> 7;
+    let mut canonical = *encoded;
+    canonical[31] &= 0x7f;
+    if y.to_bytes() != canonical {
+        return None;
+    }
+
+    // x^2 = u / v; candidate x = u v^3 (u v^7)^((p - 5) / 8).
+    let yy = y.square();
+    let u = yy - Fe::ONE;
+    let v = D * yy + Fe::ONE;
+    let v3 = v.square() * v;
+    let mut x = u * v3 * (u * v3.square() * v).pow_p58();
+    let vxx = v * x.square();
+    if vxx.vartime_eq(u.negate()) {
+        x = x * SQRT_M1;
+    } else if !vxx.vartime_eq(u) {
+        return None;
+    }
+
+    if x.vartime_eq(Fe::ZERO) && sign == 1 {
+        return None;
+    }
+    if x.sign_bit() != sign {
+        x = x.negate();
+    }
+    Some((x, y))
+}
+
+/// `[s]B`, encoded. Constant time in `s`.
+pub(crate) fn mul_base_encoded(s: Scalar) -> [u8; 32] {
+    s2n_bignum_or!(
+        {
+            let mut bytes = s.to_bytes();
+            let encoded = crate::s2n_bignum::curve25519::edwards25519_mul_base(&bytes);
+            bytes.zeroize();
+            encoded
+        },
+        Point::mul_base(s).encode(),
+    )
+}
+
+/// `[a]B + [b]Q`, encoded. Variable time: public inputs only.
+pub(crate) fn mul_double_base_encoded(a: Scalar, b: Scalar, q: Affine) -> [u8; 32] {
+    s2n_bignum_or!(
+        crate::s2n_bignum::curve25519::edwards25519_mul_double_base(
+            &a.to_bytes(),
+            &b.to_bytes(),
+            &[q.0.to_bytes(), q.1.to_bytes()],
+        ),
+        Point::vartime_mul_double_base(a, b, &Point::from_affine(q)).encode(),
+    )
 }
 
 impl Add for Point {

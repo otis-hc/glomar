@@ -18,5 +18,5 @@ pub fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
 /// Whether `public_key` decodes to a point (RFC 8032 §5.1.3).
 #[must_use]
 pub fn ed25519_decodes(public_key: &[u8; 32]) -> bool {
-    curve25519::edwards::Point::decode(public_key).is_some()
+    curve25519::edwards::decode_affine(public_key).is_some()
 }

@@ -1,0 +1,38 @@
+// s2n-bignum arm/p384/bignum_demont_p384.S at 330672965f9ee29eaa27df14c484806d7b8ef0bc, preprocessed by tools/vendor.sh.
+// SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+        .pushsection .note.gnu.property, "a"
+        .balign 8
+        .long 4
+        .long 0x10
+        .long 0x5
+        .asciz "GNU"
+        .long 0xc0000000
+        .long 4
+        .long 1
+        .long 0
+        .popsection
+        .globl tachyon_bignum_demont_p384
+        .type tachyon_bignum_demont_p384, %function
+        .hidden tachyon_bignum_demont_p384
+        .globl tachyon_bignum_demont_p384_alt
+        .type tachyon_bignum_demont_p384_alt, %function
+        .hidden tachyon_bignum_demont_p384_alt
+        .text
+        .balign 4
+tachyon_bignum_demont_p384:
+tachyon_bignum_demont_p384_alt:
+        .cfi_startproc
+        ldp x2, x3, [x1]
+        ldp x4, x5, [x1, #16]
+        ldp x6, x7, [x1, #32]
+        lsl x10, x2, #32 ; add x2, x10, x2 ; lsr x10, x2, #32 ; subs x10, x10, x2 ; sbc x9, x2, xzr ; extr x10, x9, x10, #32 ; lsr x9, x9, #32 ; adds x9, x9, x2 ; adc x8, xzr, xzr ; subs x3, x3, x10 ; sbcs x4, x4, x9 ; sbcs x5, x5, x8 ; sbcs x6, x6, xzr ; sbcs x7, x7, xzr ; sbc x2, x2, xzr
+        lsl x10, x3, #32 ; add x3, x10, x3 ; lsr x10, x3, #32 ; subs x10, x10, x3 ; sbc x9, x3, xzr ; extr x10, x9, x10, #32 ; lsr x9, x9, #32 ; adds x9, x9, x3 ; adc x8, xzr, xzr ; subs x4, x4, x10 ; sbcs x5, x5, x9 ; sbcs x6, x6, x8 ; sbcs x7, x7, xzr ; sbcs x2, x2, xzr ; sbc x3, x3, xzr
+        lsl x10, x4, #32 ; add x4, x10, x4 ; lsr x10, x4, #32 ; subs x10, x10, x4 ; sbc x9, x4, xzr ; extr x10, x9, x10, #32 ; lsr x9, x9, #32 ; adds x9, x9, x4 ; adc x8, xzr, xzr ; subs x5, x5, x10 ; sbcs x6, x6, x9 ; sbcs x7, x7, x8 ; sbcs x2, x2, xzr ; sbcs x3, x3, xzr ; sbc x4, x4, xzr
+        lsl x10, x5, #32 ; add x5, x10, x5 ; lsr x10, x5, #32 ; subs x10, x10, x5 ; sbc x9, x5, xzr ; extr x10, x9, x10, #32 ; lsr x9, x9, #32 ; adds x9, x9, x5 ; adc x8, xzr, xzr ; subs x6, x6, x10 ; sbcs x7, x7, x9 ; sbcs x2, x2, x8 ; sbcs x3, x3, xzr ; sbcs x4, x4, xzr ; sbc x5, x5, xzr
+        lsl x10, x6, #32 ; add x6, x10, x6 ; lsr x10, x6, #32 ; subs x10, x10, x6 ; sbc x9, x6, xzr ; extr x10, x9, x10, #32 ; lsr x9, x9, #32 ; adds x9, x9, x6 ; adc x8, xzr, xzr ; subs x7, x7, x10 ; sbcs x2, x2, x9 ; sbcs x3, x3, x8 ; sbcs x4, x4, xzr ; sbcs x5, x5, xzr ; sbc x6, x6, xzr
+        lsl x10, x7, #32 ; add x7, x10, x7 ; lsr x10, x7, #32 ; subs x10, x10, x7 ; sbc x9, x7, xzr ; extr x10, x9, x10, #32 ; lsr x9, x9, #32 ; adds x9, x9, x7 ; adc x8, xzr, xzr ; subs x2, x2, x10 ; sbcs x3, x3, x9 ; sbcs x4, x4, x8 ; sbcs x5, x5, xzr ; sbcs x6, x6, xzr ; sbc x7, x7, xzr
+        stp x2, x3, [x0]
+        stp x4, x5, [x0, #16]
+        stp x6, x7, [x0, #32]
+        ret ; .cfi_endproc
+.size tachyon_bignum_demont_p384, .-tachyon_bignum_demont_p384

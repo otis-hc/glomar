@@ -1,4 +1,5 @@
-//! Pure-Rust, constant-time cryptography with a [`ring`]-compatible API.
+//! Constant-time cryptography in Rust, with formally verified assembly for
+//! elliptic curves, and a [`ring`]-compatible API.
 //!
 //! Module paths and types mirror `ring` 0.17 and `aws-lc-rs` 1.x, so existing
 //! code can switch with a dependency rename:
@@ -29,6 +30,30 @@
 #[cfg(test)]
 extern crate std;
 
+/// `$asm` where s2n-bignum's assembly is linked (x86-64 and `AArch64` Linux,
+/// outside Miri), else `$rust`. `$rust` compiles on every target, so tests
+/// can compare the two.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "android"),
+    not(miri)
+))]
+macro_rules! s2n_bignum_or {
+    ($asm:expr, $rust:expr $(,)?) => {
+        if true { $asm } else { $rust }
+    };
+}
+#[cfg(not(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "android"),
+    not(miri)
+)))]
+macro_rules! s2n_bignum_or {
+    ($asm:expr, $rust:expr $(,)?) => {
+        $rust
+    };
+}
+
 pub mod aead;
 pub mod agreement;
 pub mod cipher;
@@ -47,6 +72,12 @@ mod ct;
 mod curve25519;
 mod hex;
 mod polyval;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "android"),
+    not(miri)
+))]
+mod s2n_bignum;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod simd;
 mod zeroize;

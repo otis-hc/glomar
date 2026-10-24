@@ -24,7 +24,10 @@ has no undefined behaviour, never panics and never reads out of bounds.
   each behind a token that exists only once the feature is known present
   (enabled by the target or reported by CPUID); unaligned vector loads and
   stores of whole arrays (`src/simd.rs`); and `XGETBV` after CPUID reports
-  OSXSAVE.
+  OSXSAVE. On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
+  assembly (`src/s2n_bignum/`): every argument is a reference to a
+  fixed-size array and the output a fresh local, which are the buffer sizes
+  and non-aliasing its proofs assume of the caller.
 - Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts
   and integer division. Only the vendored fiat-crypto modules may use `as`.
 - `tools/panic-audit` links the whole public API only if no panic path survives
@@ -40,8 +43,10 @@ flow, memory addresses, or operands of variable-latency instructions.
   integer multiplication on masked operands. AES-NI, VAES, PCLMULQDQ,
   VPCLMULQDQ and SHA-NI are all in Intel's DOIT list.
   Which implementation runs depends only on CPUID, never on data.
-  Ed25519 verification is variable time on purpose: every input to it
-  (key, message, signature) is public.
+  s2n-bignum's assembly is constant time by design (its proofs do not cover
+  timing yet) and is checked below like the Rust code. Ed25519 verification
+  may be variable time (the Rust path is): every input to it (key, message,
+  signature) is public.
 - Authentication verdicts (AEAD tags, PKCS#7 padding, the KW integrity
   check) stay `Choice`s until the final `Ok`/`Err`; on failure the output
   buffer is zeroed with a mask, not a branch.
@@ -66,7 +71,12 @@ flow, memory addresses, or operands of variable-latency instructions.
 **Functional correctness.**
 - Proven: field and scalar arithmetic is fiat-crypto's output, machine-checked
   in Coq, used within its stated preconditions (`Scalar` can only hold
-  reduced values; every `Fe` is tight-bounded).
+  reduced values; every `Fe` is tight-bounded). On x86-64 and AArch64 Linux,
+  X25519 and edwards25519 base and double-base scalar multiplication (and
+  P-256/384/521 scalar multiplication, not yet behind any API) are
+  s2n-bignum's assembly, whose object code is machine-checked in HOL Light
+  against a model of the instruction set. The Rust implementations, which
+  run elsewhere and under Miri, are tested against it.
 - Tested: the hand-written code on top (Edwards points, the X25519 ladder,
   Ed25519, SHA-2, Keccak, AES and its modes) against Wycheproof, NIST ACVP
   and RFC 7748/8032/7253/8452 vectors; the group laws on random inputs;
@@ -98,9 +108,12 @@ flow, memory addresses, or operands of variable-latency instructions.
   reveals equal blocks.
 
 **Supply chain.** The only runtime dependency is `getrandom`. The fiat-crypto
-code is vendored from a pinned commit, hash-checked on every gate run and
-reproducible with `tools/vendor.sh --check`; its one transformation deletes
-attribute lines. Oracle crates are dev- and fuzz-only and never ship.
+and s2n-bignum code is vendored from pinned commits, hash-checked on every
+gate run and reproducible with `tools/vendor.sh --check`. fiat's one
+transformation deletes attribute lines; s2n-bignum's sources are
+C-preprocessed for ELF, their global symbols gain a `tachyon_` prefix, and the
+`.intel_syntax noprefix` directive (`global_asm!`'s default) goes. No
+instruction changes. Oracle crates are dev- and fuzz-only and never ship.
 
 ### Requirements on your build
 
@@ -122,7 +135,9 @@ attribute lines. Oracle crates are dev- and fuzz-only and never ship.
 - **Hardware timing modes.** Intel Ice Lake and newer only guarantee
   data-independent timing with DOITM enabled by the kernel.
 - **Other architectures.** The code is portable (32-bit x86 shares the
-  SIMD code), but constant time is checked only on x86-64.
+  SIMD code), but constant time is checked only on x86-64. The gate assembles
+  s2n-bignum's AArch64 code but does not run it; its constant time relies on
+  the DIT bit (Data Independent Timing), which tachyon does not set.
 
 ### Out of scope
 

@@ -1,6 +1,6 @@
 [package]
 name = "tachyon-crypto"
-description = "Pure-Rust, constant-time cryptography with a ring / aws-lc-rs compatible API"
+description = "Constant-time cryptography in Rust, with verified assembly for elliptic curves and a ring / aws-lc-rs compatible API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

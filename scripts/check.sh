@@ -20,12 +20,17 @@ cargo test --workspace --exclude panic-audit --exclude ct-audit
 
 # Software only (the hardware paths compiled out), and 32-bit x86, which
 # shares the SIMD code. The CPU running this picks hardware where it can, so
-# the software AES, GHASH and POLYVAL are tested separately.
+# the software AES, GHASH and POLYVAL, and s2n-bignum's `_alt` forms (no BMI2
+# or ADX), are tested separately.
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
     cargo clippy -p tachyon-crypto --all-targets
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
-    cargo test -p tachyon-crypto --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap::
+    cargo test -p tachyon-crypto --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap:: \
+    curve25519:: s2n_bignum::
 cargo clippy -p tachyon-crypto --lib --target i686-unknown-linux-gnu
+# AArch64: built, not just checked, so s2n-bignum's ARM assembly is assembled.
+cargo clippy -p tachyon-crypto --lib --target aarch64-linux-android
+cargo build -p tachyon-crypto --lib --target aarch64-linux-android
 
 # Panic freedom: links only if no panic path survives optimisation. Codegen
 # units change what LLVM can inline, so both extremes are checked.

@@ -22,6 +22,7 @@ pub(crate) enum Order {
 
 /// `H^1..=H^8` under the POLYVAL product `dot(a, b) = a b x^-128`; bulk
 /// code multiplies eight blocks by them and reduces once.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 type Powers = [u128; 8];
 
 enum Key {
@@ -62,6 +63,16 @@ impl HashKey {
         )
     }
 
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    const fn new(h: u128, order: Order, tier: ClmulTier) -> Self {
+        let ClmulTier::SoftClmul(t) = tier;
+        Self {
+            key: Key::Soft(h, t),
+            order,
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn new(h: u128, order: Order, tier: ClmulTier) -> Self {
         let key = match tier {
             ClmulTier::SoftClmul(t) => Key::Soft(h, t),
