@@ -29,7 +29,7 @@ impl ExpandedSecret {
 
     /// RFC 8032 §5.1.5 step 4: `A = [s]B`, encoded.
     pub(crate) fn public_key(&self) -> [u8; 32] {
-        (Point::BASE * self.scalar).encode()
+        Point::mul_base(self.scalar).encode()
     }
 
     /// RFC 8032 §5.1.6.
@@ -37,7 +37,7 @@ impl ExpandedSecret {
         let mut r_wide = sha512(&[&self.prefix, msg]);
         let mut r = Scalar::from_bytes_wide(&r_wide);
         r_wide.zeroize();
-        let big_r = (Point::BASE * r).encode();
+        let big_r = Point::mul_base(r).encode();
         let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
         let s = k * self.scalar + r;
         r.zeroize();
@@ -67,7 +67,7 @@ pub(crate) fn verify(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) ->
         return false;
     };
     let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
-    Point::mul_double(s, &Point::BASE, k, &big_a.negate()).encode() == big_r
+    Point::vartime_mul_double_base(s, k, &big_a.negate()).encode() == big_r
 }
 
 pub(crate) fn halves(bytes: &[u8; 64]) -> [[u8; 32]; 2] {

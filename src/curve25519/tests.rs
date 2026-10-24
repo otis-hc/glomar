@@ -29,17 +29,25 @@ fn curve_constants() {
 
 /// The hand-written group code against the group laws, on random multiples
 /// of B: `[a]B + [b]B = [a + b]B`, `[a]([b]B) = [ab]B`, `2P = P + P`, and
-/// `mul_double` against two single multiplications.
+/// the variable-time double multiplication against the constant-time base
+/// multiplication, two independent algorithms.
 #[test]
 fn group_laws() {
     let eq = |p: Point, q: Point| assert_eq!(p.encode(), q.encode());
+    let zero = Scalar::from_bytes_mod_order(&[0; 32]);
     for _ in 0..16 {
         let (a, b) = (random_scalar(), random_scalar());
-        let (pa, pb) = (Point::BASE * a, Point::BASE * b);
-        eq(pa + pb, Point::BASE * (a + b));
-        eq(pb * a, Point::BASE * (a * b));
+        let (pa, pb) = (Point::mul_base(a), Point::mul_base(b));
+        eq(pa + pb, Point::mul_base(a + b));
+        eq(
+            Point::vartime_mul_double_base(zero, a, &pb),
+            Point::mul_base(a * b),
+        );
+        eq(
+            Point::vartime_mul_double_base(a, b, &pb),
+            Point::mul_base(a + b * b),
+        );
         eq(pa.double(), pa + pa);
-        eq(Point::mul_double(a, &Point::BASE, b, &pb), pa + pb * b);
         eq(pa + pa.negate(), Point::IDENTITY);
     }
 }

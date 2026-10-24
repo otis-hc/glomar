@@ -58,19 +58,26 @@ macro_rules! proof {
 proof!(Vaes256, cpu::Vaes256);
 proof!(Vaes512, cpu::Vaes512);
 
-/// The encryption round keys; decryption derives its own per call.
+/// The cipher's round keys and the Equivalent Inverse Cipher's.
 #[derive(Clone)]
-pub(super) struct RoundKeys([Block; MAX_ROUNDS + 1]);
+pub(super) struct RoundKeys {
+    enc: [Block; MAX_ROUNDS + 1],
+    dec: [Block; MAX_ROUNDS + 1],
+}
 
 impl RoundKeys {
-    pub(super) const fn new(_: Aesni, enc: [Block; MAX_ROUNDS + 1]) -> Self {
-        Self(enc)
+    pub(super) fn new(_: Aesni, enc: [Block; MAX_ROUNDS + 1], rounds: usize) -> Self {
+        #[allow(unsafe_code, reason = "calls an AES-NI function")]
+        // SAFETY: `Aesni` proves AES-NI is available.
+        let dec = unsafe { inverse_keys(&enc, rounds) };
+        Self { enc, dec }
     }
 }
 
 impl Drop for RoundKeys {
     fn drop(&mut self) {
-        overwrite(&mut self.0, [[0; 16]; MAX_ROUNDS + 1]);
+        overwrite(&mut self.enc, [[0; 16]; MAX_ROUNDS + 1]);
+        overwrite(&mut self.dec, [[0; 16]; MAX_ROUNDS + 1]);
     }
 }
 
@@ -86,7 +93,7 @@ pub(super) fn encrypt(_: Aesni, keys: &RoundKeys, rounds: usize, blocks: &mut [B
     #[allow(unsafe_code, reason = "calls an AES-NI function")]
     // SAFETY: `Aesni` proves AES-NI is available.
     unsafe {
-        encrypt128(&keys.0, rounds, blocks);
+        encrypt128(&keys.enc, rounds, blocks);
     }
 }
 
@@ -94,7 +101,7 @@ pub(super) fn decrypt(_: Aesni, keys: &RoundKeys, rounds: usize, blocks: &mut [B
     #[allow(unsafe_code, reason = "calls an AES-NI function")]
     // SAFETY: `Aesni` proves AES-NI is available.
     unsafe {
-        decrypt_ni(&keys.0, rounds, blocks);
+        decrypt128(&keys.dec, rounds, blocks);
     }
 }
 
@@ -102,7 +109,7 @@ pub(super) fn encrypt_vaes256(_: Vaes256, keys: &RoundKeys, rounds: usize, block
     #[allow(unsafe_code, reason = "calls a VAES function")]
     // SAFETY: the token proves AES-NI, AVX2 and VAES are available.
     unsafe {
-        encrypt_v256(&keys.0, rounds, blocks);
+        encrypt_v256(&keys.enc, rounds, blocks);
     }
 }
 
@@ -110,7 +117,7 @@ pub(super) fn decrypt_vaes256(_: Vaes256, keys: &RoundKeys, rounds: usize, block
     #[allow(unsafe_code, reason = "calls a VAES function")]
     // SAFETY: the token proves AES-NI, AVX2 and VAES are available.
     unsafe {
-        decrypt_v256(&keys.0, rounds, blocks);
+        decrypt_v256(&keys.dec, rounds, blocks);
     }
 }
 
@@ -118,7 +125,7 @@ pub(super) fn encrypt_vaes512(_: Vaes512, keys: &RoundKeys, rounds: usize, block
     #[allow(unsafe_code, reason = "calls a VAES function")]
     // SAFETY: the token proves AES-NI, AVX-512 F/BW and VAES are available.
     unsafe {
-        encrypt_v512(&keys.0, rounds, blocks);
+        encrypt_v512(&keys.enc, rounds, blocks);
     }
 }
 
@@ -126,15 +133,8 @@ pub(super) fn decrypt_vaes512(_: Vaes512, keys: &RoundKeys, rounds: usize, block
     #[allow(unsafe_code, reason = "calls a VAES function")]
     // SAFETY: the token proves AES-NI, AVX-512 F/BW and VAES are available.
     unsafe {
-        decrypt_v512(&keys.0, rounds, blocks);
+        decrypt_v512(&keys.dec, rounds, blocks);
     }
-}
-
-#[target_feature(enable = "aes")]
-fn decrypt_ni(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    let mut dec = inverse_keys(enc, rounds);
-    decrypt128(&dec, rounds, blocks);
-    overwrite(&mut dec, [[0; 16]; MAX_ROUNDS + 1]);
 }
 
 #[target_feature(enable = "aes,avx2,vaes")]
@@ -143,10 +143,8 @@ fn encrypt_v256(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Bloc
 }
 
 #[target_feature(enable = "aes,avx2,vaes")]
-fn decrypt_v256(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    let mut dec = inverse_keys(enc, rounds);
-    decrypt128(&dec, rounds, decrypt256(&dec, rounds, blocks));
-    overwrite(&mut dec, [[0; 16]; MAX_ROUNDS + 1]);
+fn decrypt_v256(dec: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
+    decrypt128(dec, rounds, decrypt256(dec, rounds, blocks));
 }
 
 #[target_feature(enable = "aes,avx512f,avx512bw,vaes")]
@@ -155,10 +153,8 @@ fn encrypt_v512(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Bloc
 }
 
 #[target_feature(enable = "aes,avx512f,avx512bw,vaes")]
-fn decrypt_v512(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    let mut dec = inverse_keys(enc, rounds);
-    decrypt128(&dec, rounds, decrypt512(&dec, rounds, blocks));
-    overwrite(&mut dec, [[0; 16]; MAX_ROUNDS + 1]);
+fn decrypt_v512(dec: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
+    decrypt128(dec, rounds, decrypt512(dec, rounds, blocks));
 }
 
 /// `AESKEYGENASSIST` with `imm8 = 0` sets `DEST[31:0] = SubWord(SRC[63:32])`.

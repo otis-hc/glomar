@@ -34,14 +34,20 @@ enum Key {
     Vpclmul512(Powers, cpu::Vpclmul512),
 }
 
-/// A running POLYVAL or GHASH. Wiped on drop (best effort).
-pub(crate) struct Hash {
+/// A POLYVAL or GHASH key with its powers, computed once. Wiped on drop
+/// (best effort).
+pub(crate) struct HashKey {
     key: Key,
     order: Order,
+}
+
+/// A running POLYVAL or GHASH under a [`HashKey`]. Wiped on drop (best effort).
+pub(crate) struct Hash<'a> {
+    key: &'a HashKey,
     acc: u128,
 }
 
-impl Hash {
+impl HashKey {
     /// POLYVAL with the 16-byte key `h`.
     pub(crate) fn polyval(h: &Block) -> Self {
         Self::new(u128::from_le_bytes(*h), Order::Polyval, ClmulTier::get())
@@ -66,13 +72,20 @@ impl Hash {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             ClmulTier::Vpclmul512(t) => Key::Vpclmul512(x86::powers((&t).into(), h), t),
         };
-        Self { key, order, acc: 0 }
+        Self { key, order }
     }
 
+    /// Starts a hash under this key.
+    pub(crate) const fn start(&self) -> Hash<'_> {
+        Hash { key: self, acc: 0 }
+    }
+}
+
+impl Hash<'_> {
     /// Absorbs whole blocks.
     pub(crate) fn update(&mut self, blocks: &[Block]) {
-        let (acc, order) = (self.acc, self.order);
-        self.acc = match &self.key {
+        let (acc, order) = (self.acc, self.key.order);
+        self.acc = match &self.key.key {
             Key::Soft(h, _) => soft::update(*h, acc, blocks, order),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Key::Clmul(p, t) => x86::update128(t.into(), p, acc, blocks, order),
@@ -96,14 +109,14 @@ impl Hash {
 
     /// The hash so far, in the input's byte order.
     pub(crate) const fn finish(&self) -> Block {
-        match self.order {
+        match self.key.order {
             Order::Polyval => self.acc.to_le_bytes(),
             Order::Ghash => self.acc.to_be_bytes(),
         }
     }
 }
 
-impl Drop for Hash {
+impl Drop for HashKey {
     fn drop(&mut self) {
         let wiped = match &mut self.key {
             Key::Soft(h, _) => core::slice::from_mut(h),
@@ -113,6 +126,11 @@ impl Drop for Hash {
         for w in wiped {
             crate::zeroize::overwrite(w, 0);
         }
+    }
+}
+
+impl Drop for Hash<'_> {
+    fn drop(&mut self) {
         crate::zeroize::overwrite(&mut self.acc, 0);
     }
 }

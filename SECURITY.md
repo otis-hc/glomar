@@ -40,6 +40,8 @@ flow, memory addresses, or operands of variable-latency instructions.
   integer multiplication on masked operands. AES-NI, VAES, PCLMULQDQ,
   VPCLMULQDQ and SHA-NI are all in Intel's DOIT list.
   Which implementation runs depends only on CPUID, never on data.
+  Ed25519 verification is variable time on purpose: every input to it
+  (key, message, signature) is public.
 - Authentication verdicts (AEAD tags, PKCS#7 padding, the KW integrity
   check) stay `Choice`s until the final `Ok`/`Err`; on failure the output
   buffer is zeroed with a mask, not a branch.

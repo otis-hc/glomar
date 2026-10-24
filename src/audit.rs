@@ -8,7 +8,7 @@
 
 use crate::ct::{Choice, Select};
 use crate::curve25519::ed25519::{ExpandedSecret, halves};
-use crate::curve25519::edwards::{Point, Table};
+use crate::curve25519::edwards::{self, Point};
 use crate::curve25519::field::Fe;
 use crate::curve25519::scalar::Scalar;
 use crate::curve25519::{ladder_step, x25519, x25519_base};
@@ -26,7 +26,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 24] {
         Scalar::from_bytes_wide(secret),
         Scalar::from_bytes_mod_order(&s1),
     );
-    let (p0, p1) = (Point::BASE * k0, Point::BASE * k1);
+    let (p0, p1) = (Point::mul_base(k0), Point::mul_base(k1));
     let ((x2, z2), _) = kernel_ladder_step(fe0, (fe1, fe0), (fe0, fe1));
 
     [
@@ -43,7 +43,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 24] {
         kernel_scalar_reduce(secret).to_bytes(),
         kernel_point_add_double(p0, p1).encode(),
         kernel_point_select(p0, p1, bit).encode(),
-        op_table_select(&Table::new(&p0), s0[1] & 0x0f).encode(),
+        op_select_signed(&[p0, p1, p0, p1, p0, p1, p0, p1], digit(s0[1])).encode(),
         op_point_mul(k0).encode(),
         op_x25519(&s0, public),
         op_x25519_base(&s1),
@@ -144,7 +144,8 @@ fn op_aes(secret: &[u8; 64]) -> [u8; 32] {
             fold(&mut out, blocks.as_flattened());
         }
     }
-    let mut hash = polyval::Hash::polyval(blocks.first().unwrap_or(&[0; 16]));
+    let key = polyval::HashKey::polyval(blocks.first().unwrap_or(&[0; 16]));
+    let mut hash = key.start();
     hash.update(&blocks);
     fold(&mut out, &hash.finish());
     out
@@ -316,13 +317,18 @@ fn kernel_point_select(p: Point, q: Point, choice: Choice) -> Point {
 }
 
 #[inline(never)]
-fn op_table_select(table: &Table, digit: u8) -> Point {
-    table.select(digit)
+fn op_select_signed(row: &[Point; 8], digit: i8) -> Point {
+    edwards::select_signed(row, digit)
+}
+
+/// A digit in [-8, 7] from a secret byte.
+const fn digit(byte: u8) -> i8 {
+    (byte & 0x0f).cast_signed().wrapping_sub(8)
 }
 
 #[inline(never)]
 fn op_point_mul(s: Scalar) -> Point {
-    Point::BASE * s
+    Point::mul_base(s)
 }
 
 #[inline(never)]

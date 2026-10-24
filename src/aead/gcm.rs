@@ -4,18 +4,20 @@ use super::{NONCE_LEN, bits, tag_matches};
 use crate::aes::{self, Aes, BLOCK_LEN, Block};
 use crate::cmac::xor_into;
 use crate::ct::{self, Choice};
-use crate::polyval::Hash;
+use crate::polyval::HashKey;
 
 pub(super) struct Key {
     aes: Aes,
-    h: Block,
+    ghash: HashKey,
 }
 
 impl Key {
     pub(super) fn new(key: &[u8]) -> Option<Self> {
         let aes = Aes::new(key)?;
-        let h = aes.encrypt_block([0; BLOCK_LEN]);
-        Some(Self { aes, h })
+        let mut h = aes.encrypt_block([0; BLOCK_LEN]);
+        let ghash = HashKey::ghash(&h);
+        crate::zeroize::overwrite(&mut h, [0; BLOCK_LEN]);
+        Some(Self { aes, ghash })
     }
 
     pub(super) fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Block {
@@ -38,7 +40,7 @@ impl Key {
 
     /// `E(J0) ^ GHASH(A || 0^v || C || 0^u || [len(A)]_64 || [len(C)]_64)`.
     fn tag(&self, j0: &Block, aad: &[u8], ciphertext: &[u8]) -> Block {
-        let mut ghash = Hash::ghash(&self.h);
+        let mut ghash = self.ghash.start();
         ghash.update_padded(aad);
         ghash.update_padded(ciphertext);
         let mut lengths = [0; BLOCK_LEN];
@@ -60,18 +62,12 @@ impl Key {
             j0[..NONCE_LEN].copy_from_slice(iv);
             j0[15] = 1;
         } else {
-            let mut ghash = Hash::ghash(&self.h);
+            let mut ghash = self.ghash.start();
             ghash.update_padded(iv);
             j0[8..].copy_from_slice(&bits(iv.len()).to_be_bytes());
             ghash.update(&[j0]);
             j0 = ghash.finish();
         }
         j0
-    }
-}
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        crate::zeroize::overwrite(&mut self.h, [0; BLOCK_LEN]);
     }
 }

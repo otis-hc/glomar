@@ -3,7 +3,7 @@
 use super::{NONCE_LEN, bits, tag_matches};
 use crate::aes::{Aes, BLOCK_LEN, Block};
 use crate::ct::{self, Choice};
-use crate::polyval::Hash;
+use crate::polyval::HashKey;
 use crate::zeroize::overwrite;
 
 pub(super) struct Key {
@@ -89,7 +89,8 @@ fn concat<const N: usize, const M: usize>(halves: [[u8; 8]; N]) -> [u8; M] {
 /// plaintext and their bit lengths, XOR-ed with the nonce, with the top bit
 /// cleared.
 fn tag(auth: &Block, enc: &Aes, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Block {
-    let mut polyval = Hash::polyval(auth);
+    let key = HashKey::polyval(auth);
+    let mut polyval = key.start();
     polyval.update_padded(aad);
     polyval.update_padded(plaintext);
     let mut lengths = [0; BLOCK_LEN];

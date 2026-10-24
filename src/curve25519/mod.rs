@@ -9,7 +9,9 @@ pub(crate) mod scalar;
 
 use crate::ct::{Choice, Select};
 use crate::zeroize::Zeroize;
+use edwards::Point;
 use field::Fe;
+use scalar::Scalar;
 
 /// A projective x-coordinate `X : Z`.
 type Projective = (Fe, Fe);
@@ -40,11 +42,20 @@ pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
     (p2.0 * p2.1.invert()).to_bytes()
 }
 
-/// RFC 7748 X25519 with the base point `u = 9`.
+/// RFC 7748 X25519 with the base point `u = 9`: `[s]B` on edwards25519,
+/// whose image is `u = 9`, mapped to its u-coordinate. `B` has order L, so
+/// the clamped scalar may be reduced mod L; it is never 0 mod L, so the
+/// result is never the identity.
 pub(crate) fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
-    let mut nine = [0; 32];
-    nine[0] = 9;
-    x25519(scalar, &nine)
+    let mut clamped = *scalar;
+    clamped[0] &= 0xf8;
+    clamped[31] &= 0x7f;
+    clamped[31] |= 0x40;
+    let mut s = Scalar::from_bytes_mod_order(&clamped);
+    clamped.zeroize();
+    let u = Point::mul_base(s).to_montgomery_u();
+    s.zeroize();
+    u
 }
 
 fn cswap(a: &mut Projective, b: &mut Projective, choice: Choice) {

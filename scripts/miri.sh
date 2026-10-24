@@ -4,9 +4,6 @@
 # VPCLMULQDQ on 512- and 256-bit registers, AES-NI, PCLMULQDQ, SHA-NI and the
 # SHA512 extension (through tachyon's transcriptions of Intel's pseudocode).
 # Each is checked for undefined behaviour and against RustCrypto.
-#
-# Needs nightly with the miri component. The Miri sysroot build wants about
-# 1 GiB of temporary space: point TMPDIR elsewhere if /tmp is small.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh

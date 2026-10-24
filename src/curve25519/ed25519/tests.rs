@@ -172,7 +172,7 @@ fn rejects_non_canonical_public_key() {
     p_plus_one[31] = 0x7f;
 
     let s: [u8; 32] = core::array::from_fn(|i| if i == 0 { 7 } else { 0 });
-    let r = (Point::BASE * Scalar::from_bytes_mod_order(&s)).encode();
+    let r = Point::mul_base(Scalar::from_bytes_mod_order(&s)).encode();
     let sig: std::vec::Vec<u8> = r.iter().chain(&s).copied().collect();
 
     assert!(ring_verifies(&p_plus_one, b"any", &sig));

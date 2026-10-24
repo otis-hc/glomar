@@ -3,12 +3,15 @@
 //!
 //! Addition uses the unified formulas of Hisil, Wong, Carter and Dawson
 //! (2008), which are complete on this curve: no special cases, so no
-//! branches. Scalar multiplication is constant time in the scalar.
+//! branches. [`Point::mul_base`] is constant time in the scalar;
+//! [`Point::vartime_mul_double_base`] is for public inputs only.
 
 use super::field::Fe;
 use super::scalar::Scalar;
 use crate::ct::{Choice, Select};
-use core::ops::{Add, Mul};
+use crate::zeroize::{Zeroize, overwrite};
+use core::cmp::Ordering;
+use core::ops::Add;
 
 /// `d = -121665 / 121666`.
 pub(super) const D: Fe = Fe::from_limbs([
@@ -131,67 +134,105 @@ impl Point {
     }
 
     /// dbl-2008-hwcd with a = -1; `e`, `f`, `g`, `h` as in the EFD.
-    pub(crate) fn double(&self) -> Self {
+    pub(crate) const fn double(&self) -> Self {
         let xx = self.x.square();
         let yy = self.y.square();
         let zz = self.z.square();
-        let e = (self.x + self.y).square() - xx - yy;
-        let g = yy - xx;
-        let f = g - (zz + zz);
-        let h = (xx + yy).negate();
+        let e = self.x.add(self.y).square().sub(xx).sub(yy);
+        let g = yy.sub(xx);
+        let f = g.sub(zz.add(zz));
+        let h = xx.add(yy).negate();
         Self {
-            x: e * f,
-            y: g * h,
-            z: f * g,
-            t: e * h,
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
         }
     }
 
-    /// `[a]P + [b]Q` with shared doublings.
-    pub(crate) fn mul_double(a: Scalar, p: &Self, b: Scalar, q: &Self) -> Self {
-        let (tp, tq) = (Table::new(p), Table::new(q));
-        digits(a)
-            .iter()
-            .rev()
-            .zip(digits(b).iter().rev())
-            .fold(Self::IDENTITY, |acc, (&da, &db)| {
-                acc.mul_by_16() + tp.select(da) + tq.select(db)
-            })
+    /// add-2008-hwcd-3; `e`, `f`, `g`, `h` as in the EFD.
+    pub(crate) const fn add(self, rhs: Self) -> Self {
+        let minus = self.y.sub(self.x).mul(rhs.y.sub(rhs.x));
+        let plus = self.y.add(self.x).mul(rhs.y.add(rhs.x));
+        let tt = self.t.mul(D2).mul(rhs.t);
+        let zz = self.z.mul(rhs.z);
+        let (e, f, g, h) = (
+            plus.sub(minus),
+            zz.add(zz).sub(tt),
+            zz.add(zz).add(tt),
+            plus.add(minus),
+        );
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
+        }
     }
 
-    fn mul_by_16(self) -> Self {
+    const fn mul_by_16(&self) -> Self {
         self.double().double().double().double()
+    }
+
+    /// `[s]B`, constant time in `s`. With signed radix-16 digits `e_i`,
+    /// `[s]B = sum_even + [16] sum_odd`, where row `i` of [`BASE_TABLE`]
+    /// serves digits `2i` and `2i + 1`.
+    pub(crate) fn mul_base(s: Scalar) -> Self {
+        let mut digits = signed_digits(s);
+        let (mut even, mut odd) = (Self::IDENTITY, Self::IDENTITY);
+        for (row, &[e0, e1]) in BASE_TABLE
+            .as_flattened()
+            .iter()
+            .zip(digits.as_chunks::<2>().0)
+        {
+            even = even + select_signed(row, e0);
+            odd = odd + select_signed(row, e1);
+        }
+        overwrite(&mut digits, [0; 64]);
+        odd.mul_by_16() + even
+    }
+
+    /// `[a]B + [b]Q` by interleaved width-5 NAF. Variable time: public
+    /// inputs only.
+    pub(crate) fn vartime_mul_double_base(a: Scalar, b: Scalar, q: &Self) -> Self {
+        let (na, nb) = (naf(a), naf(b));
+        let tq = odd_multiples(q);
+        let Some(top) = na.iter().zip(&nb).rposition(|(&x, &y)| x != 0 || y != 0) else {
+            return Self::IDENTITY;
+        };
+        na.iter().zip(&nb).take(top.wrapping_add(1)).rev().fold(
+            Self::IDENTITY,
+            |acc, (&da, &db)| {
+                acc.double()
+                    .vartime_add_odd(&BASE_ODD, da)
+                    .vartime_add_odd(&tq, db)
+            },
+        )
+    }
+
+    /// `self + [d]P` for an odd or zero NAF digit `d`, with `odd = [P, 3P, ..., 15P]`.
+    fn vartime_add_odd(self, odd: &[Self; 8], digit: i8) -> Self {
+        let Some(entry) = odd.get(usize::from(digit.unsigned_abs() >> 1)) else {
+            return self;
+        };
+        match digit.cmp(&0) {
+            Ordering::Greater => self + *entry,
+            Ordering::Less => self + entry.negate(),
+            Ordering::Equal => self,
+        }
+    }
+
+    /// The Curve25519 u-coordinate, `(1 + y) / (1 - y)` (RFC 7748 §4.1).
+    pub(crate) fn to_montgomery_u(self) -> [u8; 32] {
+        ((self.z + self.y) * (self.z - self.y).invert()).to_bytes()
     }
 }
 
 impl Add for Point {
     type Output = Self;
 
-    /// add-2008-hwcd-3; `e`, `f`, `g`, `h` as in the EFD.
     fn add(self, rhs: Self) -> Self {
-        let minus = (self.y - self.x) * (rhs.y - rhs.x);
-        let plus = (self.y + self.x) * (rhs.y + rhs.x);
-        let tt = self.t * D2 * rhs.t;
-        let zz = self.z * rhs.z;
-        let (e, f, g, h) = (plus - minus, zz + zz - tt, zz + zz + tt, plus + minus);
-        Self {
-            x: e * f,
-            y: g * h,
-            z: f * g,
-            t: e * h,
-        }
-    }
-}
-
-/// `[s]P`, constant time in `s`: a fixed 4-bit window.
-impl Mul<Scalar> for Point {
-    type Output = Self;
-
-    fn mul(self, s: Scalar) -> Self {
-        let table = Table::new(&self);
-        digits(s).iter().rev().fold(Self::IDENTITY, |acc, &digit| {
-            acc.mul_by_16() + table.select(digit)
-        })
+        Self::add(self, rhs)
     }
 }
 
@@ -206,34 +247,113 @@ impl Select for Point {
     }
 }
 
-/// `[0]P, [1]P, ..., [15]P`, read with a scan over every entry.
-pub(crate) struct Table([Point; 16]);
+/// Row `i` (flattened) is `[(j + 1) 256^i]B` for `j < 8`, computed at
+/// compile time. Quarters keep the builder's arrays small.
+static BASE_TABLE: [[[Point; 8]; 8]; 4] = [rows(0), rows(8), rows(16), rows(24)];
 
-impl Table {
-    pub(crate) fn new(p: &Point) -> Self {
-        let mut table = [Point::IDENTITY; 16];
-        let mut acc = Point::IDENTITY;
-        for entry in &mut table {
-            *entry = acc;
-            acc = acc + *p;
+/// `B, [3]B, ..., [15]B`.
+static BASE_ODD: [Point; 8] = odd_multiples(&Point::BASE);
+
+/// Rows `first..first + 8` of [`BASE_TABLE`].
+const fn rows(first: u32) -> [[Point; 8]; 8] {
+    let mut base = Point::BASE;
+    let mut skipped = 0;
+    while skipped < first {
+        base = base.mul_by_16().mul_by_16();
+        skipped = skipped.wrapping_add(1);
+    }
+    let mut out = [[Point::IDENTITY; 8]; 8];
+    let mut rows: &mut [[Point; 8]] = &mut out;
+    while let [row, rest @ ..] = rows {
+        let mut multiple = base;
+        let mut entries: &mut [Point] = row;
+        while let [entry, more @ ..] = entries {
+            *entry = multiple;
+            multiple = multiple.add(base);
+            entries = more;
         }
-        Self(table)
+        base = base.mul_by_16().mul_by_16();
+        rows = rest;
     }
-
-    pub(crate) fn select(&self, digit: u8) -> Point {
-        (0u8..)
-            .zip(&self.0)
-            .fold(Point::IDENTITY, |out, (i, entry)| {
-                Point::select(&out, entry, Choice::equal(i, digit))
-            })
-    }
+    out
 }
 
-/// The 64 base-16 digits of `s`, least significant first.
-fn digits(s: Scalar) -> [u8; 64] {
-    let mut out = [0; 64];
-    for (pair, byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(s.to_bytes()) {
-        *pair = [byte & 0x0f, byte >> 4];
+/// `P, [3]P, ..., [15]P`.
+const fn odd_multiples(p: &Point) -> [Point; 8] {
+    let p2 = p.double();
+    let mut out = [*p; 8];
+    let mut next = *p;
+    let mut entries: &mut [Point] = &mut out;
+    while let [entry, more @ ..] = entries {
+        *entry = next;
+        next = next.add(p2);
+        entries = more;
+    }
+    out
+}
+
+/// `[d]P` for `-8 <= d <= 8`, from `row = [P, [2]P, ..., [8]P]`, scanning
+/// every entry.
+pub(crate) fn select_signed(row: &[Point; 8], digit: i8) -> Point {
+    let sign = digit >> 7;
+    let magnitude = (digit ^ sign).wrapping_sub(sign).cast_unsigned();
+    let p = (1u8..).zip(row).fold(Point::IDENTITY, |out, (i, entry)| {
+        Point::select(&out, entry, Choice::equal(i, magnitude))
+    });
+    Point::select(&p, &p.negate(), Choice::from_bit(sign.cast_unsigned() & 1))
+}
+
+/// The 64 signed radix-16 digits of `s`, least significant first, each in
+/// [-8, 8). `s < 2^253`, so the top digit takes the last carry and stays
+/// below 8.
+fn signed_digits(s: Scalar) -> [i8; 64] {
+    let mut bytes = s.to_bytes();
+    let mut out = [0i8; 64];
+    for (pair, &byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(&bytes) {
+        *pair = [byte & 0x0f, byte >> 4].map(u8::cast_signed);
+    }
+    bytes.zeroize();
+    let mut carry = 0i8;
+    for digit in &mut out {
+        let v = digit.wrapping_add(carry);
+        carry = v.wrapping_add(8) >> 4;
+        *digit = v.wrapping_sub(carry << 4);
+    }
+    out
+}
+
+/// The width-5 non-adjacent form of `s`, least significant first: each
+/// nonzero digit is odd, in [-15, 15], and followed by at least four zeros.
+fn naf(s: Scalar) -> [i8; 256] {
+    let [lo, hi] = halves16(s.to_bytes());
+    let (mut lo, mut hi) = (u128::from_le_bytes(lo), u128::from_le_bytes(hi));
+    let mut out = [0; 256];
+    for digit in &mut out {
+        if lo & 1 == 1 {
+            // Subtracting the signed window clears the low five bits.
+            let window = lo & 31;
+            let small = i8::try_from(window).unwrap_or(0);
+            let carry;
+            if window < 16 {
+                *digit = small;
+                (lo, carry) = lo.overflowing_sub(window);
+                hi = hi.wrapping_sub(u128::from(carry));
+            } else {
+                *digit = small.wrapping_sub(32);
+                (lo, carry) = lo.overflowing_add(32u128.wrapping_sub(window));
+                hi = hi.wrapping_add(u128::from(carry));
+            }
+        }
+        lo = lo >> 1 | hi << 127;
+        hi >>= 1;
+    }
+    out
+}
+
+fn halves16(bytes: [u8; 32]) -> [[u8; 16]; 2] {
+    let mut out = [[0; 16]; 2];
+    for (half, chunk) in out.iter_mut().zip(bytes.as_chunks::<16>().0) {
+        *half = *chunk;
     }
     out
 }

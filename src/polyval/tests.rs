@@ -23,7 +23,8 @@ fn rfc8452_example() {
         hex_array("d1a24ddd2721d006bbe45f20d3c9f362"),
     ];
     for tier in tiers() {
-        let mut hash = Hash::new(u128::from_le_bytes(h), Order::Polyval, tier);
+        let key = HashKey::new(u128::from_le_bytes(h), Order::Polyval, tier);
+        let mut hash = key.start();
         hash.update(&x);
         assert_eq!(hash.finish(), hex_array("f7a3b47b846119fae5b7866cf5e5b77e"));
     }
@@ -47,7 +48,8 @@ fn tiers_agree() {
             expected = soft::dot(expected ^ element(block, order), h);
         }
         for tier in tiers() {
-            let mut hash = Hash::new(h, order, tier);
+            let key = HashKey::new(h, order, tier);
+            let mut hash = key.start();
             hash.update(&blocks[..cut]);
             hash.update(&blocks[cut..]);
             assert_eq!(hash.acc, expected);

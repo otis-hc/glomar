@@ -41,6 +41,25 @@ impl Fe {
         out
     }
 
+    /// The operators, callable in `const` code (for precomputed tables).
+    pub(crate) const fn add(self, rhs: Self) -> Self {
+        let mut out = Loose([0; 5]);
+        fiat_25519_add(&mut out, &self.0, &rhs.0);
+        carry(&out)
+    }
+
+    pub(crate) const fn sub(self, rhs: Self) -> Self {
+        let mut out = Loose([0; 5]);
+        fiat_25519_sub(&mut out, &self.0, &rhs.0);
+        carry(&out)
+    }
+
+    pub(crate) const fn mul(self, rhs: Self) -> Self {
+        let mut out = Tight([0; 5]);
+        fiat_25519_carry_mul(&mut out, &relax(&self.0), &relax(&rhs.0));
+        Self(out)
+    }
+
     pub(crate) const fn negate(self) -> Self {
         let mut out = Loose([0; 5]);
         fiat_25519_opp(&mut out, &self.0);
@@ -107,9 +126,7 @@ impl Add for Fe {
     type Output = Self;
 
     fn add(self, rhs: Self) -> Self {
-        let mut out = Loose([0; 5]);
-        fiat_25519_add(&mut out, &self.0, &rhs.0);
-        carry(&out)
+        Self::add(self, rhs)
     }
 }
 
@@ -117,9 +134,7 @@ impl Sub for Fe {
     type Output = Self;
 
     fn sub(self, rhs: Self) -> Self {
-        let mut out = Loose([0; 5]);
-        fiat_25519_sub(&mut out, &self.0, &rhs.0);
-        carry(&out)
+        Self::sub(self, rhs)
     }
 }
 
@@ -127,9 +142,7 @@ impl Mul for Fe {
     type Output = Self;
 
     fn mul(self, rhs: Self) -> Self {
-        let mut out = Tight([0; 5]);
-        fiat_25519_carry_mul(&mut out, &relax(&self.0), &relax(&rhs.0));
-        Self(out)
+        Self::mul(self, rhs)
     }
 }
 

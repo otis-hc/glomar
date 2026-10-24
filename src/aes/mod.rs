@@ -57,11 +57,11 @@ impl Aes {
                 keys
             }
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::AesNi(t) => Keys::Ni(hardware_keys((&t).into(), key), t),
+            AesTier::AesNi(t) => Keys::Ni(hardware_keys((&t).into(), key, rounds), t),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::Vaes256(t) => Keys::Vaes256(hardware_keys((&t).into(), key), t),
+            AesTier::Vaes256(t) => Keys::Vaes256(hardware_keys((&t).into(), key, rounds), t),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::Vaes512(t) => Keys::Vaes512(hardware_keys((&t).into(), key), t),
+            AesTier::Vaes512(t) => Keys::Vaes512(hardware_keys((&t).into(), key, rounds), t),
         };
         Self { rounds, keys }
     }
@@ -157,9 +157,9 @@ const fn rounds(len: usize) -> Option<usize> {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn hardware_keys(aesni: x86::Aesni, key: &[u8]) -> x86::RoundKeys {
+fn hardware_keys(aesni: x86::Aesni, key: &[u8], rounds: usize) -> x86::RoundKeys {
     let mut enc = expand(key, |word| x86::sub_word(aesni, word));
-    let keys = x86::RoundKeys::new(aesni, enc);
+    let keys = x86::RoundKeys::new(aesni, enc, rounds);
     overwrite(&mut enc, [[0; 16]; MAX_ROUNDS + 1]);
     keys
 }
