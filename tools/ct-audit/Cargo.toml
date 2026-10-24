@@ -1,0 +1,26 @@
+[package]
+name = "ct-audit"
+description = "Constant-time audit binary: Valgrind taint checks and machine-code inspection (dev-only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "ct-audit"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Adds deliberate leaks; both scripts/ct.sh checks must then fail.
+probe = []
+
+[dependencies]
+ctgrind = { path = "../ctgrind" }
+tachyon-crypto = { path = "../.." }
+
+[lints]
+workspace = true

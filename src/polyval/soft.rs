@@ -1,0 +1,71 @@
+//! POLYVAL's product with integer multiplications.
+//!
+//! Carry-less 64x64 products come from ordinary ones on operands split into
+//! four interleaved bit sets, so carries land only in masked-off bits
+//! (Pornin, `BearSSL` `ghash_ctmul64`). Integer multiplication is constant time
+//! on the CPUs `SECURITY.md` covers.
+
+use super::{Order, element};
+use crate::aes::Block;
+
+pub(super) fn update(h: u128, mut acc: u128, blocks: &[Block], order: Order) -> u128 {
+    for block in blocks {
+        acc = dot(acc ^ element(block, order), h);
+    }
+    acc
+}
+
+/// The low 64 bits of the carry-less product of `x` and `y`. Each output bit
+/// sums at most 16 partial products; only bit 60 can reach 16, and its carry
+/// leaves the low half.
+const fn bmul64(x: u64, y: u64) -> u64 {
+    const M0: u64 = 0x1111_1111_1111_1111;
+    const M1: u64 = M0 << 1;
+    const M2: u64 = M0 << 2;
+    const M3: u64 = M0 << 3;
+    let (x0, x1, x2, x3) = (x & M0, x & M1, x & M2, x & M3);
+    let (y0, y1, y2, y3) = (y & M0, y & M1, y & M2, y & M3);
+    let z0 = x0.wrapping_mul(y0) ^ x1.wrapping_mul(y3) ^ x2.wrapping_mul(y2) ^ x3.wrapping_mul(y1);
+    let z1 = x0.wrapping_mul(y1) ^ x1.wrapping_mul(y0) ^ x2.wrapping_mul(y3) ^ x3.wrapping_mul(y2);
+    let z2 = x0.wrapping_mul(y2) ^ x1.wrapping_mul(y1) ^ x2.wrapping_mul(y0) ^ x3.wrapping_mul(y3);
+    let z3 = x0.wrapping_mul(y3) ^ x1.wrapping_mul(y2) ^ x2.wrapping_mul(y1) ^ x3.wrapping_mul(y0);
+    (z0 & M0) | (z1 & M1) | (z2 & M2) | (z3 & M3)
+}
+
+/// The full 127-bit carry-less product as `(low, high)`: the high half is
+/// the low half of the bit-reversed product, reversed and shifted.
+const fn clmul(x: u64, y: u64) -> (u64, u64) {
+    let high = bmul64(x.reverse_bits(), y.reverse_bits()).reverse_bits() >> 1;
+    (bmul64(x, y), high)
+}
+
+/// `dot(a, b) = a b x^-128` (RFC 8452 §3): a Karatsuba product, then a
+/// Montgomery reduction that folds each low word `v` in as `v Q` with
+/// `Q = x^63 + x^62 + x^57`, the top word of the modulus.
+pub(super) fn dot(a: u128, b: u128) -> u128 {
+    const Q: u64 = 0xc200_0000_0000_0000;
+    let (a0, a1) = split(a);
+    let (b0, b1) = split(b);
+    let (lo0, lo1) = clmul(a0, b0);
+    let (hi0, hi1) = clmul(a1, b1);
+    let (mid0, mid1) = clmul(a0 ^ a1, b0 ^ b1);
+    let (mid0, mid1) = (mid0 ^ lo0 ^ hi0, mid1 ^ lo1 ^ hi1);
+    let (v0, v1, v2, v3) = (lo0, lo1 ^ mid0, hi0 ^ mid1, hi1);
+
+    let (a0, a1) = clmul(v0, Q);
+    let v1 = v1 ^ a0;
+    let v2 = v2 ^ a1 ^ v0;
+    let (b0, b1) = clmul(v1, Q);
+    join(v2 ^ b0, v3 ^ b1 ^ v1)
+}
+
+pub(super) const fn split(x: u128) -> (u64, u64) {
+    match x.to_le_bytes().as_chunks::<8>().0 {
+        [lo, hi] => (u64::from_le_bytes(*lo), u64::from_le_bytes(*hi)),
+        _ => (0, 0),
+    }
+}
+
+pub(super) fn join(lo: u64, hi: u64) -> u128 {
+    u128::from(hi) << 64 | u128::from(lo)
+}

@@ -1,0 +1,591 @@
+//! Unauthenticated block cipher modes, API-compatible with
+//! `aws-lc-rs::cipher`.
+//!
+//! AES-128/192/256 in CTR, CFB128, CBC and ECB (SP 800-38A), CBC and ECB
+//! with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619, SP 800-38E).
+//!
+//! None of these modes detect tampering; prefer [`crate::aead`]. ECB leaks
+//! which plaintext blocks are equal. A CBC-PKCS#7 decryption error must not
+//! be observable to an attacker (a padding oracle): authenticate first.
+//!
+//! # Example
+//!
+//! ```
+//! use tachyon_crypto::cipher::{self, DecryptingKey, EncryptingKey, UnboundCipherKey};
+//!
+//! let key = EncryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_128, &[0x42; 16])?)?;
+//! let mut data = b"hello, world".to_vec();
+//! let context = key.encrypt(&mut data)?; // a random IV
+//!
+//! let key = DecryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_128, &[0x42; 16])?)?;
+//! assert_eq!(key.decrypt(&mut data, context)?, b"hello, world");
+//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! ```
+
+mod modes;
+mod xts;
+
+use crate::aes::{Aes, BLOCK_LEN};
+use crate::error::Unspecified;
+use crate::iv::{FixedLength, IV_LEN_128_BIT};
+use core::fmt;
+
+/// AES-128 key length in bytes.
+pub const AES_128_KEY_LEN: usize = 16;
+/// AES-192 key length in bytes.
+pub const AES_192_KEY_LEN: usize = 24;
+/// AES-256 key length in bytes.
+pub const AES_256_KEY_LEN: usize = 32;
+/// CBC IV length in bytes.
+pub const AES_CBC_IV_LEN: usize = 16;
+/// CTR IV (initial counter block) length in bytes.
+pub const AES_CTR_IV_LEN: usize = 16;
+/// CFB IV length in bytes.
+pub const AES_CFB_IV_LEN: usize = 16;
+/// XTS tweak length in bytes.
+pub const AES_XTS_TWEAK_LEN: usize = 16;
+
+/// A block cipher mode.
+#[non_exhaustive]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum OperatingMode {
+    /// Cipher block chaining.
+    CBC,
+    /// Counter mode, with the whole IV block as a 128-bit big-endian counter.
+    CTR,
+    /// Cipher feedback with 128-bit segments.
+    CFB128,
+    /// Electronic codebook.
+    ECB,
+    /// XEX tweaked codebook with ciphertext stealing.
+    XTS,
+}
+
+macro_rules! cipher_context {
+    ($(#[$doc:meta])* $name:ident, $other:ident) => {
+        $(#[$doc])*
+        #[non_exhaustive]
+        pub enum $name {
+            /// A 128-bit IV, or the XTS tweak.
+            Iv128(FixedLength<IV_LEN_128_BIT>),
+            /// No context (ECB).
+            None,
+        }
+
+        impl<'a> TryFrom<&'a $name> for &'a [u8] {
+            type Error = Unspecified;
+
+            fn try_from(value: &'a $name) -> Result<Self, Unspecified> {
+                match value {
+                    $name::Iv128(iv) => Ok(iv.as_ref()),
+                    $name::None => Err(Unspecified),
+                }
+            }
+        }
+
+        impl From<$other> for $name {
+            fn from(value: $other) -> Self {
+                match value {
+                    $other::Iv128(iv) => Self::Iv128(iv),
+                    $other::None => Self::None,
+                }
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    Self::Iv128(_) => f.write_str("Iv128"),
+                    Self::None => f.write_str("None"),
+                }
+            }
+        }
+    };
+}
+
+cipher_context!(
+    /// The IV or tweak to encrypt with.
+    EncryptionContext,
+    DecryptionContext
+);
+cipher_context!(
+    /// The IV or tweak to decrypt with, as returned by encryption.
+    DecryptionContext,
+    EncryptionContext
+);
+
+/// A cipher algorithm identifier.
+#[non_exhaustive]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum AlgorithmId {
+    /// AES-128.
+    Aes128,
+    /// AES-192.
+    Aes192,
+    /// AES-256.
+    Aes256,
+    /// XTS-AES-128: two AES-128 keys.
+    Aes128Xts,
+    /// XTS-AES-256: two AES-256 keys.
+    Aes256Xts,
+}
+
+/// A cipher algorithm.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Algorithm {
+    id: AlgorithmId,
+    key_len: usize,
+}
+
+impl Algorithm {
+    /// The algorithm identifier.
+    #[must_use]
+    pub const fn id(&self) -> &AlgorithmId {
+        &self.id
+    }
+
+    /// The key length in bytes.
+    #[must_use]
+    pub const fn key_len(&self) -> usize {
+        self.key_len
+    }
+
+    /// The block length in bytes.
+    #[must_use]
+    pub const fn block_len(&self) -> usize {
+        BLOCK_LEN
+    }
+
+    const fn is_xts(&self) -> bool {
+        matches!(self.id, AlgorithmId::Aes128Xts | AlgorithmId::Aes256Xts)
+    }
+}
+
+/// AES-128.
+pub const AES_128: Algorithm = Algorithm {
+    id: AlgorithmId::Aes128,
+    key_len: AES_128_KEY_LEN,
+};
+
+/// AES-192.
+pub const AES_192: Algorithm = Algorithm {
+    id: AlgorithmId::Aes192,
+    key_len: AES_192_KEY_LEN,
+};
+
+/// AES-256.
+pub const AES_256: Algorithm = Algorithm {
+    id: AlgorithmId::Aes256,
+    key_len: AES_256_KEY_LEN,
+};
+
+/// XTS-AES-128 (IEEE 1619): a 32-byte key, `Key1 || Key2`, whose halves
+/// must differ (SP 800-38E, FIPS 140-3 IG C.I).
+pub const AES_128_XTS: Algorithm = Algorithm {
+    id: AlgorithmId::Aes128Xts,
+    key_len: 32,
+};
+
+/// XTS-AES-256 (IEEE 1619): a 64-byte key, `Key1 || Key2`, whose halves
+/// must differ.
+pub const AES_256_XTS: Algorithm = Algorithm {
+    id: AlgorithmId::Aes256Xts,
+    key_len: 64,
+};
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc: XTS needs two expanded AES keys inline"
+)]
+enum Key {
+    Aes(Aes),
+    Xts(xts::Key),
+}
+
+/// A key not yet bound to a mode. Wiped on drop (best effort).
+pub struct UnboundCipherKey {
+    algorithm: &'static Algorithm,
+    key: Key,
+}
+
+impl UnboundCipherKey {
+    /// A key for `algorithm`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes, or
+    /// for XTS, if its two halves are equal.
+    pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
+        if key_bytes.len() != algorithm.key_len {
+            return Err(Unspecified);
+        }
+        let key = if algorithm.is_xts() {
+            Key::Xts(xts::Key::new(key_bytes).ok_or(Unspecified)?)
+        } else {
+            Key::Aes(Aes::new(key_bytes).ok_or(Unspecified)?)
+        };
+        Ok(Self { algorithm, key })
+    }
+
+    /// The algorithm of this key.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+
+    /// The key, if `mode` suits its algorithm.
+    fn bind(self, mode: OperatingMode) -> Result<Bound, Unspecified> {
+        match (&self.key, mode) {
+            (Key::Xts(_), OperatingMode::XTS)
+            | (
+                Key::Aes(_),
+                OperatingMode::CBC
+                | OperatingMode::CTR
+                | OperatingMode::CFB128
+                | OperatingMode::ECB,
+            ) => Ok(Bound { key: self, mode }),
+            _ => Err(Unspecified),
+        }
+    }
+}
+
+impl fmt::Debug for UnboundCipherKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnboundCipherKey")
+            .field("algorithm", self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Bound {
+    key: UnboundCipherKey,
+    mode: OperatingMode,
+}
+
+impl Bound {
+    fn new_context(&self) -> Result<EncryptionContext, Unspecified> {
+        Ok(match self.mode {
+            OperatingMode::ECB => EncryptionContext::None,
+            _ => EncryptionContext::Iv128(FixedLength::new()?),
+        })
+    }
+
+    fn iv(&self, context: &EncryptionContext) -> Result<Option<[u8; 16]>, Unspecified> {
+        match (self.mode, context) {
+            (OperatingMode::ECB, EncryptionContext::None) => Ok(None),
+            (OperatingMode::ECB, _) | (_, EncryptionContext::None) => Err(Unspecified),
+            (_, EncryptionContext::Iv128(iv)) => Ok(Some(*iv.as_ref())),
+        }
+    }
+
+    fn encrypt(
+        &self,
+        in_out: &mut [u8],
+        context: EncryptionContext,
+    ) -> Result<DecryptionContext, Unspecified> {
+        let iv = self.iv(&context)?;
+        match (&self.key.key, self.mode, iv) {
+            (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_encrypt(aes, in_out)?,
+            (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => modes::cbc_encrypt(aes, iv, in_out)?,
+            (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
+            (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => modes::cfb_encrypt(aes, iv, in_out),
+            (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.encrypt(&tweak, in_out)?,
+            _ => return Err(Unspecified),
+        }
+        Ok(context.into())
+    }
+
+    fn decrypt<'a>(
+        &self,
+        in_out: &'a mut [u8],
+        context: DecryptionContext,
+    ) -> Result<&'a mut [u8], Unspecified> {
+        let iv = self.iv(&context.into())?;
+        match (&self.key.key, self.mode, iv) {
+            (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_decrypt(aes, in_out)?,
+            (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => modes::cbc_decrypt(aes, iv, in_out)?,
+            (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
+            (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => modes::cfb_decrypt(aes, iv, in_out),
+            (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.decrypt(&tweak, in_out)?,
+            _ => return Err(Unspecified),
+        }
+        Ok(in_out)
+    }
+}
+
+macro_rules! constructors {
+    ($($(#[$doc:meta])* $name:ident => $mode:ident,)+) => {
+        $(
+            $(#[$doc])*
+            ///
+            /// # Errors
+            ///
+            /// [`Unspecified`] if the key's algorithm does not suit the mode.
+            pub fn $name(key: UnboundCipherKey) -> Result<Self, Unspecified> {
+                key.bind(OperatingMode::$mode).map(|inner| Self { inner })
+            }
+        )+
+    };
+}
+
+/// A key for encrypting in one mode.
+pub struct EncryptingKey {
+    inner: Bound,
+}
+
+impl EncryptingKey {
+    constructors! {
+        /// CTR (SP 800-38A §6.5).
+        ctr => CTR,
+        /// CFB128 (SP 800-38A §6.3).
+        cfb128 => CFB128,
+        /// CBC without padding (SP 800-38A §6.2): input must be whole blocks.
+        cbc => CBC,
+        /// ECB (SP 800-38A §6.1): input must be whole blocks.
+        ecb => ECB,
+        /// XTS (IEEE 1619 §5): one data unit of 16 bytes to `2^20` blocks per
+        /// call, with the context as its tweak.
+        xts => XTS,
+    }
+
+    /// The key's algorithm.
+    #[must_use]
+    pub const fn algorithm(&self) -> &Algorithm {
+        self.inner.key.algorithm
+    }
+
+    /// The key's mode.
+    #[must_use]
+    pub const fn mode(&self) -> OperatingMode {
+        self.inner.mode
+    }
+
+    /// Encrypts in place with a random IV (none for ECB), and returns it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the random number generator fails or the length
+    /// does not suit the mode.
+    pub fn encrypt(&self, in_out: &mut [u8]) -> Result<DecryptionContext, Unspecified> {
+        let context = self.inner.new_context()?;
+        self.inner.encrypt(in_out, context)
+    }
+
+    /// Encrypts in place with the caller's IV or tweak, which for CBC and
+    /// CFB must be unpredictable and for CTR must never repeat a counter.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the context or length does not suit the mode.
+    pub fn less_safe_encrypt(
+        &self,
+        in_out: &mut [u8],
+        context: EncryptionContext,
+    ) -> Result<DecryptionContext, Unspecified> {
+        self.inner.encrypt(in_out, context)
+    }
+}
+
+impl fmt::Debug for EncryptingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptingKey")
+            .field("algorithm", self.inner.key.algorithm)
+            .field("mode", &self.inner.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key for decrypting in one mode.
+pub struct DecryptingKey {
+    inner: Bound,
+}
+
+impl DecryptingKey {
+    constructors! {
+        /// CTR (SP 800-38A §6.5).
+        ctr => CTR,
+        /// CFB128 (SP 800-38A §6.3).
+        cfb128 => CFB128,
+        /// CBC without padding (SP 800-38A §6.2).
+        cbc => CBC,
+        /// ECB (SP 800-38A §6.1).
+        ecb => ECB,
+        /// XTS (IEEE 1619 §5).
+        xts => XTS,
+    }
+
+    /// The key's algorithm.
+    #[must_use]
+    pub const fn algorithm(&self) -> &Algorithm {
+        self.inner.key.algorithm
+    }
+
+    /// The key's mode.
+    #[must_use]
+    pub const fn mode(&self) -> OperatingMode {
+        self.inner.mode
+    }
+
+    /// Decrypts in place.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the context or length does not suit the mode.
+    pub fn decrypt<'in_out>(
+        &self,
+        in_out: &'in_out mut [u8],
+        context: DecryptionContext,
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        self.inner.decrypt(in_out, context)
+    }
+}
+
+impl fmt::Debug for DecryptingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecryptingKey")
+            .field("algorithm", self.inner.key.algorithm)
+            .field("mode", &self.inner.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key for CBC or ECB encryption with PKCS#7 padding (RFC 5652 §6.3).
+pub struct PaddedBlockEncryptingKey {
+    inner: Bound,
+}
+
+impl PaddedBlockEncryptingKey {
+    constructors! {
+        /// CBC with PKCS#7 padding.
+        cbc_pkcs7 => CBC,
+        /// ECB with PKCS#7 padding.
+        ecb_pkcs7 => ECB,
+    }
+
+    /// The key's algorithm.
+    #[must_use]
+    pub const fn algorithm(&self) -> &Algorithm {
+        self.inner.key.algorithm
+    }
+
+    /// The key's mode.
+    #[must_use]
+    pub const fn mode(&self) -> OperatingMode {
+        self.inner.mode
+    }
+
+    /// Pads and encrypts in place with a random IV (none for ECB).
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the random number generator fails.
+    pub fn encrypt<InOut>(&self, in_out: &mut InOut) -> Result<DecryptionContext, Unspecified>
+    where
+        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+    {
+        let context = self.inner.new_context()?;
+        self.less_safe_encrypt(in_out, context)
+    }
+
+    /// Pads and encrypts in place with the caller's IV.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the context does not suit the mode.
+    pub fn less_safe_encrypt<InOut>(
+        &self,
+        in_out: &mut InOut,
+        context: EncryptionContext,
+    ) -> Result<DecryptionContext, Unspecified>
+    where
+        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+    {
+        self.inner.iv(&context)?;
+        let pad = modes::pkcs7_padding(in_out.as_mut().len());
+        in_out.extend(pad.as_ref());
+        self.inner.encrypt(in_out.as_mut(), context)
+    }
+}
+
+impl fmt::Debug for PaddedBlockEncryptingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaddedBlockEncryptingKey")
+            .field("algorithm", self.inner.key.algorithm)
+            .field("mode", &self.inner.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key for CBC or ECB decryption with PKCS#7 padding.
+pub struct PaddedBlockDecryptingKey {
+    inner: Bound,
+}
+
+impl PaddedBlockDecryptingKey {
+    constructors! {
+        /// CBC with PKCS#7 padding.
+        cbc_pkcs7 => CBC,
+        /// ECB with PKCS#7 padding.
+        ecb_pkcs7 => ECB,
+    }
+
+    /// The key's algorithm.
+    #[must_use]
+    pub const fn algorithm(&self) -> &Algorithm {
+        self.inner.key.algorithm
+    }
+
+    /// The key's mode.
+    #[must_use]
+    pub const fn mode(&self) -> OperatingMode {
+        self.inner.mode
+    }
+
+    /// Decrypts in place and returns the unpadded plaintext. The padding is
+    /// checked in constant time.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the context or length does not suit the mode or the
+    /// padding is invalid.
+    pub fn decrypt<'in_out>(
+        &self,
+        in_out: &'in_out mut [u8],
+        context: DecryptionContext,
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        let plaintext = self.inner.decrypt(in_out, context)?;
+        let (valid, len) = modes::pkcs7_unpad(plaintext);
+        if valid.bit() == 1 {
+            plaintext.get_mut(..len).ok_or(Unspecified)
+        } else {
+            Err(Unspecified)
+        }
+    }
+}
+
+impl fmt::Debug for PaddedBlockDecryptingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaddedBlockDecryptingKey")
+            .field("algorithm", self.inner.key.algorithm)
+            .field("mode", &self.inner.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+/// XTS both ways, without the key check (which branches on its result),
+/// and PKCS#7 unpadding, for `tools/ct-audit`.
+#[cfg(tachyon_audit)]
+pub(crate) fn audit_xts_and_unpad(
+    key: &[u8],
+    tweak: &[u8; 16],
+    data: &mut [u8],
+) -> (crate::ct::Choice, usize) {
+    if let Some(key) = xts::Key::from_halves(key) {
+        let _ = key.encrypt(tweak, data);
+        let _ = key.decrypt(tweak, data);
+    }
+    modes::pkcs7_unpad(data)
+}
+
+#[cfg(test)]
+mod tests;

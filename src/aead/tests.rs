@@ -1,0 +1,320 @@
+use super::*;
+use crate::test_vectors::{Acvp, hex, wycheproof};
+use std::vec::Vec;
+
+#[derive(Clone, Copy, Debug)]
+enum Mode {
+    Gcm,
+    GcmSiv,
+    Ccm,
+    Siv,
+}
+
+/// A mode key with any nonce and tag length the mode allows, or `None`.
+enum Key {
+    Gcm(gcm::Key),
+    GcmSiv(gcm_siv::Key),
+    Ccm(ccm::Key),
+    Siv(std::boxed::Box<siv::Key>),
+}
+
+impl Key {
+    fn new(mode: Mode, key: &[u8], nonce_len: usize, tag_len: usize) -> Option<Self> {
+        let ok = match mode {
+            Mode::Gcm => nonce_len >= 1 && (4..=16).contains(&tag_len),
+            Mode::GcmSiv => nonce_len == 12 && tag_len == 16,
+            Mode::Ccm => {
+                (7..=13).contains(&nonce_len) && (4..=16).contains(&tag_len) && tag_len & 1 == 0
+            }
+            Mode::Siv => nonce_len >= 1 && tag_len == 16,
+        };
+        if !ok {
+            return None;
+        }
+        match mode {
+            Mode::Gcm => gcm::Key::new(key).map(Self::Gcm),
+            Mode::GcmSiv => (key.len() != 24)
+                .then(|| gcm_siv::Key::new(key))
+                .flatten()
+                .map(Self::GcmSiv),
+            Mode::Ccm => ccm::Key::new(key, tag_len).map(Self::Ccm),
+            Mode::Siv => siv::Key::new(key).map(|k| Self::Siv(std::boxed::Box::new(k))),
+        }
+    }
+
+    fn seal(&self, nonce: &[u8], aad: &[u8], msg: &[u8], tag_len: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut ct = msg.to_vec();
+        let tag = match self {
+            Self::Gcm(k) => k.seal(nonce, aad, &mut ct),
+            Self::GcmSiv(k) => k.seal(nonce.try_into().unwrap(), aad, &mut ct),
+            Self::Ccm(k) => k.seal(nonce, aad, &mut ct),
+            Self::Siv(k) => k.seal(nonce, aad, &mut ct),
+        };
+        (ct, tag[..tag_len].to_vec())
+    }
+
+    /// The plaintext, or `None`, after checking a failure zeroes the buffer.
+    fn open(&self, nonce: &[u8], aad: &[u8], ct: &[u8], tag: &[u8]) -> Option<Vec<u8>> {
+        let mut pt = ct.to_vec();
+        let ok = match self {
+            Self::Gcm(k) => k.open(nonce, aad, &mut pt, tag),
+            Self::GcmSiv(k) => k.open(nonce.try_into().unwrap(), aad, &mut pt, tag),
+            Self::Ccm(k) => k.open(nonce, aad, &mut pt, tag),
+            Self::Siv(k) => k.open(nonce, aad, &mut pt, tag),
+        };
+        if ok.bit() == 1 {
+            Some(pt)
+        } else {
+            assert!(
+                pt.iter().all(|&b| b == 0),
+                "unauthenticated plaintext released"
+            );
+            None
+        }
+    }
+}
+
+fn bytes(bits: &serde_json::Value) -> Option<usize> {
+    let bits = usize::try_from(bits.as_u64()?).ok()?;
+    (bits.trailing_zeros() >= 3).then_some(bits >> 3)
+}
+
+/// NIST ACVP GCM, GCM-SIV and CCM: every byte-aligned AFT case whose nonce
+/// and tag lengths the mode supports.
+#[test]
+fn acvp() {
+    for (dir, mode) in [
+        ("ACVP-AES-GCM-1.0", Mode::Gcm),
+        ("ACVP-AES-GCM-SIV-1.0", Mode::GcmSiv),
+        ("ACVP-AES-CCM-1.0", Mode::Ccm),
+    ] {
+        let set = Acvp::load(dir);
+        let mut checked = 0;
+        for case in set.cases() {
+            let (g, t, e) = (case.group, case.test, case.expected);
+            let field = |name: &str| hex(t[name].as_str().unwrap_or(""));
+            let (Some(_), Some(_)) = (bytes(&g["payloadLen"]), bytes(&g["aadLen"])) else {
+                continue;
+            };
+            let tag_len = bytes(&g["tagLen"]).unwrap_or(16);
+            let (key, nonce, aad) = (field("key"), field("iv"), field("aad"));
+            let Some(k) = Key::new(mode, &key, nonce.len(), tag_len) else {
+                continue;
+            };
+            // GCM has a separate tag; the others append it to `ct`.
+            let split = |ct: Vec<u8>, tag: &serde_json::Value| {
+                if let Some(tag) = tag.as_str() {
+                    (ct, hex(tag))
+                } else {
+                    let at = ct.len() - tag_len;
+                    (ct[..at].to_vec(), ct[at..].to_vec())
+                }
+            };
+            let id = &t["tcId"];
+            if g["direction"] == "encrypt" {
+                let (ct, tag) = k.seal(&nonce, &aad, &field("pt"), tag_len);
+                let expected = split(hex(e["ct"].as_str().unwrap()), &e["tag"]);
+                assert_eq!((ct, tag), expected, "{dir} tcId {id}");
+            } else {
+                let (ct, tag) = split(field("ct"), &t["tag"]);
+                let pt = k.open(&nonce, &aad, &ct, &tag);
+                match e["testPassed"].as_bool() {
+                    Some(false) => assert_eq!(pt, None, "{dir} tcId {id}"),
+                    _ => assert_eq!(pt, Some(hex(e["pt"].as_str().unwrap())), "{dir} tcId {id}"),
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked >= 60, "{dir}: only {checked} cases checked");
+    }
+}
+
+/// Wycheproof GCM, GCM-SIV, CCM and SIV: valid cases seal and open, invalid
+/// ones fail to open. Parameter sets the modes do not support are skipped.
+#[test]
+fn wycheproof_aeads() {
+    for (name, mode) in [
+        ("aes_gcm_test", Mode::Gcm),
+        ("aes_gcm_siv_test", Mode::GcmSiv),
+        ("aes_ccm_test", Mode::Ccm),
+        ("aead_aes_siv_cmac_test", Mode::Siv),
+    ] {
+        let mut checked = 0;
+        for group in wycheproof(name)["testGroups"].as_array().unwrap() {
+            let tag_len = bytes(&group["tagSize"]).unwrap();
+            for t in group["tests"].as_array().unwrap() {
+                let field = |name: &str| hex(t[name].as_str().unwrap());
+                let (key, nonce, aad, msg) =
+                    (field("key"), field("iv"), field("aad"), field("msg"));
+                let Some(k) = Key::new(mode, &key, nonce.len(), tag_len) else {
+                    continue;
+                };
+                let (ct, tag) = (field("ct"), field("tag"));
+                let id = &t["tcId"];
+                if t["result"] == "valid" {
+                    assert_eq!(
+                        k.seal(&nonce, &aad, &msg, tag_len),
+                        (ct.clone(), tag.clone()),
+                        "{name} tcId {id}"
+                    );
+                    assert_eq!(
+                        k.open(&nonce, &aad, &ct, &tag),
+                        Some(msg),
+                        "{name} tcId {id}"
+                    );
+                } else {
+                    assert_eq!(k.open(&nonce, &aad, &ct, &tag), None, "{name} tcId {id}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "{name}: only {checked} cases checked");
+    }
+}
+
+/// RFC 7253 Appendix A: the iterated test over many lengths, for all nine
+/// OCB parameter sets, through the public API.
+#[test]
+fn rfc7253_ocb() {
+    let outputs: [(&'static Algorithm, &str); 9] = [
+        (&AES_128_OCB, "67E944D23256C5E0B6C61FA22FDF1EA2"),
+        (&AES_192_OCB, "F673F2C3E7174AAE7BAE986CA9F29E17"),
+        (&AES_256_OCB, "D90EB8E9C977C88B79DD793D7FFA161C"),
+        (&AES_128_OCB_TAGLEN96, "77A3D8E73589158D25D01209"),
+        (&AES_192_OCB_TAGLEN96, "05D56EAD2752C86BE6932C5E"),
+        (&AES_256_OCB_TAGLEN96, "5458359AC23B0CBA9E6330DD"),
+        (&AES_128_OCB_TAGLEN64, "192C9B7BD90BA06A"),
+        (&AES_192_OCB_TAGLEN64, "0066BC6E0EF34E24"),
+        (&AES_256_OCB_TAGLEN64, "7D4EA5D445501CBE"),
+    ];
+    for (algorithm, output) in outputs {
+        // K = zeros(KEYLEN - 8) || num2str(TAGLEN, 8); `zeros(n)` is n bits.
+        let mut key_bytes = std::vec![0u8; algorithm.key_len()];
+        *key_bytes.last_mut().unwrap() = u8::try_from(algorithm.tag_len() * 8).unwrap();
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &key_bytes).unwrap());
+        let encrypt = |n: u32, a: &[u8], p: &[u8]| {
+            let mut nonce = [0; 12];
+            nonce[8..].copy_from_slice(&n.to_be_bytes());
+            let mut c = p.to_vec();
+            key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(a), &mut c)
+                .unwrap();
+            c
+        };
+        let mut c = Vec::new();
+        for i in 0..128u32 {
+            let s = std::vec![0; usize::try_from(i).unwrap()];
+            c.extend(encrypt(3 * i + 1, &s, &s));
+            c.extend(encrypt(3 * i + 2, &[], &s));
+            c.extend(encrypt(3 * i + 3, &s, &[]));
+        }
+        assert_eq!(encrypt(385, &c, &[]), hex(output), "{algorithm:?}");
+    }
+}
+
+/// Seals with `RustCrypto`'s implementation.
+fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    msg: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let cipher = C::new_from_slice(key).unwrap();
+    let mut ct = msg.to_vec();
+    let tag = cipher
+        .encrypt_inout_detached(nonce.try_into().unwrap(), aad, ct.as_mut_slice().into())
+        .unwrap();
+    (ct, tag.to_vec())
+}
+
+type Oracle = fn(&[u8], &[u8], &[u8], &[u8]) -> (Vec<u8>, Vec<u8>);
+
+/// Every public algorithm with its nonce length and `RustCrypto` oracle.
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 24] {
+    use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
+    use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
+    type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
+    type GcmSiv<C> = ::aes_gcm_siv::AesGcmSiv<C>;
+    type Ccm<C, T, N> = ::ccm::Ccm<C, T, N>;
+    type Ocb<C, T> = ::ocb3::Ocb3<C, U12, T>;
+    use ::aes_siv::{Aes128SivAead, Aes256SivAead};
+
+    [
+        (&AES_128_GCM, 12, rustcrypto::<Gcm<A128>>),
+        (&AES_192_GCM, 12, rustcrypto::<Gcm<A192>>),
+        (&AES_256_GCM, 12, rustcrypto::<Gcm<A256>>),
+        (&AES_128_GCM_SIV, 12, rustcrypto::<GcmSiv<A128>>),
+        (&AES_256_GCM_SIV, 12, rustcrypto::<GcmSiv<A256>>),
+        (&AES_128_CCM, 12, rustcrypto::<Ccm<A128, U16, U12>>),
+        (&AES_192_CCM, 12, rustcrypto::<Ccm<A192, U16, U12>>),
+        (&AES_256_CCM, 12, rustcrypto::<Ccm<A256, U16, U12>>),
+        (&AES_128_CCM_8, 12, rustcrypto::<Ccm<A128, U8, U12>>),
+        (&AES_256_CCM_8, 12, rustcrypto::<Ccm<A256, U8, U12>>),
+        (&AES_128_CCM_13_16, 13, rustcrypto::<Ccm<A128, U16, U13>>),
+        (&AES_128_CCM_13_8, 13, rustcrypto::<Ccm<A128, U8, U13>>),
+        (&AES_128_CCM_13_4, 13, rustcrypto::<Ccm<A128, U4, U13>>),
+        (&AES_128_OCB, 12, rustcrypto::<Ocb<A128, U16>>),
+        (&AES_192_OCB, 12, rustcrypto::<Ocb<A192, U16>>),
+        (&AES_256_OCB, 12, rustcrypto::<Ocb<A256, U16>>),
+        (&AES_128_OCB_TAGLEN96, 12, rustcrypto::<Ocb<A128, U12>>),
+        (&AES_192_OCB_TAGLEN96, 12, rustcrypto::<Ocb<A192, U12>>),
+        (&AES_256_OCB_TAGLEN96, 12, rustcrypto::<Ocb<A256, U12>>),
+        (&AES_128_OCB_TAGLEN64, 12, rustcrypto::<Ocb<A128, U8>>),
+        (&AES_192_OCB_TAGLEN64, 12, rustcrypto::<Ocb<A192, U8>>),
+        (&AES_256_OCB_TAGLEN64, 12, rustcrypto::<Ocb<A256, U8>>),
+        (&AES_SIV_CMAC_256, 16, rustcrypto::<Aes128SivAead>),
+        (&AES_SIV_CMAC_512, 16, rustcrypto::<Aes256SivAead>),
+    ]
+}
+
+/// Every algorithm agrees with `RustCrypto` on random inputs, opens its own
+/// output (also from a random offset), and rejects and zeroes a tampered one.
+#[test]
+fn matches_rustcrypto() {
+    let algorithms = oracles();
+    let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    for (algorithm, nonce_len, oracle) in algorithms {
+        let (key_bytes, nonce) = (random(algorithm.key_len()), random(nonce_len));
+        // The AES and POLYVAL bulk paths have their own tests; under Miri,
+        // short inputs cover the mode logic.
+        let max = if cfg!(miri) { 80 } else { 700 };
+        let (aad, msg) = (
+            random(rand::random_range(0..40)),
+            random(rand::random_range(0..max)),
+        );
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &key_bytes).unwrap());
+        let nonce_for = || Nonce::try_assume_unique_for_key(&nonce).unwrap();
+
+        let mut ct = msg.clone();
+        let tag = key
+            .seal_in_place_separate_tag(nonce_for(), Aad::from(&aad), &mut ct)
+            .unwrap();
+        assert_eq!(
+            (ct.clone(), tag.as_ref().to_vec()),
+            oracle(&key_bytes, &nonce, &aad, &msg),
+            "{algorithm:?}"
+        );
+
+        let prefix = rand::random_range(0..40);
+        let mut in_out = [random(prefix), ct, tag.as_ref().to_vec()].concat();
+        let opened = key
+            .open_within(nonce_for(), Aad::from(&aad), &mut in_out, prefix..)
+            .unwrap();
+        assert_eq!(opened, msg, "{algorithm:?}");
+
+        let mut sealed = [msg.clone(), Vec::new()].concat();
+        key.seal_in_place_append_tag(nonce_for(), Aad::from(&aad), &mut sealed)
+            .unwrap();
+        let bit = rand::random_range(0..sealed.len() * 8);
+        sealed[bit >> 3] ^= 1 << (bit & 7);
+        assert!(
+            key.open_in_place(nonce_for(), Aad::from(&aad), &mut sealed)
+                .is_err(),
+            "{algorithm:?}"
+        );
+        let tag_start = sealed.len() - algorithm.tag_len();
+        assert!(
+            sealed[..tag_start].iter().all(|&b| b == 0),
+            "{algorithm:?}: plaintext released"
+        );
+    }
+}

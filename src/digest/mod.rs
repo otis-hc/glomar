@@ -1,0 +1,251 @@
+//! Hash functions, API-compatible with `ring::digest` and `aws-lc-rs`.
+//!
+//! SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256 (FIPS
+//! 180-4); SHA3-224/256/384/512 and, through [`XofContext`], SHAKE128/256
+//! (FIPS 202). SHA-1 is not provided.
+//!
+//! # Example
+//!
+//! ```
+//! use tachyon_crypto::digest;
+//!
+//! let one_shot = digest::digest(&digest::SHA256, b"hello, world");
+//!
+//! let mut ctx = digest::Context::new(&digest::SHA256);
+//! ctx.update(b"hello");
+//! ctx.update(b", world");
+//! assert_eq!(one_shot.as_ref(), ctx.finish().as_ref());
+//! ```
+
+mod block;
+mod keccak;
+pub(crate) mod sha2;
+mod sha3;
+mod xof;
+
+pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
+
+use core::fmt;
+use sha2::{Sha256, Sha512};
+use sha3::{SHA3_SUFFIX, Sponge};
+
+/// The longest output of any [`Algorithm`] (SHA-512), in bytes.
+pub const MAX_OUTPUT_LEN: usize = 64;
+
+/// The longest block of any [`Algorithm`] (the SHA3-224 rate), in bytes.
+pub const MAX_BLOCK_LEN: usize = 144;
+
+/// A hash algorithm.
+pub struct Algorithm {
+    id: Id,
+    name: &'static str,
+    output_len: usize,
+    block_len: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Id {
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+    Sha512_224,
+    Sha512_256,
+    Sha3_224,
+    Sha3_256,
+    Sha3_384,
+    Sha3_512,
+}
+
+impl Algorithm {
+    /// The digest length in bytes.
+    #[must_use]
+    pub const fn output_len(&self) -> usize {
+        self.output_len
+    }
+
+    /// The block (or, for SHA-3, rate) length in bytes.
+    #[must_use]
+    pub const fn block_len(&self) -> usize {
+        self.block_len
+    }
+}
+
+impl PartialEq for Algorithm {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Algorithm {}
+
+impl fmt::Debug for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+macro_rules! algorithm {
+    ($(#[$doc:meta])* $name:ident, $id:ident, $output:literal, $block:literal) => {
+        $(#[$doc])*
+        pub static $name: Algorithm = Algorithm {
+            id: Id::$id,
+            name: stringify!($name),
+            output_len: $output,
+            block_len: $block,
+        };
+    };
+}
+
+algorithm!(/// SHA-224 (FIPS 180-4).
+    SHA224, Sha224, 28, 64);
+algorithm!(/// SHA-256 (FIPS 180-4).
+    SHA256, Sha256, 32, 64);
+algorithm!(/// SHA-384 (FIPS 180-4).
+    SHA384, Sha384, 48, 128);
+algorithm!(/// SHA-512 (FIPS 180-4).
+    SHA512, Sha512, 64, 128);
+algorithm!(/// SHA-512/224 (FIPS 180-4).
+    SHA512_224, Sha512_224, 28, 128);
+algorithm!(/// SHA-512/256 (FIPS 180-4).
+    SHA512_256, Sha512_256, 32, 128);
+algorithm!(/// SHA3-224 (FIPS 202).
+    SHA3_224, Sha3_224, 28, 144);
+algorithm!(/// SHA3-256 (FIPS 202).
+    SHA3_256, Sha3_256, 32, 136);
+algorithm!(/// SHA3-384 (FIPS 202).
+    SHA3_384, Sha3_384, 48, 104);
+algorithm!(/// SHA3-512 (FIPS 202).
+    SHA3_512, Sha3_512, 64, 72);
+
+#[derive(Clone)]
+enum State {
+    Sha256(Sha256),
+    Sha512(Sha512),
+    Sha3_224(Sponge<144>),
+    Sha3_256(Sponge<136>),
+    Sha3_384(Sponge<104>),
+    Sha3_512(Sponge<72>),
+}
+
+/// An in-progress hash computation.
+#[derive(Clone)]
+pub struct Context {
+    algorithm: &'static Algorithm,
+    state: State,
+}
+
+impl Context {
+    /// Starts hashing with `algorithm`.
+    #[must_use]
+    pub const fn new(algorithm: &'static Algorithm) -> Self {
+        let state = match algorithm.id {
+            Id::Sha224 => State::Sha256(Sha256::new(sha2::SHA224_IV)),
+            Id::Sha256 => State::Sha256(Sha256::new(sha2::SHA256_IV)),
+            Id::Sha384 => State::Sha512(Sha512::new(sha2::SHA384_IV)),
+            Id::Sha512 => State::Sha512(Sha512::new(sha2::SHA512_IV)),
+            Id::Sha512_224 => State::Sha512(Sha512::new(sha2::SHA512_224_IV)),
+            Id::Sha512_256 => State::Sha512(Sha512::new(sha2::SHA512_256_IV)),
+            Id::Sha3_224 => State::Sha3_224(Sponge::new()),
+            Id::Sha3_256 => State::Sha3_256(Sponge::new()),
+            Id::Sha3_384 => State::Sha3_384(Sponge::new()),
+            Id::Sha3_512 => State::Sha3_512(Sponge::new()),
+        };
+        Self { algorithm, state }
+    }
+
+    /// Appends `data` to the message.
+    pub fn update(&mut self, data: &[u8]) {
+        match &mut self.state {
+            State::Sha256(s) => s.update(data),
+            State::Sha512(s) => s.update(data),
+            State::Sha3_224(s) => s.update(data),
+            State::Sha3_256(s) => s.update(data),
+            State::Sha3_384(s) => s.update(data),
+            State::Sha3_512(s) => s.update(data),
+        }
+    }
+
+    /// Finishes the computation.
+    #[must_use]
+    pub fn finish(self) -> Digest {
+        let mut value = [0; MAX_OUTPUT_LEN];
+        match self.state {
+            State::Sha256(s) => copy_prefix(&mut value, &s.finish()),
+            State::Sha512(s) => copy_prefix(&mut value, &s.finish()),
+            State::Sha3_224(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
+            State::Sha3_256(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
+            State::Sha3_384(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
+            State::Sha3_512(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
+        }
+        // Bytes past `output_len` are never exposed, but are zeroed so that
+        // `Digest` equality and copies do not depend on discarded state.
+        value
+            .iter_mut()
+            .skip(self.algorithm.output_len)
+            .for_each(|b| *b = 0);
+        Digest {
+            value,
+            algorithm: self.algorithm,
+        }
+    }
+
+    /// The algorithm in use.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("algorithm", self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+fn copy_prefix(dst: &mut [u8], src: &[u8]) {
+    dst.iter_mut().zip(src).for_each(|(d, &s)| *d = s);
+}
+
+/// A computed digest.
+#[derive(Clone, Copy)]
+pub struct Digest {
+    value: [u8; MAX_OUTPUT_LEN],
+    algorithm: &'static Algorithm,
+}
+
+impl Digest {
+    /// The algorithm that produced this digest.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+}
+
+impl AsRef<[u8]> for Digest {
+    fn as_ref(&self) -> &[u8] {
+        self.value
+            .get(..self.algorithm.output_len)
+            .unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}:", self.algorithm)?;
+        self.as_ref().iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+/// Hashes `data` in one call.
+#[must_use]
+pub fn digest(algorithm: &'static Algorithm, data: &[u8]) -> Digest {
+    let mut ctx = Context::new(algorithm);
+    ctx.update(data);
+    ctx.finish()
+}
+
+#[cfg(test)]
+mod tests;

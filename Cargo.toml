@@ -1,0 +1,147 @@
+[package]
+name = "tachyon-crypto"
+description = "Pure-Rust, constant-time cryptography with a ring / aws-lc-rs compatible API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["crypto", "aes", "aes-gcm", "ed25519", "sha3"]
+categories = ["cryptography", "no-std"]
+# Test vectors (vectors/) stay out of the package.
+include = ["/src", "/vendor", "/LICENSE", "/README.md"]
+# Unaudited; set a repository and flip this before the first release.
+publish = false
+
+[dependencies]
+getrandom.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+serde_json = "1"
+# Independent, established implementations to cross-check against.
+aes = "0.9"
+aes-gcm = "0.11"
+aes-gcm-siv = "0.12"
+aes-kw = "0.3"
+aes-siv = "0.8"
+cbc = "0.2"
+ccm = "0.6"
+cfb-mode = "0.9"
+cmac = "0.8"
+ctr = "0.10"
+ecb = "0.2"
+ed25519-dalek = "3" # dalek-cryptography
+ocb3 = "0.2"
+ring = "0.17" # briansmith/ring
+sha2 = "0.11"
+sha3 = "0.12"
+shake = "0.1"
+x25519-dalek = "3" # dalek-cryptography
+
+[lints]
+workspace = true
+
+[workspace]
+resolver = "3"
+members = [".", "tools/ct-audit", "tools/ctgrind", "tools/panic-audit"]
+# panic-audit builds only with `--profile audit` (no_std needs panic = "abort"),
+# ct-audit only with `--cfg tachyon_audit`.
+default-members = [".", "tools/ctgrind"]
+# Separate workspace: cargo-fuzz needs nightly and its own lockfile.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+license = "0BSD"
+authors = ["Hacer-Bark <hacer.bark@proton.me>"]
+
+[workspace.dependencies]
+getrandom = { version = "0.4", default-features = false }
+rand = "0.10"
+
+[workspace.lints.rust]
+warnings = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+rust_2018_idioms = { level = "deny", priority = -1 }
+unused = { level = "deny", priority = -1 }
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+# Exceptions are granted per item or statement with `#[allow(unsafe_code, reason = "...")]`.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "forbid"
+elided_lifetimes_in_paths = "forbid"
+non_ascii_idents = "forbid"
+missing_unsafe_on_extern = "forbid"
+unsafe_attr_outside_unsafe = "forbid"
+let_underscore_drop = "deny"
+trivial_casts = "deny"
+trivial_numeric_casts = "deny"
+unused_qualifications = "deny"
+unused_lifetimes = "deny"
+meta_variable_misuse = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = [
+    'cfg(fuzzing)',
+    'cfg(tachyon_audit)',
+    'cfg(tachyon_static_dispatch)',
+] }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+# Relaxed in `cfg(test)` only, so these cannot be `forbid`.
+unwrap_used = "deny"
+# Allowed only for vendored fiat-crypto code (src/curve25519/fiat.rs).
+as_conversions = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+# Never needed anywhere, including tests.
+todo = "forbid"
+unimplemented = "forbid"
+unreachable = "forbid"
+dbg_macro = "forbid"
+exit = "forbid"
+print_stdout = "forbid"
+print_stderr = "forbid"
+mem_forget = "forbid"
+allow_attributes_without_reason = "forbid"
+float_arithmetic = "forbid"
+as_underscore = "forbid"
+# `/` and `%` are variable-time on x86-64 (KyberSlash); also a division-by-zero panic source.
+integer_division = "forbid"
+integer_division_remainder_used = "forbid"
+modulo_arithmetic = "forbid"
+unwrap_in_result = "forbid"
+get_unwrap = "forbid"
+string_slice = "forbid"
+fallible_impl_from = "forbid"
+undocumented_unsafe_blocks = "forbid"
+multiple_unsafe_ops_per_block = "forbid"
+unnecessary_safety_comment = "forbid"
+unnecessary_safety_doc = "forbid"
+# Contradicts rustc's unreachable_pub, which wants pub(crate) in private modules.
+redundant_pub_crate = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Link-time panic audit (tools/panic-audit). No LTO, so each crate's panic
+# paths must be dead on their own, not only after cross-crate inlining.
+[profile.audit]
+inherits = "release"
+lto = false
+panic = "abort"
+
+# Release codegen with symbols, for Valgrind constant-time checks.
+[profile.ct]
+inherits = "release"
+debug = true

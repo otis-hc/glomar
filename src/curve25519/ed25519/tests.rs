@@ -1,0 +1,180 @@
+use super::*;
+use crate::test_vectors::{Acvp, hex, hex_array, wycheproof};
+use ring::signature::{ED25519 as RING_ED25519, Ed25519KeyPair as RingKeyPair, UnparsedPublicKey};
+
+fn ring_verifies(public_key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    UnparsedPublicKey::new(&RING_ED25519, public_key)
+        .verify(msg, sig)
+        .is_ok()
+}
+
+fn verify_all(public_key: &[u8], msg: &[u8], sig: &[u8]) -> Option<bool> {
+    let (Ok(public_key), Ok(sig)) = (
+        <&[u8; 32]>::try_from(public_key),
+        <&[u8; 64]>::try_from(sig),
+    ) else {
+        return None;
+    };
+    Some(verify(public_key, msg, sig))
+}
+
+/// Wycheproof `ed25519_test.json`: valid cases verify, invalid ones do not,
+/// and "acceptable" ones (where implementations legitimately differ) behave
+/// exactly like `ring`.
+#[test]
+fn wycheproof_vectors() {
+    let json = wycheproof("ed25519_test");
+    let mut count = 0;
+    for group in json["testGroups"].as_array().unwrap() {
+        let public_key = hex(group["publicKey"]["pk"].as_str().unwrap());
+        for t in group["tests"].as_array().unwrap() {
+            let msg = hex(t["msg"].as_str().unwrap());
+            let sig = hex(t["sig"].as_str().unwrap());
+            let ours = verify_all(&public_key, &msg, &sig).unwrap_or(false);
+            let expected = match t["result"].as_str().unwrap() {
+                "valid" => true,
+                "invalid" => false,
+                _ => ring_verifies(&public_key, &msg, &sig),
+            };
+            assert_eq!(ours, expected, "tcId {} ({})", t["tcId"], t["comment"]);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 210);
+}
+
+/// NIST ACVP `EdDSA` (FIPS 186-5), pure Ed25519 groups: key generation,
+/// signature verification, and the server's signatures from `SigGen`.
+#[test]
+fn acvp_eddsa() {
+    let is_pure_ed25519 = |g: &serde_json::Value| g["curve"] == "ED-25519" && g["preHash"] != true;
+
+    let mut keygen = 0;
+    let set = Acvp::load("EDDSA-KeyGen-1.0");
+    for case in set
+        .cases()
+        .into_iter()
+        .filter(|c| c.group["curve"] == "ED-25519")
+    {
+        let seed = hex_array::<32>(case.expected["d"].as_str().unwrap());
+        let q = hex_array::<32>(case.expected["q"].as_str().unwrap());
+        assert_eq!(ExpandedSecret::from_seed(&seed).public_key(), q);
+        keygen += 1;
+    }
+
+    let mut sigver = 0;
+    let set = Acvp::load("EDDSA-SigVer-1.0");
+    for case in set.cases().into_iter().filter(|c| is_pure_ed25519(c.group)) {
+        let ours = verify_all(
+            &hex(case.test["q"].as_str().unwrap()),
+            &hex(case.test["message"].as_str().unwrap()),
+            &hex(case.test["signature"].as_str().unwrap()),
+        );
+        assert_eq!(
+            ours,
+            Some(case.expected["testPassed"] == true),
+            "tcId {}",
+            case.test["tcId"]
+        );
+        sigver += 1;
+    }
+
+    // SigGen gives the server's public key but not its seed: its signatures
+    // must verify.
+    let set = Acvp::load("EDDSA-SigGen-1.0");
+    let mut siggen = 0;
+    for case in set
+        .cases()
+        .into_iter()
+        .filter(|c| is_pure_ed25519(c.group) && c.test.get("context").is_none())
+    {
+        let ok = verify_all(
+            &hex(case.expected_group["q"].as_str().unwrap()),
+            &hex(case.test["message"].as_str().unwrap()),
+            &hex(case.expected["signature"].as_str().unwrap()),
+        );
+        assert_eq!(ok, Some(true), "tcId {}", case.test["tcId"]);
+        siggen += 1;
+    }
+    assert!(
+        keygen > 0 && sigver > 0 && siggen > 0,
+        "{keygen} {sigver} {siggen}"
+    );
+}
+
+/// Keys and signatures agree with `ring` and `ed25519-dalek` on random seeds
+/// and messages (Ed25519 signing is deterministic), and each library accepts
+/// the others' signatures.
+#[test]
+fn matches_ring_and_dalek() {
+    use ed25519_dalek::Signer as _;
+    for _ in 0..32 {
+        let seed: [u8; 32] = rand::random();
+        let msg: std::vec::Vec<u8> = (0..rand::random_range(0..300))
+            .map(|_| rand::random())
+            .collect();
+
+        let dalek = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let public_key = dalek.verifying_key().to_bytes();
+        let signature = dalek.sign(&msg).to_bytes();
+        let ring_key = RingKeyPair::from_seed_unchecked(&seed).unwrap();
+        assert_eq!(
+            ring::signature::KeyPair::public_key(&ring_key).as_ref(),
+            public_key
+        );
+        assert_eq!(ring_key.sign(&msg).as_ref(), signature);
+
+        let secret = ExpandedSecret::from_seed(&seed);
+        assert_eq!(secret.public_key(), public_key);
+        assert_eq!(secret.sign(&public_key, &msg), signature);
+        assert_eq!(verify_all(&public_key, &msg, &signature), Some(true));
+        assert!(ring_verifies(&public_key, &msg, &signature));
+    }
+}
+
+/// Random corruptions of a valid signature or key are judged exactly like
+/// `ring`, except where `ring` accepts a non-canonical key encoding that RFC
+/// 8032 §5.1.3 rejects.
+#[test]
+fn verify_agrees_with_ring() {
+    for _ in 0..256 {
+        let seed: [u8; 32] = rand::random();
+        let msg: [u8; 16] = rand::random();
+        let secret = ExpandedSecret::from_seed(&seed);
+        let mut public_key = secret.public_key();
+        let mut sig = secret.sign(&public_key, &msg);
+
+        let bit = rand::random_range(0..96 * 8);
+        let target = if bit < 512 {
+            &mut sig[bit >> 3]
+        } else {
+            &mut public_key[(bit - 512) >> 3]
+        };
+        *target ^= 1 << (bit & 7);
+
+        let ours = verify_all(&public_key, &msg, &sig).unwrap();
+        if ours != ring_verifies(&public_key, &msg, &sig) {
+            assert!(
+                Point::decode(&public_key).is_none(),
+                "unexplained divergence"
+            );
+        }
+    }
+}
+
+/// The documented divergence: `ring` decodes the non-canonical encoding
+/// `p + 1` of the identity point (y = 1); RFC 8032 §5.1.3 and we reject it.
+/// With the identity as the key, any `(R, S) = ([S]B, S)` verifies in `ring`.
+#[test]
+fn rejects_non_canonical_public_key() {
+    let mut p_plus_one = [0xff; 32];
+    p_plus_one[0] = 0xee;
+    p_plus_one[31] = 0x7f;
+
+    let s: [u8; 32] = core::array::from_fn(|i| if i == 0 { 7 } else { 0 });
+    let r = (Point::BASE * Scalar::from_bytes_mod_order(&s)).encode();
+    let sig: std::vec::Vec<u8> = r.iter().chain(&s).copied().collect();
+
+    assert!(ring_verifies(&p_plus_one, b"any", &sig));
+    assert_eq!(verify_all(&p_plus_one, b"any", &sig), Some(false));
+}

@@ -1,0 +1,802 @@
+//! Authenticated encryption with associated data, API-compatible with
+//! `ring::aead` and `aws-lc-rs::aead`.
+//!
+//! | Algorithm | Standard | Key | Nonce | Tag |
+//! |---|---|---|---|---|
+//! | [`AES_128_GCM`], [`AES_192_GCM`], [`AES_256_GCM`] | SP 800-38D | 16, 24, 32 | 1–128 (12 recommended) | 16 |
+//! | [`AES_128_GCM_SIV`], [`AES_256_GCM_SIV`] | RFC 8452 | 16, 32 | 12 | 16 |
+//! | [`AES_128_CCM`], [`AES_192_CCM`], [`AES_256_CCM`] | SP 800-38C, RFC 5116 | 16, 24, 32 | 12 | 16 |
+//! | [`AES_128_CCM_8`], [`AES_256_CCM_8`] | RFC 6655 | 16, 32 | 12 | 8 |
+//! | [`AES_128_CCM_13_16`], [`AES_128_CCM_13_8`], [`AES_128_CCM_13_4`] | SP 800-38C (Matter, IEEE 802.15.4, Bluetooth LE) | 16 | 13 | 16, 8, 4 |
+//! | [`AES_128_OCB`], [`AES_192_OCB`], [`AES_256_OCB`] and `_TAGLEN96`, `_TAGLEN64` | RFC 7253 | 16, 24, 32 | 1–15 (12 recommended) | 16, 12, 8 |
+//! | [`AES_SIV_CMAC_256`], [`AES_SIV_CMAC_384`], [`AES_SIV_CMAC_512`] | RFC 5297 | 32, 48, 64 | 1–128 | 16 |
+//!
+//! Lengths are in bytes. [`Algorithm::nonce_len`] is the recommended nonce
+//! length, which [`Nonce::assume_unique_for_key`] produces; other lengths
+//! in the algorithm's range go through [`Nonce::try_assume_unique_for_key`].
+//!
+//! GCM-SIV and SIV resist nonce reuse: repeating a nonce reveals only
+//! whether two messages are equal. With the others it is catastrophic.
+//! Short tags make forgeries likelier (SP 800-38C Appendix B): 4- and 8-byte
+//! tags suit only protocols that bound the number of decryption failures.
+//!
+//! When opening fails, the buffer is zeroed: unauthenticated plaintext is
+//! never released.
+//!
+//! # Example
+//!
+//! ```
+//! use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+//!
+//! let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, &[0x42; 32])?);
+//! let mut in_out = b"hello, world".to_vec();
+//! key.seal_in_place_append_tag(Nonce::assume_unique_for_key([0; 12]), Aad::from(b"header"), &mut in_out)?;
+//! let plaintext = key.open_in_place(Nonce::assume_unique_for_key([0; 12]), Aad::from(b"header"), &mut in_out)?;
+//! assert_eq!(plaintext, b"hello, world");
+//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! ```
+
+mod ccm;
+mod gcm;
+mod gcm_siv;
+mod ocb;
+mod siv;
+
+use crate::aes::{BLOCK_LEN, Block};
+use crate::ct::Choice;
+use crate::error::Unspecified;
+use core::fmt;
+use core::ops::{RangeFrom, RangeInclusive};
+
+/// The recommended nonce length in bytes, as in `ring`.
+pub const NONCE_LEN: usize = 12;
+
+/// The longest nonce any algorithm accepts, in bytes (1024 bits).
+pub const MAX_NONCE_LEN: usize = 128;
+
+/// The longest tag of any algorithm, in bytes.
+pub const MAX_TAG_LEN: usize = BLOCK_LEN;
+
+/// An AEAD algorithm: a mode with one key, nonce and tag size.
+pub struct Algorithm {
+    id: Id,
+    name: &'static str,
+    key_len: usize,
+    nonce_len: usize,
+    nonce_lens: RangeInclusive<usize>,
+    tag_len: usize,
+    /// Longest plaintext, in bytes.
+    max_input_len: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Id {
+    Gcm,
+    GcmSiv,
+    Ccm,
+    Ocb,
+    Siv,
+}
+
+impl Algorithm {
+    /// The key length in bytes.
+    #[must_use]
+    pub const fn key_len(&self) -> usize {
+        self.key_len
+    }
+
+    /// The tag length in bytes.
+    #[must_use]
+    pub const fn tag_len(&self) -> usize {
+        self.tag_len
+    }
+
+    /// The recommended nonce length in bytes.
+    #[must_use]
+    pub const fn nonce_len(&self) -> usize {
+        self.nonce_len
+    }
+
+    /// Every nonce length the algorithm accepts, in bytes.
+    #[must_use]
+    pub fn nonce_lens(&self) -> RangeInclusive<usize> {
+        self.nonce_lens.clone()
+    }
+}
+
+impl PartialEq for Algorithm {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for Algorithm {}
+
+impl fmt::Debug for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+/// SP 800-38D §5.2.1.1: at most `2^39 - 256` bits.
+const GCM_MAX: u64 = (1 << 36) - 32;
+/// RFC 8452 §6: `P_MAX` is `2^36` bytes.
+const GCM_SIV_MAX: u64 = 1 << 36;
+/// Offsets are computed for block indices below `2^ocb::L_COUNT`.
+const OCB_MAX: u64 = ((1 << ocb::L_COUNT) - 1) * 16;
+
+/// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1).
+const fn ccm_max(nonce_len: usize) -> u64 {
+    (1u64 << 15usize.wrapping_sub(nonce_len).wrapping_mul(8)).wrapping_sub(1)
+}
+
+macro_rules! algorithm {
+    ($(#[$doc:meta])* $name:ident: $id:ident, key $key:literal, nonce $nonce:literal in $lens:expr, tag $tag:literal, max $max:expr) => {
+        $(#[$doc])*
+        pub static $name: Algorithm = Algorithm {
+            id: Id::$id,
+            name: stringify!($name),
+            key_len: $key,
+            nonce_len: $nonce,
+            nonce_lens: $lens,
+            tag_len: $tag,
+            max_input_len: $max,
+        };
+    };
+}
+
+algorithm!(/// AES-128 in GCM (SP 800-38D).
+    AES_128_GCM: Gcm, key 16, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX);
+algorithm!(/// AES-192 in GCM (SP 800-38D).
+    AES_192_GCM: Gcm, key 24, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX);
+algorithm!(/// AES-256 in GCM (SP 800-38D).
+    AES_256_GCM: Gcm, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX);
+algorithm!(/// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
+    AES_128_GCM_SIV: GcmSiv, key 16, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX);
+algorithm!(/// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.
+    AES_256_GCM_SIV: GcmSiv, key 32, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX);
+algorithm!(/// `AEAD_AES_128_CCM` (RFC 5116 §5.3). Plaintexts up to `2^24 - 1` bytes.
+    AES_128_CCM: Ccm, key 16, nonce 12 in 12..=12, tag 16, max ccm_max(12));
+algorithm!(/// AES-192 in CCM (SP 800-38C) with RFC 5116's nonce and tag sizes.
+    /// Plaintexts up to `2^24 - 1` bytes.
+    AES_192_CCM: Ccm, key 24, nonce 12 in 12..=12, tag 16, max ccm_max(12));
+algorithm!(/// `AEAD_AES_256_CCM` (RFC 5116 §5.4). Plaintexts up to `2^24 - 1` bytes.
+    AES_256_CCM: Ccm, key 32, nonce 12 in 12..=12, tag 16, max ccm_max(12));
+algorithm!(/// `AEAD_AES_128_CCM_8` (RFC 6655 §6), as in TLS's `CCM_8` suites.
+    AES_128_CCM_8: Ccm, key 16, nonce 12 in 12..=12, tag 8, max ccm_max(12));
+algorithm!(/// `AEAD_AES_256_CCM_8` (RFC 6655 §6), as in TLS's `CCM_8` suites.
+    AES_256_CCM_8: Ccm, key 32, nonce 12 in 12..=12, tag 8, max ccm_max(12));
+algorithm!(/// AES-128 in CCM with a 13-byte nonce and 16-byte tag, as in Matter.
+    /// Plaintexts up to 65535 bytes.
+    AES_128_CCM_13_16: Ccm, key 16, nonce 13 in 13..=13, tag 16, max ccm_max(13));
+algorithm!(/// AES-128 in CCM with a 13-byte nonce and 8-byte tag, as in IEEE
+    /// 802.15.4 (`MIC-64`). Plaintexts up to 65535 bytes.
+    AES_128_CCM_13_8: Ccm, key 16, nonce 13 in 13..=13, tag 8, max ccm_max(13));
+algorithm!(/// AES-128 in CCM with a 13-byte nonce and 4-byte tag, as in
+    /// Bluetooth LE link-layer encryption. Plaintexts up to 65535 bytes.
+    AES_128_CCM_13_4: Ccm, key 16, nonce 13 in 13..=13, tag 4, max ccm_max(13));
+algorithm!(/// `AEAD_AES_128_OCB_TAGLEN128` (RFC 7253 §6).
+    AES_128_OCB: Ocb, key 16, nonce 12 in 1..=15, tag 16, max OCB_MAX);
+algorithm!(/// `AEAD_AES_192_OCB_TAGLEN128` (RFC 7253 §6).
+    AES_192_OCB: Ocb, key 24, nonce 12 in 1..=15, tag 16, max OCB_MAX);
+algorithm!(/// `AEAD_AES_256_OCB_TAGLEN128` (RFC 7253 §6).
+    AES_256_OCB: Ocb, key 32, nonce 12 in 1..=15, tag 16, max OCB_MAX);
+algorithm!(/// `AEAD_AES_128_OCB_TAGLEN96` (RFC 7253 §6).
+    AES_128_OCB_TAGLEN96: Ocb, key 16, nonce 12 in 1..=15, tag 12, max OCB_MAX);
+algorithm!(/// `AEAD_AES_192_OCB_TAGLEN96` (RFC 7253 §6).
+    AES_192_OCB_TAGLEN96: Ocb, key 24, nonce 12 in 1..=15, tag 12, max OCB_MAX);
+algorithm!(/// `AEAD_AES_256_OCB_TAGLEN96` (RFC 7253 §6).
+    AES_256_OCB_TAGLEN96: Ocb, key 32, nonce 12 in 1..=15, tag 12, max OCB_MAX);
+algorithm!(/// `AEAD_AES_128_OCB_TAGLEN64` (RFC 7253 §6).
+    AES_128_OCB_TAGLEN64: Ocb, key 16, nonce 12 in 1..=15, tag 8, max OCB_MAX);
+algorithm!(/// `AEAD_AES_192_OCB_TAGLEN64` (RFC 7253 §6).
+    AES_192_OCB_TAGLEN64: Ocb, key 24, nonce 12 in 1..=15, tag 8, max OCB_MAX);
+algorithm!(/// `AEAD_AES_256_OCB_TAGLEN64` (RFC 7253 §6).
+    AES_256_OCB_TAGLEN64: Ocb, key 32, nonce 12 in 1..=15, tag 8, max OCB_MAX);
+algorithm!(/// `AEAD_AES_SIV_CMAC_256` (RFC 5297 §6.1): AES-128 for both S2V and
+    /// CTR, nonce-misuse resistant. The tag is the synthetic IV `V`, which
+    /// RFC 5297's wire format places before the ciphertext.
+    AES_SIV_CMAC_256: Siv, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX);
+algorithm!(/// `AEAD_AES_SIV_CMAC_384` (RFC 5297 §6.2): AES-192, nonce-misuse resistant.
+    AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX);
+algorithm!(/// `AEAD_AES_SIV_CMAC_512` (RFC 5297 §6.3): AES-256, nonce-misuse resistant.
+    AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX);
+
+/// A nonce for a single seal or open, of up to [`MAX_NONCE_LEN`] bytes.
+pub struct Nonce {
+    bytes: [u8; MAX_NONCE_LEN],
+    len: usize,
+}
+
+impl Nonce {
+    /// A nonce from bytes the caller promises are unique for the key. Its
+    /// length is checked against the algorithm when used.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `value` is empty or longer than [`MAX_NONCE_LEN`].
+    pub fn try_assume_unique_for_key(value: &[u8]) -> Result<Self, Unspecified> {
+        if value.is_empty() || value.len() > MAX_NONCE_LEN {
+            return Err(Unspecified);
+        }
+        let mut bytes = [0; MAX_NONCE_LEN];
+        bytes.iter_mut().zip(value).for_each(|(b, v)| *b = *v);
+        Ok(Self {
+            bytes,
+            len: value.len(),
+        })
+    }
+
+    /// A [`NONCE_LEN`]-byte nonce the caller promises is unique for the key.
+    #[must_use]
+    pub fn assume_unique_for_key(value: [u8; NONCE_LEN]) -> Self {
+        let mut bytes = [0; MAX_NONCE_LEN];
+        bytes.iter_mut().zip(value).for_each(|(b, v)| *b = v);
+        Self {
+            bytes,
+            len: NONCE_LEN,
+        }
+    }
+}
+
+impl Nonce {
+    const fn into_parts(self) -> ([u8; MAX_NONCE_LEN], usize) {
+        (self.bytes, self.len)
+    }
+}
+
+impl AsRef<[u8]> for Nonce {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Nonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Nonce")
+            .field(&crate::hex::Hex(self.as_ref()))
+            .finish()
+    }
+}
+
+/// Supplies a nonce per operation for [`SealingKey`] and [`OpeningKey`].
+pub trait NonceSequence {
+    /// The next nonce. Once this fails, it must keep failing.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] when the sequence is exhausted.
+    fn advance(&mut self) -> Result<Nonce, Unspecified>;
+}
+
+/// Associated data: authenticated, not encrypted.
+#[derive(Clone, Copy)]
+pub struct Aad<A>(A);
+
+impl<A: AsRef<[u8]>> Aad<A> {
+    /// Wraps `aad`.
+    pub const fn from(aad: A) -> Self {
+        Self(aad)
+    }
+}
+
+impl Aad<[u8; 0]> {
+    /// Empty associated data.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self([])
+    }
+}
+
+impl<A> Aad<A> {
+    fn into_inner(self) -> A {
+        self.0
+    }
+}
+
+impl<A: AsRef<[u8]>> AsRef<[u8]> for Aad<A> {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl<A: AsRef<[u8]>> fmt::Debug for Aad<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Aad")
+            .field(&crate::hex::Hex(self.as_ref()))
+            .finish()
+    }
+}
+
+/// An authentication tag of up to [`MAX_TAG_LEN`] bytes.
+#[derive(Clone, Copy)]
+pub struct Tag {
+    bytes: [u8; MAX_TAG_LEN],
+    len: usize,
+}
+
+impl Tag {
+    fn truncate(full: Block, len: usize) -> Self {
+        let mut bytes = [0; MAX_TAG_LEN];
+        bytes
+            .iter_mut()
+            .zip(full)
+            .take(len)
+            .for_each(|(b, f)| *b = f);
+        Self { bytes, len }
+    }
+}
+
+impl AsRef<[u8]> for Tag {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+}
+
+impl From<[u8; MAX_TAG_LEN]> for Tag {
+    fn from(value: [u8; MAX_TAG_LEN]) -> Self {
+        Self {
+            bytes: value,
+            len: MAX_TAG_LEN,
+        }
+    }
+}
+
+impl TryFrom<&[u8]> for Tag {
+    type Error = Unspecified;
+
+    /// Its length is checked against the algorithm when used.
+    fn try_from(value: &[u8]) -> Result<Self, Unspecified> {
+        if value.is_empty() || value.len() > MAX_TAG_LEN {
+            return Err(Unspecified);
+        }
+        let mut bytes = [0; MAX_TAG_LEN];
+        bytes.iter_mut().zip(value).for_each(|(b, v)| *b = *v);
+        Ok(Self {
+            bytes,
+            len: value.len(),
+        })
+    }
+}
+
+impl fmt::Debug for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Tag")
+            .field(&crate::hex::Hex(self.as_ref()))
+            .finish()
+    }
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc: SIV needs two expanded AES keys inline"
+)]
+enum Inner {
+    Gcm(gcm::Key),
+    GcmSiv(gcm_siv::Key),
+    Ccm(ccm::Key),
+    Ocb(ocb::Key),
+    Siv(siv::Key),
+}
+
+/// A key not yet bound to a nonce strategy. Wiped on drop (best effort).
+pub struct UnboundKey {
+    algorithm: &'static Algorithm,
+    inner: Inner,
+}
+
+impl UnboundKey {
+    /// A key for `algorithm`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
+    pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
+        if key_bytes.len() != algorithm.key_len {
+            return Err(Unspecified);
+        }
+        let tag_len = algorithm.tag_len;
+        let inner = match algorithm.id {
+            Id::Gcm => gcm::Key::new(key_bytes).map(Inner::Gcm),
+            Id::GcmSiv => gcm_siv::Key::new(key_bytes).map(Inner::GcmSiv),
+            Id::Ccm => ccm::Key::new(key_bytes, tag_len).map(Inner::Ccm),
+            Id::Ocb => ocb::Key::new(key_bytes, tag_len).map(Inner::Ocb),
+            Id::Siv => siv::Key::new(key_bytes).map(Inner::Siv),
+        };
+        Ok(Self {
+            algorithm,
+            inner: inner.ok_or(Unspecified)?,
+        })
+    }
+
+    /// The algorithm of this key.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm {
+        self.algorithm
+    }
+
+    /// Whether the nonce and plaintext lengths suit the algorithm.
+    fn check(&self, nonce: &[u8], in_out: &[u8]) -> Result<(), Unspecified> {
+        let len = u64::try_from(in_out.len()).map_err(|_| Unspecified)?;
+        if self.algorithm.nonce_lens.contains(&nonce.len()) && len <= self.algorithm.max_input_len {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+
+    pub(crate) fn seal(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<Tag, Unspecified> {
+        let (bytes, len) = nonce.into_parts();
+        let nonce = bytes.get(..len).unwrap_or_default();
+        self.check(nonce, in_out)?;
+        let full = match &self.inner {
+            Inner::Gcm(k) => k.seal(nonce, aad, in_out),
+            Inner::GcmSiv(k) => k.seal(nonce.try_into().map_err(|_| Unspecified)?, aad, in_out),
+            Inner::Ccm(k) => k.seal(nonce, aad, in_out),
+            Inner::Ocb(k) => k.seal(nonce, aad, in_out),
+            Inner::Siv(k) => k.seal(nonce, aad, in_out),
+        };
+        Ok(Tag::truncate(full, self.algorithm.tag_len))
+    }
+
+    /// Decrypts `in_out` in place if `tag` is valid; otherwise zeroes it.
+    fn open(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &Tag,
+    ) -> Result<(), Unspecified> {
+        if self.open_choice(nonce, aad, in_out, tag).bit() == 1 {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+
+    /// The open, with the verdict still secret; `in_out` is already zeroed
+    /// on failure.
+    pub(crate) fn open_choice(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &Tag,
+    ) -> Choice {
+        let (bytes, len) = nonce.into_parts();
+        let nonce = bytes.get(..len).unwrap_or_default();
+        let tag = tag.as_ref();
+        if self.check(nonce, in_out).is_err() || tag.len() != self.algorithm.tag_len {
+            in_out.fill(0);
+            return Choice::from_bit(0);
+        }
+        match &self.inner {
+            Inner::Gcm(k) => k.open(nonce, aad, in_out, tag),
+            Inner::GcmSiv(k) => <&[u8; NONCE_LEN]>::try_from(nonce).map_or_else(
+                |_| Choice::from_bit(0),
+                |nonce| k.open(nonce, aad, in_out, tag),
+            ),
+            Inner::Ccm(k) => k.open(nonce, aad, in_out, tag),
+            Inner::Ocb(k) => k.open(nonce, aad, in_out, tag),
+            Inner::Siv(k) => k.open(nonce, aad, in_out, tag),
+        }
+    }
+
+    fn seal_append<InOut>(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut InOut,
+    ) -> Result<(), Unspecified>
+    where
+        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+    {
+        let tag = self.seal(nonce, aad, in_out.as_mut())?;
+        in_out.extend(tag.as_ref());
+        Ok(())
+    }
+
+    fn open_in_place<'in_out>(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &'in_out mut [u8],
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        self.open_within(nonce, aad, in_out, 0..)
+    }
+
+    fn open_within<'in_out>(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &'in_out mut [u8],
+        ciphertext_and_tag: RangeFrom<usize>,
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        let tag_len = self.algorithm.tag_len;
+        let start = ciphertext_and_tag.start;
+        let len = in_out
+            .len()
+            .checked_sub(start)
+            .and_then(|n| n.checked_sub(tag_len))
+            .ok_or(Unspecified)?;
+        let (rest, tag) = in_out
+            .split_at_mut_checked(start.wrapping_add(len))
+            .ok_or(Unspecified)?;
+        let tag = Tag::try_from(&*tag)?;
+        rest.copy_within(start.., 0);
+        let plaintext = in_out.get_mut(..len).ok_or(Unspecified)?;
+        self.open(nonce, aad, plaintext, &tag)?;
+        Ok(plaintext)
+    }
+}
+
+impl fmt::Debug for UnboundKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnboundKey")
+            .field("algorithm", self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key with the nonce supplied per call. Prefer [`SealingKey`] and
+/// [`OpeningKey`], which take nonces from a [`NonceSequence`].
+pub struct LessSafeKey {
+    key: UnboundKey,
+}
+
+impl LessSafeKey {
+    /// Wraps `key`.
+    #[must_use]
+    pub const fn new(key: UnboundKey) -> Self {
+        Self { key }
+    }
+
+    /// The algorithm of this key.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm {
+        self.key.algorithm
+    }
+
+    /// Encrypts `in_out` in place and appends the tag.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `in_out` is longer than the algorithm allows.
+    pub fn seal_in_place_append_tag<A, InOut>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &mut InOut,
+    ) -> Result<(), Unspecified>
+    where
+        A: AsRef<[u8]>,
+        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+    {
+        self.key
+            .seal_append(nonce, aad.into_inner().as_ref(), in_out)
+    }
+
+    /// Encrypts `in_out` in place and returns the tag.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `in_out` is longer than the algorithm allows.
+    pub fn seal_in_place_separate_tag<A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &mut [u8],
+    ) -> Result<Tag, Unspecified> {
+        self.key.seal(nonce, aad.into_inner().as_ref(), in_out)
+    }
+
+    /// Authenticates and decrypts `in_out` (ciphertext then tag) in place,
+    /// returning the plaintext.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if authentication fails; `in_out` is then zeroed.
+    pub fn open_in_place<'in_out, A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &'in_out mut [u8],
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        self.key
+            .open_in_place(nonce, aad.into_inner().as_ref(), in_out)
+    }
+
+    /// As [`Self::open_in_place`], with the tag passed separately.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if authentication fails; `in_out` is then zeroed.
+    pub fn open_in_place_separate_tag<'in_out, A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        tag: Tag,
+        in_out: &'in_out mut [u8],
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        self.key
+            .open(nonce, aad.into_inner().as_ref(), in_out, &tag)?;
+        Ok(in_out)
+    }
+
+    /// Authenticates and decrypts `in_out[ciphertext_and_tag]`, writing the
+    /// plaintext to the start of `in_out`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if authentication fails or the range is too short;
+    /// the plaintext area is then zeroed.
+    pub fn open_within<'in_out, A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &'in_out mut [u8],
+        ciphertext_and_tag: RangeFrom<usize>,
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        self.key
+            .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
+    }
+}
+
+impl fmt::Debug for LessSafeKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LessSafeKey")
+            .field("algorithm", self.key.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key bound to a [`NonceSequence`].
+pub trait BoundKey<N: NonceSequence>: fmt::Debug {
+    /// Binds `key` to `nonce_sequence`.
+    fn new(key: UnboundKey, nonce_sequence: N) -> Self;
+
+    /// The algorithm of this key.
+    fn algorithm(&self) -> &'static Algorithm;
+}
+
+/// A key for sealing, with nonces from a [`NonceSequence`].
+pub struct SealingKey<N: NonceSequence> {
+    key: UnboundKey,
+    nonce_sequence: N,
+}
+
+impl<N: NonceSequence> BoundKey<N> for SealingKey<N> {
+    fn new(key: UnboundKey, nonce_sequence: N) -> Self {
+        Self {
+            key,
+            nonce_sequence,
+        }
+    }
+
+    fn algorithm(&self) -> &'static Algorithm {
+        self.key.algorithm
+    }
+}
+
+impl<N: NonceSequence> SealingKey<N> {
+    /// Encrypts `in_out` in place and appends the tag.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the nonce sequence fails or `in_out` is too long.
+    pub fn seal_in_place_append_tag<A, InOut>(
+        &mut self,
+        aad: Aad<A>,
+        in_out: &mut InOut,
+    ) -> Result<(), Unspecified>
+    where
+        A: AsRef<[u8]>,
+        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+    {
+        let nonce = self.nonce_sequence.advance()?;
+        self.key
+            .seal_append(nonce, aad.into_inner().as_ref(), in_out)
+    }
+
+    /// Encrypts `in_out` in place and returns the tag.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the nonce sequence fails or `in_out` is too long.
+    pub fn seal_in_place_separate_tag<A: AsRef<[u8]>>(
+        &mut self,
+        aad: Aad<A>,
+        in_out: &mut [u8],
+    ) -> Result<Tag, Unspecified> {
+        let nonce = self.nonce_sequence.advance()?;
+        self.key.seal(nonce, aad.into_inner().as_ref(), in_out)
+    }
+}
+
+impl<N: NonceSequence> fmt::Debug for SealingKey<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SealingKey")
+            .field("algorithm", self.key.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key for opening, with nonces from a [`NonceSequence`].
+pub struct OpeningKey<N: NonceSequence> {
+    key: UnboundKey,
+    nonce_sequence: N,
+}
+
+impl<N: NonceSequence> BoundKey<N> for OpeningKey<N> {
+    fn new(key: UnboundKey, nonce_sequence: N) -> Self {
+        Self {
+            key,
+            nonce_sequence,
+        }
+    }
+
+    fn algorithm(&self) -> &'static Algorithm {
+        self.key.algorithm
+    }
+}
+
+impl<N: NonceSequence> OpeningKey<N> {
+    /// Authenticates and decrypts `in_out` (ciphertext then tag) in place.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the nonce sequence or authentication fails.
+    pub fn open_in_place<'in_out, A: AsRef<[u8]>>(
+        &mut self,
+        aad: Aad<A>,
+        in_out: &'in_out mut [u8],
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        let nonce = self.nonce_sequence.advance()?;
+        self.key
+            .open_in_place(nonce, aad.into_inner().as_ref(), in_out)
+    }
+
+    /// As [`LessSafeKey::open_within`].
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the nonce sequence or authentication fails.
+    pub fn open_within<'in_out, A: AsRef<[u8]>>(
+        &mut self,
+        aad: Aad<A>,
+        in_out: &'in_out mut [u8],
+        ciphertext_and_tag: RangeFrom<usize>,
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        let nonce = self.nonce_sequence.advance()?;
+        self.key
+            .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
+    }
+}
+
+impl<N: NonceSequence> fmt::Debug for OpeningKey<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpeningKey")
+            .field("algorithm", self.key.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Bit lengths for the GCM and GCM-SIV length blocks. Inputs are bounded
+/// well below `2^61` bytes, so this cannot overflow.
+fn bits(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX).wrapping_shl(3)
+}
+
+/// The computed tag, cut to the given tag's length, compared in constant
+/// time.
+fn tag_matches(computed: &Block, tag: &[u8]) -> Choice {
+    crate::ct::bytes_equal(computed.get(..tag.len()).unwrap_or_default(), tag)
+}
+
+#[cfg(test)]
+mod tests;

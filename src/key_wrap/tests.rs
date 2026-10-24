@@ -1,0 +1,101 @@
+use super::*;
+use crate::test_vectors::{Acvp, hex, wycheproof};
+use std::vec::Vec;
+
+fn cipher(key_len: usize) -> Option<&'static AesBlockCipher> {
+    match key_len {
+        16 => Some(&AES_128),
+        24 => Some(&AES_192),
+        32 => Some(&AES_256),
+        _ => None,
+    }
+}
+
+fn wrap_with(raw_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Unspecified> {
+    let mut out = std::vec![0; plaintext.len() + 8];
+    AesKek::new(cipher(raw_key.len()).unwrap(), raw_key)?
+        .wrap(plaintext, &mut out)
+        .map(|o| o.to_vec())
+}
+
+fn unwrap_with(raw_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Unspecified> {
+    let mut out = std::vec![0; ciphertext.len()];
+    AesKek::new(cipher(raw_key.len()).unwrap(), raw_key)?
+        .unwrap(ciphertext, &mut out)
+        .map(|o| o.to_vec())
+}
+
+/// NIST ACVP KW (forward cipher) and Wycheproof: valid cases wrap and
+/// unwrap, invalid ones fail to unwrap.
+#[test]
+fn vectors() {
+    let mut checked = 0;
+    let set = Acvp::load("ACVP-AES-KW-1.0");
+    for case in set.cases() {
+        let (g, t, e) = (case.group, case.test, case.expected);
+        if g["kwCipher"] != "cipher" {
+            continue;
+        }
+        let raw_key = hex(t["key"].as_str().unwrap());
+        if g["direction"] == "encrypt" {
+            let ct = wrap_with(&raw_key, &hex(t["pt"].as_str().unwrap())).unwrap();
+            assert_eq!(ct, hex(e["ct"].as_str().unwrap()), "tcId {}", t["tcId"]);
+        } else {
+            let pt = unwrap_with(&raw_key, &hex(t["ct"].as_str().unwrap())).ok();
+            assert_eq!(pt, e["pt"].as_str().map(hex), "tcId {}", t["tcId"]);
+        }
+        checked += 1;
+    }
+    for group in wycheproof("aes_wrap_test")["testGroups"]
+        .as_array()
+        .unwrap()
+    {
+        for t in group["tests"].as_array().unwrap() {
+            let field = |name: &str| hex(t[name].as_str().unwrap());
+            let (raw_key, msg, ct) = (field("key"), field("msg"), field("ct"));
+            if cipher(raw_key.len()).is_none() || t["result"] == "acceptable" {
+                continue;
+            }
+            if t["result"] == "valid" {
+                assert_eq!(
+                    wrap_with(&raw_key, &msg),
+                    Ok(ct.clone()),
+                    "tcId {}",
+                    t["tcId"]
+                );
+                assert_eq!(unwrap_with(&raw_key, &ct), Ok(msg), "tcId {}", t["tcId"]);
+            } else {
+                assert!(unwrap_with(&raw_key, &ct).is_err(), "tcId {}", t["tcId"]);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 200, "only {checked} cases checked");
+}
+
+/// Agrees with `RustCrypto`'s `aes-kw` on random keys of random length.
+#[test]
+fn matches_rustcrypto() {
+    use ::aes_kw::cipher::KeyInit;
+    let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    for key_len in [16, 24, 32] {
+        let (raw_key, pt) = (random(key_len), random(8 * rand::random_range(2..40)));
+        let mut theirs = std::vec![0; pt.len() + 8];
+        match key_len {
+            16 => ::aes_kw::KwAes128::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut theirs)
+                .unwrap(),
+            24 => ::aes_kw::KwAes192::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut theirs)
+                .unwrap(),
+            _ => ::aes_kw::KwAes256::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut theirs)
+                .unwrap(),
+        };
+        assert_eq!(wrap_with(&raw_key, &pt).unwrap(), theirs);
+        assert_eq!(unwrap_with(&raw_key, &theirs).unwrap(), pt);
+    }
+}

@@ -1,0 +1,352 @@
+//! Link-time panic audit.
+//!
+//! Calls every public API with opaque inputs. The panic handler calls a
+//! symbol that is never defined, so linking succeeds only if the optimiser
+//! removed every panic path. Build with `--profile audit`.
+
+#![no_std]
+#![no_main]
+
+use core::hint::black_box;
+use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use tachyon_crypto::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, X25519};
+use tachyon_crypto::cipher::{
+    self, DecryptingKey, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
+    PaddedBlockEncryptingKey, UnboundCipherKey,
+};
+use tachyon_crypto::digest::{self, Context, XofContext};
+use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap};
+use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
+use tachyon_crypto::signature::{self, Ed25519KeyPair, KeyPair};
+use tachyon_crypto::{cmac, iv};
+
+#[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
+unsafe extern "C" {
+    fn tachyon_panic_path_reachable() -> !;
+}
+
+#[panic_handler]
+fn on_panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    #[allow(unsafe_code, reason = "calls the undefined sentinel symbol")]
+    // SAFETY: never runs; any surviving call to it fails the link.
+    unsafe {
+        tachyon_panic_path_reachable()
+    }
+}
+
+/// Precompiled `core` keeps a DWARF reference to the unwinder's personality
+/// routine even under `panic = "abort"`; it is never called.
+#[allow(unsafe_code, reason = "exported under its C name for the linker")]
+#[unsafe(no_mangle)]
+const extern "C" fn rust_eh_personality() {}
+
+#[allow(unsafe_code, reason = "the C entry point is exported unmangled")]
+#[unsafe(no_mangle)]
+extern "C" fn main() -> i32 {
+    exercise_rand();
+    exercise_agreement();
+    exercise_digest();
+    exercise_signature();
+    exercise_aead();
+    exercise_cipher();
+    exercise_mac_and_wrap();
+    #[cfg(feature = "probe")]
+    probe();
+    0
+}
+
+fn exercise_rand() {
+    let rng = black_box(SystemRandom::new());
+    let mut buf = [0u8; 64];
+    let _ = black_box(rng.fill(black_box(&mut buf)));
+    let _ = black_box(rand::fill(black_box(&mut buf)));
+    let dyn_rng: &dyn SecureRandom = black_box(&rng);
+    let _ = black_box(rand::generate::<[u8; 32]>(dyn_rng).map(rand::Random::expose));
+}
+
+fn exercise_agreement() {
+    let rng = SystemRandom::new();
+    let Ok(key) = EphemeralPrivateKey::generate(black_box(&X25519), &rng) else {
+        return;
+    };
+    let _ = black_box(key.compute_public_key());
+    let _ = black_box(key.algorithm());
+
+    // Any length and contents: malformed peers must fail, not panic.
+    let peer_bytes = black_box([0x5au8; 40]);
+    let peer_len = black_box(32);
+    let peer = UnparsedPublicKey::new(&X25519, peer_bytes.get(..peer_len).unwrap_or_default());
+    let _ = black_box(agreement::agree_ephemeral(key, &peer, |secret| {
+        black_box(secret.first().copied())
+    }));
+}
+
+/// Opaque bytes of opaque length, so no length is known at compile time.
+fn opaque_slice(buf: &[u8; 300]) -> &[u8] {
+    black_box(buf).get(..black_box(137)).unwrap_or_default()
+}
+
+fn exercise_digest() {
+    let data = [0x5au8; 300];
+    let algorithms = [
+        &digest::SHA224,
+        &digest::SHA256,
+        &digest::SHA384,
+        &digest::SHA512,
+        &digest::SHA512_224,
+        &digest::SHA512_256,
+        &digest::SHA3_224,
+        &digest::SHA3_256,
+        &digest::SHA3_384,
+        &digest::SHA3_512,
+    ];
+    for algorithm in algorithms {
+        let algorithm = black_box(algorithm);
+        let _ = black_box(digest::digest(algorithm, opaque_slice(&data)));
+        let mut ctx = Context::new(algorithm);
+        ctx.update(opaque_slice(&data));
+        ctx.update(opaque_slice(&data));
+        let _ = black_box(ctx.finish().as_ref().len());
+    }
+    for algorithm in [&digest::SHAKE128, &digest::SHAKE256] {
+        let mut xof = XofContext::new(black_box(algorithm));
+        xof.update(opaque_slice(&data));
+        let mut reader = xof.finish();
+        let mut out = [0u8; 300];
+        reader.squeeze(
+            black_box(&mut out)
+                .get_mut(..black_box(211))
+                .unwrap_or_default(),
+        );
+        black_box(out);
+    }
+}
+
+fn exercise_signature() {
+    let rng = SystemRandom::new();
+    let Ok(doc) = Ed25519KeyPair::generate_pkcs8(&rng) else {
+        return;
+    };
+    let junk = [0x5au8; 300];
+    // Arbitrary PKCS#8 bytes and lengths must be rejected, not panic.
+    let _ = black_box(Ed25519KeyPair::from_pkcs8(opaque_slice(&junk)).is_ok());
+    let _ = black_box(Ed25519KeyPair::from_pkcs8_maybe_unchecked(opaque_slice(&junk)).is_ok());
+    let _ = black_box(Ed25519KeyPair::from_seed_unchecked(opaque_slice(&junk)).is_ok());
+    let _ = black_box(
+        Ed25519KeyPair::from_seed_and_public_key(opaque_slice(&junk), opaque_slice(&junk)).is_ok(),
+    );
+    let Ok(key_pair) = Ed25519KeyPair::from_pkcs8(black_box(doc.as_ref())) else {
+        return;
+    };
+    let sig = key_pair.sign(opaque_slice(&junk));
+    let peer =
+        signature::UnparsedPublicKey::new(&signature::ED25519, key_pair.public_key().as_ref());
+    let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
+    // Malformed keys and signatures of any length.
+    let bad = signature::UnparsedPublicKey::new(&signature::ED25519, opaque_slice(&junk));
+    let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+}
+
+/// Opaque bytes of an opaque length up to 300.
+fn opaque_len(buf: &[u8; 300], len: usize) -> &[u8] {
+    black_box(buf).get(..black_box(len)).unwrap_or_default()
+}
+
+/// A fixed-capacity buffer for the `Extend`-based APIs.
+struct Buffer {
+    bytes: [u8; 400],
+    len: usize,
+}
+
+impl AsMut<[u8]> for Buffer {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.bytes.get_mut(..self.len).unwrap_or_default()
+    }
+}
+
+impl<'a> Extend<&'a u8> for Buffer {
+    fn extend<I: IntoIterator<Item = &'a u8>>(&mut self, iter: I) {
+        for &byte in iter {
+            if let Some(slot) = self.bytes.get_mut(self.len) {
+                *slot = byte;
+                self.len = self.len.wrapping_add(1);
+            }
+        }
+    }
+}
+
+fn exercise_aead() {
+    let data = [0x5au8; 300];
+    let algorithms = [
+        &aead::AES_128_GCM,
+        &aead::AES_192_GCM,
+        &aead::AES_256_GCM,
+        &aead::AES_128_GCM_SIV,
+        &aead::AES_256_GCM_SIV,
+        &aead::AES_128_CCM,
+        &aead::AES_192_CCM,
+        &aead::AES_256_CCM,
+        &aead::AES_128_CCM_8,
+        &aead::AES_256_CCM_8,
+        &aead::AES_128_CCM_13_16,
+        &aead::AES_128_CCM_13_8,
+        &aead::AES_128_CCM_13_4,
+        &aead::AES_128_OCB,
+        &aead::AES_192_OCB,
+        &aead::AES_256_OCB,
+        &aead::AES_128_OCB_TAGLEN96,
+        &aead::AES_192_OCB_TAGLEN96,
+        &aead::AES_256_OCB_TAGLEN96,
+        &aead::AES_128_OCB_TAGLEN64,
+        &aead::AES_192_OCB_TAGLEN64,
+        &aead::AES_256_OCB_TAGLEN64,
+        &aead::AES_SIV_CMAC_256,
+        &aead::AES_SIV_CMAC_384,
+        &aead::AES_SIV_CMAC_512,
+    ];
+    for algorithm in algorithms {
+        let algorithm = black_box(algorithm);
+        // Any key, nonce, tag and buffer lengths: wrong ones must fail.
+        let Ok(key) = UnboundKey::new(algorithm, opaque_len(&data, 32)) else {
+            continue;
+        };
+        let key = LessSafeKey::new(key);
+        let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
+        let mut buffer = Buffer {
+            bytes: [0x5a; 400],
+            len: black_box(137),
+        };
+        if let Ok(n) = nonce() {
+            let _ = black_box(key.seal_in_place_append_tag(
+                n,
+                Aad::from(opaque_slice(&data)),
+                &mut buffer,
+            ));
+        }
+        let mut in_out = data;
+        if let Ok(n) = nonce() {
+            let _ = black_box(key.open_in_place(
+                n,
+                Aad::from(opaque_slice(&data)),
+                black_box(&mut in_out[..]),
+            ));
+        }
+        if let Ok(n) = nonce() {
+            let range = black_box(19usize)..;
+            let _ = black_box(key.open_within(n, Aad::empty(), black_box(&mut in_out[..]), range));
+        }
+        if let (Ok(n), Ok(tag)) = (nonce(), aead::Tag::try_from(opaque_len(&data, 13))) {
+            let _ = black_box(key.open_in_place_separate_tag(
+                n,
+                Aad::empty(),
+                tag,
+                black_box(&mut in_out[..]),
+            ));
+        }
+    }
+}
+
+/// Matching encrypting and decrypting constructors for one mode.
+type Pair = (
+    fn(UnboundCipherKey) -> Result<EncryptingKey, tachyon_crypto::error::Unspecified>,
+    fn(UnboundCipherKey) -> Result<DecryptingKey, tachyon_crypto::error::Unspecified>,
+);
+
+fn exercise_cipher() {
+    let data = [0x5au8; 300];
+    let algorithms = [
+        &cipher::AES_128,
+        &cipher::AES_192,
+        &cipher::AES_256,
+        &cipher::AES_128_XTS,
+        &cipher::AES_256_XTS,
+    ];
+    for algorithm in algorithms {
+        let key = || UnboundCipherKey::new(black_box(algorithm), opaque_len(&data, 32));
+        let context = || {
+            iv::FixedLength::try_from(opaque_len(&data, 16))
+                .map_or(EncryptionContext::None, EncryptionContext::Iv128)
+        };
+        let modes: [Pair; 5] = [
+            (EncryptingKey::ctr, DecryptingKey::ctr),
+            (EncryptingKey::cfb128, DecryptingKey::cfb128),
+            (EncryptingKey::cbc, DecryptingKey::cbc),
+            (EncryptingKey::ecb, DecryptingKey::ecb),
+            (EncryptingKey::xts, DecryptingKey::xts),
+        ];
+        for (encrypting, decrypting) in modes {
+            let mut in_out = data;
+            let buf = black_box(&mut in_out)
+                .get_mut(..black_box(131))
+                .unwrap_or_default();
+            if let Ok(Ok(k)) = key().map(encrypting) {
+                let _ = black_box(k.less_safe_encrypt(buf, context()));
+                let _ = black_box(k.encrypt(buf));
+            }
+            if let Ok(Ok(k)) = key().map(decrypting) {
+                let _ = black_box(k.decrypt(buf, context().into()));
+            }
+        }
+        for padded in [
+            PaddedBlockEncryptingKey::cbc_pkcs7,
+            PaddedBlockEncryptingKey::ecb_pkcs7,
+        ] {
+            if let Ok(Ok(k)) = key().map(padded) {
+                let mut buffer = Buffer {
+                    bytes: [0x5a; 400],
+                    len: black_box(137),
+                };
+                let _ = black_box(k.encrypt(&mut buffer));
+            }
+        }
+        for padded in [
+            PaddedBlockDecryptingKey::cbc_pkcs7,
+            PaddedBlockDecryptingKey::ecb_pkcs7,
+        ] {
+            if let Ok(Ok(k)) = key().map(padded) {
+                let mut in_out = data;
+                let _ = black_box(k.decrypt(black_box(&mut in_out[..]), context().into()));
+            }
+        }
+    }
+}
+
+fn exercise_mac_and_wrap() {
+    let data = [0x5au8; 300];
+    for algorithm in [cmac::AES_128, cmac::AES_192, cmac::AES_256] {
+        if let Ok(key) = cmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
+            let mut ctx = cmac::Context::with_key(&key);
+            let _ = black_box(ctx.update(opaque_slice(&data)));
+            let _ = black_box(ctx.clone().sign());
+            let _ = black_box(ctx.verify(opaque_len(&data, 16)));
+            let _ = black_box(cmac::verify(
+                &key,
+                opaque_slice(&data),
+                opaque_len(&data, 16),
+            ));
+        }
+        let _ = black_box(cmac::Key::generate(algorithm).is_ok());
+    }
+    for cipher in [&key_wrap::AES_128, &key_wrap::AES_192, &key_wrap::AES_256] {
+        let mut out = [0u8; 300];
+        if let Ok(kek) = AesKek::new(black_box(cipher), opaque_len(&data, 16)) {
+            let _ = black_box(
+                kek.wrap(opaque_len(&data, 40), black_box(&mut out[..]))
+                    .is_ok(),
+            );
+        }
+        if let Ok(kek) = AesKek::new(black_box(cipher), opaque_len(&data, 16)) {
+            let _ = black_box(
+                kek.unwrap(opaque_len(&data, 48), black_box(&mut out[..]))
+                    .is_ok(),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "probe")]
+fn probe() {
+    let mut dst = [0u8; 4];
+    dst.copy_from_slice(black_box::<&[u8]>(&[0u8; 5]));
+    black_box(dst);
+}

@@ -1,0 +1,7 @@
+ad74c036a6afaedc418fed65f171c877c2f74a4c70938a03930aa11c98a20508  ./fiat-crypto/AUTHORS
+6c935d087a2992d0f092665400a2fa99c98db58d96fbe29368f8f48182bed9aa  ./fiat-crypto/COPYRIGHT
+260bd23c33d563612abe4b4e2f6f45453d183edf3af24aeced9d2e0709cff01d  ./fiat-crypto/curve25519_64.rs
+5b2e9371f447db91c7984af3a50da3d2fb07b86c0bff9a50de79ac309088d0b9  ./fiat-crypto/curve25519_scalar_64.rs
+9eacbcb81be660840c714a560a9d65ba07913db98dd4baf969f78dd499fdd60f  ./fiat-crypto/LICENSE-APACHE
+0c1240e29b4a2c528bcc3ccc38a98b1dba5e3e6b465da910208935f082e2ced6  ./fiat-crypto/LICENSE-BSD-1
+0034712d5e97a4f5b900a160a5c19d582b740d8e0638b4e44fd07e7b492dcd13  ./fiat-crypto/LICENSE-MIT

@@ -1,0 +1,90 @@
+//! Ed25519 (RFC 8032 §5.1), pure `EdDSA` without context or prehash.
+
+use super::edwards::Point;
+use super::scalar::Scalar;
+use crate::digest::sha2::sha512;
+use crate::zeroize::Zeroize;
+
+/// The secret half of a key pair, derived from a 32-byte seed. Wiped on drop
+/// (best effort).
+pub(crate) struct ExpandedSecret {
+    scalar: Scalar,
+    prefix: [u8; 32],
+}
+
+impl ExpandedSecret {
+    /// RFC 8032 §5.1.5 steps 1–3. The clamped scalar is kept mod L, which
+    /// changes neither `[s]B` nor `S`.
+    pub(crate) fn from_seed(seed: &[u8; 32]) -> Self {
+        let mut h = sha512(&[seed]);
+        let [mut clamped, prefix] = halves(&h);
+        h.zeroize();
+        clamped[0] &= 0xf8;
+        clamped[31] &= 0x7f;
+        clamped[31] |= 0x40;
+        let scalar = Scalar::from_bytes_mod_order(&clamped);
+        clamped.zeroize();
+        Self { scalar, prefix }
+    }
+
+    /// RFC 8032 §5.1.5 step 4: `A = [s]B`, encoded.
+    pub(crate) fn public_key(&self) -> [u8; 32] {
+        (Point::BASE * self.scalar).encode()
+    }
+
+    /// RFC 8032 §5.1.6.
+    pub(crate) fn sign(&self, public_key: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+        let mut r_wide = sha512(&[&self.prefix, msg]);
+        let mut r = Scalar::from_bytes_wide(&r_wide);
+        r_wide.zeroize();
+        let big_r = (Point::BASE * r).encode();
+        let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
+        let s = k * self.scalar + r;
+        r.zeroize();
+        concat(big_r, s.to_bytes())
+    }
+}
+
+impl Drop for ExpandedSecret {
+    fn drop(&mut self) {
+        self.scalar.zeroize();
+        self.prefix.zeroize();
+    }
+}
+
+/// RFC 8032 §5.1.7 with the cofactorless equation `[S]B = R + [k]A`, as
+/// `ring` and `BoringSSL` check it: `S` must be below `L`, and the encoding of
+/// `[S]B - [k]A` must equal `R` byte for byte.
+///
+/// `A` must be a canonical encoding (RFC 8032 §5.1.3); `ring` also accepts
+/// non-canonical ones.
+pub(crate) fn verify(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) -> bool {
+    let [big_r, s] = halves(signature);
+    let Some(s) = Scalar::from_canonical_bytes(&s) else {
+        return false;
+    };
+    let Some(big_a) = Point::decode(public_key) else {
+        return false;
+    };
+    let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
+    Point::mul_double(s, &Point::BASE, k, &big_a.negate()).encode() == big_r
+}
+
+pub(crate) fn halves(bytes: &[u8; 64]) -> [[u8; 32]; 2] {
+    let mut out = [[0; 32]; 2];
+    for (half, chunk) in out.iter_mut().zip(bytes.as_chunks::<32>().0) {
+        *half = *chunk;
+    }
+    out
+}
+
+fn concat(a: [u8; 32], b: [u8; 32]) -> [u8; 64] {
+    let mut out = [0; 64];
+    for (chunk, half) in out.as_chunks_mut::<32>().0.iter_mut().zip([a, b]) {
+        *chunk = half;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

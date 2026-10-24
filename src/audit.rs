@@ -1,0 +1,367 @@
+//! Entry points for `tools/ct-audit`. Compiled only with `--cfg tachyon_audit`;
+//! never part of the public API.
+//!
+//! Each `kernel_*` must compile to straight-line code; each `op_*` is a whole
+//! operation on secrets. `tools/asm-audit.py` finds them by name in the linked
+//! binary, so they stay `#[inline(never)]`. [`run`] calls all of them, so
+//! Valgrind also checks them with tainted secrets.
+
+use crate::ct::{Choice, Select};
+use crate::curve25519::ed25519::{ExpandedSecret, halves};
+use crate::curve25519::edwards::{Point, Table};
+use crate::curve25519::field::Fe;
+use crate::curve25519::scalar::Scalar;
+use crate::curve25519::{ladder_step, x25519, x25519_base};
+use crate::digest::{self, SHA3_256, SHA256, SHA512, SHAKE128, XofContext};
+use crate::{aead, aes, cipher, cmac, key_wrap, polyval};
+
+/// Runs every kernel and operation on `secret`, with `public` for the
+/// non-secret operands, and returns outputs that are meant to be revealed.
+#[must_use]
+pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 24] {
+    let [s0, s1] = halves(secret);
+    let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
+    let bit = Choice::from_bit(s0[0] & 1);
+    let (k0, k1) = (
+        Scalar::from_bytes_wide(secret),
+        Scalar::from_bytes_mod_order(&s1),
+    );
+    let (p0, p1) = (Point::BASE * k0, Point::BASE * k1);
+    let ((x2, z2), _) = kernel_ladder_step(fe0, (fe1, fe0), (fe0, fe1));
+
+    [
+        kernel_fe_mul(fe0, fe1).to_bytes(),
+        kernel_fe_square(fe0).to_bytes(),
+        kernel_fe_add_sub(fe0, fe1).to_bytes(),
+        {
+            let (x, y) = kernel_fe_swap(fe0, fe1, bit);
+            (x - y).to_bytes()
+        },
+        kernel_fe_encode(fe0),
+        (x2 * z2).to_bytes(),
+        kernel_scalar_mul_add(k0, k1, k0).to_bytes(),
+        kernel_scalar_reduce(secret).to_bytes(),
+        kernel_point_add_double(p0, p1).encode(),
+        kernel_point_select(p0, p1, bit).encode(),
+        op_table_select(&Table::new(&p0), s0[1] & 0x0f).encode(),
+        op_point_mul(k0).encode(),
+        op_x25519(&s0, public),
+        op_x25519_base(&s1),
+        op_ed25519(&s0, public),
+        op_hashes(secret),
+        plane_bytes(kernel_aes_sbox(planes(secret))),
+        kernel_polyval_soft(&s0),
+        op_aes_soft(secret),
+        op_aes(secret),
+        op_aead(secret, public),
+        op_cipher(secret, public),
+        op_cmac(secret),
+        op_key_wrap(secret),
+    ]
+}
+
+/// Folds `bytes` into 32 bytes by XOR.
+fn fold(out: &mut [u8; 32], bytes: &[u8]) {
+    for (i, b) in bytes.iter().enumerate() {
+        if let Some(o) = out.get_mut(i & 31) {
+            *o ^= b;
+        }
+    }
+}
+
+#[inline(never)]
+const fn kernel_aes_sbox(planes: [u64; 8]) -> [u64; 8] {
+    aes::sbox(planes)
+}
+
+/// Eight 64-bit planes from `secret`, and 32 bytes back from them.
+fn planes(secret: &[u8; 64]) -> [u64; 8] {
+    let mut planes = [0; 8];
+    for (plane, bytes) in planes.iter_mut().zip(secret.as_chunks::<8>().0) {
+        *plane = u64::from_le_bytes(*bytes);
+    }
+    planes
+}
+
+fn plane_bytes(planes: [u64; 8]) -> [u8; 32] {
+    let mut out = [0; 32];
+    for (o, plane) in out.as_chunks_mut::<8>().0.iter_mut().zip(planes) {
+        *o = plane.to_le_bytes();
+    }
+    out
+}
+
+#[inline(never)]
+fn kernel_polyval_soft(secret: &[u8; 32]) -> [u8; 32] {
+    let [a, b] = halves_16(secret);
+    let product = polyval::soft_dot(u128::from_le_bytes(a), u128::from_le_bytes(b));
+    let mut out = [0; 32];
+    out[..16].copy_from_slice(&product.to_le_bytes());
+    out
+}
+
+fn halves_16(bytes: &[u8; 32]) -> [[u8; 16]; 2] {
+    let mut out = [[0; 16]; 2];
+    for (o, chunk) in out.iter_mut().zip(bytes.as_chunks::<16>().0) {
+        *o = *chunk;
+    }
+    out
+}
+
+/// Bitsliced AES both ways on a run of blocks with a tail, if built in.
+#[inline(never)]
+fn op_aes_soft(secret: &[u8; 64]) -> [u8; 32] {
+    let mut blocks = *secret
+        .as_chunks::<16>()
+        .0
+        .first_chunk::<3>()
+        .unwrap_or(&[[0; 16]; 3]);
+    let mut out = [0; 32];
+    if let Some(aes) = aes::Aes::soft(&secret[..32]) {
+        aes.encrypt_blocks(&mut blocks);
+        fold(&mut out, blocks.as_flattened());
+        aes.decrypt_blocks(&mut blocks);
+        fold(&mut out, blocks.as_flattened());
+    }
+    out
+}
+
+/// The CPU's AES both ways over bulk and tail lengths, and POLYVAL.
+#[inline(never)]
+fn op_aes(secret: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let mut blocks = [[0; 16]; 37];
+    for (b, s) in blocks
+        .iter_mut()
+        .zip(secret.as_chunks::<16>().0.iter().cycle())
+    {
+        *b = *s;
+    }
+    for key in [&secret[..16], &secret[..24], &secret[..32]] {
+        if let Some(aes) = aes::Aes::new(key) {
+            aes.encrypt_blocks(&mut blocks);
+            aes.decrypt_blocks(&mut blocks[..21]);
+            fold(&mut out, blocks.as_flattened());
+        }
+    }
+    let mut hash = polyval::Hash::polyval(blocks.first().unwrap_or(&[0; 16]));
+    hash.update(&blocks);
+    fold(&mut out, &hash.finish());
+    out
+}
+
+/// Every AEAD seals and opens a secret message under a secret key; the
+/// verdict stays secret.
+#[inline(never)]
+fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    for algorithm in [
+        &aead::AES_256_GCM,
+        &aead::AES_128_GCM_SIV,
+        &aead::AES_128_CCM_13_8,
+        &aead::AES_192_OCB,
+        &aead::AES_SIV_CMAC_256,
+    ] {
+        let Ok(key) = aead::UnboundKey::new(
+            algorithm,
+            secret.get(..algorithm.key_len()).unwrap_or_default(),
+        ) else {
+            continue;
+        };
+        let nonce = || {
+            aead::Nonce::try_assume_unique_for_key(
+                public.get(..algorithm.nonce_len()).unwrap_or_default(),
+            )
+        };
+        let mut data = [0u8; 45];
+        data.iter_mut()
+            .zip(secret.iter().rev())
+            .for_each(|(d, s)| *d = *s);
+        let (Ok(n1), Ok(n2)) = (nonce(), nonce()) else {
+            continue;
+        };
+        let Ok(tag) = key.seal(n1, &public[..7], &mut data) else {
+            continue;
+        };
+        let ok = key.open_choice(n2, &public[..7], &mut data, &tag);
+        fold(&mut out, &data);
+        fold(&mut out, tag.as_ref());
+        fold(&mut out, &[ok.bit()]);
+    }
+    out
+}
+
+/// Matching encrypting and decrypting constructors for one mode.
+type Pair = (
+    fn(cipher::UnboundCipherKey) -> Result<cipher::EncryptingKey, crate::error::Unspecified>,
+    fn(cipher::UnboundCipherKey) -> Result<cipher::DecryptingKey, crate::error::Unspecified>,
+);
+
+/// CTR, CFB, CBC and ECB both ways, then XTS and PKCS#7 unpadding.
+#[inline(never)]
+fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use cipher::{DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
+    let mut out = [0; 32];
+    let iv = || {
+        EncryptionContext::Iv128(crate::iv::FixedLength::from(
+            public.first_chunk::<16>().unwrap_or(&[0; 16]),
+        ))
+    };
+    let key = || UnboundCipherKey::new(&cipher::AES_128, &secret[..16]);
+    let mut data = *secret;
+    let modes: [Pair; 4] = [
+        (EncryptingKey::ctr, DecryptingKey::ctr),
+        (EncryptingKey::cfb128, DecryptingKey::cfb128),
+        (EncryptingKey::cbc, DecryptingKey::cbc),
+        (EncryptingKey::ecb, DecryptingKey::ecb),
+    ];
+    for (i, (encrypting, decrypting)) in modes.into_iter().enumerate() {
+        let context = || {
+            if i == 3 {
+                EncryptionContext::None
+            } else {
+                iv()
+            }
+        };
+        let (Ok(Ok(e)), Ok(Ok(d))) = (key().map(encrypting), key().map(decrypting)) else {
+            continue;
+        };
+        let len = if i < 2 { 45 } else { 48 };
+        let _ = e.less_safe_encrypt(data.get_mut(..len).unwrap_or_default(), context());
+        fold(&mut out, &data);
+        let _ = d.decrypt(data.get_mut(..len).unwrap_or_default(), context().into());
+    }
+    let tweak = public.first_chunk::<16>().unwrap_or(&[0; 16]);
+    let (valid, len) = cipher::audit_xts_and_unpad(&secret[..32], tweak, &mut data[..37]);
+    fold(&mut out, &data);
+    fold(&mut out, &[valid.bit(), len.to_le_bytes()[0]]);
+    out
+}
+
+#[inline(never)]
+fn op_cmac(secret: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0; 32];
+    if let Ok(key) = cmac::Key::new(cmac::AES_256, &secret[..32])
+        && let Ok(tag) = cmac::sign(&key, &secret[32..])
+    {
+        let ok = crate::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+        fold(&mut out, tag.as_ref());
+        fold(&mut out, &[ok.bit()]);
+    }
+    out
+}
+
+#[inline(never)]
+fn op_key_wrap(secret: &[u8; 64]) -> [u8; 32] {
+    let mut data = [[0u8; 8]; 4];
+    data.as_flattened_mut().copy_from_slice(&secret[32..]);
+    let ok = key_wrap::audit_round_trip(&secret[..16], &mut data);
+    let mut out = [0; 32];
+    fold(&mut out, data.as_flattened());
+    fold(&mut out, &[ok.bit()]);
+    out
+}
+
+#[inline(never)]
+fn kernel_fe_mul(a: Fe, b: Fe) -> Fe {
+    a * b
+}
+
+#[inline(never)]
+const fn kernel_fe_square(a: Fe) -> Fe {
+    a.square()
+}
+
+#[inline(never)]
+fn kernel_fe_add_sub(a: Fe, b: Fe) -> Fe {
+    (a + b - a.negate()).mul_121666()
+}
+
+/// The pair after a conditional swap; `select` underlies `swap`.
+#[inline(never)]
+fn kernel_fe_swap(a: Fe, b: Fe, choice: Choice) -> (Fe, Fe) {
+    let (mut x, mut y) = (a, b);
+    Fe::swap(&mut x, &mut y, choice);
+    (x, y)
+}
+
+#[inline(never)]
+const fn kernel_fe_encode(a: Fe) -> [u8; 32] {
+    Fe::from_bytes(&a.to_bytes()).to_bytes()
+}
+
+#[inline(never)]
+fn kernel_ladder_step(x1: Fe, p2: (Fe, Fe), p3: (Fe, Fe)) -> ((Fe, Fe), (Fe, Fe)) {
+    ladder_step(x1, p2, p3)
+}
+
+#[inline(never)]
+fn kernel_scalar_mul_add(a: Scalar, b: Scalar, c: Scalar) -> Scalar {
+    a * b + c
+}
+
+#[inline(never)]
+fn kernel_scalar_reduce(wide: &[u8; 64]) -> Scalar {
+    Scalar::from_bytes_wide(wide)
+}
+
+#[inline(never)]
+fn kernel_point_add_double(p: Point, q: Point) -> Point {
+    (p + q).double()
+}
+
+#[inline(never)]
+fn kernel_point_select(p: Point, q: Point, choice: Choice) -> Point {
+    Point::select(&p, &q, choice)
+}
+
+#[inline(never)]
+fn op_table_select(table: &Table, digit: u8) -> Point {
+    table.select(digit)
+}
+
+#[inline(never)]
+fn op_point_mul(s: Scalar) -> Point {
+    Point::BASE * s
+}
+
+#[inline(never)]
+fn op_x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+    x25519(scalar, point)
+}
+
+#[inline(never)]
+fn op_x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
+    x25519_base(scalar)
+}
+
+/// Key derivation and signing; the message is public.
+#[inline(never)]
+fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
+    let secret = ExpandedSecret::from_seed(seed);
+    let public_key = secret.public_key();
+    let [r, s] = halves(&secret.sign(&public_key, msg));
+    let mut out = public_key;
+    out.iter_mut()
+        .zip(r.iter().zip(&s))
+        .for_each(|(o, (r, s))| *o ^= r ^ s);
+    out
+}
+
+/// Every hash family on a secret message of public length.
+#[inline(never)]
+fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0; 32];
+    for algorithm in [&SHA256, &SHA512, &SHA3_256] {
+        let digest = digest::digest(algorithm, msg);
+        out.iter_mut()
+            .zip(digest.as_ref())
+            .for_each(|(o, d)| *o ^= d);
+    }
+    let mut xof = XofContext::new(&SHAKE128);
+    xof.update(msg);
+    let mut stream = [0; 32];
+    xof.finish().squeeze(&mut stream);
+    out.iter_mut().zip(stream).for_each(|(o, d)| *o ^= d);
+    out
+}

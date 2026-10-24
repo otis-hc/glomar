@@ -1,0 +1,86 @@
+//! Splitting a byte stream into fixed-size blocks.
+
+/// Buffers a partial block between `update` calls.
+#[derive(Clone)]
+pub(super) struct BlockBuffer<const B: usize> {
+    bytes: [u8; B],
+    len: usize,
+}
+
+impl<const B: usize> BlockBuffer<B> {
+    pub(super) const fn new() -> Self {
+        Self {
+            bytes: [0; B],
+            len: 0,
+        }
+    }
+
+    /// Bytes buffered, always `< B`.
+    pub(super) const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The buffered bytes, zero-padded to a block.
+    pub(super) fn padded(&self) -> [u8; B] {
+        let mut block = self.bytes;
+        block.iter_mut().skip(self.len).for_each(|byte| *byte = 0);
+        block
+    }
+
+    /// Appends `data`, handing every completed block to `compress`.
+    ///
+    /// Walks the input block by block: `as_chunks` would divide the length by
+    /// `B`, which LLVM leaves as a `div` instruction at `opt-level = "z"`.
+    pub(super) fn update(&mut self, data: &[u8], mut compress: impl FnMut(&[u8; B])) {
+        let mut data = data;
+        if self.len != 0 {
+            let free = self.bytes.iter_mut().skip(self.len);
+            let taken = free.zip(data).map(|(dst, &src)| *dst = src).count();
+            self.len = self.len.wrapping_add(taken);
+            data = data.get(taken..).unwrap_or_default();
+            if self.len < B {
+                return;
+            }
+            compress(&self.bytes);
+            self.len = 0;
+        }
+        while let Some((block, rest)) = data.split_first_chunk::<B>() {
+            compress(block);
+            data = rest;
+        }
+        self.len = self
+            .bytes
+            .iter_mut()
+            .zip(data)
+            .map(|(dst, &src)| *dst = src)
+            .count();
+    }
+
+    /// As [`Self::update`], handing each run of whole blocks to `compress`
+    /// at once. `B` must be a power of two, so `as_chunks` is a shift.
+    pub(super) fn update_runs(&mut self, data: &[u8], mut compress: impl FnMut(&[[u8; B]])) {
+        const { assert!(B.is_power_of_two()) };
+        let mut data = data;
+        if self.len != 0 {
+            let free = self.bytes.iter_mut().skip(self.len);
+            let taken = free.zip(data).map(|(dst, &src)| *dst = src).count();
+            self.len = self.len.wrapping_add(taken);
+            data = data.get(taken..).unwrap_or_default();
+            if self.len < B {
+                return;
+            }
+            compress(core::slice::from_ref(&self.bytes));
+            self.len = 0;
+        }
+        let (blocks, rest) = data.as_chunks::<B>();
+        if !blocks.is_empty() {
+            compress(blocks);
+        }
+        self.len = self
+            .bytes
+            .iter_mut()
+            .zip(rest)
+            .map(|(dst, &src)| *dst = src)
+            .count();
+    }
+}

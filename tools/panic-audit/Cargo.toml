@@ -1,0 +1,25 @@
+[package]
+name = "panic-audit"
+description = "Link-time proof that the public API has no reachable panic path (dev-only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "panic-audit"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Adds a deliberate panic path; the audit must then fail to link.
+probe = []
+
+[dependencies]
+tachyon-crypto = { path = "../.." }
+
+[lints]
+workspace = true

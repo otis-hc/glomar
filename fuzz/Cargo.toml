@@ -1,0 +1,60 @@
+[package]
+name = "tachyon-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tachyon-crypto = { path = ".." }
+# Independent implementations used as oracles; fuzz-only, never shipped.
+# RustCrypto unless noted; sha3 0.12 moved SHAKE into `shake`.
+aes = "0.9"
+aes-gcm = "0.11"
+aes-gcm-siv = "0.12"
+aes-siv = "0.8"
+cbc = "0.2"
+ccm = "0.6"
+ctr = "0.10"
+ocb3 = "0.2"
+ring = "0.17" # briansmith/ring
+sha2 = "0.11"
+sha3 = "0.12"
+shake = "0.1"
+x25519-dalek = "3" # dalek-cryptography
+
+# Own workspace: nightly-only, with its own lockfile.
+[workspace]
+members = ["."]
+
+# One [[bin]] per target; add new ones with `cargo fuzz add <name>`.
+[[bin]]
+name = "x25519"
+path = "fuzz_targets/x25519.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ed25519"
+path = "fuzz_targets/ed25519.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hashing"
+path = "fuzz_targets/hashing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aes"
+path = "fuzz_targets/aes.rs"
+test = false
+doc = false
+bench = false

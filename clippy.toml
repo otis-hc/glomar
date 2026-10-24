@@ -1,0 +1,7 @@
+# Field, scalar and point arithmetic is modular by definition: `+`, `-` and `*`
+# on these types cannot overflow. Paths are relative to the crate root.
+arithmetic-side-effects-allowed = [
+    "curve25519::field::Fe",
+    "curve25519::edwards::Point",
+    "curve25519::scalar::Scalar",
+]

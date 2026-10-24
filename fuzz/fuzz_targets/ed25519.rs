@@ -1,0 +1,44 @@
+//! Differential: keys and signatures are byte-identical to `ring`, and a
+//! signature with arbitrary bits of it and the key flipped is judged like
+//! `ring` judges it. The one allowed divergence: `ring` accepts non-canonical
+//! public keys, which RFC 8032 §5.1.3 (and we) reject.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use ring::signature::{self as theirs, KeyPair as _};
+use tachyon_crypto::fuzzing;
+use tachyon_crypto::signature::{self as ours, KeyPair as _};
+
+fuzz_target!(|input: ([u8; 32], Vec<u8>, [u8; 32], [u8; 64])| {
+    let (seed, msg, key_flips, sig_flips) = input;
+
+    let ring_key = theirs::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let our_key = ours::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    assert_eq!(
+        our_key.public_key().as_ref(),
+        ring_key.public_key().as_ref()
+    );
+    assert_eq!(our_key.sign(&msg).as_ref(), ring_key.sign(&msg).as_ref());
+
+    let mut public_key: [u8; 32] = our_key.public_key().as_ref().try_into().unwrap();
+    let mut sig: [u8; 64] = our_key.sign(&msg).as_ref().try_into().unwrap();
+    public_key
+        .iter_mut()
+        .zip(key_flips)
+        .for_each(|(b, f)| *b ^= f);
+    sig.iter_mut().zip(sig_flips).for_each(|(b, f)| *b ^= f);
+
+    let ours_ok = ours::UnparsedPublicKey::new(&ours::ED25519, &public_key)
+        .verify(&msg, &sig)
+        .is_ok();
+    let ring_ok = theirs::UnparsedPublicKey::new(&theirs::ED25519, &public_key)
+        .verify(&msg, &sig)
+        .is_ok();
+    if ours_ok != ring_ok {
+        assert!(
+            ring_ok && !fuzzing::ed25519_decodes(&public_key),
+            "unexplained divergence"
+        );
+    }
+});
