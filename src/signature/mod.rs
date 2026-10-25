@@ -1,8 +1,8 @@
 //! Signatures, API-compatible with `ring::signature` and `aws-lc-rs`.
 //!
-//! Ed25519 and Ed448 (RFC 8032), and ECDSA (FIPS 186-5) on P-256, P-384,
-//! P-521 and secp256k1, with fixed-length (`r || s`) or ASN.1 DER
-//! signatures.
+//! Ed25519 and Ed448 (RFC 8032), ECDSA (FIPS 186-5) on P-256, P-384, P-521
+//! and secp256k1, with fixed-length (`r || s`) or ASN.1 DER signatures, and
+//! RSA PKCS#1 v1.5 and PSS (RFC 8017; see [`crate::rsa`]).
 //!
 //! Every signing operation hedges its nonce with fresh randomness
 //! (draft-irtf-cfrg-det-sigs-with-noise), against fault and side-channel
@@ -36,6 +36,15 @@
 mod ecdsa;
 mod eddsa;
 
+pub use crate::rsa::{
+    PublicKey as RsaSubjectPublicKey, PublicKeyComponents as RsaPublicKeyComponents,
+    RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+    RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY, RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
+    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
+    RSA_PKCS1_3072_8192_SHA384, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512,
+    RSA_PSS_2048_8192_SHA256, RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512, RSA_PSS_SHA256,
+    RSA_PSS_SHA384, RSA_PSS_SHA512, RsaEncoding, RsaParameters, RsaSignatureEncoding,
+};
 pub use ecdsa::{
     ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED,
     ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P256_SHA384_ASN1, ECDSA_P256K1_SHA256_ASN1,
@@ -46,6 +55,9 @@ pub use ecdsa::{
     EcdsaKeyPair, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm,
 };
 pub use eddsa::{ED448, ED25519, Ed448KeyPair, Ed25519KeyPair, EdDSAParameters};
+
+/// An RSA key pair, for signing.
+pub type RsaKeyPair = crate::rsa::KeyPair;
 
 use crate::error::Unspecified;
 use crate::platform::hex::Hex;
@@ -185,7 +197,7 @@ impl<B: AsRef<[u8]>> fmt::Debug for UnparsedPublicKey<B> {
     }
 }
 
-mod sealed {
+pub(crate) mod sealed {
     pub trait Sealed {
         /// Whether `signature` over `msg` verifies under `public_key`.
         /// Variable time: every input is public.

@@ -21,6 +21,14 @@ impl<const N: usize> Zeroize for [u8; N] {
     }
 }
 
+impl<const N: usize> Zeroize for [u64; N] {
+    fn zeroize(&mut self) {
+        for limb in self {
+            overwrite(limb, 0);
+        }
+    }
+}
+
 /// Overwrites `target` with `value` in a way the optimiser may not remove.
 pub(crate) fn overwrite<T: Copy>(target: &mut T, value: T) {
     #[allow(

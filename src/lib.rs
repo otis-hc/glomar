@@ -60,6 +60,7 @@ pub mod agreement;
 pub mod cipher;
 pub mod cmac;
 pub mod digest;
+pub mod encoding;
 pub mod error;
 pub mod hkdf;
 pub mod hmac;
@@ -67,10 +68,12 @@ pub mod iv;
 pub mod key_wrap;
 pub mod pkcs8;
 pub mod rand;
+pub mod rsa;
 pub mod signature;
 
 // The primitives behind them.
 mod aes;
+mod bignum;
 mod block;
 mod curve25519;
 mod curve448;

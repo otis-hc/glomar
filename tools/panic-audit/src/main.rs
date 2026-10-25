@@ -17,8 +17,10 @@ use tachyon_crypto::cipher::{
 use tachyon_crypto::digest::{self, Context, ParallelXofContext, XofContext};
 use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap};
 use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
-use tachyon_crypto::signature::{self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair};
-use tachyon_crypto::{cmac, iv};
+use tachyon_crypto::signature::{
+    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair,
+};
+use tachyon_crypto::{cmac, iv, rsa};
 use tachyon_crypto::{hkdf, hmac};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
@@ -48,6 +50,8 @@ extern "C" fn main() -> i32 {
     exercise_agreement();
     exercise_digest();
     exercise_signature();
+    exercise_rsa();
+    exercise_rsa_encryption();
     exercise_aead();
     exercise_cipher();
     exercise_mac_and_wrap();
@@ -184,6 +188,87 @@ fn exercise_signature() {
     ] {
         let bad = signature::UnparsedPublicKey::new(black_box(alg), opaque_slice(&junk));
         let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+    }
+}
+
+fn exercise_rsa() {
+    let rng = SystemRandom::new();
+    let junk = [0x5au8; 300];
+    for alg in [
+        &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
+        &signature::RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
+        &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
+        &signature::RSA_PKCS1_2048_8192_SHA256,
+        &signature::RSA_PKCS1_2048_8192_SHA384,
+        &signature::RSA_PKCS1_2048_8192_SHA512,
+        &signature::RSA_PKCS1_3072_8192_SHA384,
+        &signature::RSA_PSS_2048_8192_SHA256,
+        &signature::RSA_PSS_2048_8192_SHA384,
+        &signature::RSA_PSS_2048_8192_SHA512,
+    ] {
+        let alg = black_box(alg);
+        let bad = signature::UnparsedPublicKey::new(alg, opaque_slice(&junk));
+        let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+        let components = signature::RsaPublicKeyComponents {
+            n: opaque_slice(&junk),
+            e: opaque_slice(&junk),
+        };
+        let _ = black_box(components.verify(alg, opaque_slice(&junk), opaque_slice(&junk)));
+    }
+    let _ = black_box(RsaKeyPair::from_der(opaque_slice(&junk)).is_ok());
+    let Ok(key_pair) = RsaKeyPair::from_pkcs8(opaque_slice(&junk)) else {
+        return;
+    };
+    let mut sig = [0u8; 512];
+    for encoding in [
+        &signature::RSA_PKCS1_SHA256,
+        &signature::RSA_PKCS1_SHA384,
+        &signature::RSA_PKCS1_SHA512,
+        &signature::RSA_PSS_SHA256,
+        &signature::RSA_PSS_SHA384,
+        &signature::RSA_PSS_SHA512,
+    ] {
+        let len = black_box(key_pair.public_modulus_len()).min(sig.len());
+        let out = sig.get_mut(..len).unwrap_or_default();
+        let _ = black_box(key_pair.sign(black_box(encoding), &rng, opaque_slice(&junk), out));
+        let digest = digest::digest(&digest::SHA256, opaque_slice(&junk));
+        let _ = black_box(key_pair.sign_digest(black_box(encoding), &digest, out));
+    }
+    let _ = black_box(key_pair.public().modulus_len());
+}
+
+fn exercise_rsa_encryption() {
+    let junk = [0x5au8; 300];
+    let mut out = [0u8; 1024];
+    if let Ok(public) = rsa::PublicEncryptingKey::from_der(opaque_slice(&junk)) {
+        if let Ok(oaep) = rsa::OaepPublicEncryptingKey::new(public.clone()) {
+            let alg = black_box(&rsa::OAEP_SHA256_MGF1SHA256);
+            let _ = black_box(
+                oaep.encrypt(alg, opaque_slice(&junk), &mut out, None)
+                    .is_ok(),
+            );
+        }
+        if let Ok(pkcs1) = rsa::Pkcs1PublicEncryptingKey::new(public) {
+            let _ = black_box(pkcs1.encrypt(opaque_slice(&junk), &mut out).is_ok());
+        }
+    }
+    let size = black_box(rsa::KeySize::Rsa2048);
+    let Ok(private) = rsa::PrivateDecryptingKey::generate(size) else {
+        return;
+    };
+    let mut ciphertext = [0u8; 256];
+    let label = Some(opaque_slice(&junk));
+    if let Ok(oaep) = rsa::OaepPrivateDecryptingKey::new(private.clone()) {
+        let alg = black_box(&rsa::OAEP_SHA512_MGF1SHA512);
+        let _ = black_box(
+            oaep.decrypt(alg, black_box(&ciphertext), &mut out, label)
+                .is_ok(),
+        );
+    }
+    if let Ok(pkcs1) = rsa::Pkcs1PrivateDecryptingKey::new(private) {
+        ciphertext[255] = black_box(7);
+        let _ = black_box(pkcs1.decrypt(black_box(&ciphertext), &mut out).is_ok());
     }
 }
 

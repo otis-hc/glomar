@@ -55,9 +55,30 @@ flow, memory addresses, or operands of variable-latency instructions.
   s2n-bignum's assembly is proven, by the same theorems, to take branches and
   memory addresses only from public values (pointers and sizes), assuming
   every other instruction's timing is data independent, and is checked
-  below like the Rust code. Signature verification (Ed25519, Ed448, ECDSA)
-  may be variable time (the Rust paths are): every input to it (key,
+  below like the Rust code. Signature verification (Ed25519, Ed448, ECDSA,
+  RSA) may be variable time (the Rust paths are): every input to it (key,
   message, signature) is public.
+- RSA signing and decryption share one constant-time core: Montgomery
+  multiplication with a masked final subtraction, a fixed 4-bit window
+  whose table entries are read by scanning the whole table, and Garner's
+  CRT recombination, all on masks; results are written as fixed-length
+  big-endian blocks, never trimmed of leading zeros. Key validation reveals
+  only its verdicts, the bit lengths of `p` and `q` (fixed by `n` once
+  valid), and the low bits of `d`, `dP` and `dQ` (1 in every valid key),
+  as in `ring`. The public self-check (`y^e = x`) is constant time in `y`.
+- RSA decryption's padding checks (OAEP and PKCS#1 v1.5) scan the whole
+  block on masks and fold every failure into one verdict, so their timing
+  reveals neither which check failed nor where the message starts until
+  the verdict is returned: no Manger or Marvin timing oracle. PKCS#1 v1.5
+  decryption still returns that verdict, which is Bleichenbacher's oracle
+  wherever an attacker sees it (see below).
+- RSA key generation reveals only why discarded candidates were rejected
+  (below the `√2` bound, too close to `p`, a small factor, `e | w - 1`, a
+  Miller-Rabin witness); each is drawn independently. Miller-Rabin, GCD,
+  LCM, division and `e^-1` on kept values are constant time.
+- The gate's RSA operations are the CRT core on secret-derived moduli and
+  exponents, and both padding decoders on secret blocks; not the key
+  checks, the public self-check, or key generation's rejection loop.
 - Rejection sampling reveals one bit per rejected candidate, as FIPS 186-5
   §A.2.2 and §A.3.2 allow: EC private key generation and RFC 6979's nonce
   loop branch on whether a candidate was in `[1, n - 1]` (probability of a
@@ -103,17 +124,24 @@ flow, memory addresses, or operands of variable-latency instructions.
   model of the instruction set. The Rust implementations, which run
   elsewhere and under Miri, are tested against it.
 - Tested: the hand-written code on top (Edwards and Weierstrass points, the
-  X25519 and X448 ladders, Ed25519, Ed448, ECDSA, ECDH, SHA-1, SHA-2,
-  Keccak, HMAC, HKDF, AES and its modes) against Wycheproof, NIST ACVP and
+  X25519 and X448 ladders, Ed25519, Ed448, ECDSA, ECDH, RSA and its
+  Montgomery arithmetic, SHA-1, SHA-2, Keccak, HMAC, HKDF, AES and its
+  modes) against Wycheproof, NIST ACVP and
   RFC 6979/7748/8032/7253/8452 and FIPS 180-4 vectors; the group laws on
   random inputs; ECDSA keys, PKCS#8 documents and signatures against `ring`
-  in both directions; HMAC and HKDF over every hash against RustCrypto;
+  in both directions; RSA key acceptance and PKCS#1 v1.5 signatures
+  identical to `ring`'s, PSS signatures verified both ways, generated keys
+  accepted by `ring`, NIST ACVP's PKCS#1 v1.5 SigVer/SigGen and its RSASP1
+  and RSADP primitives on CRT keys, Wycheproof's signature, OAEP and
+  PKCS#1 v1.5 decryption sets, and the Montgomery and key-generation
+  arithmetic against long division; HMAC and HKDF over every hash against RustCrypto;
   byte-identical keys and deterministic signatures to `ring` and
   ed25519-dalek, and hedged signatures verified by both; agreement of every
   AES, GHASH/POLYVAL and SHA-2 implementation with RustCrypto; every fused
   CTR, XEX and GCM kernel, and every Keccak tier, against the portable code;
-  and differential fuzzing of X25519, Ed25519, every hash and the AES modes
-  against independent implementations.
+  and differential fuzzing of X25519, Ed25519, every hash, the AES modes
+  and RSA (key parsing, signing and verification, against `ring`) against
+  independent implementations.
 - The SHA512-extension path has run only under
   Miri, through transcriptions of the instructions' pseudocode in the Intel
   Intrinsics Guide: no CPU the gate has seen implements them. SHA-1's
@@ -133,6 +161,25 @@ flow, memory addresses, or operands of variable-latency instructions.
 - EC PKCS#8 parsing accepts `ring`'s structure only (v1, named curve, public
   key present, parameters absent or matching) and checks the public key
   against the private key.
+- RSA private keys get `ring`'s checks (two primes of a multiple of 512
+  bits, `p * q = n`, `qInv * q = 1 mod p`, the ranges of `d`, `dP` and
+  `dQ`, `e >= 65537`), and every private-key result (signature or
+  decryption) is checked against `e` before it is used, so a fault in one
+  CRT half cannot reveal a prime (the Bellcore attack). Primality of
+  imported keys is not tested.
+- RSA signature verification re-encodes the expected PKCS#1 v1.5 block and
+  compares it whole, so no lax `DigestInfo` parsing (Bleichenbacher's
+  `e = 3` forgery, BERserk); signatures must be exactly the modulus's
+  length and in `[1, n - 1]`.
+- RSA decryption rejects ciphertexts outside `1 < c < n - 1`
+  (SP 800-56B rev. 2 §7.1.2.1). OAEP failures are one undifferentiated
+  error. PKCS#1 v1.5 decryption returns whether the padding was valid, as
+  `aws-lc-rs` does: a padding oracle (Bleichenbacher, 1998) wherever that
+  is observable, so it is for legacy protocols only.
+- RSA key generation follows FIPS 186-5 §A.1.3: random primes above
+  `√2 · 2^(bits - 1)`, `|p - q| >= 2^(bits - 99)`, trial division by 1024
+  primes and `aws-lc`'s Miller-Rabin round counts; `d > 2^(nlen / 2)`, and
+  a pairwise signature test before the key is returned.
 - Ed25519 verification is `ring`'s cofactorless check, except that public keys
   must be canonical (RFC 8032 §5.1.3). `ring` also accepts e.g. `p + 1` for the
   identity, under which any `([S]B, S)` verifies.

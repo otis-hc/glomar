@@ -53,6 +53,18 @@ impl KeyRejected {
     pub(crate) const fn version_not_supported() -> Self {
         Self("VersionNotSupported")
     }
+
+    pub(crate) const fn too_small() -> Self {
+        Self("TooSmall")
+    }
+
+    pub(crate) const fn too_large() -> Self {
+        Self("TooLarge")
+    }
+
+    pub(crate) const fn private_modulus_len_not_multiple_of_512_bits() -> Self {
+        Self("PrivateModulusLenNotMultipleOf512Bits")
+    }
 }
 
 impl fmt::Display for KeyRejected {

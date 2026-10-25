@@ -18,8 +18,9 @@ use crate::curve25519::{ladder_step, x25519, x25519_base};
 use crate::digest::{
     self, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
 };
-use crate::field::{Field, Scalar as _};
+use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
 use crate::platform::ct::{Choice, Select};
+use crate::rsa::crt::{Crt, N_LIMBS, PRIME_LIMBS};
 use crate::weierstrass::ecdsa::{HmacDrbg, sign_with_nonce};
 use crate::weierstrass::p256::{self, P256};
 use crate::weierstrass::p384::P384;
@@ -32,7 +33,7 @@ use crate::{aead, aes, cipher, cmac, hkdf, hmac, key_wrap, polyval};
 /// Runs every kernel and operation on `secret`, with `public` for the
 /// non-secret operands, and returns outputs that are meant to be revealed.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 38] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 40] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -115,6 +116,8 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 38] {
         op_x448(secret, public),
         op_ed448(secret, public),
         op_mac_kdf(secret, public),
+        op_rsa(secret, public),
+        op_rsa_padding(secret),
     ]
 }
 
@@ -622,5 +625,57 @@ fn op_mac_kdf(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let _ = expanded.fill(&mut okm);
     }
     fold(&mut out, &okm);
+    out
+}
+
+/// RSA signing's secret step (RFC 8017 §5.1.2): both CRT exponentiations,
+/// with their Montgomery set-up, and Garner's recombination, on odd 1024-bit
+/// moduli and exponents made from the secret. Primality does not matter to
+/// timing; the key checks and the public self-check are left out. The input
+/// is public.
+#[inline(never)]
+fn op_rsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let [s0, s1] = halves(secret);
+    let limbs = |seed: &[u8], top: u8, bottom: u8| {
+        let mut be = cycled::<128>(seed);
+        if let Some((first, rest)) = be.split_first_mut() {
+            *first = *first & 0x7f | top;
+            if let Some(last) = rest.last_mut() {
+                *last |= bottom;
+            }
+        }
+        words_from_be::<PRIME_LIMBS>(&be)
+    };
+    let (p, q) = (limbs(&s0, 0x80, 1), limbs(&s1, 0x80, 1));
+    let (dp, dq, q_inv) = (limbs(&s1, 0, 1), limbs(&s0, 0, 1), limbs(secret, 0, 0));
+    let crt = Crt::new([&p, &q], [&dp, &dq], &q_inv, 1024);
+    let m = crt.private_op(&words_from_be::<N_LIMBS>(&cycled::<256>(public)));
+    let mut out = [0; 256];
+    words_to_be(&m.0, &mut out);
+    fold_slice(&out)
+}
+
+/// RSA decryption's padding checks (RFC 8017 §7.1.2 step 3, §7.2.2 step 3)
+/// on a secret block that starts as both schemes require, so the scans run
+/// past their first checks. Only the verdict and the message's offset are
+/// revealed, as the API does: the timing side of Bleichenbacher's, Manger's
+/// and Marvin's attacks. The session-key decoding reveals nothing.
+#[inline(never)]
+fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
+    let mut em = cycled::<256>(secret);
+    let [first, second, ..] = &mut em;
+    (*first, *second) = (0, 2);
+    let (pkcs1_valid, pkcs1_start) = crate::rsa::eme::pkcs1_decode(&em);
+    let mut session_key = cycled::<32>(secret);
+    crate::rsa::eme::pkcs1_decode_session_key(&em, &mut session_key);
+    let (oaep_valid, oaep_start) = crate::rsa::eme::oaep_decode(&SHA256, b"", &mut em);
+    let mut out = fold_slice(&em);
+    fold(&mut out, &session_key);
+    // Offsets are below 2^16; folding whole `usize`s gets vectorised.
+    let ([p0, p1, ..], [o0, o1, ..]) = (pkcs1_start.to_le_bytes(), oaep_start.to_le_bytes());
+    fold(
+        &mut out,
+        &[pkcs1_valid.bit(), oaep_valid.bit(), p0, p1, o0, o1],
+    );
     out
 }

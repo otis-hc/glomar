@@ -1,0 +1,344 @@
+use super::*;
+use crate::rand::SystemRandom;
+use crate::signature::{KeyPair as _, UnparsedPublicKey};
+use crate::test_vectors::{Acvp, hex, wycheproof};
+use serde_json::Value;
+use std::vec::Vec;
+
+const SIG_GEN: [&str; 3] = [
+    "rsa_pkcs1_2048_sig_gen_test",
+    "rsa_pkcs1_3072_sig_gen_test",
+    "rsa_pkcs1_4096_sig_gen_test",
+];
+
+fn groups(json: &Value) -> &Vec<Value> {
+    json["testGroups"].as_array().unwrap()
+}
+
+fn field(value: &Value, name: &str) -> Vec<u8> {
+    hex(value[name].as_str().unwrap())
+}
+
+/// Every Wycheproof PKCS#1 v1.5 and PSS verification case: valid
+/// signatures verify, invalid ones (bad padding, BER `DigestInfo`, wrong
+/// hash, `s >= n`, ...) do not.
+#[test]
+fn wycheproof_verify() {
+    for (file, algorithm) in [
+        (
+            "rsa_signature_2048_sha256_test",
+            &RSA_PKCS1_2048_8192_SHA256,
+        ),
+        (
+            "rsa_signature_2048_sha512_test",
+            &RSA_PKCS1_2048_8192_SHA512,
+        ),
+        (
+            "rsa_signature_3072_sha384_test",
+            &RSA_PKCS1_3072_8192_SHA384,
+        ),
+        (
+            "rsa_signature_4096_sha512_test",
+            &RSA_PKCS1_2048_8192_SHA512,
+        ),
+        (
+            "rsa_signature_8192_sha256_test",
+            &RSA_PKCS1_2048_8192_SHA256,
+        ),
+        (
+            "rsa_pss_2048_sha256_mgf1_32_test",
+            &RSA_PSS_2048_8192_SHA256,
+        ),
+        (
+            "rsa_pss_2048_sha384_mgf1_48_test",
+            &RSA_PSS_2048_8192_SHA384,
+        ),
+        (
+            "rsa_pss_4096_sha512_mgf1_64_test",
+            &RSA_PSS_2048_8192_SHA512,
+        ),
+    ] {
+        let json = wycheproof(file);
+        let mut valid = 0;
+        for group in groups(&json) {
+            let key = field(group, "publicKeyAsn");
+            let key = UnparsedPublicKey::new(algorithm, &key);
+            for t in group["tests"].as_array().unwrap() {
+                let ok = key.verify(&field(t, "msg"), &field(t, "sig")).is_ok();
+                match t["result"].as_str().unwrap() {
+                    "valid" => {
+                        assert!(ok, "{file} tcId {}", t["tcId"]);
+                        valid += 1;
+                    }
+                    "invalid" => assert!(!ok, "{file} tcId {}", t["tcId"]),
+                    _ => {}
+                }
+            }
+        }
+        assert!(valid >= 5, "{file}: {valid} valid cases");
+    }
+}
+
+/// Wycheproof's private keys: accepted or rejected exactly as `ring` does
+/// (e = 3 keys are rejected), and the accepted ones sign Wycheproof's
+/// PKCS#1 v1.5 signatures byte for byte.
+#[test]
+fn wycheproof_sign() {
+    let rng = SystemRandom::new();
+    let mut signed = 0;
+    for file in SIG_GEN {
+        let json = wycheproof(file);
+        for group in groups(&json) {
+            let pkcs8 = field(group, "privateKeyPkcs8");
+            let ours = KeyPair::from_pkcs8(&pkcs8);
+            match (&ours, ring::rsa::KeyPair::from_pkcs8(&pkcs8)) {
+                (Ok(_), Ok(_)) => {}
+                (Err(a), Err(b)) => assert_eq!(std::format!("{a}"), std::format!("{b}")),
+                (a, b) => panic!("{file}: ours {a:?}, ring's {b:?}"),
+            }
+            let encoding = match group["sha"].as_str().unwrap() {
+                "SHA-256" => &RSA_PKCS1_SHA256,
+                "SHA-384" => &RSA_PKCS1_SHA384,
+                "SHA-512" => &RSA_PKCS1_SHA512,
+                _ => continue,
+            };
+            let Ok(key) = ours else { continue };
+            for t in group["tests"].as_array().unwrap() {
+                if t["result"] == "valid" {
+                    let mut sig = std::vec![0; key.public_modulus_len()];
+                    key.sign(encoding, &rng, &field(t, "msg"), &mut sig)
+                        .unwrap();
+                    assert_eq!(sig, field(t, "sig"), "{file} tcId {}", t["tcId"]);
+                    signed += 1;
+                }
+            }
+        }
+    }
+    assert!(signed >= 60, "{signed} signatures");
+}
+
+/// With `ring`, on one key of each size and a random message per encoding:
+/// the same public key, identical PKCS#1 v1.5 signatures, and each side's
+/// PSS signatures verified by the other.
+#[test]
+fn matches_ring() {
+    use ring::signature as theirs;
+    let rng = SystemRandom::new();
+    let ring_rng = ring::rand::SystemRandom::new();
+    for file in SIG_GEN {
+        let json = wycheproof(file);
+        let pkcs8 = field(&groups(&json)[0], "privateKeyPkcs8");
+        let (ours, ring_key) = (
+            KeyPair::from_pkcs8(&pkcs8).unwrap(),
+            theirs::RsaKeyPair::from_pkcs8(&pkcs8).unwrap(),
+        );
+        let public_key = ours.public_key().as_ref();
+        assert_eq!(public_key, ring_key.public().as_ref());
+        let components = PublicKeyComponents::<Vec<u8>>::from(ours.public_key());
+        let cases: [(_, &'static dyn theirs::RsaEncoding, _, _); 4] = [
+            (
+                &RSA_PKCS1_SHA256,
+                &theirs::RSA_PKCS1_SHA256,
+                &RSA_PKCS1_2048_8192_SHA256,
+                &theirs::RSA_PKCS1_2048_8192_SHA256,
+            ),
+            (
+                &RSA_PKCS1_SHA512,
+                &theirs::RSA_PKCS1_SHA512,
+                &RSA_PKCS1_2048_8192_SHA512,
+                &theirs::RSA_PKCS1_2048_8192_SHA512,
+            ),
+            (
+                &RSA_PSS_SHA256,
+                &theirs::RSA_PSS_SHA256,
+                &RSA_PSS_2048_8192_SHA256,
+                &theirs::RSA_PSS_2048_8192_SHA256,
+            ),
+            (
+                &RSA_PSS_SHA384,
+                &theirs::RSA_PSS_SHA384,
+                &RSA_PSS_2048_8192_SHA384,
+                &theirs::RSA_PSS_2048_8192_SHA384,
+            ),
+        ];
+        for (encoding, ring_encoding, verify, ring_verify) in cases {
+            let msg: Vec<u8> = (0..rand::random_range(0..200))
+                .map(|_| rand::random())
+                .collect();
+            let (mut sig, mut ring_sig) = (
+                std::vec![0; ours.public_modulus_len()],
+                std::vec![0; ours.public_modulus_len()],
+            );
+            ours.sign(encoding, &rng, &msg, &mut sig).unwrap();
+            ring_key
+                .sign(ring_encoding, &ring_rng, &msg, &mut ring_sig)
+                .unwrap();
+            if verify.name.starts_with("RSA_PKCS1") {
+                assert_eq!(sig, ring_sig, "{file} {encoding:?}");
+            }
+            theirs::UnparsedPublicKey::new(ring_verify, public_key)
+                .verify(&msg, &sig)
+                .unwrap();
+            UnparsedPublicKey::new(verify, public_key)
+                .verify(&msg, &ring_sig)
+                .unwrap();
+            components.verify(verify, &msg, &ring_sig).unwrap();
+        }
+    }
+}
+
+/// The integers of a PKCS#8 document's `RSAPrivateKey`, version first.
+fn integers(pkcs8: &[u8]) -> Vec<Vec<u8>> {
+    let der = crate::pkcs8::unwrap_v1(pkcs8, &keypair::RSA_ENCRYPTION).unwrap();
+    let mut key = Reader::new(Reader::new(der).read(der::SEQUENCE).unwrap());
+    (0..9)
+        .map(|_| key.read_unsigned().unwrap().to_vec())
+        .collect()
+}
+
+/// Truncated documents are rejected, and so is a key whose `dP` passes
+/// the construction checks but is wrong: the signature's self-check fails,
+/// and the output buffer is zeroed.
+#[test]
+fn rejects_bad_keys() {
+    let json = wycheproof(SIG_GEN[0]);
+    let group = &groups(&json)[1];
+    let pkcs8 = field(group, "privateKeyPkcs8");
+    for cut in 0..pkcs8.len() {
+        assert!(KeyPair::from_pkcs8(&pkcs8[..cut]).is_err(), "len {cut}");
+    }
+
+    // Version, n, e, d, p, q, dP, dQ, qInv.
+    let mut parts = integers(&pkcs8);
+    *parts[6].last_mut().unwrap() ^= 2;
+    let part = |i: usize| parts[i].clone();
+    let components = KeyPairComponents {
+        public_key: PublicKeyComponents {
+            n: part(1),
+            e: part(2),
+        },
+        d: part(3),
+        p: part(4),
+        q: part(5),
+        dP: part(6),
+        dQ: part(7),
+        qInv: part(8),
+    };
+    let faulty = KeyPair::from_components(&components).unwrap();
+    let mut sig = std::vec![0xaa; faulty.public_modulus_len()];
+    assert!(
+        faulty
+            .sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), b"msg", &mut sig)
+            .is_err()
+    );
+    assert!(sig.iter().all(|&b| b == 0));
+
+    let swapped = KeyPairComponents {
+        p: components.q.clone(),
+        q: components.p.clone(),
+        ..components
+    };
+    assert_eq!(
+        KeyPair::from_components(&swapped).unwrap_err(),
+        KeyRejected::inconsistent_components()
+    );
+}
+
+/// NIST ACVP's PKCS#1 v1.5 SHA-256 signatures (FIPS 186-5 `SigVer`, and the
+/// server's own `SigGen` results): NIST's verdicts, except that exponents of
+/// `2^33` or more are rejected, as in `ring`. NIST's PSS sets use SHA-3,
+/// SHAKE or salts shorter than the digest, which neither supports.
+#[test]
+fn acvp_verify() {
+    let mut verified = 0;
+    for dir in ["RSA-SigVer-FIPS186-5", "RSA-SigGen-FIPS186-5"] {
+        let set = Acvp::load(dir);
+        for case in set.cases() {
+            let group = case.group;
+            if group["sigType"] != "pkcs1v1.5"
+                || group["hashAlg"] != "SHA2-256"
+                || group.get("conformance").is_some()
+            {
+                continue;
+            }
+            let (key, sig) = if group.get("n").is_some() {
+                (group, case.test)
+            } else {
+                (case.expected_group, case.expected)
+            };
+            let e = field(key, "e");
+            let e_supported = e.iter().fold(0u128, |acc, &b| acc << 8 | u128::from(b)) < 1 << 33;
+            let expected = case.expected["testPassed"].as_bool().unwrap_or(true) && e_supported;
+            let components = PublicKeyComponents {
+                n: field(key, "n"),
+                e,
+            };
+            let ok = components
+                .verify(
+                    &RSA_PKCS1_2048_8192_SHA256,
+                    &field(case.test, "message"),
+                    &field(sig, "signature"),
+                )
+                .is_ok();
+            assert_eq!(ok, expected, "{dir} tcId {}", case.test["tcId"]);
+            verified += usize::from(ok);
+        }
+    }
+    assert!(verified >= 5, "{verified} verified");
+}
+
+/// NIST ACVP's RSASP1 and RSADP cases with CRT keys, on the secret core:
+/// each key passes [`crt::Crt::check`] and `x^d mod n` matches. NIST's
+/// failures are exactly the inputs refused before it: `x >= n`, and for
+/// decryption also `c` outside `1 < c < n - 1`.
+#[test]
+fn acvp_primitives() {
+    use crate::bignum::Modulus;
+    use crate::field::words_from_be;
+    use crt::{N_LIMBS, PRIME_LIMBS};
+    for (dir, input, output) in [
+        ("RSA-SignaturePrimitive-2.0", "message", "signature"),
+        ("RSA-DecryptionPrimitive-Sp800-56Br2", "ct", "pt"),
+    ] {
+        let set = Acvp::load(dir);
+        let mut computed = 0;
+        for case in set.cases() {
+            if case.group["keyMode"] != "crt" {
+                continue;
+            }
+            let test = case.test;
+            let prime = |name| words_from_be::<PRIME_LIMBS>(&field(test, name));
+            let n_bytes = field(test, "n");
+            let bits = bit_len(n_bytes.len(), n_bytes[0]);
+            let n = Modulus::new(&words_from_be::<N_LIMBS>(&n_bytes), bits);
+            let crt = crt::Crt::new(
+                [&prime("p"), &prime("q")],
+                [&prime("dmp1"), &prime("dmq1")],
+                &prime("iqmp"),
+                bits >> 1,
+            );
+            crt.check().unwrap();
+
+            let base = words_from_be::<N_LIMBS>(&field(test, input));
+            let accepted = if output == "pt" {
+                keypair::ciphertext_in_range(&n, &base)
+            } else {
+                n.contains(&base).bit() == 1
+            };
+            let expected = &case.expected;
+            assert_eq!(
+                accepted,
+                expected["testPassed"].as_bool().unwrap(),
+                "{dir} tcId {}",
+                test["tcId"]
+            );
+            if accepted {
+                let result = crt.private_op(&base);
+                let want = words_from_be::<N_LIMBS>(&field(expected, output));
+                assert_eq!(result.0, want, "{dir} tcId {}", test["tcId"]);
+                computed += 1;
+            }
+        }
+        assert!(computed >= 30, "{dir}: {computed} computed");
+    }
+}

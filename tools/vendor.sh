@@ -79,6 +79,14 @@ WYCHEPROOF_FILES=(
     hkdf_sha1_test hkdf_sha256_test hkdf_sha384_test hkdf_sha512_test
     aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_cmac_test
     aes_cbc_pkcs5_test aes_xts_test aes_wrap_test
+    rsa_signature_2048_sha256_test rsa_signature_2048_sha512_test rsa_signature_3072_sha384_test
+    rsa_signature_4096_sha512_test rsa_signature_8192_sha256_test
+    rsa_pss_2048_sha256_mgf1_32_test rsa_pss_2048_sha384_mgf1_48_test
+    rsa_pss_4096_sha512_mgf1_64_test
+    rsa_pkcs1_2048_sig_gen_test rsa_pkcs1_3072_sig_gen_test rsa_pkcs1_4096_sig_gen_test
+    rsa_oaep_2048_sha1_mgf1sha1_test rsa_oaep_2048_sha256_mgf1sha256_test
+    rsa_oaep_2048_sha384_mgf1sha384_test rsa_oaep_3072_sha512_mgf1sha512_test
+    rsa_oaep_4096_sha256_mgf1sha256_test rsa_pkcs1_2048_test rsa_pkcs1_4096_test
 )
 ACVP_DIRS=(
     SHA2-224-1.0 SHA2-256-1.0 SHA2-384-1.0 SHA2-512-1.0 SHA2-512-224-1.0 SHA2-512-256-1.0
@@ -87,6 +95,8 @@ ACVP_DIRS=(
     EDDSA-KeyGen-1.0 EDDSA-SigGen-1.0 EDDSA-SigVer-1.0
     ACVP-AES-ECB-1.0 ACVP-AES-CBC-1.0 ACVP-AES-CFB128-1.0 ACVP-AES-CTR-1.0 ACVP-AES-XTS-2.0
     ACVP-AES-GCM-1.0 ACVP-AES-GCM-SIV-1.0 ACVP-AES-CCM-1.0 CMAC-AES-1.0 ACVP-AES-KW-1.0
+    RSA-SigVer-FIPS186-5 RSA-SigGen-FIPS186-5 RSA-SignaturePrimitive-2.0
+    RSA-DecryptionPrimitive-Sp800-56Br2
 )
 
 work="$(mktemp -d)"

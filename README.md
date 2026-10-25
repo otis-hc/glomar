@@ -1,4 +1,4 @@
-# tachyon-crypto
+# Tachyon Crypto
 
 Constant-time cryptography in Rust, with formally verified assembly for
 elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
@@ -96,6 +96,21 @@ extension is used where available.
   attacks; the signatures are standard RFC 8032 / FIPS 186-5 ones that
   every verifier accepts, but signing a message twice gives two different
   signatures.
+- `rsa` and `signature`: RSA (RFC 8017) in pure Rust, on constant-time
+  Montgomery arithmetic.
+  - Signatures, PKCS#1 v1.5 and PSS: verification with 1024- to 8192-bit
+    moduli (`RSA_PKCS1_2048_8192_SHA256`, `RSA_PSS_2048_8192_SHA384`,
+    `RsaPublicKeyComponents`, ...); signing with `RsaKeyPair` (`from_pkcs8`,
+    `from_der`, `from_components`) and `RSA_PKCS1_SHA256`, ...,
+    `RSA_PSS_SHA512`, plus `aws-lc-rs`'s `sign_digest`. PKCS#1 v1.5
+    signatures are byte-identical to `ring`'s.
+  - Encryption, in `aws-lc-rs`'s API: OAEP with SHA-1/256/384/512
+    (`OaepPublicEncryptingKey`, `OaepPrivateDecryptingKey`) and PKCS#1 v1.5
+    (`Pkcs1PublicEncryptingKey`, `Pkcs1PrivateDecryptingKey`, legacy only).
+  - Key generation (`RsaKeyPair::generate`, `PrivateDecryptingKey::generate`)
+    of 2048, 3072, 4096 and 8192 bits with `e = 65537`, FIPS 186-5 §A.1.3,
+    as in `aws-lc-rs`; `encoding::AsDer` serializes keys to PKCS#8 and
+    X.509 `SubjectPublicKeyInfo`.
 - `hmac`: HMAC over SHA-1 (legacy), SHA-224/256/384/512 and
   SHA3-224/256/384/512; `hkdf`: HKDF over the same, bar SHA-224.
 - `aead`: AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB and AES-SIV with
@@ -131,6 +146,14 @@ These are deliberate, not findings:
   `from_private_key_and_public_key` take an RNG; `aws-lc-rs`'s take none.
   Code written for `aws-lc-rs` needs that one argument added.
 - **ECDSA and ECDH public keys are uncompressed points only**, as in `ring`.
+- **RSA keys follow `ring`'s rules**, extended to `aws-lc-rs`'s 8192 bits:
+  private keys are two-prime, 2048 to 8192 bits (`ring`: 4096), with primes
+  of a multiple of 512 bits and `65537 <= e < 2^33`; verification takes
+  1024 to 8192 bits and `3 <= e < 2^33`. Multi-prime keys are rejected.
+- **RSA PKCS#1 v1.5 decryption returns `Err` on bad padding**, as
+  `aws-lc-rs` does. Its check is constant time (no Marvin-style timing
+  leak), but the `Ok`/`Err` result is itself Bleichenbacher's padding
+  oracle wherever an attacker can observe it: use OAEP.
 - **secp256k1 ECDSA accepts high `s`**, as FIPS 186-5 and SEC 1 define
   ECDSA; Bitcoin's low-`s` rule belongs to its protocol.
 
@@ -157,6 +180,9 @@ Licensed under the [0BSD license](LICENSE).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this crate shall be licensed as above, without any additional terms or conditions.
+
+Tachyon Crypto is an independent project, not affiliated with or endorsed by developer(s) of ring or aws-lc.
+"ring" or "aws-lc" or "aws-lc-rs" is used only to describe what Tachyon Crypto is compatible with.
 
 Vendored code and test vectors keep their upstream licenses, next to
 them in `vendor/` and `vectors/`.

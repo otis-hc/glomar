@@ -85,6 +85,7 @@ REVIEWED = {
     "vunpcklpd": "VEX form of UNPCKLPD, as VPUNPCKLQDQ (Table 1)",
     "vunpckhpd": "VEX form of UNPCKHPD, as VPUNPCKHQDQ (Table 1)",
     "vbroadcastsd": "broadcasts a qword in the double domain, as VPBROADCASTQ (Table 1)",
+    "vbroadcastss": "broadcasts a dword in the float domain, as VPBROADCASTD (Table 1)",
     "movlhps": "low qword into the high half, as PUNPCKLQDQ (Table 1)",
     "vmovlhps": "VEX form of MOVLHPS, as VPUNPCKLQDQ (Table 1)",
     "movhlps": "high qword into the low half, as PUNPCKHQDQ (Table 1)",
@@ -113,9 +114,12 @@ REVIEWED = {
     "vsha512msg2": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
 }
 # Not in Table 1, accepted after review only inside functions whose names
-# start with the given prefix.
+# start with one of the given prefixes.
+S2N_P521 = ("tachyon_bignum_", "tachyon_p521_", "Lp521_")
 SCOPED = {
-    "xchg": ("tachyon_crypto::platform::cpu::", "saves rbx, which LLVM reserves, around CPUID"),
+    "xchg": (("tachyon_crypto::platform::cpu::",), "saves rbx, which LLVM reserves, around CPUID"),
+    "stc": (S2N_P521, "sets CF, no data operand; covered by s2n-bignum's constant-time proof"),
+    "cmc": (S2N_P521, "complements CF, no data operand; covered by s2n-bignum's constant-time proof"),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
 # String instructions under `rep` (REP_MOVSB etc. in Table 1).
@@ -287,8 +291,9 @@ def main(args):
     for mnemonic, count in sorted(audit.reviewed.items()):
         print(f"asm-audit: reviewed {mnemonic} x{count}: {REVIEWED[mnemonic]}")
     for mnemonic, count in sorted(audit.scoped.items()):
-        prefix, reason = SCOPED[mnemonic]
-        print(f"asm-audit: reviewed {mnemonic} x{count} in {prefix}*: {reason}")
+        prefixes, reason = SCOPED[mnemonic]
+        where = ", ".join(f"{p}*" for p in prefixes)
+        print(f"asm-audit: reviewed {mnemonic} x{count} in {where}: {reason}")
     return 1 if failed else 0
 
 

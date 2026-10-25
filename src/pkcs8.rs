@@ -1,6 +1,6 @@
 //! PKCS#8 (RFC 5958) documents in the encodings `ring` reads and writes:
-//! Ed25519 and Ed448 (RFC 8410), and EC private keys (RFC 5915, SEC 1
-//! §C.4) for ECDSA.
+//! Ed25519 and Ed448 (RFC 8410), EC private keys (RFC 5915, SEC 1 §C.4) for
+//! ECDSA, and (read only) RSA private keys (RFC 8017 §A.1.2).
 //!
 //! `EdDSA` documents are matched against two fixed byte layouts each, not
 //! parsed as general DER. EC documents are parsed as DER, accepting only
@@ -157,6 +157,35 @@ impl Drop for EdParsed {
     fn drop(&mut self) {
         self.seed.zeroize();
     }
+}
+
+/// The private key of a v1 `PrivateKeyInfo` whose `AlgorithmIdentifier` is
+/// exactly `algorithm`, as `ring` reads RSA documents: attributes are
+/// ignored, and v2 documents rejected.
+pub(crate) fn unwrap_v1<'a>(input: &'a [u8], algorithm: &[u8]) -> Result<&'a [u8], KeyRejected> {
+    let bad = KeyRejected::invalid_encoding;
+    let mut outer = Reader::new(input);
+    let mut info = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
+    if !outer.is_empty() {
+        return Err(bad());
+    }
+    let v1 = match info.read(der::INTEGER) {
+        Some([0]) => true,
+        Some([1]) => false,
+        Some([v]) if v & 0x80 == 0 => return Err(KeyRejected::version_not_supported()),
+        _ => return Err(bad()),
+    };
+    if info.read(der::SEQUENCE).ok_or_else(bad)? != algorithm {
+        return Err(KeyRejected::wrong_algorithm());
+    }
+    if !v1 {
+        return Err(KeyRejected::version_not_supported());
+    }
+    let key = info.read(der::OCTET_STRING).ok_or_else(bad)?;
+    if info.peek(der::CONTEXT_0) {
+        info.read(der::CONTEXT_0).ok_or_else(bad)?;
+    }
+    if info.is_empty() { Ok(key) } else { Err(bad()) }
 }
 
 /// `id-ecPublicKey` (RFC 5480 §2.1.1), as an encoded `OBJECT IDENTIFIER`.

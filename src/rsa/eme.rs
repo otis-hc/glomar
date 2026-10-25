@@ -1,0 +1,157 @@
+//! EME-OAEP (RFC 8017 §7.1) with MGF1 over the same hash, and
+//! EME-PKCS1-v1_5 (§7.2).
+//!
+//! Decoding is constant time up to one verdict: every way a decoded block
+//! can be malformed (the leading byte, the label hash, the separator, the
+//! padding length) gives the same failure, so it does not reveal which, as
+//! Manger's attack on OAEP needs. Only once the block is valid does the
+//! message's position, which its returned length reveals anyway, steer the
+//! code.
+
+use super::padding::mgf1;
+use crate::digest::{self, Algorithm};
+use crate::error::Unspecified;
+use crate::platform::ct::{self, Choice};
+use crate::rand::SecureRandom;
+
+/// EME-OAEP encoding of `msg` into `em`, as long as the modulus.
+pub(super) fn oaep_encode(
+    algorithm: &'static Algorithm,
+    label: &[u8],
+    msg: &[u8],
+    em: &mut [u8],
+    rng: &dyn SecureRandom,
+) -> Result<(), Unspecified> {
+    let h_len = algorithm.output_len();
+    // Step 1.b: `mLen <= k - 2hLen - 2`.
+    let max = em
+        .len()
+        .saturating_sub(h_len.saturating_mul(2))
+        .checked_sub(2);
+    if max.is_none_or(|max| msg.len() > max) {
+        return Err(Unspecified);
+    }
+    let (zero, rest) = em.split_first_mut().ok_or(Unspecified)?;
+    *zero = 0;
+    let (seed, db) = rest.split_at_mut_checked(h_len).ok_or(Unspecified)?;
+    // DB = lHash || PS || 0x01 || M.
+    let (l_hash, rest) = db.split_at_mut_checked(h_len).ok_or(Unspecified)?;
+    copy(l_hash, digest::digest(algorithm, label).as_ref());
+    let ps_len = rest.len().saturating_sub(msg.len()).saturating_sub(1);
+    let (ps, rest) = rest.split_at_mut_checked(ps_len).ok_or(Unspecified)?;
+    ps.fill(0);
+    let (one, m) = rest.split_first_mut().ok_or(Unspecified)?;
+    *one = 1;
+    copy(m, msg);
+    rng.fill(seed)?;
+    mgf1(algorithm, seed, db);
+    mgf1(algorithm, db, seed);
+    Ok(())
+}
+
+/// EME-OAEP decoding of `em` in place: whether it is valid, and if so where
+/// the message starts.
+pub(crate) fn oaep_decode(
+    algorithm: &'static Algorithm,
+    label: &[u8],
+    em: &mut [u8],
+) -> (Choice, usize) {
+    let h_len = algorithm.output_len();
+    let Some((y, rest)) = em.split_first_mut() else {
+        return (Choice::from_bit(0), 0);
+    };
+    let Some((seed, db)) = rest.split_at_mut_checked(h_len) else {
+        return (Choice::from_bit(0), 0);
+    };
+    mgf1(algorithm, db, seed);
+    mgf1(algorithm, seed, db);
+    let Some((l_hash, rest)) = db.split_at_checked(h_len) else {
+        return (Choice::from_bit(0), 0);
+    };
+    let expected = digest::digest(algorithm, label);
+    // The first nonzero byte after `lHash` must be 0x01.
+    let (mut looking, mut bad, mut index) = (1u8, 0u8, 0usize);
+    for (i, &b) in rest.iter().enumerate() {
+        let (zero, one) = (Choice::equal(b, 0).bit(), Choice::equal(b, 1).bit());
+        index |= i & usize_mask(looking & one);
+        bad |= looking & ((zero | one) ^ 1);
+        looking &= zero;
+    }
+    let valid = Choice::equal(*y, 0).bit()
+        & ct::bytes_equal(l_hash, expected.as_ref()).bit()
+        & (looking ^ 1)
+        & (bad ^ 1);
+    let start = index.wrapping_add(h_len.wrapping_mul(2)).wrapping_add(2);
+    (Choice::from_bit(valid), start)
+}
+
+/// EME-PKCS1-v1_5 encoding of `msg` into `em`: `00 02 PS 00 M` with at
+/// least 8 random nonzero bytes of `PS`.
+pub(super) fn pkcs1_encode(
+    msg: &[u8],
+    em: &mut [u8],
+    rng: &dyn SecureRandom,
+) -> Result<(), Unspecified> {
+    let ps_len = em.len().saturating_sub(msg.len()).checked_sub(3);
+    let Some(ps_len) = ps_len.filter(|&len| len >= 8) else {
+        return Err(Unspecified);
+    };
+    let (head, rest) = em.split_at_mut_checked(2).ok_or(Unspecified)?;
+    copy(head, &[0, 2]);
+    let (ps, rest) = rest.split_at_mut_checked(ps_len).ok_or(Unspecified)?;
+    rng.fill(ps)?;
+    for b in ps.iter_mut() {
+        while *b == 0 {
+            rng.fill(core::slice::from_mut(b))?;
+        }
+    }
+    let (zero, m) = rest.split_first_mut().ok_or(Unspecified)?;
+    *zero = 0;
+    copy(m, msg);
+    Ok(())
+}
+
+/// EME-PKCS1-v1_5 decoding of `em`: whether it is valid, and if so where the
+/// message starts.
+pub(crate) fn pkcs1_decode(em: &[u8]) -> (Choice, usize) {
+    let (mut looking, mut index) = (1u8, 0usize);
+    for (i, &b) in em.iter().enumerate().skip(2) {
+        let zero = Choice::equal(b, 0).bit();
+        index |= i & usize_mask(looking & zero);
+        looking &= zero ^ 1;
+    }
+    let head = match em {
+        [first, second, ..] => Choice::equal(*first, 0).bit() & Choice::equal(*second, 2).bit(),
+        _ => 0,
+    };
+    // At least 8 bytes of padding: the separator is at index 10 or later,
+    // so `index - 10` does not wrap.
+    let [short, ..] = (index.wrapping_sub(10) >> usize::BITS.wrapping_sub(1)).to_le_bytes();
+    let valid = head & (looking ^ 1) & (Choice::from_bit(short).bit() ^ 1);
+    (Choice::from_bit(valid), index.wrapping_add(1))
+}
+
+/// EME-PKCS1-v1_5 decoding of `em` into `key` (RFC 5246 §7.4.7.1): `key`
+/// takes the message only if `em` is valid and the message is exactly as
+/// long as `key`, and is otherwise left as it was, with no branch on which.
+pub(crate) fn pkcs1_decode_session_key(em: &[u8], key: &mut [u8]) {
+    let (valid, start) = pkcs1_decode(em);
+    let offset = em.len().saturating_sub(key.len());
+    let diff = start ^ offset;
+    let [same, ..] =
+        (((diff | diff.wrapping_neg()) >> usize::BITS.wrapping_sub(1)) ^ 1).to_le_bytes();
+    let mask = Choice::from_bit(valid.bit() & Choice::from_bit(same).bit()).mask();
+    let msg = em.get(offset..).unwrap_or_default();
+    for (k, &m) in key.iter_mut().zip(msg) {
+        *k ^= (*k ^ m) & mask;
+    }
+}
+
+/// All ones if `bit` is 1.
+fn usize_mask(bit: u8) -> usize {
+    0usize.wrapping_sub(usize::from(Choice::from_bit(bit).bit()))
+}
+
+fn copy(dst: &mut [u8], src: &[u8]) {
+    dst.iter_mut().zip(src).for_each(|(d, &s)| *d = s);
+}

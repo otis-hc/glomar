@@ -100,9 +100,14 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A non-negative `INTEGER` from its big-endian magnitude.
+    /// A non-negative `INTEGER` from its big-endian magnitude. The leading
+    /// zeros are counted in constant time, as `be` may be an RSA private
+    /// key's; only the length the encoding reveals anyway leaks.
     pub(crate) fn unsigned(&mut self, be: &[u8]) {
-        let start = be.iter().position(|&b| b != 0).unwrap_or(be.len());
+        let (start, _) = be.iter().fold((0usize, 1u8), |(count, leading), &b| {
+            let leading = leading & crate::platform::ct::Choice::equal(b, 0).bit();
+            (count.wrapping_add(usize::from(leading)), leading)
+        });
         let magnitude = be.get(start..).unwrap_or_default();
         let sign = magnitude.first().is_none_or(|&b| b & 0x80 != 0);
         self.header(INTEGER, unsigned_len(magnitude.len(), sign));
