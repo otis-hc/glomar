@@ -49,13 +49,13 @@ DOIT = re.compile(
       | v?pack(ss|us)(wb|dw) | v?(pand|pandn|por|pxor|pmovmskb|palignr|ptest)
       | v?p(add|sub)[bwdq] | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
       | v?ps(ll|rl|ra)[wdq] | v?ps(ll|rl)dq | v?pcmp(eq|gt)[bwdq]
-      | v?pmul(udq|ld|lw|hw|huw) | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
+      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
       | vperm(q|d|2i128) | vinserti128 | vextracti128 | vbroadcasti128
       | vpbroadcast[bwdq] | vzeroupper
       | v?aes(enc|enclast|dec|declast|imc|keygenassist) | v?pclmulqdq
       | v?pclmul[lh]q[lh]qdq | v?pm(ax|in)ub
       | sha256(rnds2|msg1|msg2) | v?pshuflw | v?punpckhqdq
-      | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vmovdq[au](8|16|32|64)
+      | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vprol[dq] | vmovdq[au](8|16|32|64)
       | vbroadcasti(32x4|64x2) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
       | vshufi(32x4|64x2) | kmov[wq]
       | vbroadcastf(128|32x4|64x2) | vinsertf(128|64x4) | vextractf(128|64x4)
@@ -71,12 +71,38 @@ REVIEWED = {
     "vxorps": "VEX form of XORPS (Table 1)",
     "movapd": "MOVAPS (Table 1) in the double domain; same bits moved",
     "movupd": "MOVUPS (Table 1) in the double domain; same bits moved",
+    "vmovupd": "VEX/EVEX form of MOVUPD: MOVUPS (Table 1) in the double domain",
     "xorpd": "XORPS (Table 1) in the double domain; same bitwise XOR",
+    "vmovapd": "VEX/EVEX form of MOVAPD: MOVAPS (Table 1) in the double domain",
+    "vxorpd": "VEX/EVEX form of XORPD: XORPS (Table 1) in the double domain",
     "andps": "bitwise AND in the float domain, as PAND (Table 1)",
     "vandps": "bitwise AND in the float domain, as VPAND (Table 1)",
     "movbe": "MOV fused with BSWAP, both in Table 1",
     "bzhi": "LLVM's lowering of a constant mask (count 51) on BMI2 targets",
     "shufps": "lane shuffle by immediate in the float domain, as PSHUFD (Table 1)",
+    "unpcklpd": "interleaves low qwords in the double domain, as PUNPCKLQDQ (Table 1)",
+    "unpckhpd": "interleaves high qwords in the double domain, as PUNPCKHQDQ (Table 1)",
+    "vunpcklpd": "VEX form of UNPCKLPD, as VPUNPCKLQDQ (Table 1)",
+    "vunpckhpd": "VEX form of UNPCKHPD, as VPUNPCKHQDQ (Table 1)",
+    "vbroadcastsd": "broadcasts a qword in the double domain, as VPBROADCASTQ (Table 1)",
+    "movlhps": "low qword into the high half, as PUNPCKLQDQ (Table 1)",
+    "vmovlhps": "VEX form of MOVLHPS, as VPUNPCKLQDQ (Table 1)",
+    "movhlps": "high qword into the low half, as PUNPCKHQDQ (Table 1)",
+    "vmovhlps": "VEX form of MOVHLPS, as VPUNPCKHQDQ (Table 1)",
+    "blendps": "dword blend by immediate in the float domain, as PBLENDD (Table 1)",
+    "vblendps": "VEX form of BLENDPS, as VPBLENDD (Table 1)",
+    "blendpd": "qword blend by immediate in the double domain, as PBLENDD (Table 1)",
+    "vblendpd": "VEX form of BLENDPD, as VPBLENDD (Table 1)",
+    "shufpd": "qword select by immediate in the double domain, as PSHUFD (Table 1)",
+    "vshufpd": "VEX form of SHUFPD, as VPSHUFD (Table 1)",
+    "vshufps": "VEX form of SHUFPS, as VPSHUFD (Table 1)",
+    "unpcklps": "interleaves low dwords in the float domain, as PUNPCKLDQ (Table 1)",
+    "unpckhps": "interleaves high dwords in the float domain, as PUNPCKHDQ (Table 1)",
+    "vunpcklps": "VEX form of UNPCKLPS, as VPUNPCKLDQ (Table 1)",
+    "vunpckhps": "VEX form of UNPCKHPS, as VPUNPCKHDQ (Table 1)",
+    "vpermilpd": "qword select by immediate within lanes, as VPSHUFD (Table 1)",
+    "extractps": "dword extract by immediate in the float domain, as PEXTRD (Table 1)",
+    "vextractps": "VEX form of EXTRACTPS, as VPEXTRD (Table 1)",
     "movlps": "64-bit move in the float domain, as MOVQ (Table 1)",
     "vmovlps": "VEX form of MOVLPS, a 64-bit move as MOVQ (Table 1)",
     "vmovss": "VEX form of MOVSS (Table 1)",
@@ -89,7 +115,7 @@ REVIEWED = {
 # Not in Table 1, accepted after review only inside functions whose names
 # start with the given prefix.
 SCOPED = {
-    "xchg": ("tachyon_crypto::cpu::runtime::", "saves rbx, which LLVM reserves, around CPUID"),
+    "xchg": ("tachyon_crypto::platform::cpu::", "saves rbx, which LLVM reserves, around CPUID"),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
 # String instructions under `rep` (REP_MOVSB etc. in Table 1).

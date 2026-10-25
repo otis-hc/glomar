@@ -1,4 +1,5 @@
-//! Differential: keys and signatures are byte-identical to `ring`, and a
+//! Differential: keys and deterministic signatures are byte-identical to
+//! `ring`, `ring` verifies the public API's hedged signatures, and a
 //! signature with arbitrary bits of it and the key flipped is judged like
 //! `ring` judges it. The one allowed divergence: `ring` accepts non-canonical
 //! public keys, which RFC 8032 §5.1.3 (and we) reject.
@@ -19,10 +20,18 @@ fuzz_target!(|input: ([u8; 32], Vec<u8>, [u8; 32], [u8; 64])| {
         our_key.public_key().as_ref(),
         ring_key.public_key().as_ref()
     );
-    assert_eq!(our_key.sign(&msg).as_ref(), ring_key.sign(&msg).as_ref());
+    assert_eq!(
+        fuzzing::ed25519_sign_deterministic(&seed, &msg),
+        ring_key.sign(&msg).as_ref()
+    );
 
     let mut public_key: [u8; 32] = our_key.public_key().as_ref().try_into().unwrap();
     let mut sig: [u8; 64] = our_key.sign(&msg).as_ref().try_into().unwrap();
+    assert!(
+        theirs::UnparsedPublicKey::new(&theirs::ED25519, &public_key)
+            .verify(&msg, &sig)
+            .is_ok()
+    );
     public_key
         .iter_mut()
         .zip(key_flips)

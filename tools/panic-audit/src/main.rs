@@ -15,6 +15,7 @@ use tachyon_crypto::cipher::{
     PaddedBlockEncryptingKey, UnboundCipherKey,
 };
 use tachyon_crypto::digest::{self, Context, XofContext};
+use tachyon_crypto::ext::xof::ParallelXofContext;
 use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap};
 use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
 use tachyon_crypto::signature::{self, Ed25519KeyPair, KeyPair};
@@ -50,6 +51,7 @@ extern "C" fn main() -> i32 {
     exercise_aead();
     exercise_cipher();
     exercise_mac_and_wrap();
+    exercise_parallel_xof();
     #[cfg(feature = "probe")]
     probe();
     0
@@ -341,6 +343,51 @@ fn exercise_mac_and_wrap() {
                     .is_ok(),
             );
         }
+    }
+}
+
+/// Inputs and outputs of opaque, possibly unequal, lengths.
+fn exercise_parallel_xof() {
+    let data = [0x5au8; 300];
+    for algorithm in [&digest::SHAKE128, &digest::SHAKE256] {
+        let mut four = ParallelXofContext::<4>::new(black_box(algorithm));
+        let _ = black_box(four.update([
+            opaque_len(&data, 137),
+            opaque_len(&data, 137),
+            opaque_len(&data, 211),
+            opaque_len(&data, 137),
+        ]));
+        let mut reader = four.finish();
+        let mut out = [[0u8; 300]; 4];
+        let [a, b, c, d] = &mut out;
+        let _ = black_box(
+            reader.squeeze([
+                black_box(&mut a[..])
+                    .get_mut(..black_box(211))
+                    .unwrap_or_default(),
+                black_box(&mut b[..])
+                    .get_mut(..black_box(211))
+                    .unwrap_or_default(),
+                black_box(&mut c[..])
+                    .get_mut(..black_box(97))
+                    .unwrap_or_default(),
+                black_box(&mut d[..])
+                    .get_mut(..black_box(211))
+                    .unwrap_or_default(),
+            ]),
+        );
+        black_box(out);
+
+        let mut eight = ParallelXofContext::<8>::new(black_box(algorithm));
+        let _ = black_box(eight.update([opaque_slice(&data); 8]));
+        let mut out = [[0u8; 300]; 8];
+        let _ = black_box(
+            eight.finish().squeeze(
+                out.each_mut()
+                    .map(|o| o.get_mut(..black_box(173)).unwrap_or_default()),
+            ),
+        );
+        black_box(out);
     }
 }
 

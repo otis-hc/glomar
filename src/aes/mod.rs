@@ -1,19 +1,21 @@
 //! The AES block cipher (FIPS 197) for AES-128, AES-192 and AES-256.
 //!
 //! [`Aes`] picks the best implementation for the CPU once per key (see
-//! [`crate::cpu`]): VAES on 512- or 256-bit registers, AES-NI, or bitsliced
-//! software. Modes only see [`Aes::encrypt_blocks`] and
-//! [`Aes::decrypt_blocks`], so they are the same code for every one.
+//! [`crate::platform::cpu`]): VAES on 512- or 256-bit registers, AES-NI, or
+//! bitsliced software, behind [`BlockCipher`], so every mode is the same code
+//! for each.
 
 mod soft;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
-use crate::cpu::{self, AesTier};
-use crate::zeroize::overwrite;
-
-pub(crate) const BLOCK_LEN: usize = 16;
-pub(crate) type Block = [u8; BLOCK_LEN];
+use crate::block::{
+    BLOCK_LEN, Block, BlockCipher, Counter, Direction, portable_ctr, portable_gctr_ghash,
+    portable_xex,
+};
+use crate::platform::cpu::{self, AesTier};
+use crate::platform::zeroize::overwrite;
+use crate::polyval::Hash;
 
 const MAX_ROUNDS: usize = 14;
 
@@ -36,12 +38,6 @@ enum Keys {
 }
 
 impl Aes {
-    /// Expands a 16-, 24- or 32-byte key; `None` for other lengths.
-    pub(crate) fn new(key: &[u8]) -> Option<Self> {
-        let rounds = rounds(key.len())?;
-        Some(Self::with_tier(key, rounds, AesTier::get()))
-    }
-
     /// Expands a key whose length is checked at compile time.
     pub(crate) fn from_key<const N: usize>(key: &[u8; N]) -> Self {
         const { assert!(N == 16 || N == 24 || N == 32) };
@@ -65,9 +61,15 @@ impl Aes {
         };
         Self { rounds, keys }
     }
+}
 
-    /// Encrypts each block in place (ECB on whole blocks).
-    pub(crate) fn encrypt_blocks(&self, blocks: &mut [Block]) {
+impl BlockCipher for Aes {
+    fn new(key: &[u8]) -> Option<Self> {
+        let rounds = rounds(key.len())?;
+        Some(Self::with_tier(key, rounds, AesTier::get()))
+    }
+
+    fn encrypt_blocks(&self, blocks: &mut [Block]) {
         let rounds = self.rounds;
         match &self.keys {
             Keys::Soft(k, _) => soft::encrypt_blocks(k, rounds, blocks),
@@ -80,8 +82,7 @@ impl Aes {
         }
     }
 
-    /// Decrypts each block in place.
-    pub(crate) fn decrypt_blocks(&self, blocks: &mut [Block]) {
+    fn decrypt_blocks(&self, blocks: &mut [Block]) {
         let rounds = self.rounds;
         match &self.keys {
             Keys::Soft(k, _) => soft::decrypt_blocks(k, rounds, blocks),
@@ -94,39 +95,76 @@ impl Aes {
         }
     }
 
-    pub(crate) fn encrypt_block(&self, block: Block) -> Block {
-        let mut blocks = [block];
-        self.encrypt_blocks(&mut blocks);
-        let [out] = blocks;
-        out
+    /// The fused kernel on whole registers, then the portable loop.
+    fn ctr(&self, counter: &mut Block, kind: Counter, data: &mut [u8]) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let done = self.hardware().map_or(0, |(keys, width)| {
+            let (blocks, _) = data.as_chunks_mut::<BLOCK_LEN>();
+            let done = x86::ctr(width, keys, self.rounds, counter, kind, blocks);
+            kind.advance(counter, u64::try_from(done).unwrap_or(0));
+            done
+        });
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let done = 0usize;
+        let rest = data.get_mut(done.wrapping_mul(BLOCK_LEN)..);
+        portable_ctr(self, counter, kind, rest.unwrap_or_default());
     }
 
-    pub(crate) fn decrypt_block(&self, block: Block) -> Block {
-        let mut blocks = [block];
-        self.decrypt_blocks(&mut blocks);
-        let [out] = blocks;
-        out
+    /// The fused kernel on whole registers, then the portable loop.
+    fn xex(&self, direction: Direction, tweak: u128, blocks: &mut [Block]) -> u128 {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let (done, tweak) = self.hardware().map_or((0, tweak), |(keys, width)| {
+            x86::xex(width, keys, self.rounds, direction, tweak, blocks)
+        });
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let done = 0usize;
+        portable_xex(
+            self,
+            direction,
+            tweak,
+            blocks.get_mut(done..).unwrap_or_default(),
+        )
     }
 
-    /// XORs `data` with the keystream `E(counter), E(step(counter)), ...`
-    /// and leaves `counter` at the block after the last one used.
-    pub(crate) fn ctr(&self, counter: &mut Block, step: fn(&mut Block), data: &mut [u8]) {
-        // As many blocks as VAES-512 runs at once.
-        const BATCH: usize = 32;
-        let mut keystream = [[0; BLOCK_LEN]; BATCH];
-        for chunk in data.chunks_mut(BATCH * BLOCK_LEN) {
-            let blocks = chunk.len().div_ceil(BLOCK_LEN);
-            let used = keystream.get_mut(..blocks).unwrap_or_default();
-            for block in used.iter_mut() {
-                *block = *counter;
-                step(counter);
+    /// The stitched kernel on whole groups, then the portable loop.
+    fn gctr_ghash(
+        &self,
+        counter: &mut Block,
+        data: &mut [u8],
+        ghash: &mut Hash<'_>,
+        direction: Direction,
+    ) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let done = match (self.hardware(), ghash.wide()) {
+            (Some((keys, width)), Some(hash)) => {
+                let (blocks, _) = data.as_chunks_mut::<BLOCK_LEN>();
+                let (done, acc) =
+                    x86::gctr_ghash(width, keys, self.rounds, hash, counter, blocks, direction);
+                ghash.set_acc(acc);
+                Counter::Be32.advance(counter, u64::try_from(done).unwrap_or(0));
+                done
             }
-            self.encrypt_blocks(used);
-            for (byte, key) in chunk.iter_mut().zip(used.as_flattened()) {
-                *byte ^= key;
-            }
+            _ => 0,
+        };
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let done = 0usize;
+        let rest = data
+            .get_mut(done.wrapping_mul(BLOCK_LEN)..)
+            .unwrap_or_default();
+        portable_gctr_ghash(self, counter, rest, ghash, direction);
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl Aes {
+    /// The hardware round keys and register width, unless bitsliced.
+    fn hardware(&self) -> Option<(&x86::RoundKeys, x86::Width)> {
+        match &self.keys {
+            Keys::Soft(..) => None,
+            Keys::Ni(k, t) => Some((k, x86::Width::W128(t.into()))),
+            Keys::Vaes256(k, t) => Some((k, x86::Width::W256(t.into()))),
+            Keys::Vaes512(k, t) => Some((k, x86::Width::W512(t.into()))),
         }
-        overwrite(&mut keystream, [[0; BLOCK_LEN]; BATCH]);
     }
 }
 
@@ -206,19 +244,6 @@ fn expand(key: &[u8], sub_word: impl Fn(u32) -> u32) -> [Block; MAX_ROUNDS + 1] 
     overwrite(&mut words, [0; 4 * (MAX_ROUNDS + 1)]);
     overwrite(&mut buffer, [0; 8]);
     round_keys
-}
-
-/// Increments the whole block as a 128-bit big-endian integer.
-pub(crate) const fn increment_be128(block: &mut Block) {
-    *block = u128::from_be_bytes(*block).wrapping_add(1).to_be_bytes();
-}
-
-/// Increments the last four bytes as a 32-bit big-endian integer (`inc32`,
-/// SP 800-38D §6.2).
-pub(crate) const fn increment_be32(block: &mut Block) {
-    if let Some((_, tail)) = block.split_last_chunk_mut::<4>() {
-        *tail = u32::from_be_bytes(*tail).wrapping_add(1).to_be_bytes();
-    }
 }
 
 #[cfg(test)]

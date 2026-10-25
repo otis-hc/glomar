@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_vectors::{Acvp, hex, wycheproof};
+use std::boxed::Box;
 use std::vec::Vec;
 
 #[derive(Clone, Copy, Debug)]
@@ -12,10 +13,10 @@ enum Mode {
 
 /// A mode key with any nonce and tag length the mode allows, or `None`.
 enum Key {
-    Gcm(gcm::Key),
+    Gcm(Box<gcm::Key<Aes>>),
     GcmSiv(gcm_siv::Key),
-    Ccm(ccm::Key),
-    Siv(std::boxed::Box<siv::Key>),
+    Ccm(ccm::Key<Aes>),
+    Siv(Box<siv::Key<Aes>>),
 }
 
 impl Key {
@@ -32,13 +33,10 @@ impl Key {
             return None;
         }
         match mode {
-            Mode::Gcm => gcm::Key::new(key).map(Self::Gcm),
-            Mode::GcmSiv => (key.len() != 24)
-                .then(|| gcm_siv::Key::new(key))
-                .flatten()
-                .map(Self::GcmSiv),
-            Mode::Ccm => ccm::Key::new(key, tag_len).map(Self::Ccm),
-            Mode::Siv => siv::Key::new(key).map(|k| Self::Siv(std::boxed::Box::new(k))),
+            Mode::Gcm => Aead::new(key, tag_len).map(|k| Self::Gcm(Box::new(k))),
+            Mode::GcmSiv => Aead::new(key, tag_len).map(Self::GcmSiv),
+            Mode::Ccm => Aead::new(key, tag_len).map(Self::Ccm),
+            Mode::Siv => Aead::new(key, tag_len).map(|k| Self::Siv(Box::new(k))),
         }
     }
 
@@ -46,10 +44,11 @@ impl Key {
         let mut ct = msg.to_vec();
         let tag = match self {
             Self::Gcm(k) => k.seal(nonce, aad, &mut ct),
-            Self::GcmSiv(k) => k.seal(nonce.try_into().unwrap(), aad, &mut ct),
+            Self::GcmSiv(k) => k.seal(nonce, aad, &mut ct),
             Self::Ccm(k) => k.seal(nonce, aad, &mut ct),
             Self::Siv(k) => k.seal(nonce, aad, &mut ct),
-        };
+        }
+        .unwrap();
         (ct, tag[..tag_len].to_vec())
     }
 
@@ -58,7 +57,7 @@ impl Key {
         let mut pt = ct.to_vec();
         let ok = match self {
             Self::Gcm(k) => k.open(nonce, aad, &mut pt, tag),
-            Self::GcmSiv(k) => k.open(nonce.try_into().unwrap(), aad, &mut pt, tag),
+            Self::GcmSiv(k) => k.open(nonce, aad, &mut pt, tag),
             Self::Ccm(k) => k.open(nonce, aad, &mut pt, tag),
             Self::Siv(k) => k.open(nonce, aad, &mut pt, tag),
         };

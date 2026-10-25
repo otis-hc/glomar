@@ -26,7 +26,7 @@ CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" 
     cargo clippy -p tachyon-crypto --all-targets
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
     cargo test -p tachyon-crypto --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap:: \
-    curve25519:: s2n_bignum::
+    curve25519:: s2n_bignum:: keccak:: digest:: ext::
 cargo clippy -p tachyon-crypto --lib --target i686-unknown-linux-gnu
 # AArch64: built, not just checked, so s2n-bignum's ARM assembly is assembled.
 cargo clippy -p tachyon-crypto --lib --target aarch64-linux-android

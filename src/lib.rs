@@ -54,23 +54,28 @@ macro_rules! s2n_bignum_or {
     };
 }
 
+// The public API: `ring` / `aws-lc-rs` compatible facades.
 pub mod aead;
 pub mod agreement;
 pub mod cipher;
 pub mod cmac;
 pub mod digest;
 pub mod error;
+pub mod ext;
 pub mod iv;
 pub mod key_wrap;
 pub mod pkcs8;
 pub mod rand;
 pub mod signature;
 
+// The primitives behind them.
 mod aes;
-mod cpu;
-mod ct;
+mod block;
 mod curve25519;
-mod hex;
+mod fiat;
+mod keccak;
+mod modes;
+mod platform;
 mod polyval;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -78,9 +83,7 @@ mod polyval;
     not(miri)
 ))]
 mod s2n_bignum;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-mod simd;
-mod zeroize;
+mod sha2;
 
 #[cfg(tachyon_audit)]
 pub mod audit;

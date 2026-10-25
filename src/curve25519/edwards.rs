@@ -8,8 +8,8 @@
 
 use super::field::Fe;
 use super::scalar::Scalar;
-use crate::ct::{Choice, Select};
-use crate::zeroize::{Zeroize, overwrite};
+use crate::platform::ct::{Choice, Select};
+use crate::platform::zeroize::{Zeroize, overwrite};
 use core::cmp::Ordering;
 use core::ops::Add;
 

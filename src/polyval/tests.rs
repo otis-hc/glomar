@@ -2,7 +2,7 @@ use super::*;
 use crate::test_vectors::hex_array;
 use std::vec::Vec;
 
-fn tiers() -> Vec<ClmulTier> {
+pub(crate) fn tiers() -> Vec<ClmulTier> {
     let mut tiers = Vec::new();
     tiers.extend(cpu::SoftClmul::get().map(ClmulTier::SoftClmul));
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -23,7 +23,7 @@ fn rfc8452_example() {
         hex_array("d1a24ddd2721d006bbe45f20d3c9f362"),
     ];
     for tier in tiers() {
-        let key = HashKey::new(u128::from_le_bytes(h), Order::Polyval, tier);
+        let key = HashKey::new(u128::from_le_bytes(h), Order::Polyval, tier, usize::MAX);
         let mut hash = key.start();
         hash.update(&x);
         assert_eq!(hash.finish(), hex_array("f7a3b47b846119fae5b7866cf5e5b77e"));
@@ -35,11 +35,11 @@ fn rfc8452_example() {
 fn tiers_agree() {
     for order in [Order::Polyval, Order::Ghash] {
         let h: u128 = rand::random();
-        // Under Miri, two 8-block runs and a tail.
+        // Under Miri, every group width (32, 16, 8) and a tail.
         let len = if cfg!(miri) {
-            19
+            59
         } else {
-            rand::random_range(0..60)
+            rand::random_range(0..120)
         };
         let blocks: Vec<Block> = (0..len).map(|_| rand::random()).collect();
         let cut = rand::random_range(0..=len);
@@ -48,7 +48,7 @@ fn tiers_agree() {
             expected = soft::dot(expected ^ element(block, order), h);
         }
         for tier in tiers() {
-            let key = HashKey::new(h, order, tier);
+            let key = HashKey::new(h, order, tier, usize::MAX);
             let mut hash = key.start();
             hash.update(&blocks[..cut]);
             hash.update(&blocks[cut..]);

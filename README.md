@@ -1,7 +1,7 @@
 # tachyon-crypto
 
 Constant-time cryptography in Rust, with formally verified assembly for
-elliptic curves, and a `ring` / `aws-lc-rs` compatible API.
+elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
 
 > **Status: unaudited, pre-release.** Do not use it to protect real data yet.
 
@@ -12,15 +12,17 @@ elliptic curves, and a `ring` / `aws-lc-rs` compatible API.
   AArch64 Linux, vendored and linked with `global_asm!`; other targets, and
   Miri, run the Rust implementation. `unsafe` is limited to an empty `asm!`
   optimisation barrier, volatile writes for zeroization, the declarations of
-  s2n-bignum's functions and, on x86 / x86-64, calls into CPU-feature-gated
-  intrinsics, unaligned vector loads and stores, and `XGETBV`. Each use is
-  allowed individually, with its reason.
+  s2n-bignum's functions, on x86 / x86-64 calls into CPU-feature-gated
+  intrinsics, unaligned vector loads and stores, and `XGETBV`, and on AArch64
+  reading and writing `PSTATE.DIT` and declaring libc's `getauxval`. Each use
+  is allowed individually, with its reason.
 - **Proven arithmetic where tests are weakest.** Curve25519 field and scalar
   arithmetic is fiat-crypto's generated Rust, machine-checked in Coq for
   functional correctness: the rare-carry bugs that test vectors miss.
-  X25519, Ed25519 and P-256/384/521 scalar multiplication on x86-64 and
-  AArch64 Linux is s2n-bignum's assembly, whose object code is proven
-  correct in HOL Light.
+  X25519, Ed25519 and P-384/521 scalar multiplication on x86-64 and
+  AArch64 Linux is s2n-bignum's assembly, whose object code is proven in
+  HOL Light correct, memory safe and constant time. Functions without the
+  memory-safety proof are never vendored.
 - **Constant time checked on the machine code.** For eight compiler
   configurations (opt-levels, LTO, codegen units, target CPUs), the gate
   disassembles the binary and requires straight-line kernels and only
@@ -31,13 +33,18 @@ elliptic curves, and a `ring` / `aws-lc-rs` compatible API.
 - **Checked against standards and established implementations:** NIST ACVP,
   Wycheproof and RFC vectors, byte-for-byte agreement with `ring`,
   x25519-dalek, ed25519-dalek and RustCrypto (`sha2`, `sha3`, `shake`, `aes`
-  and its modes), and differential fuzzing. Hardware paths this machine
-  lacks (VAES, VPCLMULQDQ, AVX-512, SHA-NI) run under Miri.
+  and its modes), and differential fuzzing.
 - **One runtime dependency:** `getrandom`.
-- **Drop-in.** `ring = { package = "tachyon-crypto", version = "0.0.1" }`.
+- **Drop-in for `ring` and for `aws-lc-rs`.** Module paths, types and
+  signatures follow both, so either rename works:
 
-Only NIST- and IETF-standardized algorithms are implemented (so no
-XTS-AES-192 or AES-192-GCM-SIV, which no standard defines).
+  ```toml
+  ring = { package = "tachyon-crypto", version = "0.0.1" }
+  aws-lc-rs = { package = "tachyon-crypto", version = "0.0.1" }
+  ```
+
+  This holds for the algorithms implemented so far (see below); what neither
+  crate has lives under `tachyon_crypto::ext`.
 
 ## Hardware acceleration
 
@@ -47,6 +54,8 @@ XTS-AES-192 or AES-192-GCM-SIV, which no standard defines).
 | GHASH, POLYVAL | VPCLMULQDQ 512-bit, VPCLMULQDQ 256-bit, PCLMULQDQ, integer-multiply software |
 | SHA-224/256 | SHA-NI, software |
 | SHA-384/512 | SHA512 extension, software |
+| Keccak-f[1600] | BMI1 (ANDN), software |
+| Keccak-f[1600], 4 or 8 states | AVX-512 (8 at once), AVX2 (4 at once), software |
 
 The choice is per family, on x86 and x86-64:
 
@@ -59,7 +68,9 @@ The choice is per family, on x86 and x86-64:
   target enables is used, and the detection code is not compiled in. Use it
   when the build targets exactly the machine it runs on.
 
-Other architectures use the software implementations.
+Other architectures use the software implementations. On AArch64 (Linux,
+Android, macOS) every operation on secrets runs with `PSTATE.DIT` set where
+the CPU has `FEAT_DIT`, and restores the caller's value afterwards.
 
 Note: Intel's data-operand-independent timing (DOIT) list, revision of
 2026-02-23, does not yet include the SHA512 extension (VSHA512RNDS2,
@@ -72,27 +83,34 @@ extension is used where available.
 
 - `agreement`: X25519.
 - `signature`: Ed25519 (`Ed25519KeyPair`, `UnparsedPublicKey::verify`), and
-  `pkcs8::Document`, all in `ring`'s formats.
+  `pkcs8::Document`, all in `ring`'s formats. Signing hedges its nonce with
+  fresh randomness (draft-irtf-cfrg-det-sigs-with-noise) against fault
+  attacks; the signatures are standard RFC 8032 ones that `ring`, `aws-lc`
+  and every other verifier accept, but signing a message twice gives two
+  different signatures.
 - `aead`: AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB and AES-SIV with
   AES-128/192/256 (GCM-SIV: 128/256), in `ring`'s API, with per-algorithm
-  nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`).
+  nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`) and
+  each standard's limits on plaintext and associated-data length.
 - `cipher`: AES CTR, CFB128, CBC, ECB, CBC/ECB with PKCS#7, and XTS-AES-128/256,
   in `aws-lc-rs`'s API.
 - `cmac`: AES-CMAC; `key_wrap`: AES-KW. Both in `aws-lc-rs`'s API.
 - `digest`: SHA-224/256/384/512, SHA-512/224, SHA-512/256, SHA3-224/256/384/512,
   and SHAKE128/256 (`XofContext`).
 - `rand`: `SystemRandom`, `SecureRandom`, `generate`.
+- `ext::xof`: SHAKE128/256 on 4 or 8 inputs at once (`ParallelXofContext`),
+  for ML-KEM, ML-DSA and SLH-DSA.
 
-## Layout
+## Design decisions
 
-```
-src/        the library (`tachyon_crypto`)
-vendor/     fiat-crypto's Rust and s2n-bignum's preprocessed assembly, pinned and hash-checked; never edited
-vectors/    pinned NIST ACVP and Wycheproof test vectors (not packaged)
-fuzz/       cargo-fuzz targets: x25519, ed25519, hashing, aes (separate nightly workspace)
-tools/      ct-audit, asm-audit.py, ctgrind, panic-audit, vendor.sh
-scripts/    the local gates
-```
+These are deliberate, not findings:
+
+- **AES-GCM accepts IVs of 1 to 128 bytes**, as SP 800-38D §5.2.1.1 defines
+  them and ACVP and Wycheproof test them. `nonce_len()` and
+  `Nonce::assume_unique_for_key` stay at the recommended 12 bytes; a
+  non-96-bit IV is hashed into the counter block, so random IVs then have
+  SP 800-38D §8.3's weaker collision bounds. `ring` accepts only 12 bytes.
+- **Ed25519 signatures are hedged, not deterministic** (see above).
 
 ## Verifying locally
 
@@ -113,5 +131,10 @@ To add a fuzz target, run `cargo +nightly fuzz add <name>` and write
 
 ## License
 
-0BSD. Vendored code and test vectors keep their upstream licenses, next to
+Licensed under the [0BSD license](LICENSE).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this crate shall be licensed as above, without any additional terms or conditions.
+
+Vendored code and test vectors keep their upstream licenses, next to
 them in `vendor/` and `vectors/`.

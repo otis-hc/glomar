@@ -22,11 +22,12 @@
 //! # Ok::<(), tachyon_crypto::error::Unspecified>(())
 //! ```
 
+use crate::curve25519;
 use crate::error::Unspecified;
-use crate::hex::Hex;
+use crate::platform::ct;
+use crate::platform::hex::Hex;
+use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
-use crate::zeroize::Zeroize;
-use crate::{ct, curve25519};
 use core::fmt;
 
 const ELEM_LEN: usize = 32;
@@ -79,6 +80,7 @@ impl EphemeralPrivateKey {
     ///
     /// Never fails for X25519; the `Result` matches `ring`.
     pub fn compute_public_key(&self) -> Result<PublicKey, Unspecified> {
+        let _dit = crate::platform::dit::enable();
         Ok(PublicKey {
             bytes: curve25519::x25519_base(&self.scalar),
             algorithm: self.algorithm,
@@ -190,6 +192,7 @@ pub fn agree_ephemeral<B: AsRef<[u8]>, R>(
     peer_public_key: &UnparsedPublicKey<B>,
     kdf: impl FnOnce(&[u8]) -> R,
 ) -> Result<R, Unspecified> {
+    let _dit = crate::platform::dit::enable();
     if my_private_key.algorithm != peer_public_key.algorithm {
         return Err(Unspecified);
     }

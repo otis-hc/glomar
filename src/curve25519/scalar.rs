@@ -10,7 +10,7 @@ use super::fiat::scalar::{
     fiat_25519_scalar_non_montgomery_domain_field_element as Plain, fiat_25519_scalar_to_bytes,
     fiat_25519_scalar_to_montgomery,
 };
-use crate::zeroize::{Zeroize, overwrite};
+use crate::platform::zeroize::{Zeroize, overwrite};
 use core::ops::{Add, Mul};
 
 /// An integer mod L, in Montgomery form.

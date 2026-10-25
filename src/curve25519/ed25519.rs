@@ -2,8 +2,8 @@
 
 use super::edwards::{decode_affine, mul_base_encoded, mul_double_base_encoded};
 use super::scalar::Scalar;
-use crate::digest::sha2::sha512;
-use crate::zeroize::Zeroize;
+use crate::platform::zeroize::Zeroize;
+use crate::sha2::sha512;
 
 /// The secret half of a key pair, derived from a 32-byte seed. Wiped on drop
 /// (best effort).
@@ -32,9 +32,29 @@ impl ExpandedSecret {
         mul_base_encoded(self.scalar)
     }
 
-    /// RFC 8032 §5.1.6.
+    /// RFC 8032 §5.1.6, deterministic: `r = SHA-512(prefix || M)`.
     pub(crate) fn sign(&self, public_key: &[u8; 32], msg: &[u8]) -> [u8; 64] {
-        let mut r_wide = sha512(&[&self.prefix, msg]);
+        self.sign_with_prefix(&self.prefix, public_key, msg)
+    }
+
+    /// RFC 8032 §5.1.6 with step 2 hedged as in
+    /// draft-irtf-cfrg-det-sigs-with-noise-05 §3: `prefix' = SHA-512(prefix
+    /// || Z)[..32]`, then `r = SHA-512(prefix' || M)`, for 32 random bytes
+    /// `Z`. A fault during signing then no longer yields two signatures with
+    /// the same `r`, which would reveal the secret scalar. The signature
+    /// verifies as any RFC 8032 signature does.
+    pub(crate) fn sign_hedged(&self, public_key: &[u8; 32], msg: &[u8], z: &[u8; 32]) -> [u8; 64] {
+        let mut digest = sha512(&[&self.prefix, z]);
+        let [mut hedged, mut rest] = halves(&digest);
+        digest.zeroize();
+        rest.zeroize();
+        let signature = self.sign_with_prefix(&hedged, public_key, msg);
+        hedged.zeroize();
+        signature
+    }
+
+    fn sign_with_prefix(&self, prefix: &[u8; 32], public_key: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+        let mut r_wide = sha512(&[prefix, msg]);
         let mut r = Scalar::from_bytes_wide(&r_wide);
         r_wide.zeroize();
         let big_r = mul_base_encoded(r);

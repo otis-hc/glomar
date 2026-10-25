@@ -5,7 +5,7 @@
 //! are accepted.
 
 use crate::error::KeyRejected;
-use crate::zeroize::Zeroize;
+use crate::platform::zeroize::Zeroize;
 
 /// v1 `PrivateKeyInfo` up to the 32-byte seed.
 const V1_PREFIX: [u8; 16] = [

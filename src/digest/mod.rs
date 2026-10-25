@@ -17,17 +17,13 @@
 //! assert_eq!(one_shot.as_ref(), ctx.finish().as_ref());
 //! ```
 
-mod block;
-mod keccak;
-pub(crate) mod sha2;
-mod sha3;
-mod xof;
+pub(crate) mod xof;
 
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
+use crate::keccak::sponge::{SHA3_SUFFIX, Sponge};
+use crate::sha2::{self, Sha256, Sha512};
 use core::fmt;
-use sha2::{Sha256, Sha512};
-use sha3::{SHA3_SUFFIX, Sponge};
 
 /// The longest output of any [`Algorithm`] (SHA-512), in bytes.
 pub const MAX_OUTPUT_LEN: usize = 64;
@@ -156,6 +152,7 @@ impl Context {
 
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
+        let _dit = crate::platform::dit::enable();
         match &mut self.state {
             State::Sha256(s) => s.update(data),
             State::Sha512(s) => s.update(data),
@@ -169,6 +166,7 @@ impl Context {
     /// Finishes the computation.
     #[must_use]
     pub fn finish(self) -> Digest {
+        let _dit = crate::platform::dit::enable();
         let mut value = [0; MAX_OUTPUT_LEN];
         match self.state {
             State::Sha256(s) => copy_prefix(&mut value, &s.finish()),

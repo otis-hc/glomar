@@ -1,16 +1,16 @@
 //! SHAKE extendable-output functions (FIPS 202 §6.2).
 
-use super::sha3::{SHAKE_SUFFIX, Sponge, Squeeze};
+use crate::keccak::sponge::{SHAKE_SUFFIX, Sponge, Squeeze};
 use core::fmt;
 
 /// An extendable-output function.
 pub struct XofAlgorithm {
     name: &'static str,
-    rate: Rate,
+    pub(crate) rate: Rate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rate {
+pub(crate) enum Rate {
     Shake128,
     Shake256,
 }
@@ -80,6 +80,7 @@ impl XofContext {
 
     /// Appends `data` to the input.
     pub fn update(&mut self, data: &[u8]) {
+        let _dit = crate::platform::dit::enable();
         match &mut self.state {
             Absorb::Shake128(s) => s.update(data),
             Absorb::Shake256(s) => s.update(data),
@@ -89,6 +90,7 @@ impl XofContext {
     /// Ends the input and returns a reader for the output stream.
     #[must_use]
     pub fn finish(self) -> XofReader {
+        let _dit = crate::platform::dit::enable();
         let state = match self.state {
             Absorb::Shake128(s) => Output::Shake128(s.finish(SHAKE_SUFFIX)),
             Absorb::Shake256(s) => Output::Shake256(s.finish(SHAKE_SUFFIX)),
@@ -130,6 +132,7 @@ pub struct XofReader {
 impl XofReader {
     /// Fills `out` with the next bytes of output.
     pub fn squeeze(&mut self, out: &mut [u8]) {
+        let _dit = crate::platform::dit::enable();
         match &mut self.state {
             Output::Shake128(s) => s.squeeze(out),
             Output::Shake256(s) => s.squeeze(out),

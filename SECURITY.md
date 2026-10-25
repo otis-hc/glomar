@@ -23,11 +23,16 @@ has no undefined behaviour, never panics and never reads out of bounds.
   writes, and on x86 / x86-64: calls into `#[target_feature]` functions,
   each behind a token that exists only once the feature is known present
   (enabled by the target or reported by CPUID); unaligned vector loads and
-  stores of whole arrays (`src/simd.rs`); and `XGETBV` after CPUID reports
-  OSXSAVE. On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
+  stores of whole arrays (`src/platform/simd.rs`); and `XGETBV` after CPUID
+  reports OSXSAVE. On AArch64, reading and writing `PSTATE.DIT` once the OS
+  reports `FEAT_DIT`, and declaring libc's `getauxval`
+  (`src/platform/dit.rs`). On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
   assembly (`src/s2n_bignum/`): every argument is a reference to a
   fixed-size array and the output a fresh local, which are the buffer sizes
-  and non-aliasing its proofs assume of the caller.
+  and non-aliasing its proofs assume of the caller. Under those assumptions
+  each linked function is proven to access only its buffers and stack frame
+  (its `_SUBROUTINE_SAFE` theorem); `tools/vendor.sh` refuses any function
+  without one, which is why P-256 is absent.
 - Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts
   and integer division. Only the vendored fiat-crypto modules may use `as`.
 - `tools/panic-audit` links the whole public API only if no panic path survives
@@ -41,10 +46,14 @@ flow, memory addresses, or operands of variable-latency instructions.
   optimisation barrier; table lookups scan every entry; division is forbidden.
   Software AES is bitsliced (no tables); software GHASH and POLYVAL use
   integer multiplication on masked operands. AES-NI, VAES, PCLMULQDQ,
-  VPCLMULQDQ and SHA-NI are all in Intel's DOIT list.
+  VPCLMULQDQ, SHA-NI, ANDN and the AVX2 / AVX-512 integer instructions of
+  the Keccak and fused AES kernels are all in Intel's DOIT list. The fused
+  kernels' counters and tweaks are vector arithmetic, never branches.
   Which implementation runs depends only on CPUID, never on data.
-  s2n-bignum's assembly is constant time by design (its proofs do not cover
-  timing yet) and is checked below like the Rust code. Ed25519 verification
+  s2n-bignum's assembly is proven, by the same theorems, to take branches and
+  memory addresses only from public values (pointers and sizes), assuming
+  every other instruction's timing is data independent, and is checked
+  below like the Rust code. Ed25519 verification
   may be variable time (the Rust path is): every input to it (key, message,
   signature) is public.
 - Authentication verdicts (AEAD tags, PKCS#7 padding, the KW integrity
@@ -71,18 +80,26 @@ flow, memory addresses, or operands of variable-latency instructions.
 **Functional correctness.**
 - Proven: field and scalar arithmetic is fiat-crypto's output, machine-checked
   in Coq, used within its stated preconditions (`Scalar` can only hold
-  reduced values; every `Fe` is tight-bounded). On x86-64 and AArch64 Linux,
+  reduced values; every `Fe` is tight-bounded). Field and scalar
+  arithmetic for P-256, P-384, P-521, secp256k1 and Curve448 is vendored
+  for curves to come, not yet behind any API. fiat-crypto publishes no Rust
+  for the P-521 and edwards448 scalars; `tools/vendor.sh` generates them
+  with fiat's generator, built by the CI run that checked fiat's proofs at
+  the pinned commit, after requiring that binary to reproduce every
+  published file it vendors byte for byte. On x86-64 and AArch64 Linux,
   X25519 and edwards25519 base and double-base scalar multiplication (and
-  P-256/384/521 scalar multiplication, not yet behind any API) are
-  s2n-bignum's assembly, whose object code is machine-checked in HOL Light
-  against a model of the instruction set. The Rust implementations, which
-  run elsewhere and under Miri, are tested against it.
+  P-384/521 scalar multiplication, not yet behind any API) are s2n-bignum's
+  assembly, whose object code is machine-checked in HOL Light against a
+  model of the instruction set. The Rust implementations, which run
+  elsewhere and under Miri, are tested against it.
 - Tested: the hand-written code on top (Edwards points, the X25519 ladder,
   Ed25519, SHA-2, Keccak, AES and its modes) against Wycheproof, NIST ACVP
   and RFC 7748/8032/7253/8452 vectors; the group laws on random inputs;
-  byte-identical keys and signatures to `ring` and ed25519-dalek; agreement
-  of every AES, GHASH/POLYVAL and SHA-2 implementation with RustCrypto; and
-  differential fuzzing of X25519, Ed25519, every hash and the AES modes
+  byte-identical keys and deterministic signatures to `ring` and
+  ed25519-dalek, and hedged signatures verified by both; agreement of every
+  AES, GHASH/POLYVAL and SHA-2 implementation with RustCrypto; every fused
+  CTR, XEX and GCM kernel, and every Keccak tier, against the portable code;
+  and differential fuzzing of X25519, Ed25519, every hash and the AES modes
   against independent implementations.
 - The SHA512-extension path has run only under
   Miri, through transcriptions of the instructions' pseudocode in the Intel
@@ -97,11 +114,21 @@ flow, memory addresses, or operands of variable-latency instructions.
 - PKCS#8 parsing matches `ring`'s two byte layouts exactly; `from_pkcs8`
   requires v2 and checks the public key against the seed.
 - `SecureRandom` is sealed.
+- Ed25519 signing hedges its nonce with 32 fresh random bytes
+  (draft-irtf-cfrg-det-sigs-with-noise-05 §3), so a fault during signing no
+  longer yields two signatures sharing `r`, from which the secret scalar
+  follows. If the system RNG fails, RFC 8032's deterministic nonce is used.
+- AEADs enforce each standard's limits on plaintext and associated-data
+  length (e.g. OCB's offsets are defined below `2^32` blocks of either).
 - AEADs never release unauthenticated plaintext. GCM-SIV and SIV tolerate
   nonce reuse (revealing only message equality); for GCM, CCM and OCB it is
   catastrophic, and short tags (CCM's 4 and 8 bytes) weaken forgery
   resistance, as their standards say.
 - XTS keys whose halves are equal are rejected (FIPS 140-3 IG C.I).
+- AES-GCM accepts IVs of 1 to 128 bytes by design (SP 800-38D §5.2.1.1);
+  12 bytes is the recommended length. A non-96-bit IV is hashed into `J0`,
+  so random IVs have SP 800-38D §8.3's weaker collision bounds. This is a
+  documented choice, not a finding.
 - The unauthenticated `cipher` modes provide no integrity. CBC-PKCS#7
   decryption checks the padding in constant time, but whether it failed is
   returned: protocols must authenticate first or risk a padding oracle. ECB
@@ -130,17 +157,22 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
 
 ### Best effort
 
-- **Zeroization.** Keys and shared secrets are wiped on drop with volatile
-  writes. Copies in registers or spilled stack slots are not.
+- **Zeroization.** Keys, shared secrets, hash and sponge states (which hold
+  keyed state once HMAC and KDFs use them), and unexposed `rand::Random`
+  values are wiped on drop with volatile writes. Copies in registers or
+  spilled stack slots are not.
 - **Hardware timing modes.** Intel Ice Lake and newer only guarantee
   data-independent timing with DOITM enabled by the kernel.
 - **Other architectures.** The code is portable (32-bit x86 shares the
-  SIMD code), but constant time is checked only on x86-64. The gate assembles
-  s2n-bignum's AArch64 code but does not run it; its constant time relies on
-  the DIT bit (Data Independent Timing), which tachyon does not set.
+  SIMD code), but constant time is checked only on x86-64. On AArch64,
+  every public operation on secrets sets `PSTATE.DIT` (Data Independent
+  Timing) for its duration where the CPU has `FEAT_DIT` (Linux and Android:
+  `HWCAP_DIT`; every Apple silicon Mac), and restores the caller's value;
+  s2n-bignum's AArch64 constant time relies on it. The gate assembles that
+  code but does not run it.
 
 ### Out of scope
 
-Physical side channels, fault injection (deterministic Ed25519 signing is a
-known target), speculative execution, frequency side channels (Hertzbleed), a
+Physical side channels, fault injection beyond the Ed25519 nonce hedging
+above, speculative execution, frequency side channels (Hertzbleed), a
 compromised OS or kernel CSPRNG, and quantum adversaries.

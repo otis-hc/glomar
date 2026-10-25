@@ -9,7 +9,7 @@ use super::fiat::field::{
     fiat_25519_opp, fiat_25519_relax, fiat_25519_selectznz, fiat_25519_sub,
     fiat_25519_tight_field_element as Tight, fiat_25519_to_bytes,
 };
-use crate::ct::{Choice, Select};
+use crate::platform::ct::{Choice, Select};
 use core::ops::{Add, Mul, Sub};
 
 #[derive(Clone, Copy)]

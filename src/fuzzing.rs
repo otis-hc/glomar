@@ -20,3 +20,10 @@ pub fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
 pub fn ed25519_decodes(public_key: &[u8; 32]) -> bool {
     curve25519::edwards::decode_affine(public_key).is_some()
 }
+
+/// Deterministic RFC 8032 signing, which the public API hedges.
+#[must_use]
+pub fn ed25519_sign_deterministic(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+    let secret = curve25519::ed25519::ExpandedSecret::from_seed(seed);
+    secret.sign(&secret.public_key(), msg)
+}

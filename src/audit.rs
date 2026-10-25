@@ -6,13 +6,15 @@
 //! binary, so they stay `#[inline(never)]`. [`run`] calls all of them, so
 //! Valgrind also checks them with tainted secrets.
 
-use crate::ct::{Choice, Select};
+use crate::block::BlockCipher;
 use crate::curve25519::ed25519::{ExpandedSecret, halves};
 use crate::curve25519::edwards::{self, Point};
 use crate::curve25519::field::Fe;
 use crate::curve25519::scalar::Scalar;
 use crate::curve25519::{ladder_step, x25519, x25519_base};
-use crate::digest::{self, SHA3_256, SHA256, SHA512, SHAKE128, XofContext};
+use crate::digest::{self, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext};
+use crate::ext::xof::ParallelXofContext;
+use crate::platform::ct::{Choice, Select};
 use crate::{aead, aes, cipher, cmac, key_wrap, polyval};
 
 /// Runs every kernel and operation on `secret`, with `public` for the
@@ -144,7 +146,7 @@ fn op_aes(secret: &[u8; 64]) -> [u8; 32] {
             fold(&mut out, blocks.as_flattened());
         }
     }
-    let key = polyval::HashKey::polyval(blocks.first().unwrap_or(&[0; 16]));
+    let key = polyval::HashKey::polyval(blocks.first().unwrap_or(&[0; 16]), usize::MAX);
     let mut hash = key.start();
     hash.update(&blocks);
     fold(&mut out, &hash.finish());
@@ -174,9 +176,10 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
                 public.get(..algorithm.nonce_len()).unwrap_or_default(),
             )
         };
-        let mut data = [0u8; 45];
+        // Long enough for the fused kernels' groups, with a partial block.
+        let mut data = [0u8; 600];
         data.iter_mut()
-            .zip(secret.iter().rev())
+            .zip(secret.iter().rev().cycle())
             .for_each(|(d, s)| *d = *s);
         let (Ok(n1), Ok(n2)) = (nonce(), nonce()) else {
             continue;
@@ -209,7 +212,10 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         ))
     };
     let key = || UnboundCipherKey::new(&cipher::AES_128, &secret[..16]);
-    let mut data = *secret;
+    let mut data = [0u8; 600];
+    data.iter_mut()
+        .zip(secret.iter().cycle())
+        .for_each(|(d, s)| *d = *s);
     let modes: [Pair; 4] = [
         (EncryptingKey::ctr, DecryptingKey::ctr),
         (EncryptingKey::cfb128, DecryptingKey::cfb128),
@@ -227,13 +233,13 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let (Ok(Ok(e)), Ok(Ok(d))) = (key().map(encrypting), key().map(decrypting)) else {
             continue;
         };
-        let len = if i < 2 { 45 } else { 48 };
+        let len = if i < 2 { 597 } else { 592 };
         let _ = e.less_safe_encrypt(data.get_mut(..len).unwrap_or_default(), context());
         fold(&mut out, &data);
         let _ = d.decrypt(data.get_mut(..len).unwrap_or_default(), context().into());
     }
     let tweak = public.first_chunk::<16>().unwrap_or(&[0; 16]);
-    let (valid, len) = cipher::audit_xts_and_unpad(&secret[..32], tweak, &mut data[..37]);
+    let (valid, len) = cipher::audit_xts_and_unpad(&secret[..32], tweak, &mut data[..581]);
     fold(&mut out, &data);
     fold(&mut out, &[valid.bit(), len.to_le_bytes()[0]]);
     out
@@ -245,7 +251,7 @@ fn op_cmac(secret: &[u8; 64]) -> [u8; 32] {
     if let Ok(key) = cmac::Key::new(cmac::AES_256, &secret[..32])
         && let Ok(tag) = cmac::sign(&key, &secret[32..])
     {
-        let ok = crate::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+        let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
         fold(&mut out, tag.as_ref());
         fold(&mut out, &[ok.bit()]);
     }
@@ -341,12 +347,14 @@ fn op_x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
     x25519_base(scalar)
 }
 
-/// Key derivation and signing; the message is public.
+/// Key derivation and hedged signing; the message is public, the noise
+/// secret.
 #[inline(never)]
 fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
     let secret = ExpandedSecret::from_seed(seed);
     let public_key = secret.public_key();
-    let [r, s] = halves(&secret.sign(&public_key, msg));
+    let noise = seed.map(|b| b.rotate_left(3));
+    let [r, s] = halves(&secret.sign_hedged(&public_key, msg, &noise));
     let mut out = public_key;
     out.iter_mut()
         .zip(r.iter().zip(&s))
@@ -369,5 +377,22 @@ fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
     let mut stream = [0; 32];
     xof.finish().squeeze(&mut stream);
     out.iter_mut().zip(stream).for_each(|(o, d)| *o ^= d);
+
+    // Four and eight states at once, across a block boundary.
+    let mut four = ParallelXofContext::<4>::new(&SHAKE128);
+    let _ = four.update([msg, msg, msg, msg]);
+    let mut eight = ParallelXofContext::<8>::new(&SHAKE256);
+    let _ = eight.update([&msg[..]; 8]);
+    let mut streams = [[0u8; 200]; 8];
+    {
+        let [a, b, c, d, ..] = &mut streams;
+        let _ = four.finish().squeeze([a, b, c, d]);
+    }
+    let _ = eight
+        .finish()
+        .squeeze(streams.each_mut().map(|s| &mut s[..]));
+    for stream in &streams {
+        fold(&mut out, stream);
+    }
     out
 }

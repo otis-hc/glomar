@@ -178,3 +178,39 @@ fn rejects_non_canonical_public_key() {
     assert!(ring_verifies(&p_plus_one, b"any", &sig));
     assert_eq!(verify_all(&p_plus_one, b"any", &sig), Some(false));
 }
+
+/// Hedged signing (draft-irtf-cfrg-det-sigs-with-noise-05 §3) through the
+/// public API: `r = SHA-512(SHA-512(prefix || Z)[..32] || M)` for the `Z`
+/// drawn, every signature verifies in `ring` and `ed25519-dalek`, and two
+/// signatures of one message differ.
+#[test]
+fn hedged_signatures_interoperate() {
+    use crate::signature::{Ed25519KeyPair, KeyPair as _};
+    use ::sha2::Digest as _;
+
+    let seed: [u8; 32] = rand::random();
+    let msg: std::vec::Vec<u8> = (0..rand::random_range(0..300))
+        .map(|_| rand::random())
+        .collect();
+    let z: [u8; 32] = rand::random();
+
+    let secret = ExpandedSecret::from_seed(&seed);
+    let public_key = secret.public_key();
+    let prefix = &::sha2::Sha512::digest(seed)[32..];
+    let hedged = &::sha2::Sha512::digest([prefix, &z].concat())[..32];
+    let r = ::sha2::Sha512::digest([hedged, &msg].concat());
+    let r = mul_base_encoded(Scalar::from_bytes_wide(&r.into()));
+    let sig = secret.sign_hedged(&public_key, &msg, &z);
+    assert_eq!(sig[..32], r);
+
+    let key_pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let (a, b) = (key_pair.sign(&msg), key_pair.sign(&msg));
+    assert_ne!(a.as_ref(), b.as_ref());
+    let dalek = ed25519_dalek::VerifyingKey::from_bytes(&public_key).unwrap();
+    for sig in [&sig[..], a.as_ref(), b.as_ref()] {
+        assert!(ring_verifies(key_pair.public_key().as_ref(), &msg, sig));
+        assert_eq!(verify_all(&public_key, &msg, sig), Some(true));
+        let sig = ed25519_dalek::Signature::from_slice(sig).unwrap();
+        assert!(dalek.verify_strict(&msg, &sig).is_ok());
+    }
+}

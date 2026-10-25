@@ -7,7 +7,7 @@
 //! secret-dependent branches.
 
 use super::{Block, MAX_ROUNDS};
-use crate::zeroize::overwrite;
+use crate::platform::zeroize::overwrite;
 
 /// One bit plane per bit of a byte.
 pub(super) type Planes = [u64; 8];
@@ -22,12 +22,16 @@ pub(super) struct RoundKeys([[Lane; 8]; MAX_ROUNDS + 1]);
 
 impl RoundKeys {
     pub(super) fn new(round_keys: &[Block; MAX_ROUNDS + 1]) -> Self {
-        Self(round_keys.map(|key| {
-            pack(&[key, [0; 16], [0; 16], [0; 16]]).map(|plane| {
+        let mut lanes = [[0; 8]; MAX_ROUNDS + 1];
+        for (lane, key) in lanes.iter_mut().zip(round_keys) {
+            let mut planes = pack(&[*key, [0; 16], [0; 16], [0; 16]]);
+            for (l, plane) in lane.iter_mut().zip(planes) {
                 let [a, b, ..] = plane.to_le_bytes();
-                Lane::from_le_bytes([a, b])
-            })
-        }))
+                *l = Lane::from_le_bytes([a, b]);
+            }
+            overwrite(&mut planes, [0; 8]);
+        }
+        Self(lanes)
     }
 }
 
@@ -45,6 +49,8 @@ pub(super) fn sub_word(word: u32) -> u32 {
     let mut planes = pack(&blocks);
     sub_bytes(&mut planes);
     let [[a, b, c, d, ..], ..] = unpack(planes);
+    overwrite(&mut planes, [0; 8]);
+    overwrite(&mut blocks, [[0; 16]; 4]);
     u32::from_le_bytes([a, b, c, d])
 }
 

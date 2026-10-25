@@ -58,7 +58,7 @@ impl<const L: usize> AsRef<[u8; L]> for FixedLength<L> {
 impl<const L: usize> fmt::Debug for FixedLength<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("FixedLength")
-            .field(&crate::hex::Hex(&self.0))
+            .field(&crate::platform::hex::Hex(&self.0))
             .finish()
     }
 }

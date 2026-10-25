@@ -6,7 +6,7 @@
 //! on the CPUs `SECURITY.md` covers.
 
 use super::{Order, element};
-use crate::aes::Block;
+use crate::block::Block;
 
 pub(super) fn update(h: u128, mut acc: u128, blocks: &[Block], order: Order) -> u128 {
     for block in blocks {

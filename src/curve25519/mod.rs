@@ -8,8 +8,8 @@ mod fiat;
 pub(crate) mod field;
 pub(crate) mod scalar;
 
-use crate::ct::{Choice, Select};
-use crate::zeroize::Zeroize;
+use crate::platform::ct::{Choice, Select};
+use crate::platform::zeroize::Zeroize;
 use edwards::Point;
 use field::Fe;
 use scalar::Scalar;

@@ -22,12 +22,12 @@
 //! # Ok::<(), tachyon_crypto::error::Unspecified>(())
 //! ```
 
-mod modes;
-mod xts;
-
-use crate::aes::{Aes, BLOCK_LEN};
+use crate::aes::Aes;
+use crate::block::{BLOCK_LEN, BlockCipher};
 use crate::error::Unspecified;
 use crate::iv::{FixedLength, IV_LEN_128_BIT};
+use crate::modes::sp800_38a as modes;
+use crate::modes::{pkcs7, xts};
 use core::fmt;
 
 /// AES-128 key length in bytes.
@@ -195,11 +195,11 @@ pub const AES_256_XTS: Algorithm = Algorithm {
 
 #[allow(
     clippy::large_enum_variant,
-    reason = "no_std without alloc: XTS needs two expanded AES keys inline"
+    reason = "no_std without alloc: XTS needs two expanded keys inline"
 )]
 enum Key {
     Aes(Aes),
-    Xts(xts::Key),
+    Xts(xts::Key<Aes>),
 }
 
 /// A key not yet bound to a mode. Wiped on drop (best effort).
@@ -216,6 +216,7 @@ impl UnboundCipherKey {
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes, or
     /// for XTS, if its two halves are equal.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
+        let _dit = crate::platform::dit::enable();
         if key_bytes.len() != algorithm.key_len {
             return Err(Unspecified);
         }
@@ -283,6 +284,7 @@ impl Bound {
         in_out: &mut [u8],
         context: EncryptionContext,
     ) -> Result<DecryptionContext, Unspecified> {
+        let _dit = crate::platform::dit::enable();
         let iv = self.iv(&context)?;
         match (&self.key.key, self.mode, iv) {
             (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_encrypt(aes, in_out)?,
@@ -300,6 +302,7 @@ impl Bound {
         in_out: &'a mut [u8],
         context: DecryptionContext,
     ) -> Result<&'a mut [u8], Unspecified> {
+        let _dit = crate::platform::dit::enable();
         let iv = self.iv(&context.into())?;
         match (&self.key.key, self.mode, iv) {
             (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_decrypt(aes, in_out)?,
@@ -501,7 +504,7 @@ impl PaddedBlockEncryptingKey {
         InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
     {
         self.inner.iv(&context)?;
-        let pad = modes::pkcs7_padding(in_out.as_mut().len());
+        let pad = pkcs7::padding(in_out.as_mut().len());
         in_out.extend(pad.as_ref());
         self.inner.encrypt(in_out.as_mut(), context)
     }
@@ -553,8 +556,9 @@ impl PaddedBlockDecryptingKey {
         in_out: &'in_out mut [u8],
         context: DecryptionContext,
     ) -> Result<&'in_out mut [u8], Unspecified> {
+        let _dit = crate::platform::dit::enable();
         let plaintext = self.inner.decrypt(in_out, context)?;
-        let (valid, len) = modes::pkcs7_unpad(plaintext);
+        let (valid, len) = pkcs7::unpad(plaintext);
         if valid.bit() == 1 {
             plaintext.get_mut(..len).ok_or(Unspecified)
         } else {
@@ -579,12 +583,12 @@ pub(crate) fn audit_xts_and_unpad(
     key: &[u8],
     tweak: &[u8; 16],
     data: &mut [u8],
-) -> (crate::ct::Choice, usize) {
-    if let Some(key) = xts::Key::from_halves(key) {
+) -> (crate::platform::ct::Choice, usize) {
+    if let Some(key) = xts::Key::<Aes>::from_halves(key) {
         let _ = key.encrypt(tweak, data);
         let _ = key.decrypt(tweak, data);
     }
-    modes::pkcs7_unpad(data)
+    pkcs7::unpad(data)
 }
 
 #[cfg(test)]

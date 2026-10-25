@@ -53,3 +53,66 @@ fn tiers_match_rustcrypto() {
         }
     }
 }
+
+/// Every tier's `ctr` (each counter kind, from values that carry or wrap),
+/// `xex` both ways, and `gctr_ghash` both ways under every GHASH tier, agree
+/// with the portable loops, on lengths that reach the kernels' groups,
+/// single registers and the portable tail.
+#[test]
+fn fused_kernels_match_portable() {
+    use crate::block::{Counter, Direction, portable_ctr, portable_gctr_ghash, portable_xex};
+    use crate::polyval::HashKey;
+
+    let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    for key_len in [16, 32] {
+        let key = random(key_len);
+        let blocks = if cfg!(miri) {
+            37
+        } else {
+            rand::random_range(0..80)
+        };
+        let data = random(16 * blocks + rand::random_range(0..16));
+        let h: Block = rand::random();
+        for tier in tiers() {
+            let aes = Aes::with_tier(&key, rounds(key_len).unwrap(), tier);
+
+            let mut start: Block = rand::random();
+            start[8..].fill(0xff);
+            start[..4].copy_from_slice(&0xffff_fff0u32.to_le_bytes());
+            start[12..].copy_from_slice(&0xffff_fff0u32.to_be_bytes());
+            for kind in [Counter::Be128, Counter::Be32, Counter::Le32] {
+                let (mut ours, mut theirs) = (data.clone(), data.clone());
+                let (mut c1, mut c2) = (start, start);
+                aes.ctr(&mut c1, kind, &mut ours);
+                portable_ctr(&aes, &mut c2, kind, &mut theirs);
+                assert_eq!((ours, c1), (theirs, c2), "ctr AES-{}", key_len * 8);
+            }
+
+            let tweak: u128 = rand::random();
+            let whole: Vec<Block> = data.as_chunks::<16>().0.to_vec();
+            for direction in [Direction::Encrypt, Direction::Decrypt] {
+                let (mut ours, mut theirs) = (whole.clone(), whole.clone());
+                let t1 = aes.xex(direction, tweak, &mut ours);
+                let t2 = portable_xex(&aes, direction, tweak, &mut theirs);
+                assert_eq!((ours, t1), (theirs, t2), "xex AES-{}", key_len * 8);
+            }
+
+            for clmul in crate::polyval::tests::tiers() {
+                let ghash = HashKey::ghash_with(&h, clmul);
+                for direction in [Direction::Encrypt, Direction::Decrypt] {
+                    let (mut ours, mut theirs) = (data.clone(), data.clone());
+                    let (mut c1, mut c2) = (start, start);
+                    let (mut h1, mut h2) = (ghash.start(), ghash.start());
+                    aes.gctr_ghash(&mut c1, &mut ours, &mut h1, direction);
+                    portable_gctr_ghash(&aes, &mut c2, &mut theirs, &mut h2, direction);
+                    assert_eq!(
+                        (ours, c1, h1.finish()),
+                        (theirs, c2, h2.finish()),
+                        "gcm AES-{}",
+                        key_len * 8
+                    );
+                }
+            }
+        }
+    }
+}

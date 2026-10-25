@@ -17,8 +17,8 @@
 
 use crate::curve25519::ed25519;
 use crate::error::{KeyRejected, Unspecified};
-use crate::hex::Hex;
-use crate::zeroize::Zeroize;
+use crate::platform::hex::Hex;
+use crate::platform::zeroize::Zeroize;
 use crate::{pkcs8, rand::SecureRandom};
 use core::fmt;
 
@@ -153,14 +153,30 @@ impl Ed25519KeyPair {
     }
 
     /// Signs `msg`.
+    ///
+    /// The nonce is hedged with 32 fresh random bytes
+    /// (draft-irtf-cfrg-det-sigs-with-noise), which defeats fault attacks on
+    /// deterministic signing. The signature is a standard RFC 8032 one that
+    /// `ring`, `aws-lc` and every other Ed25519 verifier accept; only signing
+    /// the same message twice gives different signatures. If the system
+    /// random number generator fails, the RFC 8032 deterministic nonce is
+    /// used.
     #[must_use]
     pub fn sign(&self, msg: &[u8]) -> Signature {
-        Signature {
-            bytes: self.secret.sign(&self.public_key.bytes, msg),
-        }
+        let _dit = crate::platform::dit::enable();
+        let public_key = &self.public_key.bytes;
+        let mut z = [0; 32];
+        let bytes = if crate::rand::fill(&mut z).is_ok() {
+            self.secret.sign_hedged(public_key, msg, &z)
+        } else {
+            self.secret.sign(public_key, msg)
+        };
+        z.zeroize();
+        Signature { bytes }
     }
 
     fn from_seed(seed: &[u8; 32]) -> Self {
+        let _dit = crate::platform::dit::enable();
         let secret = ed25519::ExpandedSecret::from_seed(seed);
         let bytes = secret.public_key();
         Self {

@@ -42,13 +42,20 @@ impl<T: sealed::RandomlyConstructable> RandomlyConstructable for T {}
 
 /// A freshly generated random value.
 ///
-/// Its `Debug` output does not reveal the value.
+/// Its `Debug` output does not reveal the value, and it is wiped on drop
+/// (best effort) unless [`Random::expose`]d.
 pub struct Random<T: RandomlyConstructable>(T);
 
 impl<T: RandomlyConstructable> Random<T> {
     /// Returns the random value.
-    pub fn expose(self) -> T {
-        self.0
+    pub fn expose(mut self) -> T {
+        core::mem::replace(&mut self.0, T::zero())
+    }
+}
+
+impl<T: RandomlyConstructable> Drop for Random<T> {
+    fn drop(&mut self) {
+        crate::platform::zeroize::Zeroize::zeroize(self.0.as_mut_bytes());
     }
 }
 

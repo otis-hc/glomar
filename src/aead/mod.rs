@@ -14,6 +14,13 @@
 //! Lengths are in bytes. [`Algorithm::nonce_len`] is the recommended nonce
 //! length, which [`Nonce::assume_unique_for_key`] produces; other lengths
 //! in the algorithm's range go through [`Nonce::try_assume_unique_for_key`].
+//! GCM's range of 1 to 128 bytes is deliberate (SP 800-38D §5.2.1.1); IVs
+//! other than 12 bytes are hashed into the counter block, so random ones
+//! have SP 800-38D §8.3's weaker bounds.
+//!
+//! Plaintext and associated data are bounded as each standard requires (GCM:
+//! `2^36 - 32` and `2^61 - 1` bytes; GCM-SIV: `2^36` each; OCB: `2^32 - 1`
+//! blocks each; CCM: the length field's range); longer inputs fail.
 //!
 //! GCM-SIV and SIV resist nonce reuse: repeating a nonce reveals only
 //! whether two messages are equal. With the others it is catastrophic.
@@ -36,15 +43,11 @@
 //! # Ok::<(), tachyon_crypto::error::Unspecified>(())
 //! ```
 
-mod ccm;
-mod gcm;
-mod gcm_siv;
-mod ocb;
-mod siv;
-
-use crate::aes::{BLOCK_LEN, Block};
-use crate::ct::Choice;
+use crate::aes::Aes;
+use crate::block::{BLOCK_LEN, Block};
 use crate::error::Unspecified;
+use crate::modes::{Aead, ccm, gcm, gcm_siv, ocb, siv};
+use crate::platform::ct::Choice;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
 
@@ -67,15 +70,55 @@ pub struct Algorithm {
     tag_len: usize,
     /// Longest plaintext, in bytes.
     max_input_len: u64,
+    /// Longest associated data, in bytes.
+    max_aad_len: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Id {
-    Gcm,
-    GcmSiv,
-    Ccm,
-    Ocb,
-    Siv,
+/// The mode behind each algorithm, one line per mode: an [`Id`], and an
+/// [`Inner`] key that dispatches to the mode's [`Aead`] implementation.
+macro_rules! modes {
+    ($($id:ident => $key:ty,)+) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Id {
+            $($id,)+
+        }
+
+        #[allow(
+            clippy::large_enum_variant,
+            reason = "no_std without alloc: SIV needs two expanded keys inline"
+        )]
+        enum Inner {
+            $($id($key),)+
+        }
+
+        impl Inner {
+            fn new(id: Id, key: &[u8], tag_len: usize) -> Option<Self> {
+                match id {
+                    $(Id::$id => <$key as Aead>::new(key, tag_len).map(Self::$id),)+
+                }
+            }
+
+            fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
+                match self {
+                    $(Self::$id(k) => k.seal(nonce, aad, in_out),)+
+                }
+            }
+
+            fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
+                match self {
+                    $(Self::$id(k) => k.open(nonce, aad, in_out, tag),)+
+                }
+            }
+        }
+    };
+}
+
+modes! {
+    Gcm => gcm::Key<Aes>,
+    GcmSiv => gcm_siv::Key,
+    Ccm => ccm::Key<Aes>,
+    Ocb => ocb::Key<Aes>,
+    Siv => siv::Key<Aes>,
 }
 
 impl Algorithm {
@@ -118,11 +161,14 @@ impl fmt::Debug for Algorithm {
     }
 }
 
-/// SP 800-38D §5.2.1.1: at most `2^39 - 256` bits.
+/// SP 800-38D §5.2.1.1: plaintext at most `2^39 - 256` bits.
 const GCM_MAX: u64 = (1 << 36) - 32;
-/// RFC 8452 §6: `P_MAX` is `2^36` bytes.
+/// SP 800-38D §5.2.1.1: AAD at most `2^64 - 1` bits.
+const GCM_AAD_MAX: u64 = (1 << 61) - 1;
+/// RFC 8452 §6: `P_MAX` and `A_MAX` are both `2^36` bytes.
 const GCM_SIV_MAX: u64 = 1 << 36;
-/// Offsets are computed for block indices below `2^ocb::L_COUNT`.
+/// Offsets are computed for block indices below `2^ocb::L_COUNT`, in both
+/// the plaintext and HASH over the AAD.
 const OCB_MAX: u64 = ((1 << ocb::L_COUNT) - 1) * 16;
 
 /// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1).
@@ -131,7 +177,7 @@ const fn ccm_max(nonce_len: usize) -> u64 {
 }
 
 macro_rules! algorithm {
-    ($(#[$doc:meta])* $name:ident: $id:ident, key $key:literal, nonce $nonce:literal in $lens:expr, tag $tag:literal, max $max:expr) => {
+    ($(#[$doc:meta])* $name:ident: $id:ident, key $key:literal, nonce $nonce:literal in $lens:expr, tag $tag:literal, max $max:expr, aad $aad:expr) => {
         $(#[$doc])*
         pub static $name: Algorithm = Algorithm {
             id: Id::$id,
@@ -141,66 +187,67 @@ macro_rules! algorithm {
             nonce_lens: $lens,
             tag_len: $tag,
             max_input_len: $max,
+            max_aad_len: $aad,
         };
     };
 }
 
 algorithm!(/// AES-128 in GCM (SP 800-38D).
-    AES_128_GCM: Gcm, key 16, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX);
+    AES_128_GCM: Gcm, key 16, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
 algorithm!(/// AES-192 in GCM (SP 800-38D).
-    AES_192_GCM: Gcm, key 24, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX);
+    AES_192_GCM: Gcm, key 24, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
 algorithm!(/// AES-256 in GCM (SP 800-38D).
-    AES_256_GCM: Gcm, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX);
+    AES_256_GCM: Gcm, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
 algorithm!(/// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
-    AES_128_GCM_SIV: GcmSiv, key 16, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX);
+    AES_128_GCM_SIV: GcmSiv, key 16, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX);
 algorithm!(/// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.
-    AES_256_GCM_SIV: GcmSiv, key 32, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX);
+    AES_256_GCM_SIV: GcmSiv, key 32, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX);
 algorithm!(/// `AEAD_AES_128_CCM` (RFC 5116 §5.3). Plaintexts up to `2^24 - 1` bytes.
-    AES_128_CCM: Ccm, key 16, nonce 12 in 12..=12, tag 16, max ccm_max(12));
+    AES_128_CCM: Ccm, key 16, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX);
 algorithm!(/// AES-192 in CCM (SP 800-38C) with RFC 5116's nonce and tag sizes.
     /// Plaintexts up to `2^24 - 1` bytes.
-    AES_192_CCM: Ccm, key 24, nonce 12 in 12..=12, tag 16, max ccm_max(12));
+    AES_192_CCM: Ccm, key 24, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX);
 algorithm!(/// `AEAD_AES_256_CCM` (RFC 5116 §5.4). Plaintexts up to `2^24 - 1` bytes.
-    AES_256_CCM: Ccm, key 32, nonce 12 in 12..=12, tag 16, max ccm_max(12));
+    AES_256_CCM: Ccm, key 32, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX);
 algorithm!(/// `AEAD_AES_128_CCM_8` (RFC 6655 §6), as in TLS's `CCM_8` suites.
-    AES_128_CCM_8: Ccm, key 16, nonce 12 in 12..=12, tag 8, max ccm_max(12));
+    AES_128_CCM_8: Ccm, key 16, nonce 12 in 12..=12, tag 8, max ccm_max(12), aad u64::MAX);
 algorithm!(/// `AEAD_AES_256_CCM_8` (RFC 6655 §6), as in TLS's `CCM_8` suites.
-    AES_256_CCM_8: Ccm, key 32, nonce 12 in 12..=12, tag 8, max ccm_max(12));
+    AES_256_CCM_8: Ccm, key 32, nonce 12 in 12..=12, tag 8, max ccm_max(12), aad u64::MAX);
 algorithm!(/// AES-128 in CCM with a 13-byte nonce and 16-byte tag, as in Matter.
     /// Plaintexts up to 65535 bytes.
-    AES_128_CCM_13_16: Ccm, key 16, nonce 13 in 13..=13, tag 16, max ccm_max(13));
+    AES_128_CCM_13_16: Ccm, key 16, nonce 13 in 13..=13, tag 16, max ccm_max(13), aad u64::MAX);
 algorithm!(/// AES-128 in CCM with a 13-byte nonce and 8-byte tag, as in IEEE
     /// 802.15.4 (`MIC-64`). Plaintexts up to 65535 bytes.
-    AES_128_CCM_13_8: Ccm, key 16, nonce 13 in 13..=13, tag 8, max ccm_max(13));
+    AES_128_CCM_13_8: Ccm, key 16, nonce 13 in 13..=13, tag 8, max ccm_max(13), aad u64::MAX);
 algorithm!(/// AES-128 in CCM with a 13-byte nonce and 4-byte tag, as in
     /// Bluetooth LE link-layer encryption. Plaintexts up to 65535 bytes.
-    AES_128_CCM_13_4: Ccm, key 16, nonce 13 in 13..=13, tag 4, max ccm_max(13));
+    AES_128_CCM_13_4: Ccm, key 16, nonce 13 in 13..=13, tag 4, max ccm_max(13), aad u64::MAX);
 algorithm!(/// `AEAD_AES_128_OCB_TAGLEN128` (RFC 7253 §6).
-    AES_128_OCB: Ocb, key 16, nonce 12 in 1..=15, tag 16, max OCB_MAX);
+    AES_128_OCB: Ocb, key 16, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_192_OCB_TAGLEN128` (RFC 7253 §6).
-    AES_192_OCB: Ocb, key 24, nonce 12 in 1..=15, tag 16, max OCB_MAX);
+    AES_192_OCB: Ocb, key 24, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_256_OCB_TAGLEN128` (RFC 7253 §6).
-    AES_256_OCB: Ocb, key 32, nonce 12 in 1..=15, tag 16, max OCB_MAX);
+    AES_256_OCB: Ocb, key 32, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_128_OCB_TAGLEN96` (RFC 7253 §6).
-    AES_128_OCB_TAGLEN96: Ocb, key 16, nonce 12 in 1..=15, tag 12, max OCB_MAX);
+    AES_128_OCB_TAGLEN96: Ocb, key 16, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_192_OCB_TAGLEN96` (RFC 7253 §6).
-    AES_192_OCB_TAGLEN96: Ocb, key 24, nonce 12 in 1..=15, tag 12, max OCB_MAX);
+    AES_192_OCB_TAGLEN96: Ocb, key 24, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_256_OCB_TAGLEN96` (RFC 7253 §6).
-    AES_256_OCB_TAGLEN96: Ocb, key 32, nonce 12 in 1..=15, tag 12, max OCB_MAX);
+    AES_256_OCB_TAGLEN96: Ocb, key 32, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_128_OCB_TAGLEN64` (RFC 7253 §6).
-    AES_128_OCB_TAGLEN64: Ocb, key 16, nonce 12 in 1..=15, tag 8, max OCB_MAX);
+    AES_128_OCB_TAGLEN64: Ocb, key 16, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_192_OCB_TAGLEN64` (RFC 7253 §6).
-    AES_192_OCB_TAGLEN64: Ocb, key 24, nonce 12 in 1..=15, tag 8, max OCB_MAX);
+    AES_192_OCB_TAGLEN64: Ocb, key 24, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_256_OCB_TAGLEN64` (RFC 7253 §6).
-    AES_256_OCB_TAGLEN64: Ocb, key 32, nonce 12 in 1..=15, tag 8, max OCB_MAX);
+    AES_256_OCB_TAGLEN64: Ocb, key 32, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX);
 algorithm!(/// `AEAD_AES_SIV_CMAC_256` (RFC 5297 §6.1): AES-128 for both S2V and
     /// CTR, nonce-misuse resistant. The tag is the synthetic IV `V`, which
     /// RFC 5297's wire format places before the ciphertext.
-    AES_SIV_CMAC_256: Siv, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX);
+    AES_SIV_CMAC_256: Siv, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
 algorithm!(/// `AEAD_AES_SIV_CMAC_384` (RFC 5297 §6.2): AES-192, nonce-misuse resistant.
-    AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX);
+    AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
 algorithm!(/// `AEAD_AES_SIV_CMAC_512` (RFC 5297 §6.3): AES-256, nonce-misuse resistant.
-    AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX);
+    AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
 
 /// A nonce for a single seal or open, of up to [`MAX_NONCE_LEN`] bytes.
 pub struct Nonce {
@@ -254,7 +301,7 @@ impl AsRef<[u8]> for Nonce {
 impl fmt::Debug for Nonce {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Nonce")
-            .field(&crate::hex::Hex(self.as_ref()))
+            .field(&crate::platform::hex::Hex(self.as_ref()))
             .finish()
     }
 }
@@ -303,7 +350,7 @@ impl<A: AsRef<[u8]>> AsRef<[u8]> for Aad<A> {
 impl<A: AsRef<[u8]>> fmt::Debug for Aad<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Aad")
-            .field(&crate::hex::Hex(self.as_ref()))
+            .field(&crate::platform::hex::Hex(self.as_ref()))
             .finish()
     }
 }
@@ -362,21 +409,9 @@ impl TryFrom<&[u8]> for Tag {
 impl fmt::Debug for Tag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Tag")
-            .field(&crate::hex::Hex(self.as_ref()))
+            .field(&crate::platform::hex::Hex(self.as_ref()))
             .finish()
     }
-}
-
-#[allow(
-    clippy::large_enum_variant,
-    reason = "no_std without alloc: SIV needs two expanded AES keys inline"
-)]
-enum Inner {
-    Gcm(gcm::Key),
-    GcmSiv(gcm_siv::Key),
-    Ccm(ccm::Key),
-    Ocb(ocb::Key),
-    Siv(siv::Key),
 }
 
 /// A key not yet bound to a nonce strategy. Wiped on drop (best effort).
@@ -392,21 +427,12 @@ impl UnboundKey {
     ///
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
+        let _dit = crate::platform::dit::enable();
         if key_bytes.len() != algorithm.key_len {
             return Err(Unspecified);
         }
-        let tag_len = algorithm.tag_len;
-        let inner = match algorithm.id {
-            Id::Gcm => gcm::Key::new(key_bytes).map(Inner::Gcm),
-            Id::GcmSiv => gcm_siv::Key::new(key_bytes).map(Inner::GcmSiv),
-            Id::Ccm => ccm::Key::new(key_bytes, tag_len).map(Inner::Ccm),
-            Id::Ocb => ocb::Key::new(key_bytes, tag_len).map(Inner::Ocb),
-            Id::Siv => siv::Key::new(key_bytes).map(Inner::Siv),
-        };
-        Ok(Self {
-            algorithm,
-            inner: inner.ok_or(Unspecified)?,
-        })
+        let inner = Inner::new(algorithm.id, key_bytes, algorithm.tag_len).ok_or(Unspecified)?;
+        Ok(Self { algorithm, inner })
     }
 
     /// The algorithm of this key.
@@ -415,10 +441,15 @@ impl UnboundKey {
         self.algorithm
     }
 
-    /// Whether the nonce and plaintext lengths suit the algorithm.
-    fn check(&self, nonce: &[u8], in_out: &[u8]) -> Result<(), Unspecified> {
-        let len = u64::try_from(in_out.len()).map_err(|_| Unspecified)?;
-        if self.algorithm.nonce_lens.contains(&nonce.len()) && len <= self.algorithm.max_input_len {
+    /// Whether the nonce, associated data and plaintext lengths suit the
+    /// algorithm.
+    fn check(&self, nonce: &[u8], aad: &[u8], in_out: &[u8]) -> Result<(), Unspecified> {
+        let a = &self.algorithm;
+        let len = |x: &[u8]| u64::try_from(x.len()).map_err(|_| Unspecified);
+        if a.nonce_lens.contains(&nonce.len())
+            && len(aad)? <= a.max_aad_len
+            && len(in_out)? <= a.max_input_len
+        {
             Ok(())
         } else {
             Err(Unspecified)
@@ -431,16 +462,11 @@ impl UnboundKey {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Unspecified> {
+        let _dit = crate::platform::dit::enable();
         let (bytes, len) = nonce.into_parts();
         let nonce = bytes.get(..len).unwrap_or_default();
-        self.check(nonce, in_out)?;
-        let full = match &self.inner {
-            Inner::Gcm(k) => k.seal(nonce, aad, in_out),
-            Inner::GcmSiv(k) => k.seal(nonce.try_into().map_err(|_| Unspecified)?, aad, in_out),
-            Inner::Ccm(k) => k.seal(nonce, aad, in_out),
-            Inner::Ocb(k) => k.seal(nonce, aad, in_out),
-            Inner::Siv(k) => k.seal(nonce, aad, in_out),
-        };
+        self.check(nonce, aad, in_out)?;
+        let full = self.inner.seal(nonce, aad, in_out).ok_or(Unspecified)?;
         Ok(Tag::truncate(full, self.algorithm.tag_len))
     }
 
@@ -468,23 +494,15 @@ impl UnboundKey {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Choice {
+        let _dit = crate::platform::dit::enable();
         let (bytes, len) = nonce.into_parts();
         let nonce = bytes.get(..len).unwrap_or_default();
         let tag = tag.as_ref();
-        if self.check(nonce, in_out).is_err() || tag.len() != self.algorithm.tag_len {
+        if self.check(nonce, aad, in_out).is_err() || tag.len() != self.algorithm.tag_len {
             in_out.fill(0);
             return Choice::from_bit(0);
         }
-        match &self.inner {
-            Inner::Gcm(k) => k.open(nonce, aad, in_out, tag),
-            Inner::GcmSiv(k) => <&[u8; NONCE_LEN]>::try_from(nonce).map_or_else(
-                |_| Choice::from_bit(0),
-                |nonce| k.open(nonce, aad, in_out, tag),
-            ),
-            Inner::Ccm(k) => k.open(nonce, aad, in_out, tag),
-            Inner::Ocb(k) => k.open(nonce, aad, in_out, tag),
-            Inner::Siv(k) => k.open(nonce, aad, in_out, tag),
-        }
+        self.inner.open(nonce, aad, in_out, tag)
     }
 
     fn seal_append<InOut>(
@@ -784,18 +802,6 @@ impl<N: NonceSequence> fmt::Debug for OpeningKey<N> {
             .field("algorithm", self.key.algorithm)
             .finish_non_exhaustive()
     }
-}
-
-/// Bit lengths for the GCM and GCM-SIV length blocks. Inputs are bounded
-/// well below `2^61` bytes, so this cannot overflow.
-fn bits(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX).wrapping_shl(3)
-}
-
-/// The computed tag, cut to the given tag's length, compared in constant
-/// time.
-fn tag_matches(computed: &Block, tag: &[u8]) -> Choice {
-    crate::ct::bytes_equal(computed.get(..tag.len()).unwrap_or_default(), tag)
 }
 
 #[cfg(test)]

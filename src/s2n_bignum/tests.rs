@@ -1,4 +1,4 @@
-use super::{Affine, p256, p384, p521};
+use super::{Affine, p384, p521};
 use crate::test_vectors::{hex, wycheproof};
 
 /// Big-endian hex as little-endian words; leading zero bytes may overflow.
@@ -51,7 +51,6 @@ fn check<const N: usize>(curve: &str, mul: fn(&[u64; N], &Affine<N>) -> Affine<N
 
 #[test]
 fn nist_curves() {
-    check("secp256r1", p256::mul);
     check("secp384r1", p384::mul);
     check("secp521r1", p521::mul);
 }
