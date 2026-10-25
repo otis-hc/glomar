@@ -9,17 +9,17 @@
 
 use core::hint::black_box;
 use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use tachyon_crypto::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, X25519};
+use tachyon_crypto::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
 use tachyon_crypto::cipher::{
     self, DecryptingKey, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
     PaddedBlockEncryptingKey, UnboundCipherKey,
 };
-use tachyon_crypto::digest::{self, Context, XofContext};
-use tachyon_crypto::ext::xof::ParallelXofContext;
+use tachyon_crypto::digest::{self, Context, ParallelXofContext, XofContext};
 use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap};
 use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
-use tachyon_crypto::signature::{self, Ed25519KeyPair, KeyPair};
+use tachyon_crypto::signature::{self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair};
 use tachyon_crypto::{cmac, iv};
+use tachyon_crypto::{hkdf, hmac};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
 unsafe extern "C" {
@@ -51,6 +51,7 @@ extern "C" fn main() -> i32 {
     exercise_aead();
     exercise_cipher();
     exercise_mac_and_wrap();
+    exercise_hmac_hkdf();
     exercise_parallel_xof();
     #[cfg(feature = "probe")]
     probe();
@@ -68,19 +69,29 @@ fn exercise_rand() {
 
 fn exercise_agreement() {
     let rng = SystemRandom::new();
-    let Ok(key) = EphemeralPrivateKey::generate(black_box(&X25519), &rng) else {
-        return;
-    };
-    let _ = black_box(key.compute_public_key());
-    let _ = black_box(key.algorithm());
+    for algorithm in [
+        &agreement::X25519,
+        &agreement::X448,
+        &agreement::ECDH_P256,
+        &agreement::ECDH_P384,
+        &agreement::ECDH_P521,
+        &agreement::ECDH_P256K1,
+    ] {
+        let Ok(key) = EphemeralPrivateKey::generate(black_box(algorithm), &rng) else {
+            return;
+        };
+        let _ = black_box(key.compute_public_key());
+        let _ = black_box(key.algorithm());
 
-    // Any length and contents: malformed peers must fail, not panic.
-    let peer_bytes = black_box([0x5au8; 40]);
-    let peer_len = black_box(32);
-    let peer = UnparsedPublicKey::new(&X25519, peer_bytes.get(..peer_len).unwrap_or_default());
-    let _ = black_box(agreement::agree_ephemeral(key, &peer, |secret| {
-        black_box(secret.first().copied())
-    }));
+        // Any length and contents: malformed peers must fail, not panic.
+        let peer_bytes = black_box([0x5au8; 140]);
+        let peer_len = black_box(65);
+        let peer =
+            UnparsedPublicKey::new(algorithm, peer_bytes.get(..peer_len).unwrap_or_default());
+        let _ = black_box(agreement::agree_ephemeral(key, &peer, |secret| {
+            black_box(secret.first().copied())
+        }));
+    }
 }
 
 /// Opaque bytes of opaque length, so no length is known at compile time.
@@ -91,6 +102,7 @@ fn opaque_slice(buf: &[u8; 300]) -> &[u8] {
 fn exercise_digest() {
     let data = [0x5au8; 300];
     let algorithms = [
+        &digest::SHA1_FOR_LEGACY_USE_ONLY,
         &digest::SHA224,
         &digest::SHA256,
         &digest::SHA384,
@@ -126,27 +138,175 @@ fn exercise_digest() {
 
 fn exercise_signature() {
     let rng = SystemRandom::new();
-    let Ok(doc) = Ed25519KeyPair::generate_pkcs8(&rng) else {
+    let junk = [0x5au8; 300];
+    eddsa::<Ed25519KeyPair>(&signature::ED25519);
+    eddsa::<Ed448KeyPair>(&signature::ED448);
+
+    for alg in [
+        &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+        &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
+        &signature::ECDSA_P521_SHA512_FIXED_SIGNING,
+        &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
+        &signature::ECDSA_P256K1_SHA256_FIXED_SIGNING,
+        &signature::ECDSA_P256K1_SHA256_ASN1_SIGNING,
+    ] {
+        let alg = black_box(alg);
+        let _ = black_box(EcdsaKeyPair::from_pkcs8(alg, opaque_slice(&junk), &rng).is_ok());
+        let _ = black_box(
+            EcdsaKeyPair::from_private_key_and_public_key(
+                alg,
+                opaque_slice(&junk),
+                opaque_slice(&junk),
+                &rng,
+            )
+            .is_ok(),
+        );
+        let Ok(doc) = EcdsaKeyPair::generate_pkcs8(alg, &rng) else {
+            return;
+        };
+        let Ok(key_pair) = EcdsaKeyPair::from_pkcs8(alg, black_box(doc.as_ref()), &rng) else {
+            return;
+        };
+        let Ok(sig) = key_pair.sign(&rng, opaque_slice(&junk)) else {
+            return;
+        };
+        let _ = black_box(key_pair.algorithm());
+        let peer = signature::UnparsedPublicKey::new(&**alg, key_pair.public_key().as_ref());
+        let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
+        let bad = signature::UnparsedPublicKey::new(&**alg, opaque_slice(&junk));
+        let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+    }
+    for alg in [
+        &signature::ECDSA_P256_SHA384_ASN1,
+        &signature::ECDSA_P384_SHA256_ASN1,
+    ] {
+        let bad = signature::UnparsedPublicKey::new(black_box(alg), opaque_slice(&junk));
+        let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+    }
+}
+
+/// The API shared by the `EdDSA` key pairs.
+trait EdKeyPair: KeyPair {
+    fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document>;
+    fn from_pkcs8(pkcs8: &[u8]) -> Option<Self>;
+    fn from_pkcs8_maybe_unchecked(pkcs8: &[u8]) -> Option<Self>;
+    fn from_seed_unchecked(seed: &[u8]) -> Option<Self>;
+    fn from_seed_and_public_key(seed: &[u8], public_key: &[u8]) -> Option<Self>;
+    fn sign(&self, msg: &[u8]) -> signature::Signature;
+}
+
+macro_rules! ed_key_pair {
+    ($($t:ty),+) => {$(
+        impl EdKeyPair for $t {
+            fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document> {
+                Self::generate_pkcs8(rng).ok()
+            }
+            fn from_pkcs8(pkcs8: &[u8]) -> Option<Self> {
+                Self::from_pkcs8(pkcs8).ok()
+            }
+            fn from_pkcs8_maybe_unchecked(pkcs8: &[u8]) -> Option<Self> {
+                Self::from_pkcs8_maybe_unchecked(pkcs8).ok()
+            }
+            fn from_seed_unchecked(seed: &[u8]) -> Option<Self> {
+                Self::from_seed_unchecked(seed).ok()
+            }
+            fn from_seed_and_public_key(seed: &[u8], public_key: &[u8]) -> Option<Self> {
+                Self::from_seed_and_public_key(seed, public_key).ok()
+            }
+            fn sign(&self, msg: &[u8]) -> signature::Signature {
+                Self::sign(self, msg)
+            }
+        }
+    )+};
+}
+ed_key_pair!(Ed25519KeyPair, Ed448KeyPair);
+
+fn eddsa<K: EdKeyPair>(algorithm: &'static signature::EdDSAParameters) {
+    let rng = SystemRandom::new();
+    let Some(doc) = K::generate_pkcs8(&rng) else {
         return;
     };
     let junk = [0x5au8; 300];
     // Arbitrary PKCS#8 bytes and lengths must be rejected, not panic.
-    let _ = black_box(Ed25519KeyPair::from_pkcs8(opaque_slice(&junk)).is_ok());
-    let _ = black_box(Ed25519KeyPair::from_pkcs8_maybe_unchecked(opaque_slice(&junk)).is_ok());
-    let _ = black_box(Ed25519KeyPair::from_seed_unchecked(opaque_slice(&junk)).is_ok());
-    let _ = black_box(
-        Ed25519KeyPair::from_seed_and_public_key(opaque_slice(&junk), opaque_slice(&junk)).is_ok(),
-    );
-    let Ok(key_pair) = Ed25519KeyPair::from_pkcs8(black_box(doc.as_ref())) else {
+    let _ = black_box(K::from_pkcs8(opaque_slice(&junk)).is_some());
+    let _ = black_box(K::from_pkcs8_maybe_unchecked(opaque_slice(&junk)).is_some());
+    let _ = black_box(K::from_seed_unchecked(opaque_slice(&junk)).is_some());
+    let _ =
+        black_box(K::from_seed_and_public_key(opaque_slice(&junk), opaque_slice(&junk)).is_some());
+    let Some(key_pair) = K::from_pkcs8(black_box(doc.as_ref())) else {
         return;
     };
     let sig = key_pair.sign(opaque_slice(&junk));
-    let peer =
-        signature::UnparsedPublicKey::new(&signature::ED25519, key_pair.public_key().as_ref());
+    let peer = signature::UnparsedPublicKey::new(algorithm, key_pair.public_key().as_ref());
     let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
     // Malformed keys and signatures of any length.
-    let bad = signature::UnparsedPublicKey::new(&signature::ED25519, opaque_slice(&junk));
+    let bad = signature::UnparsedPublicKey::new(algorithm, opaque_slice(&junk));
     let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+}
+
+fn exercise_hmac_hkdf() {
+    struct Len(usize);
+    impl hkdf::KeyType for Len {
+        fn len(&self) -> usize {
+            self.0
+        }
+    }
+    let rng = SystemRandom::new();
+    let data = [0x5au8; 300];
+    for (mac, kdf) in [
+        (
+            hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+            hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY,
+        ),
+        (hmac::HMAC_SHA224, hkdf::HKDF_SHA256),
+        (hmac::HMAC_SHA256, hkdf::HKDF_SHA256),
+        (hmac::HMAC_SHA384, hkdf::HKDF_SHA384),
+        (hmac::HMAC_SHA512, hkdf::HKDF_SHA512),
+        (hmac::HMAC_SHA3_224, hkdf::HKDF_SHA3_224),
+        (hmac::HMAC_SHA3_256, hkdf::HKDF_SHA3_256),
+        (hmac::HMAC_SHA3_384, hkdf::HKDF_SHA3_384),
+        (hmac::HMAC_SHA3_512, hkdf::HKDF_SHA3_512),
+    ] {
+        let (mac, kdf) = (black_box(mac), black_box(kdf));
+        // Keys longer than any block are hashed.
+        let key = hmac::Key::new(mac, opaque_len(&data, 211));
+        let tag = hmac::sign(&key, opaque_slice(&data));
+        let _ = black_box(hmac::verify(&key, opaque_slice(&data), opaque_slice(&data)));
+        let _ = black_box(hmac::verify(&key, opaque_slice(&data), tag.as_ref()));
+        let mut ctx = hmac::Context::with_key(&key);
+        ctx.update(opaque_slice(&data));
+        let _ = black_box(ctx.sign());
+        let _ = black_box(hmac::Key::generate(mac, &rng).is_ok());
+
+        let prk = hkdf::Salt::new(kdf, opaque_slice(&data)).extract(opaque_slice(&data));
+        let info = [opaque_slice(&data)];
+        let mut out = [0u8; 300];
+        // Any requested and output length: refused, not a panic.
+        if let Ok(okm) = prk.expand(&info, Len(black_box(257))) {
+            let _ = black_box(
+                okm.fill(
+                    black_box(&mut out)
+                        .get_mut(..black_box(257))
+                        .unwrap_or_default(),
+                ),
+            );
+        }
+        if let Ok(okm) = prk.expand(&info, Len(black_box(100_000))) {
+            let _ = black_box(okm.fill(&mut out));
+        }
+        if let Ok(okm) = prk.expand(&info, kdf) {
+            drop(black_box(hkdf::Prk::from(okm)));
+        }
+        if let Ok(okm) = prk.expand(&info, mac) {
+            drop(black_box(hmac::Key::from(okm)));
+        }
+        drop(black_box(hkdf::Prk::new_less_safe(
+            kdf,
+            opaque_slice(&data),
+        )));
+    }
 }
 
 /// Opaque bytes of an opaque length up to 300.

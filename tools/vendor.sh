@@ -67,8 +67,16 @@ S2N_FUNCTIONS=(
 S2N_X86_FUNCTIONS=(curve25519/curve25519_x25519 curve25519/curve25519_x25519base)
 S2N_ARM_FUNCTIONS=(curve25519/curve25519_x25519_byte curve25519/curve25519_x25519base_byte)
 WYCHEPROOF_FILES=(
-    x25519_test ed25519_test
-    ecdh_secp384r1_ecpoint_test ecdh_secp521r1_ecpoint_test
+    x25519_test ed25519_test x448_test ed448_test
+    ecdh_secp256r1_ecpoint_test ecdh_secp384r1_ecpoint_test ecdh_secp521r1_ecpoint_test
+    ecdh_secp256k1_test
+    ecdsa_secp256r1_sha256_test ecdsa_secp256r1_sha256_p1363_test
+    ecdsa_secp384r1_sha256_test ecdsa_secp384r1_sha384_test ecdsa_secp384r1_sha384_p1363_test
+    ecdsa_secp521r1_sha512_test ecdsa_secp521r1_sha512_p1363_test
+    ecdsa_secp256k1_sha256_test ecdsa_secp256k1_sha256_p1363_test
+    hmac_sha1_test hmac_sha224_test hmac_sha256_test hmac_sha384_test hmac_sha512_test
+    hmac_sha3_224_test hmac_sha3_256_test hmac_sha3_384_test hmac_sha3_512_test
+    hkdf_sha1_test hkdf_sha256_test hkdf_sha384_test hkdf_sha512_test
     aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_cmac_test
     aes_cbc_pkcs5_test aes_xts_test aes_wrap_test
 )
@@ -152,13 +160,32 @@ fetch awslabs/s2n-bignum "$S2N_COMMIT" s2n '/include/*' '/LICENSE' '/NOTICE' \
         echo "/arm/$f.S /arm/proofs/$(basename "$f").ml"
     done)
 s2n="$work/src/s2n"
-# s2n_asm <x86|arm> <comment marker> <function path> <output>
+# s2n_asm <x86|arm> <comment marker> <function path> <output .s>
+# Also writes <output>.sizes: the byte size of each argument's buffer, in
+# order, as the safety proof bounds them; `link_asm!` checks its declaration
+# against it.
 s2n_asm() {
-    local arch=$1 comment=$2 path=$3 dst=$4
-    if ! rg -q '_SUBROUTINE_SAFE\b' "$s2n/$arch/proofs/$(basename "$path").ml"; then
+    local arch=$1 comment=$2 path=$3 dst=$4 name safe args readable arg size sizes=()
+    name=$(basename "$path")
+    # The theorem's statement: from its `let` to the term's closing backquote.
+    safe=$(awk -v t="let ${name^^}_SUBROUTINE_SAFE " \
+        'index($0, t) == 1 { p = 1 } p { sub("//.*", ""); print } p && /`,/ { exit }' \
+        "$s2n/$arch/proofs/$name.ml" | tr '\n' ' ')
+    if [[ -z "$safe" ]]; then
         echo "vendor: $arch/$path has no memory-safety proof" >&2
         exit 1
     fi
+    # The proof bounds every access by `memaccess_inbounds e2 [readable] [writable]`.
+    args=$(rg -o 'C_ARGUMENTS \[([^]]*)\]' -r '$1' <<<"$safe")
+    readable=$(rg -o 'memaccess_inbounds e2\s*\[([^]]*)\]' -r '$1' <<<"$safe" || true)
+    for arg in ${args//;/ }; do
+        size=$(rg -o "(^|;)\s*$arg,\s*([0-9]+( \* [0-9]+)?)\s*(;|$)" -r '$2' <<<"$readable" || true)
+        if [[ -z "$size" ]]; then
+            echo "vendor: $arch/$path: no bound for \`$arg\` in its safety proof" >&2
+            exit 1
+        fi
+        sizes+=($((size)))
+    done
     (cd "$s2n" && sha256sum "$arch/$path.S") >>"$out/vendor/UPSTREAM.sha256"
     local asm
     asm=$(cpp -P -undef -nostdinc -x assembler-with-cpp -D__ELF__ -DS2N_BN_HIDE_SYMBOLS \
@@ -171,6 +198,10 @@ s2n_asm() {
         echo "$comment SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0"
         echo "$asm"
     } >"$dst"
+    {
+        echo "// From the safety proof of s2n-bignum $arch/$path.S at $S2N_COMMIT."
+        echo "[$(IFS=,; echo "${sizes[*]}")]"
+    } >"${dst%.s}.sizes"
 }
 for f in "${S2N_FUNCTIONS[@]}" "${S2N_ARM_FUNCTIONS[@]}"; do
     s2n_asm arm // "$f" "$out/vendor/s2n-bignum/aarch64/$(basename "$f").s"

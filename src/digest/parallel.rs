@@ -3,13 +3,13 @@
 //!
 //! Each call takes one input (or output) per computation, all of the same
 //! length, which is what ML-KEM, ML-DSA and SLH-DSA need. The outputs are
-//! exactly those of [`crate::digest::XofContext`] run `N` times.
+//! exactly those of [`super::XofContext`] run `N` times. Neither `ring` nor
+//! `aws-lc-rs` has this.
 //!
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::digest::SHAKE128;
-//! use tachyon_crypto::ext::xof::ParallelXofContext;
+//! use tachyon_crypto::digest::{ParallelXofContext, SHAKE128};
 //!
 //! let mut xof = ParallelXofContext::<4>::new(&SHAKE128);
 //! xof.update([b"seed0", b"seed1", b"seed2", b"seed3"])?;
@@ -20,8 +20,8 @@
 //! # Ok::<(), tachyon_crypto::error::Unspecified>(())
 //! ```
 
-use crate::digest::XofAlgorithm;
-use crate::digest::xof::Rate;
+use super::XofAlgorithm;
+use super::xof::Rate;
 use crate::error::Unspecified;
 use crate::keccak::parallel::{Sponge, Squeeze};
 use crate::keccak::sponge::SHAKE_SUFFIX;

@@ -54,7 +54,7 @@ DOIT = re.compile(
       | vpbroadcast[bwdq] | vzeroupper
       | v?aes(enc|enclast|dec|declast|imc|keygenassist) | v?pclmulqdq
       | v?pclmul[lh]q[lh]qdq | v?pm(ax|in)ub
-      | sha256(rnds2|msg1|msg2) | v?pshuflw | v?punpckhqdq
+      | sha1(rnds4|nexte|msg1|msg2) | sha256(rnds2|msg1|msg2) | v?pshuflw | v?punpckhqdq
       | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vprol[dq] | vmovdq[au](8|16|32|64)
       | vbroadcasti(32x4|64x2) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
       | vshufi(32x4|64x2) | kmov[wq]

@@ -9,17 +9,15 @@
 //!
 //! Only functions proven memory safe (an `_SUBROUTINE_SAFE` theorem, which
 //! also proves constant time) are linked; `tools/vendor.sh` refuses others.
-//! P-256 is absent for that reason: `p256_scalarmul` has no such proof, and
-//! the Montgomery conversions `p256_montjscalarmul` needs lack it on `AArch64`
-//! and in x86-64's `_alt` forms.
+//! P-256 runs on Rust only for that reason: `p256_scalarmul` has no such proof, and
+//! the Montgomery conversions `p256_montjscalarmul` needs lack it on every
+//! architecture. No secp256k1 function has one either.
 //!
 //! To add a function: list it in `tools/vendor.sh`, then in a [`link_asm!`] in
 //! the module for its algorithm.
 
 pub(crate) mod curve25519;
-#[cfg_attr(not(test), expect(dead_code, reason = "no P-384 API yet"))]
 pub(crate) mod p384;
-#[cfg_attr(not(test), expect(dead_code, reason = "no P-521 API yet"))]
 pub(crate) mod p521;
 
 /// An affine point `(x, y)` as little-endian 64-bit words.
@@ -36,12 +34,14 @@ pub(crate) type Affine<const N: usize> = [[u64; N]; 2];
 ///
 /// The proofs assume buffers of the declared sizes, an output that overlaps
 /// no input, and no buffer on the stack below the stack pointer. References
-/// to fixed-size arrays and a fresh local output guarantee all three.
+/// to fixed-size arrays and a fresh local output guarantee all three; the
+/// sizes are checked at compile time against those the proof bounds (the
+/// `.sizes` file `tools/vendor.sh` extracts from it).
 macro_rules! link_asm {
     () => {};
     (
         $(#[$attr:meta])*
-        alt fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty; $($rest:tt)*
+        alt fn $name:ident($($arg:ident: &$ty:ty),* $(,)?) -> $out:ty; $($rest:tt)*
     ) => {
         link_asm!(@fn [$(#[$attr])*] $name($($arg: $ty),*) -> $out, ["", "_alt"] {
             #[cfg(target_arch = "x86_64")]
@@ -49,7 +49,7 @@ macro_rules! link_asm {
                 #[allow(unsafe_code, reason = "declares s2n-bignum's assembly")]
                 unsafe extern "C" {
                     #[link_name = concat!("tachyon_", stringify!($name), "_alt")]
-                    safe fn alt(out: &mut $out, $($arg: $ty),*);
+                    safe fn alt(out: &mut $out, $($arg: &$ty),*);
                 }
                 let mut out = <$out>::default();
                 alt(&mut out, $($arg),*);
@@ -60,7 +60,7 @@ macro_rules! link_asm {
     };
     (
         $(#[$attr:meta])*
-        fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $out:ty; $($rest:tt)*
+        fn $name:ident($($arg:ident: &$ty:ty),* $(,)?) -> $out:ty; $($rest:tt)*
     ) => {
         link_asm!(@fn [$(#[$attr])*] $name($($arg: $ty),*) -> $out, [""] {});
         link_asm!($($rest)*);
@@ -90,11 +90,23 @@ macro_rules! link_asm {
         }
 
         $($attr)*
-        fn $name($($arg: $ty),*) -> $out {
+        fn $name($($arg: &$ty),*) -> $out {
+            const SIZES: &[usize] = &[size_of::<$out>(), $(size_of::<$ty>()),*];
+            $(
+                #[cfg(target_arch = "x86_64")]
+                const _: () = assert!(crate::s2n_bignum::same_sizes(SIZES, &include!(concat!(
+                    "../../vendor/s2n-bignum/x86_64/", stringify!($name), $x86, ".sizes"
+                ))));
+            )+
+            #[cfg(target_arch = "aarch64")]
+            const _: () = assert!(crate::s2n_bignum::same_sizes(SIZES, &include!(concat!(
+                "../../vendor/s2n-bignum/aarch64/", stringify!($name), ".sizes"
+            ))));
+
             #[allow(unsafe_code, reason = "declares s2n-bignum's assembly")]
             unsafe extern "C" {
                 #[link_name = concat!("tachyon_", stringify!($name))]
-                safe fn asm(out: &mut $out, $($arg: $ty),*);
+                safe fn asm(out: &mut $out, $($arg: &$ty),*);
             }
             $($alt)*
             let mut out = <$out>::default();
@@ -104,6 +116,14 @@ macro_rules! link_asm {
     };
 }
 use link_asm;
+
+const fn same_sizes(declared: &[usize], proven: &[usize]) -> bool {
+    match (declared, proven) {
+        ([d, declared @ ..], [p, proven @ ..]) => *d == *p && same_sizes(declared, proven),
+        ([], []) => true,
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests;

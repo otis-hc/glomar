@@ -69,9 +69,11 @@ impl Choice {
         Self::from_bit(low)
     }
 
-    /// 1 if `x == 0`.
+    /// 1 if `x == 0`. `x` passes the barrier first: when it is an OR of
+    /// words, LLVM otherwise fuses the test into a vector `movmskps`.
     #[inline]
     pub(crate) fn is_zero(x: u64) -> Self {
+        let x = barrier(x);
         let [low, ..] = (((x | x.wrapping_neg()) >> 63) ^ 1).to_le_bytes();
         Self::from_bit(low)
     }

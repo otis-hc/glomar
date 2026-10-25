@@ -29,10 +29,12 @@ has no undefined behaviour, never panics and never reads out of bounds.
   (`src/platform/dit.rs`). On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
   assembly (`src/s2n_bignum/`): every argument is a reference to a
   fixed-size array and the output a fresh local, which are the buffer sizes
-  and non-aliasing its proofs assume of the caller. Under those assumptions
+  and non-aliasing its proofs assume of the caller. Those sizes are checked at
+  compile time against the bounds in each proof, which `tools/vendor.sh`
+  extracts. Under those assumptions
   each linked function is proven to access only its buffers and stack frame
   (its `_SUBROUTINE_SAFE` theorem); `tools/vendor.sh` refuses any function
-  without one, which is why P-256 is absent.
+  without one, which is why P-256 and secp256k1 run on fiat-crypto's Rust only.
 - Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts
   and integer division. Only the vendored fiat-crypto modules may use `as`.
 - `tools/panic-audit` links the whole public API only if no panic path survives
@@ -53,9 +55,17 @@ flow, memory addresses, or operands of variable-latency instructions.
   s2n-bignum's assembly is proven, by the same theorems, to take branches and
   memory addresses only from public values (pointers and sizes), assuming
   every other instruction's timing is data independent, and is checked
-  below like the Rust code. Ed25519 verification
-  may be variable time (the Rust path is): every input to it (key, message,
-  signature) is public.
+  below like the Rust code. Signature verification (Ed25519, Ed448, ECDSA)
+  may be variable time (the Rust paths are): every input to it (key,
+  message, signature) is public.
+- Rejection sampling reveals one bit per rejected candidate, as FIPS 186-5
+  §A.2.2 and §A.3.2 allow: EC private key generation and RFC 6979's nonce
+  loop branch on whether a candidate was in `[1, n - 1]` (probability of a
+  rejection below `2^-32` per candidate). Everything else on a secret
+  scalar is branch-free: `Field::from_be_ct` validates without branching,
+  and the gate's ECDSA and ECDH operations are the constant-time cores
+  (nonce derivation, `(r, s)`, `[d]Q`), not the public success checks around
+  them.
 - Authentication verdicts (AEAD tags, PKCS#7 padding, the KW integrity
   check) stay `Choice`s until the final `Ok`/`Err`; on failure the output
   buffer is zeroed with a mask, not a branch.
@@ -81,20 +91,23 @@ flow, memory addresses, or operands of variable-latency instructions.
 - Proven: field and scalar arithmetic is fiat-crypto's output, machine-checked
   in Coq, used within its stated preconditions (`Scalar` can only hold
   reduced values; every `Fe` is tight-bounded). Field and scalar
-  arithmetic for P-256, P-384, P-521, secp256k1 and Curve448 is vendored
-  for curves to come, not yet behind any API. fiat-crypto publishes no Rust
+  arithmetic for P-256, P-384, P-521, secp256k1 and Curve448 is the same,
+  on fiat's Montgomery (and, for P-521 and P-448, unsaturated) code. fiat-crypto publishes no Rust
   for the P-521 and edwards448 scalars; `tools/vendor.sh` generates them
   with fiat's generator, built by the CI run that checked fiat's proofs at
   the pinned commit, after requiring that binary to reproduce every
   published file it vendors byte for byte. On x86-64 and AArch64 Linux,
-  X25519 and edwards25519 base and double-base scalar multiplication (and
-  P-384/521 scalar multiplication, not yet behind any API) are s2n-bignum's
+  X25519 and edwards25519 base and double-base scalar multiplication, and
+  P-384/521 scalar multiplication (ECDH and ECDSA signing), are s2n-bignum's
   assembly, whose object code is machine-checked in HOL Light against a
   model of the instruction set. The Rust implementations, which run
   elsewhere and under Miri, are tested against it.
-- Tested: the hand-written code on top (Edwards points, the X25519 ladder,
-  Ed25519, SHA-2, Keccak, AES and its modes) against Wycheproof, NIST ACVP
-  and RFC 7748/8032/7253/8452 vectors; the group laws on random inputs;
+- Tested: the hand-written code on top (Edwards and Weierstrass points, the
+  X25519 and X448 ladders, Ed25519, Ed448, ECDSA, ECDH, SHA-1, SHA-2,
+  Keccak, HMAC, HKDF, AES and its modes) against Wycheproof, NIST ACVP and
+  RFC 6979/7748/8032/7253/8452 and FIPS 180-4 vectors; the group laws on
+  random inputs; ECDSA keys, PKCS#8 documents and signatures against `ring`
+  in both directions; HMAC and HKDF over every hash against RustCrypto;
   byte-identical keys and deterministic signatures to `ring` and
   ed25519-dalek, and hedged signatures verified by both; agreement of every
   AES, GHASH/POLYVAL and SHA-2 implementation with RustCrypto; every fused
@@ -103,15 +116,27 @@ flow, memory addresses, or operands of variable-latency instructions.
   against independent implementations.
 - The SHA512-extension path has run only under
   Miri, through transcriptions of the instructions' pseudocode in the Intel
-  Intrinsics Guide: no CPU the gate has seen implements them.
+  Intrinsics Guide: no CPU the gate has seen implements them. SHA-1's
+  SHA-NI path runs under Miri the same way (Miri implements SHA-NI's SHA-256
+  instructions, not its SHA-1 ones).
 
 **Misuse resistance, at least as strong as `ring`.**
-- X25519 ephemeral keys are consumed by agreement and wiped; low-order peer
-  keys (all-zero shared secret) are rejected.
+- X25519 and X448 ephemeral keys are consumed by agreement and wiped;
+  low-order peer keys (all-zero shared secret) are rejected.
+- ECDH peer keys are fully validated (SP 800-56A §5.6.2.3.3): uncompressed
+  SEC 1 encoding only, coordinates below p, on the curve. Every curve has
+  cofactor 1, so that excludes small-subgroup and invalid-curve attacks.
+- ECDSA signing hedges RFC 6979's nonce with fresh randomness
+  (draft-irtf-cfrg-det-sigs-with-noise-05 §4); Ed448 signing hedges like
+  Ed25519 (§3). ASN.1 signatures must be strict DER; `r` and `s` must be in
+  `[1, n - 1]`.
+- EC PKCS#8 parsing accepts `ring`'s structure only (v1, named curve, public
+  key present, parameters absent or matching) and checks the public key
+  against the private key.
 - Ed25519 verification is `ring`'s cofactorless check, except that public keys
   must be canonical (RFC 8032 §5.1.3). `ring` also accepts e.g. `p + 1` for the
   identity, under which any `([S]B, S)` verifies.
-- PKCS#8 parsing matches `ring`'s two byte layouts exactly; `from_pkcs8`
+- `EdDSA` PKCS#8 parsing matches `ring`'s two byte layouts exactly; `from_pkcs8`
   requires v2 and checks the public key against the seed.
 - `SecureRandom` is sealed.
 - Ed25519 signing hedges its nonce with 32 fresh random bytes
@@ -173,6 +198,6 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
 
 ### Out of scope
 
-Physical side channels, fault injection beyond the Ed25519 nonce hedging
+Physical side channels, fault injection beyond the nonce hedging
 above, speculative execution, frequency side channels (Hertzbleed), a
 compromised OS or kernel CSPRNG, and quantum adversaries.

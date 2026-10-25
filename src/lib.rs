@@ -61,7 +61,8 @@ pub mod cipher;
 pub mod cmac;
 pub mod digest;
 pub mod error;
-pub mod ext;
+pub mod hkdf;
+pub mod hmac;
 pub mod iv;
 pub mod key_wrap;
 pub mod pkcs8;
@@ -72,7 +73,10 @@ pub mod signature;
 mod aes;
 mod block;
 mod curve25519;
+mod curve448;
+mod der;
 mod fiat;
+mod field;
 mod keccak;
 mod modes;
 mod platform;
@@ -83,7 +87,9 @@ mod polyval;
     not(miri)
 ))]
 mod s2n_bignum;
+mod sha1;
 mod sha2;
+mod weierstrass;
 
 #[cfg(tachyon_audit)]
 pub mod audit;

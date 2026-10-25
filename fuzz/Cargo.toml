@@ -19,7 +19,14 @@ cbc = "0.2"
 ccm = "0.6"
 ctr = "0.10"
 ocb3 = "0.2"
+hkdf = "0.13"
+hmac = "0.13"
+k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 ring = "0.17" # briansmith/ring
+sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
 shake = "0.1"
@@ -31,15 +38,57 @@ members = ["."]
 
 # One [[bin]] per target; add new ones with `cargo fuzz add <name>`.
 [[bin]]
-name = "x25519"
-path = "fuzz_targets/x25519.rs"
+name = "curve25519"
+path = "fuzz_targets/curve25519.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "ed25519"
-path = "fuzz_targets/ed25519.rs"
+name = "curve448"
+path = "fuzz_targets/curve448.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p256"
+path = "fuzz_targets/p256.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p384"
+path = "fuzz_targets/p384.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "p521"
+path = "fuzz_targets/p521.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secp256k1"
+path = "fuzz_targets/secp256k1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hmac"
+path = "fuzz_targets/hmac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hkdf"
+path = "fuzz_targets/hkdf.rs"
 test = false
 doc = false
 bench = false

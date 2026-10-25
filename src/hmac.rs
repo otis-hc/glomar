@@ -1,0 +1,235 @@
+//! HMAC (RFC 2104, FIPS 198-1), API-compatible with `ring::hmac` and
+//! `aws-lc-rs`, plus HMAC over SHA-3, which neither has.
+//!
+//! # Example
+//!
+//! ```
+//! use tachyon_crypto::{hmac, rand};
+//!
+//! let rng = rand::SystemRandom::new();
+//! let key = hmac::Key::generate(hmac::HMAC_SHA256, &rng)?;
+//! let tag = hmac::sign(&key, b"hello");
+//! hmac::verify(&key, b"hello", tag.as_ref())?;
+//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! ```
+
+use crate::digest::{self, Digest};
+use crate::error::Unspecified;
+use crate::hkdf;
+use crate::platform::{ct, zeroize::Zeroize};
+use crate::rand::SecureRandom;
+use core::fmt;
+
+/// An HMAC algorithm: HMAC over one hash function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Algorithm(&'static digest::Algorithm);
+
+impl Algorithm {
+    pub(crate) const fn new(digest: &'static digest::Algorithm) -> Self {
+        Self(digest)
+    }
+
+    /// The underlying hash function.
+    #[must_use]
+    pub const fn digest_algorithm(&self) -> &'static digest::Algorithm {
+        self.0
+    }
+}
+
+impl fmt::Debug for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Algorithm").field(self.0).finish()
+    }
+}
+
+/// HMAC-SHA-1, for legacy protocols only. HMAC does not need collision
+/// resistance, so it is not broken the way SHA-1 is.
+pub static HMAC_SHA1_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm(&digest::SHA1_FOR_LEGACY_USE_ONLY);
+/// HMAC-SHA-224.
+pub static HMAC_SHA224: Algorithm = Algorithm(&digest::SHA224);
+/// HMAC-SHA-256.
+pub static HMAC_SHA256: Algorithm = Algorithm(&digest::SHA256);
+/// HMAC-SHA-384.
+pub static HMAC_SHA384: Algorithm = Algorithm(&digest::SHA384);
+/// HMAC-SHA-512.
+pub static HMAC_SHA512: Algorithm = Algorithm(&digest::SHA512);
+/// HMAC-SHA3-224, with the hash's rate as its block (FIPS 202 §7, SP
+/// 800-107). Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SHA3_224: Algorithm = Algorithm(&digest::SHA3_224);
+/// HMAC-SHA3-256. Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SHA3_256: Algorithm = Algorithm(&digest::SHA3_256);
+/// HMAC-SHA3-384. Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SHA3_384: Algorithm = Algorithm(&digest::SHA3_384);
+/// HMAC-SHA3-512. Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SHA3_512: Algorithm = Algorithm(&digest::SHA3_512);
+
+/// An HMAC tag.
+#[derive(Clone, Copy, Debug)]
+pub struct Tag(Digest);
+
+impl Zeroize for Tag {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl AsRef<[u8]> for Tag {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+/// A key, held as the hash states after absorbing `K ^ ipad` and
+/// `K ^ opad`. Wiped on drop (best effort), as those states are.
+#[derive(Clone)]
+pub struct Key {
+    inner: digest::Context,
+    outer: digest::Context,
+}
+
+impl Key {
+    /// A key for `algorithm` from `key_value`, of any length. Keys longer
+    /// than the hash's block are hashed first (RFC 2104 §2); keys shorter
+    /// than its output weaken the MAC (§3).
+    #[must_use]
+    pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Self {
+        let digest = algorithm.0;
+        let mut hashed =
+            (key_value.len() > digest.block_len()).then(|| digest::digest(digest, key_value));
+        let key = hashed.as_ref().map_or(key_value, AsRef::as_ref);
+        let mut padded = [0; digest::MAX_BLOCK_LEN];
+        let padded = padded.get_mut(..digest.block_len()).unwrap_or_default();
+        padded.iter_mut().zip(key).for_each(|(p, &k)| *p = k);
+
+        for p in padded.iter_mut() {
+            *p ^= 0x36;
+        }
+        let mut inner = digest::Context::new(digest);
+        inner.update(padded);
+        for p in padded.iter_mut() {
+            *p ^= 0x36 ^ 0x5c;
+        }
+        let mut outer = digest::Context::new(digest);
+        outer.update(padded);
+
+        padded.zeroize();
+        if let Some(h) = &mut hashed {
+            h.zeroize();
+        }
+        Self { inner, outer }
+    }
+
+    /// A random key as long as `algorithm`'s output.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `rng` fails.
+    pub fn generate(algorithm: Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
+        let mut bytes = [0; digest::MAX_OUTPUT_LEN];
+        let bytes = bytes
+            .get_mut(..algorithm.0.output_len())
+            .unwrap_or_default();
+        let key = rng.fill(bytes).map(|()| Self::new(algorithm, bytes));
+        bytes.zeroize();
+        key
+    }
+
+    /// The algorithm of this key.
+    #[must_use]
+    pub const fn algorithm(&self) -> Algorithm {
+        Algorithm(self.inner.algorithm())
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Key")
+            .field("algorithm", self.inner.algorithm())
+            .finish_non_exhaustive()
+    }
+}
+
+impl hkdf::KeyType for Algorithm {
+    fn len(&self) -> usize {
+        self.0.output_len()
+    }
+}
+
+impl From<hkdf::Okm<'_, Algorithm>> for Key {
+    fn from(okm: hkdf::Okm<'_, Algorithm>) -> Self {
+        let algorithm = *okm.len();
+        let mut bytes = [0; digest::MAX_OUTPUT_LEN];
+        let bytes = bytes
+            .get_mut(..algorithm.0.output_len())
+            .unwrap_or_default();
+        okm.fill_exact(bytes);
+        let key = Self::new(algorithm, bytes);
+        bytes.zeroize();
+        key
+    }
+}
+
+/// An in-progress HMAC computation.
+#[derive(Clone)]
+pub struct Context {
+    inner: digest::Context,
+    outer: digest::Context,
+}
+
+impl Context {
+    /// Starts an HMAC computation with `signing_key`.
+    #[must_use]
+    pub fn with_key(signing_key: &Key) -> Self {
+        Self {
+            inner: signing_key.inner.clone(),
+            outer: signing_key.outer.clone(),
+        }
+    }
+
+    /// Appends `data` to the message.
+    pub fn update(&mut self, data: &[u8]) {
+        self.inner.update(data);
+    }
+
+    /// Finishes the computation: `H(K ^ opad || H(K ^ ipad || message))`.
+    #[must_use]
+    pub fn sign(self) -> Tag {
+        let Self { inner, mut outer } = self;
+        let mut inner = inner.finish();
+        outer.update(inner.as_ref());
+        inner.zeroize();
+        Tag(outer.finish())
+    }
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("algorithm", self.inner.algorithm())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The tag of `data` under `key`.
+#[must_use]
+pub fn sign(key: &Key, data: &[u8]) -> Tag {
+    let mut ctx = Context::with_key(key);
+    ctx.update(data);
+    ctx.sign()
+}
+
+/// Checks `tag` against the tag of `data` under `key`, in constant time.
+///
+/// # Errors
+///
+/// [`Unspecified`] if `tag` is not the full, correct tag.
+pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
+    if ct::bytes_equal(sign(key, data).as_ref(), tag).bit() == 1 {
+        Ok(())
+    } else {
+        Err(Unspecified)
+    }
+}
+
+#[cfg(test)]
+mod tests;

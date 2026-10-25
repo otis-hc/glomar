@@ -173,6 +173,17 @@ family!(
 );
 
 family!(
+    /// SHA-1.
+    Sha1Tier {
+        /// SHA-NI (SHA1RNDS4, SHA1NEXTE, SHA1MSG1, SHA1MSG2).
+        Sha1Ni: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha", target_feature = "sse4.1"),
+            detect(bits::SHA);
+        // Portable compression.
+        _ => SoftSha1;
+    }
+);
+
+family!(
     /// SHA-224 and SHA-256.
     Sha256Tier {
         /// SHA-NI (SHA256RNDS2, SHA256MSG1, SHA256MSG2).

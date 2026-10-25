@@ -1,53 +1,44 @@
-//! PKCS#8 (RFC 5958) documents for Ed25519 (RFC 8410), in the exact
-//! encodings `ring` reads and writes.
+//! PKCS#8 (RFC 5958) documents in the encodings `ring` reads and writes:
+//! Ed25519 and Ed448 (RFC 8410), and EC private keys (RFC 5915, SEC 1
+//! §C.4) for ECDSA.
 //!
-//! Parsing is template matching, not general DER: only these two byte layouts
-//! are accepted.
+//! `EdDSA` documents are matched against two fixed byte layouts each, not
+//! parsed as general DER. EC documents are parsed as DER, accepting only
+//! `ring`'s structure: version 1, the named curve, and the public key.
 
+use crate::der::{self, Reader, Writer};
 use crate::error::KeyRejected;
+use crate::field::MAX_LEN;
 use crate::platform::zeroize::Zeroize;
+use crate::weierstrass::MAX_POINT_LEN;
 
-/// v1 `PrivateKeyInfo` up to the 32-byte seed.
-const V1_PREFIX: [u8; 16] = [
-    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-];
-/// v2 `OneAsymmetricKey` up to the seed; the public key follows it as an
-/// implicitly tagged `[1] BIT STRING`.
-const V2_PREFIX: [u8; 16] = [
-    0x30, 0x51, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-];
-const V2_PUBLIC_KEY_TAG: [u8; 3] = [0x81, 0x21, 0x00];
+/// The longest document: a P-521 EC private key.
+const MAX_DOCUMENT_LEN: usize = 241;
+/// The longest `EdDSA` seed or public key (Ed448's).
+pub(crate) const MAX_EDDSA_LEN: usize = 57;
 
-const V1_LEN: usize = 16 + 32;
-const V2_LEN: usize = 16 + 32 + 3 + 32;
-
-/// A serialized PKCS#8 v2 Ed25519 private key.
+/// A serialized PKCS#8 private key.
 ///
-/// Contains the secret seed: store it as securely as the key itself.
+/// Contains the secret key: store it as securely as the key itself.
 #[derive(Clone)]
 pub struct Document {
-    bytes: [u8; V2_LEN],
+    bytes: [u8; MAX_DOCUMENT_LEN],
+    len: usize,
 }
 
 impl Document {
-    pub(crate) fn v2(seed: &[u8; 32], public_key: &[u8; 32]) -> Self {
-        let mut bytes = [0; V2_LEN];
-        let parts = V2_PREFIX
-            .iter()
-            .chain(seed)
-            .chain(&V2_PUBLIC_KEY_TAG)
-            .chain(public_key);
-        bytes
-            .iter_mut()
-            .zip(parts)
-            .for_each(|(dst, &src)| *dst = src);
-        Self { bytes }
+    fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Self {
+        let mut bytes = [0; MAX_DOCUMENT_LEN];
+        let mut w = Writer::new(&mut bytes);
+        write(&mut w);
+        let len = w.len();
+        Self { bytes, len }
     }
 }
 
 impl AsRef<[u8]> for Document {
     fn as_ref(&self) -> &[u8] {
-        &self.bytes
+        self.bytes.get(..self.len).unwrap_or_default()
     }
 }
 
@@ -63,54 +54,234 @@ impl Drop for Document {
     }
 }
 
-/// The parts of a parsed Ed25519 PKCS#8 document.
-pub(crate) struct Parsed {
-    pub(crate) seed: [u8; 32],
-    /// Present in v2 documents only.
-    pub(crate) public_key: Option<[u8; 32]>,
+/// The two RFC 8410 layouts of one `EdDSA` algorithm: v1 `PrivateKeyInfo`
+/// and v2 `OneAsymmetricKey`, each up to the seed, and the v2 public key's
+/// implicitly tagged `[1] BIT STRING` header.
+pub(crate) struct EdTemplate {
+    v1_prefix: &'static [u8],
+    v2_prefix: &'static [u8],
+    public_key_tag: [u8; 3],
+    key_len: usize,
 }
 
-impl Drop for Parsed {
+pub(crate) static ED25519: EdTemplate = EdTemplate {
+    v1_prefix: &[
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ],
+    v2_prefix: &[
+        0x30, 0x51, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ],
+    public_key_tag: [0x81, 0x21, 0x00],
+    key_len: 32,
+};
+
+pub(crate) static ED448: EdTemplate = EdTemplate {
+    v1_prefix: &[
+        0x30, 0x47, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x71, 0x04, 0x3b, 0x04,
+        0x39,
+    ],
+    v2_prefix: &[
+        0x30, 0x81, 0x83, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x71, 0x04, 0x3b,
+        0x04, 0x39,
+    ],
+    public_key_tag: [0x81, 0x3a, 0x00],
+    key_len: 57,
+};
+
+impl EdTemplate {
+    /// A v2 document. `seed` and `public_key` are `key_len` bytes.
+    pub(crate) fn document(&self, seed: &[u8], public_key: &[u8]) -> Document {
+        Document::from_writer(|w| {
+            w.bytes(self.v2_prefix);
+            w.bytes(seed);
+            w.bytes(&self.public_key_tag);
+            w.bytes(public_key);
+        })
+    }
+
+    /// Parses a v2 document, or also a v1 document when `allow_v1` is set.
+    pub(crate) fn parse(&self, input: &[u8], allow_v1: bool) -> Result<EdParsed, KeyRejected> {
+        let take = |prefix| input.strip_prefix(prefix)?.split_at_checked(self.key_len);
+        if let Some((seed, [])) = take(self.v1_prefix) {
+            return if allow_v1 {
+                Ok(EdParsed::new(seed, None))
+            } else {
+                Err(KeyRejected::version_not_supported())
+            };
+        }
+        let (seed, rest) = take(self.v2_prefix).ok_or_else(KeyRejected::invalid_encoding)?;
+        let public_key = rest
+            .strip_prefix(&self.public_key_tag)
+            .filter(|key| key.len() == self.key_len)
+            .ok_or_else(KeyRejected::invalid_encoding)?;
+        Ok(EdParsed::new(seed, Some(public_key)))
+    }
+}
+
+/// The parts of a parsed `EdDSA` document.
+pub(crate) struct EdParsed {
+    seed: [u8; MAX_EDDSA_LEN],
+    public_key: Option<[u8; MAX_EDDSA_LEN]>,
+    len: usize,
+}
+
+impl EdParsed {
+    fn new(seed: &[u8], public_key: Option<&[u8]>) -> Self {
+        let copy = |src: &[u8]| {
+            let mut out = [0; MAX_EDDSA_LEN];
+            out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
+            out
+        };
+        Self {
+            seed: copy(seed),
+            public_key: public_key.map(copy),
+            len: seed.len(),
+        }
+    }
+
+    pub(crate) fn seed(&self) -> &[u8] {
+        self.seed.get(..self.len).unwrap_or_default()
+    }
+
+    /// Present in v2 documents only.
+    pub(crate) fn public_key(&self) -> Option<&[u8]> {
+        self.public_key
+            .as_ref()
+            .map(|key| key.get(..self.len).unwrap_or_default())
+    }
+}
+
+impl Drop for EdParsed {
     fn drop(&mut self) {
         self.seed.zeroize();
     }
 }
 
-/// Parses a v2 document, or also a v1 document when `allow_v1` is set.
-pub(crate) fn parse(input: &[u8], allow_v1: bool) -> Result<Parsed, KeyRejected> {
-    let (prefix, rest) = input
-        .split_at_checked(16)
-        .ok_or_else(KeyRejected::invalid_encoding)?;
-    let (seed, public_key) = rest
-        .split_at_checked(32)
-        .ok_or_else(KeyRejected::invalid_encoding)?;
-    let seed: [u8; 32] = seed
-        .try_into()
-        .map_err(|_| KeyRejected::invalid_encoding())?;
+/// `id-ecPublicKey` (RFC 5480 §2.1.1), as an encoded `OBJECT IDENTIFIER`.
+const EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 
-    if prefix == V1_PREFIX && input.len() == V1_LEN {
-        return if allow_v1 {
-            Ok(Parsed {
-                seed,
-                public_key: None,
-            })
-        } else {
-            Err(KeyRejected::version_not_supported())
-        };
+/// The private key and public point of an EC document.
+pub(crate) struct EcParsed {
+    private_key: [u8; MAX_LEN],
+    public_key: [u8; MAX_POINT_LEN],
+    private_len: usize,
+    public_len: usize,
+}
+
+impl EcParsed {
+    pub(crate) fn private_key(&self) -> &[u8] {
+        self.private_key.get(..self.private_len).unwrap_or_default()
     }
-    let (tag, public_key) = public_key
-        .split_at_checked(3)
-        .ok_or_else(KeyRejected::invalid_encoding)?;
-    if prefix != V2_PREFIX || tag != V2_PUBLIC_KEY_TAG || input.len() != V2_LEN {
-        return Err(KeyRejected::invalid_encoding());
+
+    pub(crate) fn public_key(&self) -> &[u8] {
+        self.public_key.get(..self.public_len).unwrap_or_default()
     }
-    let public_key = public_key
-        .try_into()
-        .map_err(|_| KeyRejected::invalid_encoding())?;
-    Ok(Parsed {
-        seed,
-        public_key: Some(public_key),
+}
+
+impl Drop for EcParsed {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+/// A v1 `PrivateKeyInfo` holding an RFC 5915 `ECPrivateKey` with its public
+/// key and no parameters, as `ring` writes. `curve` is the encoded curve
+/// `OBJECT IDENTIFIER`.
+pub(crate) fn ec_document(curve: &[u8], private_key: &[u8], public_key: &[u8]) -> Document {
+    let algorithm_len = EC_PUBLIC_KEY.len().saturating_add(curve.len());
+    let bit_string_len = der::tlv_len(public_key.len().saturating_add(1));
+    let ec_private_key_len = 3usize
+        .saturating_add(der::tlv_len(private_key.len()))
+        .saturating_add(der::tlv_len(bit_string_len));
+    let info_len = 3usize
+        .saturating_add(der::tlv_len(algorithm_len))
+        .saturating_add(der::tlv_len(der::tlv_len(ec_private_key_len)));
+    Document::from_writer(|w| {
+        w.header(der::SEQUENCE, info_len);
+        w.bytes(&[der::INTEGER, 1, 0]);
+        w.header(der::SEQUENCE, algorithm_len);
+        w.bytes(&EC_PUBLIC_KEY);
+        w.bytes(curve);
+        w.header(der::OCTET_STRING, der::tlv_len(ec_private_key_len));
+        w.header(der::SEQUENCE, ec_private_key_len);
+        w.bytes(&[der::INTEGER, 1, 1]);
+        w.header(der::OCTET_STRING, private_key.len());
+        w.bytes(private_key);
+        w.header(der::CONTEXT_1, bit_string_len);
+        w.header(der::BIT_STRING, public_key.len().saturating_add(1));
+        w.bytes(&[0]);
+        w.bytes(public_key);
     })
+}
+
+/// Parses an EC document for `curve` (an encoded `OBJECT IDENTIFIER`) with
+/// a `private_len`-byte private key. As in `ring`, the public key must be
+/// present, and `parameters`, if present, must name `curve`.
+pub(crate) fn parse_ec(
+    input: &[u8],
+    curve: &[u8],
+    private_len: usize,
+) -> Result<EcParsed, KeyRejected> {
+    let bad = KeyRejected::invalid_encoding;
+    let mut outer = Reader::new(input);
+    let mut info = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
+    if !outer.is_empty() {
+        return Err(bad());
+    }
+    match info.read(der::INTEGER) {
+        Some([0]) => {}
+        Some([1]) => return Err(KeyRejected::version_not_supported()),
+        _ => return Err(bad()),
+    }
+    let algorithm = info.read(der::SEQUENCE).ok_or_else(bad)?;
+    if algorithm.strip_prefix(&EC_PUBLIC_KEY) != Some(curve) {
+        return Err(KeyRejected::wrong_algorithm());
+    }
+    let wrapped = info.read(der::OCTET_STRING).ok_or_else(bad)?;
+    if !info.is_empty() {
+        return Err(bad());
+    }
+
+    let mut octets = Reader::new(wrapped);
+    let mut key = Reader::new(octets.read(der::SEQUENCE).ok_or_else(bad)?);
+    if !octets.is_empty() || key.read(der::INTEGER) != Some(&[1]) {
+        return Err(bad());
+    }
+    let private_key = key
+        .read(der::OCTET_STRING)
+        .filter(|d| d.len() == private_len)
+        .ok_or_else(bad)?;
+    if key.peek(der::CONTEXT_0) && key.read(der::CONTEXT_0) != Some(curve) {
+        return Err(KeyRejected::wrong_algorithm());
+    }
+    let public_key = Reader::new(key.read(der::CONTEXT_1).ok_or_else(bad)?)
+        .read(der::BIT_STRING)
+        .and_then(|bits| bits.strip_prefix(&[0]))
+        .filter(|point| point.len() <= MAX_POINT_LEN)
+        .ok_or_else(bad)?;
+    if !key.is_empty() {
+        return Err(bad());
+    }
+
+    let mut parsed = EcParsed {
+        private_key: [0; MAX_LEN],
+        public_key: [0; MAX_POINT_LEN],
+        private_len,
+        public_len: public_key.len(),
+    };
+    parsed
+        .private_key
+        .iter_mut()
+        .zip(private_key)
+        .for_each(|(o, &b)| *o = b);
+    parsed
+        .public_key
+        .iter_mut()
+        .zip(public_key)
+        .for_each(|(o, &b)| *o = b);
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -118,14 +289,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_and_rejects_every_truncation() {
-        let (seed, public_key): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
-        let doc = Document::v2(&seed, &public_key);
-        let parsed = parse(doc.as_ref(), false).unwrap();
-        assert_eq!((parsed.seed, parsed.public_key), (seed, Some(public_key)));
+    fn eddsa_round_trips_and_rejects_every_truncation() {
+        for template in [&ED25519, &ED448] {
+            let len = template.key_len;
+            let (seed, public_key): (std::vec::Vec<u8>, std::vec::Vec<u8>) = (
+                (0..len).map(|_| rand::random()).collect(),
+                (0..len).map(|_| rand::random()).collect(),
+            );
+            let doc = template.document(&seed, &public_key);
+            let parsed = template.parse(doc.as_ref(), false).unwrap();
+            assert_eq!(
+                (parsed.seed(), parsed.public_key()),
+                (&seed[..], Some(&public_key[..]))
+            );
+            for cut in 0..doc.as_ref().len() {
+                assert!(
+                    template.parse(&doc.as_ref()[..cut], true).is_err(),
+                    "len {cut}"
+                );
+            }
+        }
+    }
 
-        for len in 0..V2_LEN {
-            assert!(parse(&doc.as_ref()[..len], true).is_err(), "len {len}");
+    #[test]
+    fn ec_round_trips_and_rejects_every_truncation() {
+        // P-521's sizes, the longest; the contents need not be a key here.
+        let curve = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
+        let private_key: [u8; 66] = core::array::from_fn(|_| rand::random());
+        let public_key: [u8; 133] = core::array::from_fn(|_| rand::random());
+        let doc = ec_document(&curve, &private_key, &public_key);
+        assert_eq!(doc.as_ref().len(), MAX_DOCUMENT_LEN);
+        let parsed = parse_ec(doc.as_ref(), &curve, 66).unwrap();
+        assert_eq!(parsed.private_key(), private_key);
+        assert_eq!(parsed.public_key(), public_key);
+        assert!(parse_ec(doc.as_ref(), &curve, 32).is_err());
+        assert!(
+            parse_ec(
+                doc.as_ref(),
+                &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22],
+                66
+            )
+            .is_err()
+        );
+        for cut in 0..doc.as_ref().len() {
+            assert!(
+                parse_ec(&doc.as_ref()[..cut], &curve, 66).is_err(),
+                "len {cut}"
+            );
         }
     }
 }

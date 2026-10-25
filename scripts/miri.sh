@@ -2,7 +2,7 @@
 # The hardware implementations under Miri, with their CPU features enabled at
 # compile time, so they run even where the CPU lacks them: VAES and
 # VPCLMULQDQ on 512- and 256-bit registers (including the fused CTR, XEX and
-# GCM kernels), AES-NI, PCLMULQDQ, SHA-NI, the SHA512 extension (through
+# GCM kernels), AES-NI, PCLMULQDQ, SHA-NI (SHA-1 and SHA-256), the SHA512 extension (through
 # tachyon's transcriptions of Intel's pseudocode), and Keccak on AVX2 and
 # AVX-512. Each is checked for undefined behaviour and against RustCrypto or
 # the portable code.
@@ -13,7 +13,7 @@ source scripts/lib.sh
 tests=(
     aes::tests polyval:: aead::tests::matches_rustcrypto cipher::tests::matches_rustcrypto
     cmac::tests::matches key_wrap::tests::matches digest::tests::matches_rustcrypto_incrementally
-    keccak:: ext::
+    keccak:: digest::parallel:: sha1::tests::tiers_agree
 )
 configs=(
     "+aes,+pclmulqdq,+ssse3,+sse4.1,+avx2,+vaes,+vpclmulqdq,+avx512f,+avx512bw,+sha,+sha512,+bmi1"

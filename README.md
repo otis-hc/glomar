@@ -16,9 +16,10 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   intrinsics, unaligned vector loads and stores, and `XGETBV`, and on AArch64
   reading and writing `PSTATE.DIT` and declaring libc's `getauxval`. Each use
   is allowed individually, with its reason.
-- **Proven arithmetic where tests are weakest.** Curve25519 field and scalar
-  arithmetic is fiat-crypto's generated Rust, machine-checked in Coq for
-  functional correctness: the rare-carry bugs that test vectors miss.
+- **Proven arithmetic where tests are weakest.** Field and scalar arithmetic
+  for every curve (Curve25519, Curve448, P-256, P-384, P-521, secp256k1) is
+  fiat-crypto's generated Rust, machine-checked in Coq for functional
+  correctness: the rare-carry bugs that test vectors miss.
   X25519, Ed25519 and P-384/521 scalar multiplication on x86-64 and
   AArch64 Linux is s2n-bignum's assembly, whose object code is proven in
   HOL Light correct, memory safe and constant time. Functions without the
@@ -32,8 +33,9 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   audit fails if any panic path survives optimisation.
 - **Checked against standards and established implementations:** NIST ACVP,
   Wycheproof and RFC vectors, byte-for-byte agreement with `ring`,
-  x25519-dalek, ed25519-dalek and RustCrypto (`sha2`, `sha3`, `shake`, `aes`
-  and its modes), and differential fuzzing.
+  x25519-dalek, ed25519-dalek and RustCrypto (`sha1`, `sha2`, `sha3`, `shake`,
+  `hmac`, `hkdf`, `aes` and its modes; `p256`, `p384`, `p521` and `k256` in
+  fuzzing), and differential fuzzing.
 - **One runtime dependency:** `getrandom`.
 - **Drop-in for `ring` and for `aws-lc-rs`.** Module paths, types and
   signatures follow both, so either rename works:
@@ -43,8 +45,9 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   aws-lc-rs = { package = "tachyon-crypto", version = "0.0.1" }
   ```
 
-  This holds for the algorithms implemented so far (see below); what neither
-  crate has lives under `tachyon_crypto::ext`.
+  This holds for the algorithms implemented so far (see below). Algorithms
+  neither crate has (e.g. `hmac::HMAC_SHA3_256`) sit next to the compatible
+  ones, as `aws-lc-rs` adds its own beyond `ring`; their docs say so.
 
 ## Hardware acceleration
 
@@ -52,6 +55,7 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
 |---|---|
 | AES | VAES on 512-bit registers, VAES on 256-bit registers, AES-NI, bitsliced software |
 | GHASH, POLYVAL | VPCLMULQDQ 512-bit, VPCLMULQDQ 256-bit, PCLMULQDQ, integer-multiply software |
+| SHA-1 | SHA-NI, software |
 | SHA-224/256 | SHA-NI, software |
 | SHA-384/512 | SHA512 extension, software |
 | Keccak-f[1600] | BMI1 (ANDN), software |
@@ -81,13 +85,19 @@ extension is used where available.
 
 ## Available now
 
-- `agreement`: X25519.
-- `signature`: Ed25519 (`Ed25519KeyPair`, `UnparsedPublicKey::verify`), and
+- `agreement`: X25519, X448, and ECDH on P-256, P-384, P-521 and secp256k1
+  (`ECDH_P256`, ..., `ECDH_P256K1`), with uncompressed SEC 1 public keys.
+- `signature`: Ed25519 and Ed448 (`Ed25519KeyPair`, `Ed448KeyPair`), and
+  ECDSA on P-256, P-384, P-521 and secp256k1 (`EcdsaKeyPair`;
+  `ECDSA_P256_SHA256_ASN1`, `ECDSA_P521_SHA512_FIXED`,
+  `ECDSA_P256K1_SHA256_ASN1`, ...), in fixed-length and ASN.1 formats, with
   `pkcs8::Document`, all in `ring`'s formats. Signing hedges its nonce with
   fresh randomness (draft-irtf-cfrg-det-sigs-with-noise) against fault
-  attacks; the signatures are standard RFC 8032 ones that `ring`, `aws-lc`
-  and every other verifier accept, but signing a message twice gives two
-  different signatures.
+  attacks; the signatures are standard RFC 8032 / FIPS 186-5 ones that
+  every verifier accepts, but signing a message twice gives two different
+  signatures.
+- `hmac`: HMAC over SHA-1 (legacy), SHA-224/256/384/512 and
+  SHA3-224/256/384/512; `hkdf`: HKDF over the same, bar SHA-224.
 - `aead`: AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB and AES-SIV with
   AES-128/192/256 (GCM-SIV: 128/256), in `ring`'s API, with per-algorithm
   nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`) and
@@ -95,10 +105,11 @@ extension is used where available.
 - `cipher`: AES CTR, CFB128, CBC, ECB, CBC/ECB with PKCS#7, and XTS-AES-128/256,
   in `aws-lc-rs`'s API.
 - `cmac`: AES-CMAC; `key_wrap`: AES-KW. Both in `aws-lc-rs`'s API.
-- `digest`: SHA-224/256/384/512, SHA-512/224, SHA-512/256, SHA3-224/256/384/512,
-  and SHAKE128/256 (`XofContext`).
+- `digest`: SHA-1 (`SHA1_FOR_LEGACY_USE_ONLY`), SHA-224/256/384/512,
+  SHA-512/224, SHA-512/256, SHA3-224/256/384/512, and SHAKE128/256
+  (`XofContext`).
 - `rand`: `SystemRandom`, `SecureRandom`, `generate`.
-- `ext::xof`: SHAKE128/256 on 4 or 8 inputs at once (`ParallelXofContext`),
+- `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once,
   for ML-KEM, ML-DSA and SLH-DSA.
 
 ## Design decisions
@@ -110,7 +121,18 @@ These are deliberate, not findings:
   `Nonce::assume_unique_for_key` stay at the recommended 12 bytes; a
   non-96-bit IV is hashed into the counter block, so random IVs then have
   SP 800-38D §8.3's weaker collision bounds. `ring` accepts only 12 bytes.
-- **Ed25519 signatures are hedged, not deterministic** (see above).
+- **Signatures are hedged, not deterministic** (see above): Ed25519 and
+  Ed448 as draft-irtf-cfrg-det-sigs-with-noise-05 §3 specifies, ECDSA as its
+  §4 does, on top of RFC 6979. If the RNG fails, the deterministic nonce is
+  used.
+- **secp256r1, secp384r1 and secp521r1 are P-256, P-384 and P-521** (SEC 2
+  and SP 800-186 define the same curves), so they have no separate API.
+- **`EcdsaKeyPair` follows `ring` 0.17**, whose `from_pkcs8` and
+  `from_private_key_and_public_key` take an RNG; `aws-lc-rs`'s take none.
+  Code written for `aws-lc-rs` needs that one argument added.
+- **ECDSA and ECDH public keys are uncompressed points only**, as in `ring`.
+- **secp256k1 ECDSA accepts high `s`**, as FIPS 186-5 and SEC 1 define
+  ECDSA; Bitcoin's low-`s` rule belongs to its protocol.
 
 ## Verifying locally
 

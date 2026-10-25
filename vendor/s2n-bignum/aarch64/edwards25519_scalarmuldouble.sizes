@@ -1,0 +1,2 @@
+// From the safety proof of s2n-bignum arm/curve25519/edwards25519_scalarmuldouble.S at 330672965f9ee29eaa27df14c484806d7b8ef0bc.
+[64,32,64,32]

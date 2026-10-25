@@ -46,6 +46,10 @@ impl KeyRejected {
         Self("InconsistentComponents")
     }
 
+    pub(crate) const fn wrong_algorithm() -> Self {
+        Self("WrongAlgorithm")
+    }
+
     pub(crate) const fn version_not_supported() -> Self {
         Self("VersionNotSupported")
     }

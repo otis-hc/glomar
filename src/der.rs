@@ -1,0 +1,169 @@
+//! The DER (ITU-T X.690 §10) that ECDSA signatures and PKCS#8 documents
+//! need: definite lengths in minimal form, and nothing else.
+
+pub(crate) const INTEGER: u8 = 0x02;
+pub(crate) const BIT_STRING: u8 = 0x03;
+pub(crate) const OCTET_STRING: u8 = 0x04;
+pub(crate) const SEQUENCE: u8 = 0x30;
+/// `[0]` and `[1]`, constructed (RFC 5915's `parameters` and `publicKey`).
+pub(crate) const CONTEXT_0: u8 = 0xa0;
+pub(crate) const CONTEXT_1: u8 = 0xa1;
+
+/// Reads elements off the front of its input.
+pub(crate) struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    pub(crate) const fn new(input: &'a [u8]) -> Self {
+        Self(input)
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn peek(&self, tag: u8) -> bool {
+        self.0.first() == Some(&tag)
+    }
+
+    /// The value of the next element, which must have tag `tag`.
+    pub(crate) fn read(&mut self, tag: u8) -> Option<&'a [u8]> {
+        let (&actual, rest) = self.0.split_first()?;
+        let (&first, rest) = rest.split_first()?;
+        let (len, rest) = match first {
+            0..=0x7f => (usize::from(first), rest),
+            0x81 => {
+                let (&len, rest) = rest.split_first()?;
+                (len >= 0x80).then_some((usize::from(len), rest))?
+            }
+            0x82 => {
+                let (&[hi, lo], rest) = rest.split_first_chunk()?;
+                let len = u16::from_be_bytes([hi, lo]);
+                (len >= 0x100).then_some((usize::from(len), rest))?
+            }
+            _ => return None,
+        };
+        let (value, rest) = rest.split_at_checked(len)?;
+        if actual != tag {
+            return None;
+        }
+        self.0 = rest;
+        Some(value)
+    }
+
+    /// The value of a non-negative `INTEGER`, without its sign byte.
+    pub(crate) fn read_unsigned(&mut self) -> Option<&'a [u8]> {
+        match self.read(INTEGER)? {
+            [] => None,
+            [first, ..] if first & 0x80 != 0 => None,
+            [0, rest @ ..] => match rest.first() {
+                Some(next) if next & 0x80 == 0 => None,
+                _ => Some(rest),
+            },
+            value => Some(value),
+        }
+    }
+}
+
+/// Writes elements into a fixed buffer. Writing past its end is dropped,
+/// which callers rule out by sizing the buffer for the largest output.
+pub(crate) struct Writer<'a> {
+    out: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> Writer<'a> {
+    pub(crate) const fn new(out: &'a mut [u8]) -> Self {
+        Self { out, len: 0 }
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        let free = self.out.iter_mut().skip(self.len);
+        let written = free.zip(bytes).map(|(o, &b)| *o = b).count();
+        self.len = self.len.wrapping_add(written);
+    }
+
+    /// A tag and the length of the value that follows it.
+    pub(crate) fn header(&mut self, tag: u8, len: usize) {
+        self.bytes(&[tag]);
+        match (u8::try_from(len), u16::try_from(len)) {
+            (Ok(short @ 0..0x80), _) => self.bytes(&[short]),
+            (Ok(byte), _) => self.bytes(&[0x81, byte]),
+            (_, Ok(word)) => {
+                self.bytes(&[0x82]);
+                self.bytes(&word.to_be_bytes());
+            }
+            _ => {}
+        }
+    }
+
+    /// A non-negative `INTEGER` from its big-endian magnitude.
+    pub(crate) fn unsigned(&mut self, be: &[u8]) {
+        let start = be.iter().position(|&b| b != 0).unwrap_or(be.len());
+        let magnitude = be.get(start..).unwrap_or_default();
+        let sign = magnitude.first().is_none_or(|&b| b & 0x80 != 0);
+        self.header(INTEGER, unsigned_len(magnitude.len(), sign));
+        if sign {
+            self.bytes(&[0]);
+        }
+        self.bytes(magnitude);
+    }
+}
+
+/// The encoded length of an element whose value is `len` bytes.
+pub(crate) const fn tlv_len(len: usize) -> usize {
+    let header = if len < 0x80 {
+        2
+    } else if len < 0x100 {
+        3
+    } else {
+        4
+    };
+    len.saturating_add(header)
+}
+
+/// The value length of an `INTEGER` with a `magnitude`-byte magnitude, plus
+/// a zero sign byte if `sign`.
+const fn unsigned_len(magnitude: usize, sign: bool) -> usize {
+    if sign {
+        magnitude.saturating_add(1)
+    } else {
+        magnitude
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers_round_trip_and_reject_non_minimal_forms() {
+        for _ in 0..64 {
+            let mut value: [u8; 66] = core::array::from_fn(|_| rand::random());
+            let zeros = rand::random_range(0..=66);
+            value.iter_mut().take(zeros).for_each(|b| *b = 0);
+            let mut buf = [0; 80];
+            let mut w = Writer::new(&mut buf);
+            w.unsigned(&value);
+            let len = w.len();
+            let start = value.iter().position(|&b| b != 0).unwrap_or(value.len());
+            assert_eq!(
+                Reader::new(&buf[..len]).read_unsigned(),
+                Some(&value[start..])
+            );
+        }
+        for bad in [
+            &[0x02, 0x00][..],         // empty
+            &[0x02, 0x01, 0x80],       // negative
+            &[0x02, 0x02, 0x00, 0x01], // needless sign byte
+            &[0x02, 0x81, 0x01, 0x01], // long-form short length
+            &[0x02, 0x02, 0x01],       // truncated
+            &[0x04, 0x01, 0x01],       // wrong tag
+        ] {
+            assert!(Reader::new(bad).read_unsigned().is_none(), "{bad:x?}");
+        }
+    }
+}

@@ -1,0 +1,391 @@
+//! ECDSA (FIPS 186-5) key pairs and verification, in `ring`'s API and
+//! `aws-lc-rs`'s algorithm names.
+
+use super::{KeyPair, PublicKey, Signature, VerificationAlgorithm, sealed};
+use crate::der::{self, Reader, Writer};
+use crate::digest;
+use crate::error::{KeyRejected, Unspecified};
+use crate::field::{Field, MAX_LEN};
+use crate::pkcs8;
+use crate::platform::zeroize::Zeroize;
+use crate::rand::SecureRandom;
+use crate::weierstrass::p256::P256;
+use crate::weierstrass::p384::P384;
+use crate::weierstrass::p521::P521;
+use crate::weierstrass::secp256k1::Secp256k1;
+use crate::weierstrass::{self, Affine, Curve, MAX_POINT_LEN, point_len};
+use core::fmt;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CurveId {
+    P256,
+    P384,
+    P521,
+    P256K1,
+}
+
+impl CurveId {
+    /// The named curve's encoded `OBJECT IDENTIFIER` (RFC 5480 §2.1.1.1,
+    /// SEC 2 §A.2).
+    pub(super) const fn oid(self) -> &'static [u8] {
+        match self {
+            Self::P256 => &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
+            Self::P384 => &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22],
+            Self::P521 => &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23],
+            Self::P256K1 => &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a],
+        }
+    }
+
+    /// The length of private keys and of each of `r` and `s`.
+    pub(super) const fn len(self) -> usize {
+        match self {
+            Self::P256 | Self::P256K1 => 32,
+            Self::P384 => 48,
+            Self::P521 => 66,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    /// `r || s`, each big-endian and as long as the curve's scalars
+    /// (IEEE P1363).
+    Fixed,
+    /// `SEQUENCE { r INTEGER, s INTEGER }` in DER (RFC 3279 §2.2.3).
+    Asn1,
+}
+
+/// An ECDSA verification algorithm: a curve, a hash and a signature format.
+pub struct EcdsaVerificationAlgorithm {
+    pub(super) curve: CurveId,
+    digest: &'static digest::Algorithm,
+    format: Format,
+    name: &'static str,
+}
+
+impl fmt::Debug for EcdsaVerificationAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+/// An ECDSA signing algorithm, and the matching verification algorithm,
+/// which it dereferences to.
+#[derive(Debug)]
+pub struct EcdsaSigningAlgorithm(pub(super) &'static EcdsaVerificationAlgorithm);
+
+impl core::ops::Deref for EcdsaSigningAlgorithm {
+    type Target = EcdsaVerificationAlgorithm;
+
+    fn deref(&self) -> &EcdsaVerificationAlgorithm {
+        self.0
+    }
+}
+
+macro_rules! algorithms {
+    ($(
+        $(#[$doc:meta])*
+        $name:ident $(/ $signing:ident)?: $curve:ident, $digest:ident, $format:ident;
+    )+) => {$(
+        $(#[$doc])*
+        pub static $name: EcdsaVerificationAlgorithm = EcdsaVerificationAlgorithm {
+            curve: CurveId::$curve,
+            digest: &digest::$digest,
+            format: Format::$format,
+            name: stringify!($name),
+        };
+        $(
+            #[doc = concat!("Signing with [`", stringify!($name), "`].")]
+            pub static $signing: EcdsaSigningAlgorithm = EcdsaSigningAlgorithm(&$name);
+        )?
+    )+};
+}
+
+algorithms! {
+    /// ECDSA on P-256 with SHA-256, fixed-length signatures.
+    ECDSA_P256_SHA256_FIXED / ECDSA_P256_SHA256_FIXED_SIGNING: P256, SHA256, Fixed;
+    /// ECDSA on P-256 with SHA-256, ASN.1 DER signatures.
+    ECDSA_P256_SHA256_ASN1 / ECDSA_P256_SHA256_ASN1_SIGNING: P256, SHA256, Asn1;
+    /// ECDSA on P-256 with SHA-384, ASN.1 DER signatures. Verification only,
+    /// as in `ring`.
+    ECDSA_P256_SHA384_ASN1: P256, SHA384, Asn1;
+    /// ECDSA on P-384 with SHA-256, ASN.1 DER signatures. Verification only,
+    /// as in `ring`.
+    ECDSA_P384_SHA256_ASN1: P384, SHA256, Asn1;
+    /// ECDSA on P-384 with SHA-384, fixed-length signatures.
+    ECDSA_P384_SHA384_FIXED / ECDSA_P384_SHA384_FIXED_SIGNING: P384, SHA384, Fixed;
+    /// ECDSA on P-384 with SHA-384, ASN.1 DER signatures.
+    ECDSA_P384_SHA384_ASN1 / ECDSA_P384_SHA384_ASN1_SIGNING: P384, SHA384, Asn1;
+    /// ECDSA on P-521 with SHA-512, fixed-length signatures. Not in `ring`.
+    ECDSA_P521_SHA512_FIXED / ECDSA_P521_SHA512_FIXED_SIGNING: P521, SHA512, Fixed;
+    /// ECDSA on P-521 with SHA-512, ASN.1 DER signatures. Not in `ring`.
+    ECDSA_P521_SHA512_ASN1 / ECDSA_P521_SHA512_ASN1_SIGNING: P521, SHA512, Asn1;
+    /// ECDSA on secp256k1 with SHA-256, fixed-length signatures. Not in
+    /// `ring`. High and low `s` are both accepted, as FIPS 186-5 and SEC 1
+    /// define ECDSA (Bitcoin's low-`s` rule is a protocol's, not ECDSA's).
+    ECDSA_P256K1_SHA256_FIXED / ECDSA_P256K1_SHA256_FIXED_SIGNING: P256K1, SHA256, Fixed;
+    /// ECDSA on secp256k1 with SHA-256, ASN.1 DER signatures. Not in `ring`.
+    ECDSA_P256K1_SHA256_ASN1 / ECDSA_P256K1_SHA256_ASN1_SIGNING: P256K1, SHA256, Asn1;
+}
+
+impl VerificationAlgorithm for EcdsaVerificationAlgorithm {}
+
+impl sealed::Sealed for EcdsaVerificationAlgorithm {
+    fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
+        match self.curve {
+            CurveId::P256 => self.verify_on::<P256>(public_key, msg, signature),
+            CurveId::P384 => self.verify_on::<P384>(public_key, msg, signature),
+            CurveId::P521 => self.verify_on::<P521>(public_key, msg, signature),
+            CurveId::P256K1 => self.verify_on::<Secp256k1>(public_key, msg, signature),
+        }
+    }
+}
+
+impl EcdsaVerificationAlgorithm {
+    fn verify_on<C: Curve>(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
+        let len = C::Scalar::LEN;
+        let Some(q) = Affine::<C>::decode(public_key) else {
+            return false;
+        };
+        let (mut r, mut s) = ([0; MAX_LEN], [0; MAX_LEN]);
+        let (r, s) = (r.get_mut(..len), s.get_mut(..len));
+        let (Some(r), Some(s)) = (r, s) else {
+            return false;
+        };
+        let parsed = match self.format {
+            Format::Fixed => signature.split_at_checked(len).and_then(|(a, b)| {
+                (b.len() == len).then(|| {
+                    r.copy_from_slice(a);
+                    s.copy_from_slice(b);
+                })
+            }),
+            Format::Asn1 => parse_asn1(signature, r, s),
+        };
+        parsed.is_some() && weierstrass::ecdsa::verify::<C>(&q, self.digest, msg, r, s)
+    }
+}
+
+/// A DER `SEQUENCE` of two non-negative `INTEGER`s, each at most `r.len()`
+/// bytes, into `r` and `s` (left-padded).
+fn parse_asn1(signature: &[u8], r: &mut [u8], s: &mut [u8]) -> Option<()> {
+    let mut outer = Reader::new(signature);
+    let mut pair = Reader::new(outer.read(der::SEQUENCE)?);
+    for out in [r, s] {
+        let value = pair.read_unsigned()?;
+        let start = out.len().checked_sub(value.len())?;
+        out.get_mut(start..)?.copy_from_slice(value);
+    }
+    (outer.is_empty() && pair.is_empty()).then_some(())
+}
+
+/// An ECDSA key pair. Its private key is wiped from memory on drop (best
+/// effort).
+pub struct EcdsaKeyPair {
+    algorithm: &'static EcdsaSigningAlgorithm,
+    private_key: [u8; MAX_LEN],
+    public_key: PublicKey,
+}
+
+impl EcdsaKeyPair {
+    /// Generates a key pair (FIPS 186-5 §A.2.2) and returns it as a PKCS#8
+    /// v1 document with the public key, in `ring`'s format.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `rng` fails.
+    pub fn generate_pkcs8(
+        alg: &'static EcdsaSigningAlgorithm,
+        rng: &dyn SecureRandom,
+    ) -> Result<pkcs8::Document, Unspecified> {
+        let curve = alg.curve;
+        let mut private_key = [0; MAX_LEN];
+        let mut public_key = [0; MAX_POINT_LEN];
+        let generated = match curve {
+            CurveId::P256 => generate::<P256>(rng, &mut private_key, &mut public_key),
+            CurveId::P384 => generate::<P384>(rng, &mut private_key, &mut public_key),
+            CurveId::P521 => generate::<P521>(rng, &mut private_key, &mut public_key),
+            CurveId::P256K1 => generate::<Secp256k1>(rng, &mut private_key, &mut public_key),
+        };
+        let doc = generated.map(|public_len| {
+            pkcs8::ec_document(
+                curve.oid(),
+                private_key.get(..curve.len()).unwrap_or_default(),
+                public_key.get(..public_len).unwrap_or_default(),
+            )
+        });
+        private_key.zeroize();
+        doc
+    }
+
+    /// Parses a PKCS#8 v1 document with an RFC 5915 `ECPrivateKey` for
+    /// `alg`'s curve, checking its public key against its private key. The
+    /// public key must be present, as in `ring`. `rng` is unused; it is
+    /// `ring`'s signature.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] for malformed input, another curve, or a mismatched
+    /// public key.
+    pub fn from_pkcs8(
+        alg: &'static EcdsaSigningAlgorithm,
+        pkcs8: &[u8],
+        rng: &dyn SecureRandom,
+    ) -> Result<Self, KeyRejected> {
+        let parsed = pkcs8::parse_ec(pkcs8, alg.curve.oid(), alg.curve.len())?;
+        Self::from_private_key_and_public_key(alg, parsed.private_key(), parsed.public_key(), rng)
+    }
+
+    /// Builds a key pair from a big-endian private key and an uncompressed
+    /// public key, checking that they match. `rng` is unused; it is
+    /// `ring`'s signature.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if the private key is not in `[1, n - 1]` or the keys
+    /// do not match.
+    pub fn from_private_key_and_public_key(
+        alg: &'static EcdsaSigningAlgorithm,
+        private_key: &[u8],
+        public_key: &[u8],
+        _rng: &dyn SecureRandom,
+    ) -> Result<Self, KeyRejected> {
+        let _dit = crate::platform::dit::enable();
+        let mut key = Self {
+            algorithm: alg,
+            private_key: [0; MAX_LEN],
+            public_key: PublicKey::new(&[]),
+        };
+        if private_key.len() != alg.curve.len() {
+            return Err(KeyRejected::invalid_encoding());
+        }
+        key.private_key
+            .iter_mut()
+            .zip(private_key)
+            .for_each(|(o, &b)| *o = b);
+        let mut computed = [0; MAX_POINT_LEN];
+        let computed_len = match alg.curve {
+            CurveId::P256 => public_from::<P256>(private_key, &mut computed),
+            CurveId::P384 => public_from::<P384>(private_key, &mut computed),
+            CurveId::P521 => public_from::<P521>(private_key, &mut computed),
+            CurveId::P256K1 => public_from::<Secp256k1>(private_key, &mut computed),
+        }
+        .ok_or_else(KeyRejected::invalid_component)?;
+        let computed = computed.get(..computed_len).unwrap_or_default();
+        if computed != public_key {
+            return Err(KeyRejected::inconsistent_components());
+        }
+        key.public_key = PublicKey::new(computed);
+        Ok(key)
+    }
+
+    /// Signs `message`. The nonce is RFC 6979's, hedged with fresh bytes
+    /// from `rng` (draft-irtf-cfrg-det-sigs-with-noise-05 §4); if `rng`
+    /// fails, the deterministic RFC 6979 nonce is used.
+    ///
+    /// # Errors
+    ///
+    /// Never fails in practice; the `Result` matches `ring`.
+    pub fn sign(&self, rng: &dyn SecureRandom, message: &[u8]) -> Result<Signature, Unspecified> {
+        let _dit = crate::platform::dit::enable();
+        let len = self.algorithm.curve.len();
+        let private_key = self.private_key.get(..len).ok_or(Unspecified)?;
+        let mut noise = [0; MAX_LEN];
+        let noise = noise.get_mut(..len).ok_or(Unspecified)?;
+        let hedge = rng.fill(noise).is_ok().then_some(&*noise);
+        let (mut r, mut s) = ([0; MAX_LEN], [0; MAX_LEN]);
+        let (r, s) = (
+            r.get_mut(..len).ok_or(Unspecified)?,
+            s.get_mut(..len).ok_or(Unspecified)?,
+        );
+        let digest = self.algorithm.digest;
+        let signed = match self.algorithm.curve {
+            CurveId::P256 => {
+                weierstrass::ecdsa::sign::<P256>(private_key, digest, message, hedge, r, s)
+            }
+            CurveId::P384 => {
+                weierstrass::ecdsa::sign::<P384>(private_key, digest, message, hedge, r, s)
+            }
+            CurveId::P521 => {
+                weierstrass::ecdsa::sign::<P521>(private_key, digest, message, hedge, r, s)
+            }
+            CurveId::P256K1 => {
+                weierstrass::ecdsa::sign::<Secp256k1>(private_key, digest, message, hedge, r, s)
+            }
+        };
+        noise.zeroize();
+        signed.ok_or(Unspecified)?;
+        Ok(match self.algorithm.format {
+            Format::Fixed => Signature::new(|out| {
+                let (left, right) = out.split_at_mut(len);
+                left.copy_from_slice(r);
+                right.iter_mut().zip(&*s).for_each(|(o, &b)| *o = b);
+                len.saturating_mul(2)
+            }),
+            Format::Asn1 => Signature::new(|out| {
+                let mut pair = [0; super::MAX_LEN];
+                let mut w = Writer::new(&mut pair);
+                w.unsigned(r);
+                w.unsigned(s);
+                let pair_len = w.len();
+                let mut w = Writer::new(out);
+                w.header(der::SEQUENCE, pair_len);
+                w.bytes(pair.get(..pair_len).unwrap_or_default());
+                w.len()
+            }),
+        })
+    }
+
+    /// The algorithm of this key pair.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static EcdsaSigningAlgorithm {
+        self.algorithm
+    }
+}
+
+impl Drop for EcdsaKeyPair {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+impl KeyPair for EcdsaKeyPair {
+    type PublicKey = PublicKey;
+
+    fn public_key(&self) -> &PublicKey {
+        &self.public_key
+    }
+}
+
+impl fmt::Debug for EcdsaKeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EcdsaKeyPair")
+            .field("algorithm", self.algorithm)
+            .field("public_key", &self.public_key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A fresh key pair into the buffers; returns the public key's length.
+fn generate<C: Curve>(
+    rng: &dyn SecureRandom,
+    private_key: &mut [u8],
+    public_key: &mut [u8],
+) -> Result<usize, Unspecified> {
+    weierstrass::generate_scalar::<C>(rng, private_key)?;
+    let d = private_key.get(..C::Scalar::LEN).unwrap_or_default();
+    weierstrass::public_key::<C>(d, public_key)?;
+    Ok(point_len::<C>())
+}
+
+/// `[d]G` into `out` and its length, or `None` unless `d` is in
+/// `[1, n - 1]`.
+fn public_from<C: Curve>(d: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut scalar = C::Scalar::from_be(d)?;
+    let zero = scalar.is_zero().bit() == 1;
+    scalar.zeroize();
+    if zero {
+        return None;
+    }
+    weierstrass::public_key::<C>(d, out).ok()?;
+    Some(point_len::<C>())
+}

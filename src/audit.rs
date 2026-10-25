@@ -7,20 +7,32 @@
 //! Valgrind also checks them with tainted secrets.
 
 use crate::block::BlockCipher;
+use crate::curve448::{
+    self, edwards::Point as Point448, field::Fe as Fe448, scalar::Scalar as Scalar448,
+};
 use crate::curve25519::ed25519::{ExpandedSecret, halves};
 use crate::curve25519::edwards::{self, Point};
 use crate::curve25519::field::Fe;
 use crate::curve25519::scalar::Scalar;
 use crate::curve25519::{ladder_step, x25519, x25519_base};
-use crate::digest::{self, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext};
-use crate::ext::xof::ParallelXofContext;
+use crate::digest::{
+    self, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
+};
+use crate::field::{Field, Scalar as _};
 use crate::platform::ct::{Choice, Select};
-use crate::{aead, aes, cipher, cmac, key_wrap, polyval};
+use crate::weierstrass::ecdsa::{HmacDrbg, sign_with_nonce};
+use crate::weierstrass::p256::{self, P256};
+use crate::weierstrass::p384::P384;
+use crate::weierstrass::p521::{self, P521};
+use crate::weierstrass::point::Point as WPoint;
+use crate::weierstrass::secp256k1::Secp256k1;
+use crate::weierstrass::{Curve, shared_point};
+use crate::{aead, aes, cipher, cmac, hkdf, hmac, key_wrap, polyval};
 
 /// Runs every kernel and operation on `secret`, with `public` for the
 /// non-secret operands, and returns outputs that are meant to be revealed.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 24] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 38] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -30,6 +42,25 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 24] {
     );
     let (p0, p1) = (Point::mul_base(k0), Point::mul_base(k1));
     let ((x2, z2), _) = kernel_ladder_step(fe0, (fe1, fe0), (fe0, fe1));
+    let (p256_a, p256_b) = (p256::Fe::from_be_ct(&s0).0, p256::Fe::from_be_ct(&s1).0);
+    let (p521_a, p521_b) = (
+        p521::Fe::from_be_ct(&cycled::<66>(secret)).0,
+        p521::Fe::from_be_ct(&cycled::<66>(&s1)).0,
+    );
+    let (p448_a, p448_b) = (
+        Fe448::from_le(&cycled(secret)),
+        Fe448::from_le(&cycled(&s1)),
+    );
+    let (k256, k448) = (
+        p256::Scalar::from_be_ct(&s0).0,
+        curve448::scalar::from_wide_le(&cycled(secret)),
+    );
+    let (ed448_a, ed448_b) = (
+        Point448::BASE.mul(&k448),
+        Point448::BASE.mul(&k448.square()),
+    );
+    let g256 = WPoint::<P256>::from_affine(&P256::G);
+    let (wp, wq) = (g256.mul(&k256), g256.mul(&k256.square()));
 
     [
         kernel_fe_mul(fe0, fe1).to_bytes(),
@@ -59,6 +90,31 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 24] {
         op_cipher(secret, public),
         op_cmac(secret),
         op_key_wrap(secret),
+        be_bytes(&kernel_p256_fe(p256_a, p256_b)),
+        be_bytes(&kernel_p521_fe(p521_a, p521_b)),
+        be_bytes(&kernel_p448_fe(p448_a, p448_b)),
+        affine_x(kernel_p256_point(wp, wq)),
+        affine_x(kernel_secp256k1_point(
+            WPoint::from_affine(&Secp256k1::G)
+                .mul(&crate::weierstrass::secp256k1::Scalar::from_be_ct(&s0).0),
+            WPoint::from_affine(&Secp256k1::G),
+        )),
+        {
+            let ((x, z), _) = kernel_p448_ladder_step(p448_a, (p448_b, p448_a), (p448_a, p448_b));
+            be_bytes(&x.mul(&z))
+        },
+        fold_slice(&kernel_ed448_point(ed448_a, ed448_b).encode()),
+        be_bytes(&kernel_p256_scalar(k256, k256.square(), k256)),
+        fold_slice(&curve448::scalar::to_le(&kernel_ed448_scalar(
+            k448,
+            k448.square(),
+            k448,
+        ))),
+        op_ecdh(secret),
+        op_ecdsa(secret, public),
+        op_x448(secret, public),
+        op_ed448(secret, public),
+        op_mac_kdf(secret, public),
     ]
 }
 
@@ -366,7 +422,12 @@ fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
 #[inline(never)]
 fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
     let mut out = [0; 32];
-    for algorithm in [&SHA256, &SHA512, &SHA3_256] {
+    for algorithm in [
+        &digest::SHA1_FOR_LEGACY_USE_ONLY,
+        &SHA256,
+        &SHA512,
+        &SHA3_256,
+    ] {
         let digest = digest::digest(algorithm, msg);
         out.iter_mut()
             .zip(digest.as_ref())
@@ -394,5 +455,172 @@ fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
     for stream in &streams {
         fold(&mut out, stream);
     }
+    out
+}
+
+/// `bytes` repeated to fill `N`.
+fn cycled<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    let mut out = [0; N];
+    out.iter_mut()
+        .zip(bytes.iter().cycle())
+        .for_each(|(o, &b)| *o = b);
+    out
+}
+
+fn fold_slice(bytes: &[u8]) -> [u8; 32] {
+    let mut out = [0; 32];
+    fold(&mut out, bytes);
+    out
+}
+
+fn be_bytes<F: Field>(x: &F) -> [u8; 32] {
+    let mut bytes = [0; crate::field::MAX_LEN];
+    x.write_be(&mut bytes);
+    fold_slice(&bytes)
+}
+
+fn affine_x<C: Curve>(p: WPoint<C>) -> [u8; 32] {
+    be_bytes(&p.to_affine().0.x)
+}
+
+#[inline(never)]
+fn kernel_p256_fe(a: p256::Fe, b: p256::Fe) -> p256::Fe {
+    a.mul(&b).add(&a.square()).sub(&b.negate())
+}
+
+#[inline(never)]
+fn kernel_p521_fe(a: p521::Fe, b: p521::Fe) -> p521::Fe {
+    a.mul(&b).add(&a.square()).sub(&b.negate())
+}
+
+#[inline(never)]
+fn kernel_p448_fe(a: Fe448, b: Fe448) -> Fe448 {
+    a.mul(&b).add(&a.square()).sub(&b.negate())
+}
+
+/// Complete addition and doubling for `a = -3`.
+#[inline(never)]
+fn kernel_p256_point(p: WPoint<P256>, q: WPoint<P256>) -> WPoint<P256> {
+    WPoint::select(&p.add(&q).double(), &q, Choice::from_bit(0))
+}
+
+/// Complete addition and doubling for `a = 0`.
+#[inline(never)]
+fn kernel_secp256k1_point(p: WPoint<Secp256k1>, q: WPoint<Secp256k1>) -> WPoint<Secp256k1> {
+    p.add(&q).double()
+}
+
+#[inline(never)]
+fn kernel_p448_ladder_step(
+    x1: Fe448,
+    p2: (Fe448, Fe448),
+    p3: (Fe448, Fe448),
+) -> ((Fe448, Fe448), (Fe448, Fe448)) {
+    curve448::ladder_step(x1, p2, p3)
+}
+
+#[inline(never)]
+fn kernel_ed448_point(p: Point448, q: Point448) -> Point448 {
+    Point448::select(&p.add(&q).double(), &q, Choice::from_bit(0))
+}
+
+#[inline(never)]
+fn kernel_p256_scalar(a: p256::Scalar, b: p256::Scalar, c: p256::Scalar) -> p256::Scalar {
+    a.mul(&b).add(&c)
+}
+
+#[inline(never)]
+fn kernel_ed448_scalar(a: Scalar448, b: Scalar448, c: Scalar448) -> Scalar448 {
+    a.mul(&b).add(&c)
+}
+
+/// ECDH's secret step on every curve: `[d]Q` for a secret `d`, and its
+/// x-coordinate. The peer point is public.
+#[inline(never)]
+fn op_ecdh(secret: &[u8; 64]) -> [u8; 32] {
+    fn on<C: Curve>(secret: &[u8; 64], out: &mut [u8; 32]) {
+        let d = cycled::<66>(secret);
+        let (shared, _) = shared_point::<C>(d.get(..C::Scalar::LEN).unwrap_or_default(), &C::G);
+        fold(out, &be_bytes(&shared.x));
+    }
+    let mut out = [0; 32];
+    on::<P256>(secret, &mut out);
+    on::<P384>(secret, &mut out);
+    on::<P521>(secret, &mut out);
+    on::<Secp256k1>(secret, &mut out);
+    out
+}
+
+/// ECDSA signing's secret steps on every curve: the hedged RFC 6979 nonce
+/// from the key and noise, then `(r, s)`. The message hash is public.
+#[inline(never)]
+fn op_ecdsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    fn on<C: Curve>(secret: &[u8; 64], public: &[u8; 32], out: &mut [u8; 32]) {
+        let key = cycled::<66>(secret);
+        let key = key.get(..C::Scalar::LEN).unwrap_or_default();
+        let (private, _) = C::Scalar::from_be_ct(key);
+        let hash = C::Scalar::reduce_be(public);
+        let mut drbg = HmacDrbg::new(&SHA256);
+        drbg.seed(&[secret, key, public]);
+        let (nonce, _) = drbg.candidate::<C>();
+        let (r, s) = sign_with_nonce::<C>(&private, &nonce, &hash);
+        fold(out, &be_bytes(&r));
+        fold(out, &be_bytes(&s));
+    }
+    let mut out = [0; 32];
+    on::<P256>(secret, public, &mut out);
+    on::<P384>(secret, public, &mut out);
+    on::<P521>(secret, public, &mut out);
+    on::<Secp256k1>(secret, public, &mut out);
+    out
+}
+
+#[inline(never)]
+fn op_x448(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let scalar = cycled::<56>(secret);
+    let mut out = fold_slice(&curve448::x448(&scalar, &cycled(public)));
+    fold(&mut out, &curve448::x448_base(&scalar));
+    out
+}
+
+/// Key derivation and hedged signing; the message is public, the noise
+/// secret.
+#[inline(never)]
+fn op_ed448(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let secret_key = curve448::ed448::ExpandedSecret::from_seed(&cycled(secret));
+    let public_key = secret_key.public_key();
+    let noise = cycled::<57>(&secret[7..]);
+    let mut out = fold_slice(&public_key);
+    fold(
+        &mut out,
+        &secret_key.sign_hedged(&public_key, public, &noise),
+    );
+    out
+}
+
+/// HMAC on a secret key and message, and HKDF from a secret.
+#[inline(never)]
+fn op_mac_kdf(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    struct Len;
+    impl hkdf::KeyType for Len {
+        fn len(&self) -> usize {
+            80
+        }
+    }
+    let mut out = [0; 32];
+    for algorithm in [
+        hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        hmac::HMAC_SHA256,
+        hmac::HMAC_SHA3_256,
+    ] {
+        let key = hmac::Key::new(algorithm, &secret[..32]);
+        fold(&mut out, hmac::sign(&key, &secret[32..]).as_ref());
+    }
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, public).extract(secret);
+    let mut okm = [0; 80];
+    if let Ok(expanded) = prk.expand(&[public], Len) {
+        let _ = expanded.fill(&mut okm);
+    }
+    fold(&mut out, &okm);
     out
 }

@@ -27,3 +27,87 @@ pub fn ed25519_sign_deterministic(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
     let secret = curve25519::ed25519::ExpandedSecret::from_seed(seed);
     secret.sign(&secret.public_key(), msg)
 }
+
+/// A short Weierstrass curve.
+#[derive(Clone, Copy, Debug)]
+pub enum Curve {
+    /// NIST P-256 (secp256r1).
+    P256,
+    /// NIST P-384 (secp384r1).
+    P384,
+    /// NIST P-521 (secp521r1).
+    P521,
+    /// secp256k1.
+    Secp256k1,
+}
+
+macro_rules! on_curve {
+    ($curve:expr, $f:ident($($arg:expr),*)) => {
+        match $curve {
+            Curve::P256 => $f::<crate::weierstrass::p256::P256>($($arg),*),
+            Curve::P384 => $f::<crate::weierstrass::p384::P384>($($arg),*),
+            Curve::P521 => $f::<crate::weierstrass::p521::P521>($($arg),*),
+            Curve::Secp256k1 => $f::<crate::weierstrass::secp256k1::Secp256k1>($($arg),*),
+        }
+    };
+}
+
+/// Raw ECDH (SEC 1 §3.3.1): the x-coordinate of `[d]Q` into `out`. `false`
+/// unless `d` is in `[1, n - 1]` and `peer` is an uncompressed point on the
+/// curve.
+#[must_use]
+pub fn ecdh(curve: Curve, d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
+    fn on<C: crate::weierstrass::Curve>(d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
+        crate::weierstrass::ecdh::<C>(d, peer, out).is_ok()
+    }
+    on_curve!(curve, on(d, peer, out))
+}
+
+/// Deterministic RFC 6979 ECDSA with the curve's usual hash (SHA-256,
+/// SHA-384, SHA-512, SHA-256), which the public API hedges; `r` and `s`
+/// into the two buffers. `false` unless `d` is in `[1, n - 1]`.
+#[must_use]
+pub fn ecdsa_sign_deterministic(
+    curve: Curve,
+    d: &[u8],
+    msg: &[u8],
+    r: &mut [u8],
+    s: &mut [u8],
+) -> bool {
+    fn on<C: crate::weierstrass::Curve>(
+        digest: &'static crate::digest::Algorithm,
+        d: &[u8],
+        msg: &[u8],
+        r: &mut [u8],
+        s: &mut [u8],
+    ) -> bool {
+        use crate::field::Field as _;
+        let valid = C::Scalar::from_be(d).is_some_and(|d| d.is_zero().bit() == 0);
+        valid && crate::weierstrass::ecdsa::sign::<C>(d, digest, msg, None, r, s).is_some()
+    }
+    let digest = match curve {
+        Curve::P256 | Curve::Secp256k1 => &crate::digest::SHA256,
+        Curve::P384 => &crate::digest::SHA384,
+        Curve::P521 => &crate::digest::SHA512,
+    };
+    on_curve!(curve, on(digest, d, msg, r, s))
+}
+
+/// Raw X448, without the all-zero check.
+#[must_use]
+pub fn x448(scalar: &[u8; 56], u: &[u8; 56]) -> [u8; 56] {
+    crate::curve448::x448(scalar, u)
+}
+
+/// Fixed-base X448.
+#[must_use]
+pub fn x448_base(scalar: &[u8; 56]) -> [u8; 56] {
+    crate::curve448::x448_base(scalar)
+}
+
+/// Deterministic RFC 8032 Ed448 signing, which the public API hedges.
+#[must_use]
+pub fn ed448_sign_deterministic(seed: &[u8; 57], msg: &[u8]) -> [u8; 114] {
+    let secret = crate::curve448::ed448::ExpandedSecret::from_seed(seed);
+    secret.sign(&secret.public_key(), msg)
+}

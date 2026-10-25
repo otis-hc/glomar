@@ -1,0 +1,334 @@
+//! Prime fields and scalar rings on fiat-crypto's verified arithmetic, for
+//! the Weierstrass curves and edwards448's scalars.
+//!
+//! Every element is fully reduced: fiat's precondition for each input and its
+//! postcondition for each output used here. Constant time, except where a
+//! function says otherwise.
+
+use crate::platform::ct::{Choice, Select};
+use crate::platform::zeroize::Zeroize;
+
+/// Arithmetic modulo a prime `m`, with big-endian encodings of `LEN` bytes.
+pub(crate) trait Field: Copy + Select + Zeroize {
+    const ZERO: Self;
+    const ONE: Self;
+    const LEN: usize;
+
+    fn add(&self, rhs: &Self) -> Self;
+    fn sub(&self, rhs: &Self) -> Self;
+    fn mul(&self, rhs: &Self) -> Self;
+    fn square(&self) -> Self;
+    fn negate(&self) -> Self;
+    fn is_zero(&self) -> Choice;
+
+    /// `be` as an element, and whether it is `LEN` bytes encoding a value
+    /// below `m`; the element is zero if not. Constant time.
+    fn from_be_ct(be: &[u8]) -> (Self, Choice);
+
+    /// [`Self::from_be_ct`], revealing only whether it succeeded.
+    fn from_be(be: &[u8]) -> Option<Self> {
+        let (x, valid) = Self::from_be_ct(be);
+        (valid.bit() == 1).then_some(x)
+    }
+
+    /// The canonical encoding, into `LEN` bytes of `out`.
+    fn write_be(&self, out: &mut [u8]);
+
+    /// `self^(m - 2)`: the inverse, or zero for zero.
+    fn invert(&self) -> Self;
+
+    /// Equality, for public values only.
+    fn vartime_eq(&self, other: &Self) -> bool {
+        let (mut a, mut b) = ([0; MAX_LEN], [0; MAX_LEN]);
+        self.write_be(&mut a);
+        other.write_be(&mut b);
+        a == b
+    }
+}
+
+/// The scalars mod a group order `n`.
+pub(crate) trait Scalar: Field {
+    /// `x mod n` for a big-endian `x` below `2n`, of at most `LEN` bytes.
+    fn reduce_be(be: &[u8]) -> Self;
+}
+
+/// The longest encoding of any field here (P-521's), in bytes.
+pub(crate) const MAX_LEN: usize = 66;
+
+/// `x^e` by square and multiply from the top bit: constant time in `x`, not
+/// in the exponent, which must be public.
+pub(crate) fn pow<F: Field>(x: &F, e: &[u64]) -> F {
+    let mut acc = F::ONE;
+    for word in e.iter().rev() {
+        for i in (0..64).rev() {
+            acc = acc.square();
+            if (word >> i) & 1 == 1 {
+                acc = acc.mul(x);
+            }
+        }
+    }
+    acc
+}
+
+/// Big-endian bytes, at most `8 * W` of them, as little-endian words.
+///
+/// Splits eight bytes at a time off the end: `rchunks` divides the length
+/// by the chunk size, which LLVM leaves as a `div` at `opt-level = "z"`.
+pub(crate) fn words_from_be<const W: usize>(be: &[u8]) -> [u64; W] {
+    let mut words = [0; W];
+    let mut rest = be;
+    for word in &mut words {
+        let (head, last) = rest.split_at(rest.len().saturating_sub(8));
+        let mut bytes = [0; 8];
+        for (b, &l) in bytes.iter_mut().rev().zip(last.iter().rev()) {
+            *b = l;
+        }
+        *word = u64::from_be_bytes(bytes);
+        rest = head;
+    }
+    words
+}
+
+/// Little-endian words as the big-endian bytes of `out`, at most `8 * W`,
+/// split as in [`words_from_be`].
+pub(crate) fn words_to_be<const W: usize>(words: &[u64; W], out: &mut [u8]) {
+    let mut rest = out;
+    for word in words {
+        let current = core::mem::take(&mut rest);
+        let (head, last) = current.split_at_mut(current.len().saturating_sub(8));
+        for (o, &b) in last.iter_mut().rev().zip(word.to_be_bytes().iter().rev()) {
+            *o = b;
+        }
+        rest = head;
+    }
+}
+
+/// `x - m` and the final borrow, 1 exactly when `x < m`.
+pub(crate) fn sub_borrow<const W: usize>(x: &[u64; W], m: &[u64; W]) -> ([u64; W], u8) {
+    let mut out = [0; W];
+    let mut borrow = 0;
+    // The barrier keeps the chain scalar; LLVM vectorises it otherwise.
+    for ((o, &a), &b) in out.iter_mut().zip(x).zip(m) {
+        let (d, b1) = a.overflowing_sub(b);
+        let (d, b2) = d.overflowing_sub(borrow);
+        *o = d;
+        borrow = crate::platform::ct::opaque(u64::from(b1) | u64::from(b2));
+    }
+    (out, u8::from(borrow == 1))
+}
+
+/// `m - 2`, the exponent of Fermat inversion, for an odd prime `m > 2`.
+pub(crate) const fn minus_two<const W: usize>(m: &[u64; W]) -> [u64; W] {
+    let mut out = *m;
+    let mut subtrahend = 2;
+    let mut words: &mut [u64] = &mut out;
+    while let [word, rest @ ..] = words {
+        let (d, borrow) = word.overflowing_sub(subtrahend);
+        *word = d;
+        subtrahend = if borrow { 1 } else { 0 };
+        words = rest;
+    }
+    out
+}
+
+/// Big-endian bytes from hex, at compile time; a bad digit or length fails
+/// the build.
+pub(crate) const fn hex<const N: usize>(digits: &str) -> [u8; N] {
+    /// The digit's value, or 16 if it is not a lowercase hex digit.
+    const fn nibble(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => c.wrapping_sub(b'0'),
+            b'a'..=b'f' => c.wrapping_sub(b'a').wrapping_add(10),
+            _ => 16,
+        }
+    }
+    assert!(
+        digits.len() == N.saturating_mul(2),
+        "wrong number of hex digits"
+    );
+    let mut out = [0; N];
+    let mut digits = digits.as_bytes();
+    let mut bytes: &mut [u8] = &mut out;
+    while let ([hi, lo, more @ ..], [byte, rest @ ..]) = (digits, bytes) {
+        let (hi, lo) = (nibble(*hi), nibble(*lo));
+        assert!(hi < 16 && lo < 16, "not a lowercase hex digit");
+        *byte = hi.wrapping_shl(4) | lo;
+        digits = more;
+        bytes = rest;
+    }
+    out
+}
+
+/// `bytes` in reverse order, at compile time.
+pub(crate) const fn reversed<const N: usize>(bytes: &[u8; N]) -> [u8; N] {
+    let mut out = [0; N];
+    let mut src: &[u8] = bytes;
+    let mut dst: &mut [u8] = &mut out;
+    while let ([first, more @ ..], [rest @ .., last]) = (src, dst) {
+        *last = *first;
+        src = more;
+        dst = rest;
+    }
+    out
+}
+
+/// A [`Field`] (and, with `scalar`, a [`Scalar`]) named `$name` on fiat's
+/// word-by-word Montgomery arithmetic, for `W` words and `$len`-byte
+/// encodings. Expects fiat's functions and types in scope under the short
+/// names `use`d by its callers.
+macro_rules! montgomery {
+    ($name:ident, $words:literal, $len:literal $(, $scalar:ident)?) => {
+        #[derive(Clone, Copy)]
+        pub(crate) struct $name(Montgomery);
+
+        impl $name {
+            /// `m`, little-endian.
+            const MODULUS: [u64; $words] = {
+                let mut m = [0; $words + 1];
+                msat(&mut m);
+                match m.first_chunk::<$words>() {
+                    Some(low) => *low,
+                    None => [0; $words],
+                }
+            };
+
+            /// `be` must encode a value below `m`.
+            #[allow(dead_code, reason = "for constants, which only some rings have")]
+            pub(crate) const fn from_be_unchecked(be: &[u8; $len]) -> Self {
+                let mut words = [0; $words];
+                from_bytes(&mut words, &$crate::field::reversed(be));
+                let mut out = Montgomery([0; $words]);
+                to_montgomery(&mut out, &Plain(words));
+                Self(out)
+            }
+
+            /// `words` must be below `m`.
+            fn from_words(mut words: [u64; $words]) -> Self {
+                let mut out = Montgomery([0; $words]);
+                to_montgomery(&mut out, &Plain(words));
+                $crate::platform::zeroize::overwrite(&mut words, [0; $words]);
+                Self(out)
+            }
+        }
+
+        impl $crate::field::Field for $name {
+            const ZERO: Self = Self(Montgomery([0; $words]));
+            const ONE: Self = {
+                let mut one = Montgomery([0; $words]);
+                set_one(&mut one);
+                Self(one)
+            };
+            const LEN: usize = $len;
+
+            fn add(&self, rhs: &Self) -> Self {
+                let mut out = Montgomery([0; $words]);
+                add(&mut out, &self.0, &rhs.0);
+                Self(out)
+            }
+
+            fn sub(&self, rhs: &Self) -> Self {
+                let mut out = Montgomery([0; $words]);
+                sub(&mut out, &self.0, &rhs.0);
+                Self(out)
+            }
+
+            fn mul(&self, rhs: &Self) -> Self {
+                let mut out = Montgomery([0; $words]);
+                mul(&mut out, &self.0, &rhs.0);
+                Self(out)
+            }
+
+            fn square(&self) -> Self {
+                let mut out = Montgomery([0; $words]);
+                square(&mut out, &self.0);
+                Self(out)
+            }
+
+            fn negate(&self) -> Self {
+                let mut out = Montgomery([0; $words]);
+                opp(&mut out, &self.0);
+                Self(out)
+            }
+
+            fn is_zero(&self) -> $crate::platform::ct::Choice {
+                let mut any = 0;
+                nonzero(&mut any, &self.0.0);
+                $crate::platform::ct::Choice::is_zero(any)
+            }
+
+            fn from_be_ct(be: &[u8]) -> (Self, $crate::platform::ct::Choice) {
+                if be.len() != $len {
+                    return (Self::ZERO, $crate::platform::ct::Choice::from_bit(0));
+                }
+                let mut words = $crate::field::words_from_be::<$words>(be);
+                let (_, below) = $crate::field::sub_borrow(&words, &Self::MODULUS);
+                let below = $crate::platform::ct::Choice::from_bit(below);
+                // Zero unless below `m`, which fiat requires of its input.
+                let mut kept = [0; $words];
+                selectznz(&mut kept, below.bit(), &[0; $words], &words);
+                $crate::platform::zeroize::overwrite(&mut words, [0; $words]);
+                (Self::from_words(kept), below)
+            }
+
+            fn write_be(&self, out: &mut [u8]) {
+                let mut plain = Plain([0; $words]);
+                from_montgomery(&mut plain, &self.0);
+                $crate::field::words_to_be(&plain.0, out.get_mut(..$len).unwrap_or_default());
+                $crate::platform::zeroize::overwrite(&mut plain.0, [0; $words]);
+            }
+
+            fn invert(&self) -> Self {
+                $crate::field::pow(self, &$crate::field::minus_two(&Self::MODULUS))
+            }
+        }
+
+        impl $crate::platform::ct::Select for $name {
+            fn select(a: &Self, b: &Self, choice: $crate::platform::ct::Choice) -> Self {
+                let mut out = [0; $words];
+                selectznz(&mut out, choice.bit(), &a.0.0, &b.0.0);
+                Self(Montgomery(out))
+            }
+        }
+
+        impl $crate::platform::zeroize::Zeroize for $name {
+            fn zeroize(&mut self) {
+                $crate::platform::zeroize::overwrite(&mut self.0.0, [0; $words]);
+            }
+        }
+
+        $(
+            montgomery!(@$scalar $name, $words);
+        )?
+    };
+    (@scalar $name:ident, $words:literal) => {
+        impl $crate::field::Scalar for $name {
+            fn reduce_be(be: &[u8]) -> Self {
+                let mut words = $crate::field::words_from_be::<$words>(be);
+                let (mut reduced, below) = $crate::field::sub_borrow(&words, &Self::MODULUS);
+                let mut out = [0; $words];
+                selectznz(&mut out, $crate::platform::ct::Choice::from_bit(below).bit(), &reduced, &words);
+                $crate::platform::zeroize::overwrite(&mut words, [0; $words]);
+                $crate::platform::zeroize::overwrite(&mut reduced, [0; $words]);
+                Self::from_words(out)
+            }
+        }
+    };
+}
+pub(crate) use montgomery;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_and_byte_conversions_round_trip() {
+        let be: [u8; 66] = core::array::from_fn(|_| rand::random());
+        let words = words_from_be::<9>(&be);
+        let mut back = [0; 66];
+        words_to_be(&words, &mut back);
+        assert_eq!(back, be);
+        assert_eq!(words[8] >> 16, 0);
+        assert_eq!(reversed(&reversed(&be)), be);
+        assert_eq!(hex::<3>("00ab7f"), [0x00, 0xab, 0x7f]);
+    }
+}

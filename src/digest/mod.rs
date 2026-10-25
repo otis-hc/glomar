@@ -2,7 +2,9 @@
 //!
 //! SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256 (FIPS
 //! 180-4); SHA3-224/256/384/512 and, through [`XofContext`], SHAKE128/256
-//! (FIPS 202). SHA-1 is not provided.
+//! (FIPS 202). SHA-1 only for legacy protocols, as
+//! [`SHA1_FOR_LEGACY_USE_ONLY`]. [`ParallelXofContext`] runs 4 or 8 SHAKE
+//! computations at once, in SIMD lanes.
 //!
 //! # Example
 //!
@@ -17,11 +19,14 @@
 //! assert_eq!(one_shot.as_ref(), ctx.finish().as_ref());
 //! ```
 
+mod parallel;
 pub(crate) mod xof;
 
+pub use parallel::{ParallelXofContext, ParallelXofReader};
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
 use crate::keccak::sponge::{SHA3_SUFFIX, Sponge};
+use crate::sha1::Sha1;
 use crate::sha2::{self, Sha256, Sha512};
 use core::fmt;
 
@@ -41,6 +46,7 @@ pub struct Algorithm {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Id {
+    Sha1,
     Sha224,
     Sha256,
     Sha384,
@@ -93,6 +99,9 @@ macro_rules! algorithm {
     };
 }
 
+algorithm!(/// SHA-1 (FIPS 180-4), broken for collision resistance: only for
+    /// legacy protocols that require it, such as HMAC-SHA-1.
+    SHA1_FOR_LEGACY_USE_ONLY, Sha1, 20, 64);
 algorithm!(/// SHA-224 (FIPS 180-4).
     SHA224, Sha224, 28, 64);
 algorithm!(/// SHA-256 (FIPS 180-4).
@@ -116,6 +125,7 @@ algorithm!(/// SHA3-512 (FIPS 202).
 
 #[derive(Clone)]
 enum State {
+    Sha1(Sha1),
     Sha256(Sha256),
     Sha512(Sha512),
     Sha3_224(Sponge<144>),
@@ -136,6 +146,7 @@ impl Context {
     #[must_use]
     pub const fn new(algorithm: &'static Algorithm) -> Self {
         let state = match algorithm.id {
+            Id::Sha1 => State::Sha1(Sha1::new()),
             Id::Sha224 => State::Sha256(Sha256::new(sha2::SHA224_IV)),
             Id::Sha256 => State::Sha256(Sha256::new(sha2::SHA256_IV)),
             Id::Sha384 => State::Sha512(Sha512::new(sha2::SHA384_IV)),
@@ -154,6 +165,7 @@ impl Context {
     pub fn update(&mut self, data: &[u8]) {
         let _dit = crate::platform::dit::enable();
         match &mut self.state {
+            State::Sha1(s) => s.update(data),
             State::Sha256(s) => s.update(data),
             State::Sha512(s) => s.update(data),
             State::Sha3_224(s) => s.update(data),
@@ -169,6 +181,7 @@ impl Context {
         let _dit = crate::platform::dit::enable();
         let mut value = [0; MAX_OUTPUT_LEN];
         match self.state {
+            State::Sha1(s) => copy_prefix(&mut value, &s.finish()),
             State::Sha256(s) => copy_prefix(&mut value, &s.finish()),
             State::Sha512(s) => copy_prefix(&mut value, &s.finish()),
             State::Sha3_224(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
@@ -219,6 +232,12 @@ impl Digest {
     #[must_use]
     pub const fn algorithm(&self) -> &'static Algorithm {
         self.algorithm
+    }
+}
+
+impl crate::platform::zeroize::Zeroize for Digest {
+    fn zeroize(&mut self) {
+        self.value.zeroize();
     }
 }
 
