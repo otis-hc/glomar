@@ -229,6 +229,23 @@ family!(
     }
 );
 
+family!(
+    /// `ChaCha20` keystream, several blocks at once, a block per 32-bit lane.
+    ChaChaTier {
+        /// Sixteen blocks in 512-bit registers.
+        ChaChaAvx512: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f"),
+            detect(bits::AVX512);
+        /// Eight blocks in 256-bit registers.
+        ChaChaAvx2: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2"),
+            detect(bits::AVX2);
+        /// Four blocks in 128-bit registers, with PSHUFB for the byte rotations.
+        ChaChaSsse3: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "ssse3"),
+            detect(bits::SSSE3);
+        // One block at a time.
+        _ => SoftChaCha;
+    }
+);
+
 /// BMI2 and ADX (MULX, ADCX, ADOX), which s2n-bignum's x86-64 code uses
 /// unless it takes the `_alt` form.
 #[cfg(all(
@@ -275,6 +292,7 @@ mod bits {
     pub(super) const SHA512: u32 = 1 << 7;
     pub(super) const ADX: u32 = 1 << 8; // BMI2, ADX
     pub(super) const BMI1: u32 = 1 << 9;
+    pub(super) const SSSE3: u32 = 1 << 10; // SSSE3, SSE2
 }
 
 /// Whether CPUID reports every feature in `bits`.
@@ -294,7 +312,7 @@ fn detected(bits: u32) -> bool {
     not(miri)
 ))]
 mod runtime {
-    use super::bits::{ADX, AES, AVX2, AVX512, BMI1, CLMUL, SHA, SHA512, VAES, VPCLMUL};
+    use super::bits::{ADX, AES, AVX2, AVX512, BMI1, CLMUL, SHA, SHA512, SSSE3, VAES, VPCLMUL};
 
     const DETECTED: u32 = 1 << 31;
 
@@ -359,6 +377,7 @@ mod runtime {
             (bit(leaf7_1.eax, 0), SHA512),
             (bit(leaf7.ebx, 8) && bit(leaf7.ebx, 19), ADX),
             (bit(leaf7.ebx, 3), BMI1),
+            (ssse3, SSSE3),
         ] {
             if on {
                 features |= feature;

@@ -10,6 +10,8 @@
 //! | [`AES_128_CCM_13_16`], [`AES_128_CCM_13_8`], [`AES_128_CCM_13_4`] | SP 800-38C (Matter, IEEE 802.15.4, Bluetooth LE) | 16 | 13 | 16, 8, 4 |
 //! | [`AES_128_OCB`], [`AES_192_OCB`], [`AES_256_OCB`] and `_TAGLEN96`, `_TAGLEN64` | RFC 7253 | 16, 24, 32 | 1–15 (12 recommended) | 16, 12, 8 |
 //! | [`AES_SIV_CMAC_256`], [`AES_SIV_CMAC_384`], [`AES_SIV_CMAC_512`] | RFC 5297 | 32, 48, 64 | 1–128 | 16 |
+//! | [`CHACHA20_POLY1305`] | RFC 8439 | 32 | 12 | 16 |
+//! | [`XCHACHA20_POLY1305`] | draft-irtf-cfrg-xchacha-03 | 32 | 24 | 16 |
 //!
 //! Lengths are in bytes. [`Algorithm::nonce_len`] is the recommended nonce
 //! length, which [`Nonce::assume_unique_for_key`] produces; other lengths
@@ -20,10 +22,12 @@
 //!
 //! Plaintext and associated data are bounded as each standard requires (GCM:
 //! `2^36 - 32` and `2^61 - 1` bytes; GCM-SIV: `2^36` each; OCB: `2^32 - 1`
-//! blocks each; CCM: the length field's range); longer inputs fail.
+//! blocks each; CCM: the length field's range; (X)ChaCha20-Poly1305:
+//! `2^32 - 1` blocks of 64 bytes); longer inputs fail.
 //!
 //! GCM-SIV and SIV resist nonce reuse: repeating a nonce reveals only
 //! whether two messages are equal. With the others it is catastrophic.
+//! XChaCha20-Poly1305's 24-byte nonces are long enough to pick at random.
 //! Short tags make forgeries likelier (SP 800-38C Appendix B): 4- and 8-byte
 //! tags suit only protocols that bound the number of decryption failures.
 //!
@@ -47,7 +51,7 @@ use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, Block};
 use crate::error::Unspecified;
 use crate::hkdf;
-use crate::modes::{Aead, ccm, gcm, gcm_siv, ocb, siv};
+use crate::modes::{Aead, ccm, chacha20_poly1305, gcm, gcm_siv, ocb, siv};
 use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
@@ -132,6 +136,8 @@ modes! {
     Ccm => ccm::Key<Aes>,
     Ocb => ocb::Key<Aes>,
     Siv => siv::Key<Aes>,
+    ChaCha20Poly1305 => chacha20_poly1305::Key<12>,
+    XChaCha20Poly1305 => chacha20_poly1305::Key<24>,
 }
 
 impl Algorithm {
@@ -183,6 +189,10 @@ const GCM_SIV_MAX: u64 = 1 << 36;
 /// Offsets are computed for block indices below `2^ocb::L_COUNT`, in both
 /// the plaintext and HASH over the AAD.
 const OCB_MAX: u64 = ((1 << ocb::L_COUNT) - 1) * 16;
+
+/// RFC 8439 §2.8: the 32-bit block counter starts at 1, so `2^32 - 1`
+/// blocks of 64 bytes.
+const CHACHA_MAX: u64 = ((1 << 32) - 1) * 64;
 
 /// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1).
 const fn ccm_max(nonce_len: usize) -> u64 {
@@ -261,6 +271,11 @@ algorithm!(/// `AEAD_AES_SIV_CMAC_384` (RFC 5297 §6.2): AES-192, nonce-misuse r
     AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
 algorithm!(/// `AEAD_AES_SIV_CMAC_512` (RFC 5297 §6.3): AES-256, nonce-misuse resistant.
     AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
+algorithm!(/// `AEAD_CHACHA20_POLY1305` (RFC 8439 §2.8).
+    CHACHA20_POLY1305: ChaCha20Poly1305, key 32, nonce 12 in 12..=12, tag 16, max CHACHA_MAX, aad u64::MAX);
+algorithm!(/// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 §2), with 24-byte
+    /// nonces safe to pick at random. Not in `ring` or `aws-lc-rs`.
+    XCHACHA20_POLY1305: XChaCha20Poly1305, key 32, nonce 24 in 24..=24, tag 16, max CHACHA_MAX, aad u64::MAX);
 
 /// A nonce for a single seal or open, of up to [`MAX_NONCE_LEN`] bytes.
 pub struct Nonce {

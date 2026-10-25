@@ -28,12 +28,12 @@ use crate::weierstrass::p521::{self, P521};
 use crate::weierstrass::point::Point as WPoint;
 use crate::weierstrass::secp256k1::Secp256k1;
 use crate::weierstrass::{Curve, shared_point};
-use crate::{aead, aes, cipher, cmac, hkdf, hmac, key_wrap, polyval};
+use crate::{aead, aes, chacha, cipher, cmac, hkdf, hmac, key_wrap, poly1305, polyval};
 
 /// Runs every kernel and operation on `secret`, with `public` for the
 /// non-secret operands, and returns outputs that are meant to be revealed.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 40] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 41] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -88,6 +88,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 40] {
         op_aes_soft(secret),
         op_aes(secret),
         op_aead(secret, public),
+        op_chacha_poly1305(secret, public),
         op_cipher(secret, public),
         op_cmac(secret),
         op_key_wrap(secret),
@@ -223,6 +224,8 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &aead::AES_128_CCM_13_8,
         &aead::AES_192_OCB,
         &aead::AES_SIV_CMAC_256,
+        &aead::CHACHA20_POLY1305,
+        &aead::XCHACHA20_POLY1305,
     ] {
         let Ok(key) = aead::UnboundKey::new(
             algorithm,
@@ -248,6 +251,31 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         };
         let ok = key.open_choice(n2, &public[..7], &mut data, &tag);
         fold(&mut out, &data);
+        fold(&mut out, tag.as_ref());
+        fold(&mut out, &[ok.bit()]);
+    }
+    out
+}
+
+/// Raw `ChaCha20` and `XChaCha20` over every SIMD group size with a partial
+/// block, and a Poly1305 tag compared in constant time.
+#[inline(never)]
+fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let key = secret.first_chunk().unwrap_or(&[0; 32]);
+    let mut data = [0u8; 1100];
+    data.iter_mut()
+        .zip(secret.iter().cycle())
+        .for_each(|(d, s)| *d = *s);
+    let nonce = public.first_chunk().unwrap_or(&[0; 12]);
+    let _ = chacha::chacha20(key, nonce, 7, &mut data);
+    fold(&mut out, &data);
+    let xnonce = public.first_chunk().unwrap_or(&[0; 24]);
+    let _ = chacha::xchacha20(key, xnonce, 0, &mut data[..333]);
+    fold(&mut out, &data);
+    if let Ok(k) = poly1305::Key::new(key) {
+        let tag = poly1305::sign(k, &data[..77]);
+        let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[32..48]);
         fold(&mut out, tag.as_ref());
         fold(&mut out, &[ok.bit()]);
     }

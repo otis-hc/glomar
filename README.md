@@ -55,6 +55,7 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
 |---|---|
 | AES | VAES on 512-bit registers, VAES on 256-bit registers, AES-NI, bitsliced software |
 | GHASH, POLYVAL | VPCLMULQDQ 512-bit, VPCLMULQDQ 256-bit, PCLMULQDQ, integer-multiply software |
+| ChaCha20, XChaCha20 | AVX-512 (16 blocks at once), AVX2 (8), SSSE3 (4), software |
 | SHA-1 | SHA-NI, software |
 | SHA-224/256 | SHA-NI, software |
 | SHA-384/512 | SHA512 extension, software |
@@ -125,6 +126,14 @@ extension is used where available.
   nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`) and
   each standard's limits on plaintext and associated-data length. Keys
   derive from HKDF directly (`UnboundKey::from(okm)`), as in `ring`.
+  - ChaCha20-Poly1305 (`CHACHA20_POLY1305`, RFC 8439), as in `ring`, and
+    XChaCha20-Poly1305 (`XCHACHA20_POLY1305`, draft-irtf-cfrg-xchacha-03),
+    whose 24-byte nonces can be random; neither `ring` nor `aws-lc-rs` has
+    the latter.
+- `chacha`: raw ChaCha20 and XChaCha20 from any block counter, failing
+  rather than wrapping past block `2^32 - 1`; `poly1305`: the one-time
+  authenticator, on fiat-crypto's verified arithmetic, with single-use keys.
+  Neither crate exposes these.
 - `constant_time::verify_slices_are_equal`.
 - `cipher`: AES CTR, CFB128, CBC, ECB, CBC/ECB with PKCS#7, and XTS-AES-128/256,
   in `aws-lc-rs`'s API.
@@ -180,9 +189,6 @@ scripts/fuzz.sh [secs] [target...]  # differential fuzzing (nightly + cargo-fuzz
 
 The gates need Valgrind, GNU binutils (`objdump`, `readelf`), `rg`,
 `python3` and the `i686-unknown-linux-gnu` Rust target.
-
-To add a fuzz target, run `cargo +nightly fuzz add <name>` and write
-`fuzz/fuzz_targets/<name>.rs`. `scripts/fuzz.sh` picks it up automatically.
 
 ## License
 

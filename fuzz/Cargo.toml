@@ -18,10 +18,13 @@ aes-siv = "0.8"
 aws-lc-rs = "1" # aws/aws-lc-rs
 cbc = "0.2"
 ccm = "0.6"
+chacha20 = { version = "0.10", features = ["xchacha"] }
+chacha20poly1305 = "0.11"
 ctr = "0.10"
 ocb3 = "0.2"
 hkdf = "0.13"
 hmac = "0.13"
+poly1305 = "0.9"
 k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
@@ -111,6 +114,13 @@ bench = false
 [[bin]]
 name = "rsa"
 path = "fuzz_targets/rsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chacha"
+path = "fuzz_targets/chacha.rs"
 test = false
 doc = false
 bench = false

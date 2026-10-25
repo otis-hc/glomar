@@ -9,6 +9,8 @@ enum Mode {
     GcmSiv,
     Ccm,
     Siv,
+    ChaCha,
+    XChaCha,
 }
 
 /// A mode key with any nonce and tag length the mode allows, or `None`.
@@ -17,17 +19,20 @@ enum Key {
     GcmSiv(gcm_siv::Key),
     Ccm(ccm::Key<Aes>),
     Siv(Box<siv::Key<Aes>>),
+    ChaCha(chacha20_poly1305::Key<12>),
+    XChaCha(chacha20_poly1305::Key<24>),
 }
 
 impl Key {
     fn new(mode: Mode, key: &[u8], nonce_len: usize, tag_len: usize) -> Option<Self> {
         let ok = match mode {
             Mode::Gcm => nonce_len >= 1 && (4..=16).contains(&tag_len),
-            Mode::GcmSiv => nonce_len == 12 && tag_len == 16,
+            Mode::GcmSiv | Mode::ChaCha => nonce_len == 12 && tag_len == 16,
             Mode::Ccm => {
                 (7..=13).contains(&nonce_len) && (4..=16).contains(&tag_len) && tag_len & 1 == 0
             }
             Mode::Siv => nonce_len >= 1 && tag_len == 16,
+            Mode::XChaCha => nonce_len == 24 && tag_len == 16,
         };
         if !ok {
             return None;
@@ -37,6 +42,8 @@ impl Key {
             Mode::GcmSiv => Aead::new(key, tag_len).map(Self::GcmSiv),
             Mode::Ccm => Aead::new(key, tag_len).map(Self::Ccm),
             Mode::Siv => Aead::new(key, tag_len).map(|k| Self::Siv(Box::new(k))),
+            Mode::ChaCha => Aead::new(key, tag_len).map(Self::ChaCha),
+            Mode::XChaCha => Aead::new(key, tag_len).map(Self::XChaCha),
         }
     }
 
@@ -47,6 +54,8 @@ impl Key {
             Self::GcmSiv(k) => k.seal(nonce, aad, &mut ct),
             Self::Ccm(k) => k.seal(nonce, aad, &mut ct),
             Self::Siv(k) => k.seal(nonce, aad, &mut ct),
+            Self::ChaCha(k) => k.seal(nonce, aad, &mut ct),
+            Self::XChaCha(k) => k.seal(nonce, aad, &mut ct),
         }
         .unwrap();
         (ct, tag[..tag_len].to_vec())
@@ -60,6 +69,8 @@ impl Key {
             Self::GcmSiv(k) => k.open(nonce, aad, &mut pt, tag),
             Self::Ccm(k) => k.open(nonce, aad, &mut pt, tag),
             Self::Siv(k) => k.open(nonce, aad, &mut pt, tag),
+            Self::ChaCha(k) => k.open(nonce, aad, &mut pt, tag),
+            Self::XChaCha(k) => k.open(nonce, aad, &mut pt, tag),
         };
         if ok.bit() == 1 {
             Some(pt)
@@ -128,7 +139,7 @@ fn acvp() {
     }
 }
 
-/// Wycheproof GCM, GCM-SIV, CCM and SIV: valid cases seal and open, invalid
+/// Wycheproof GCM, GCM-SIV, CCM, SIV and (X)ChaCha20-Poly1305: valid cases seal and open, invalid
 /// ones fail to open. Parameter sets the modes do not support are skipped.
 #[test]
 fn wycheproof_aeads() {
@@ -137,6 +148,8 @@ fn wycheproof_aeads() {
         ("aes_gcm_siv_test", Mode::GcmSiv),
         ("aes_ccm_test", Mode::Ccm),
         ("aead_aes_siv_cmac_test", Mode::Siv),
+        ("chacha20_poly1305_test", Mode::ChaCha),
+        ("xchacha20_poly1305_test", Mode::XChaCha),
     ] {
         let mut checked = 0;
         for group in wycheproof(name)["testGroups"].as_array().unwrap() {
@@ -228,7 +241,7 @@ fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
 type Oracle = fn(&[u8], &[u8], &[u8], &[u8]) -> (Vec<u8>, Vec<u8>);
 
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 24] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 26] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
     type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
@@ -236,6 +249,7 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 24] {
     type Ccm<C, T, N> = ::ccm::Ccm<C, T, N>;
     type Ocb<C, T> = ::ocb3::Ocb3<C, U12, T>;
     use ::aes_siv::{Aes128SivAead, Aes256SivAead};
+    use ::chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305};
 
     [
         (&AES_128_GCM, 12, rustcrypto::<Gcm<A128>>),
@@ -262,6 +276,8 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 24] {
         (&AES_256_OCB_TAGLEN64, 12, rustcrypto::<Ocb<A256, U8>>),
         (&AES_SIV_CMAC_256, 16, rustcrypto::<Aes128SivAead>),
         (&AES_SIV_CMAC_512, 16, rustcrypto::<Aes256SivAead>),
+        (&CHACHA20_POLY1305, 12, rustcrypto::<ChaCha20Poly1305>),
+        (&XCHACHA20_POLY1305, 24, rustcrypto::<XChaCha20Poly1305>),
     ]
 }
 

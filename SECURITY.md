@@ -142,11 +142,6 @@ flow, memory addresses, or operands of variable-latency instructions.
   and differential fuzzing of X25519, Ed25519, every hash, the AES modes
   and RSA (key parsing, signing and verification, against `ring`) against
   independent implementations.
-- The SHA512-extension path has run only under
-  Miri, through transcriptions of the instructions' pseudocode in the Intel
-  Intrinsics Guide: no CPU the gate has seen implements them. SHA-1's
-  SHA-NI path runs under Miri the same way (Miri implements SHA-NI's SHA-256
-  instructions, not its SHA-1 ones).
 
 **Misuse resistance, at least as strong as `ring`.**
 - X25519 and X448 ephemeral keys are consumed by agreement and wiped;

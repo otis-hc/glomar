@@ -5,6 +5,7 @@
 //! then one line in its table.
 
 pub(crate) mod ccm;
+pub(crate) mod chacha20_poly1305;
 pub(crate) mod cmac;
 pub(crate) mod gcm;
 pub(crate) mod gcm_siv;

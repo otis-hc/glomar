@@ -29,6 +29,8 @@ aes-siv = "0.8"
 cbc = "0.2"
 ccm = "0.6"
 cfb-mode = "0.9"
+chacha20 = { version = "0.10", features = ["xchacha"] }
+chacha20poly1305 = "0.11"
 cmac = "0.8"
 ctr = "0.10"
 ecb = "0.2"
@@ -36,6 +38,7 @@ ed25519-dalek = "3" # dalek-cryptography
 hkdf = "0.13"
 hmac = "0.13"
 ocb3 = "0.2"
+poly1305 = "0.9"
 ring = "0.17" # briansmith/ring
 sha1 = "0.11"
 sha2 = "0.11"

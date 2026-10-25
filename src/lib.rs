@@ -57,6 +57,7 @@ macro_rules! s2n_bignum_or {
 // The public API: `ring` / `aws-lc-rs` compatible facades.
 pub mod aead;
 pub mod agreement;
+pub mod chacha;
 pub mod cipher;
 pub mod cmac;
 pub mod constant_time;
@@ -68,6 +69,7 @@ pub mod hmac;
 pub mod iv;
 pub mod key_wrap;
 pub mod pkcs8;
+pub mod poly1305;
 pub mod rand;
 pub mod rsa;
 pub mod signature;

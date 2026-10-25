@@ -3,9 +3,9 @@
 # compile time, so they run even where the CPU lacks them: VAES and
 # VPCLMULQDQ on 512- and 256-bit registers (including the fused CTR, XEX and
 # GCM kernels), AES-NI, PCLMULQDQ, SHA-NI (SHA-1 and SHA-256), the SHA512 extension (through
-# tachyon's transcriptions of Intel's pseudocode), and Keccak on AVX2 and
-# AVX-512. Each is checked for undefined behaviour and against RustCrypto or
-# the portable code.
+# tachyon's transcriptions of Intel's pseudocode), Keccak on AVX2 and
+# AVX-512, and ChaCha20 on SSSE3, AVX2 and AVX-512. Each is checked for
+# undefined behaviour and against RustCrypto or the portable code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
@@ -13,7 +13,7 @@ source scripts/lib.sh
 tests=(
     aes::tests polyval:: aead::tests::matches_rustcrypto cipher::tests::matches_rustcrypto
     cmac::tests::matches key_wrap::tests::matches digest::tests::matches_rustcrypto_incrementally
-    keccak:: digest::parallel:: sha1::tests::tiers_agree
+    keccak:: digest::parallel:: sha1::tests::tiers_agree chacha:: poly1305::
 )
 configs=(
     "+aes,+pclmulqdq,+ssse3,+sse4.1,+avx2,+vaes,+vpclmulqdq,+avx512f,+avx512bw,+sha,+sha512,+bmi1"

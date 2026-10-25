@@ -76,3 +76,7 @@ pub(crate) mod secp256k1;
 #[path = "../vendor/fiat-crypto/secp256k1_montgomery_scalar_64.rs"]
 #[rustfmt::skip]
 pub(crate) mod secp256k1_scalar;
+
+#[path = "../vendor/fiat-crypto/poly1305_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod poly1305;

@@ -38,7 +38,7 @@ S2N_COMMIT=330672965f9ee29eaa27df14c484806d7b8ef0bc
 FIAT_FILES=(
     curve25519_64 curve25519_scalar_64 p448_solinas_64
     p256_64 p256_scalar_64 p384_64 p384_scalar_64 p521_64
-    secp256k1_montgomery_64 secp256k1_montgomery_scalar_64
+    secp256k1_montgomery_64 secp256k1_montgomery_scalar_64 poly1305_64
 )
 FIAT_RUN=39253469796
 FIAT_GENERATOR_SHA256=ae8f0329f551f56bcbb3f765e2f2c5a00a9f91ed493fd29bf94d5e4c1407d825
@@ -79,6 +79,7 @@ WYCHEPROOF_FILES=(
     hkdf_sha1_test hkdf_sha256_test hkdf_sha384_test hkdf_sha512_test
     aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_cmac_test
     aes_cbc_pkcs5_test aes_xts_test aes_wrap_test
+    chacha20_poly1305_test xchacha20_poly1305_test
     rsa_signature_2048_sha256_test rsa_signature_2048_sha512_test rsa_signature_3072_sha384_test
     rsa_signature_4096_sha512_test rsa_signature_8192_sha256_test
     rsa_pss_2048_sha256_mgf1_32_test rsa_pss_2048_sha384_mgf1_48_test

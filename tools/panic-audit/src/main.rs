@@ -24,7 +24,7 @@ use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
 use tachyon_crypto::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
 };
-use tachyon_crypto::{cmac, constant_time, iv, rsa};
+use tachyon_crypto::{chacha, cmac, constant_time, iv, poly1305, rsa};
 use tachyon_crypto::{hkdf, hmac};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
@@ -57,6 +57,7 @@ extern "C" fn main() -> i32 {
     exercise_rsa();
     exercise_rsa_encryption();
     exercise_aead();
+    exercise_chacha_poly1305();
     exercise_cipher();
     exercise_mac_and_wrap();
     exercise_hmac_hkdf();
@@ -495,6 +496,8 @@ fn exercise_aead() {
         &aead::AES_SIV_CMAC_256,
         &aead::AES_SIV_CMAC_384,
         &aead::AES_SIV_CMAC_512,
+        &aead::CHACHA20_POLY1305,
+        &aead::XCHACHA20_POLY1305,
     ];
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);
@@ -535,6 +538,35 @@ fn exercise_aead() {
                 black_box(&mut in_out[..]),
             ));
         }
+    }
+}
+
+fn exercise_chacha_poly1305() {
+    let data = [0x5au8; 300];
+    let key = black_box(&[0x5a; 32]);
+    let mut buffer = [0x5au8; 1100];
+    let in_out = black_box(&mut buffer[..]);
+    let head = in_out.get_mut(..black_box(1037)).unwrap_or_default();
+    let _ = black_box(chacha::chacha20(
+        key,
+        black_box(&[0; 12]),
+        black_box(7),
+        head,
+    ));
+    let _ = black_box(chacha::xchacha20(
+        key,
+        black_box(&[0; 24]),
+        black_box(u32::MAX),
+        in_out,
+    ));
+    if let Ok(k) = poly1305::Key::new(opaque_len(&data, 32)) {
+        let _ = black_box(poly1305::sign(k, opaque_slice(&data)));
+    }
+    if let Ok(k) = poly1305::Key::new(opaque_len(&data, 32)) {
+        let mut context = poly1305::Context::with_key(k);
+        context.update(opaque_len(&data, 13));
+        context.update(opaque_slice(&data));
+        let _ = black_box(context.verify(opaque_len(&data, 16)));
     }
 }
 
