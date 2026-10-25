@@ -46,8 +46,10 @@
 use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, Block};
 use crate::error::Unspecified;
+use crate::hkdf;
 use crate::modes::{Aead, ccm, gcm, gcm_siv, ocb, siv};
 use crate::platform::ct::Choice;
+use crate::platform::zeroize::Zeroize;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
 
@@ -59,6 +61,9 @@ pub const MAX_NONCE_LEN: usize = 128;
 
 /// The longest tag of any algorithm, in bytes.
 pub const MAX_TAG_LEN: usize = BLOCK_LEN;
+
+/// The longest key of any algorithm (AES-SIV-CMAC-512's), in bytes.
+const MAX_KEY_LEN: usize = 64;
 
 /// An AEAD algorithm: a mode with one key, nonce and tag size.
 pub struct Algorithm {
@@ -89,6 +94,9 @@ macro_rules! modes {
         )]
         enum Inner {
             $($id($key),)+
+            /// Fails closed. Only for infallible conversions, which never
+            /// build it from a valid algorithm and key length.
+            Unusable,
         }
 
         impl Inner {
@@ -101,12 +109,17 @@ macro_rules! modes {
             fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
                 match self {
                     $(Self::$id(k) => k.seal(nonce, aad, in_out),)+
+                    Self::Unusable => None,
                 }
             }
 
             fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
                 match self {
                     $(Self::$id(k) => k.open(nonce, aad, in_out, tag),)+
+                    Self::Unusable => {
+                        in_out.fill(0);
+                        Choice::from_bit(0)
+                    }
                 }
             }
         }
@@ -550,6 +563,26 @@ impl UnboundKey {
         let plaintext = in_out.get_mut(..len).ok_or(Unspecified)?;
         self.open(nonce, aad, plaintext, &tag)?;
         Ok(plaintext)
+    }
+}
+
+/// Derives a key for the algorithm with HKDF, as in `ring`.
+impl hkdf::KeyType for &'static Algorithm {
+    fn len(&self) -> usize {
+        self.key_len
+    }
+}
+
+impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundKey {
+    fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
+        let _dit = crate::platform::dit::enable();
+        let algorithm = *okm.len();
+        let mut bytes = [0; MAX_KEY_LEN];
+        let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
+        okm.fill_exact(key);
+        let inner = Inner::new(algorithm.id, key, algorithm.tag_len).unwrap_or(Inner::Unusable);
+        bytes.zeroize();
+        Self { algorithm, inner }
     }
 }
 

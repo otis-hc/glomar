@@ -4,11 +4,12 @@
 use super::{KeyPair, PublicKey, Signature, VerificationAlgorithm, sealed};
 use crate::der::{self, Reader, Writer};
 use crate::digest;
+use crate::encoding::{AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
 use crate::pkcs8;
 use crate::platform::zeroize::Zeroize;
-use crate::rand::SecureRandom;
+use crate::rand::{SecureRandom, SystemRandom};
 use crate::weierstrass::p256::P256;
 use crate::weierstrass::p384::P384;
 use crate::weierstrass::p521::P521;
@@ -131,6 +132,31 @@ algorithms! {
 impl VerificationAlgorithm for EcdsaVerificationAlgorithm {}
 
 impl sealed::Sealed for EcdsaVerificationAlgorithm {
+    /// An uncompressed SEC 1 point, bare or in an RFC 5480 SPKI.
+    fn parse<'a>(&self, public_key: &'a [u8]) -> Result<&'a [u8], KeyRejected> {
+        let key = if public_key.first() == Some(&0x04) {
+            public_key
+        } else {
+            der::spki_key(public_key, self.spki_algorithm())?
+        };
+        let valid = match self.curve {
+            CurveId::P256 => Affine::<P256>::decode(key).is_some(),
+            CurveId::P384 => Affine::<P384>::decode(key).is_some(),
+            CurveId::P521 => Affine::<P521>::decode(key).is_some(),
+            CurveId::P256K1 => Affine::<Secp256k1>::decode(key).is_some(),
+        };
+        if valid {
+            Ok(key)
+        } else {
+            Err(KeyRejected::invalid_encoding())
+        }
+    }
+
+    /// RFC 5480 §2.1.1: `id-ecPublicKey` and the named curve.
+    fn spki_algorithm(&self) -> [&'static [u8]; 2] {
+        [&pkcs8::EC_PUBLIC_KEY, self.curve.oid()]
+    }
+
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
         match self.curve {
             CurveId::P256 => self.verify_on::<P256>(public_key, msg, signature),
@@ -235,6 +261,44 @@ impl EcdsaKeyPair {
         Self::from_private_key_and_public_key(alg, parsed.private_key(), parsed.public_key(), rng)
     }
 
+    /// Generates a key pair with the system random number generator. As in
+    /// `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the random number generator fails.
+    pub fn generate(alg: &'static EcdsaSigningAlgorithm) -> Result<Self, Unspecified> {
+        let rng = SystemRandom::new();
+        let mut d = [0; MAX_LEN];
+        match alg.curve {
+            CurveId::P256 => weierstrass::generate_scalar::<P256>(&rng, &mut d),
+            CurveId::P384 => weierstrass::generate_scalar::<P384>(&rng, &mut d),
+            CurveId::P521 => weierstrass::generate_scalar::<P521>(&rng, &mut d),
+            CurveId::P256K1 => weierstrass::generate_scalar::<Secp256k1>(&rng, &mut d),
+        }?;
+        let key = Self::from_private_key(alg, d.get(..alg.curve.len()).unwrap_or_default(), None)
+            .map_err(|_| Unspecified);
+        d.zeroize();
+        key
+    }
+
+    /// Parses an RFC 5915 `ECPrivateKey`, bare or in a PKCS#8 v1 document,
+    /// for `alg`'s curve. Unlike [`Self::from_pkcs8`], the public key may be
+    /// absent; if present, it is checked. As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] for malformed input, another curve, or a mismatched
+    /// public key.
+    pub fn from_private_key_der(
+        alg: &'static EcdsaSigningAlgorithm,
+        private_key: &[u8],
+    ) -> Result<Self, KeyRejected> {
+        let parsed = pkcs8::parse_ec_der(private_key, alg.curve.oid(), alg.curve.len())?;
+        let public_key = Some(parsed.public_key()).filter(|key| !key.is_empty());
+        Self::from_private_key(alg, parsed.private_key(), public_key)
+    }
+
     /// Builds a key pair from a big-endian private key and an uncompressed
     /// public key, checking that they match. `rng` is unused; it is
     /// `ring`'s signature.
@@ -249,11 +313,21 @@ impl EcdsaKeyPair {
         public_key: &[u8],
         _rng: &dyn SecureRandom,
     ) -> Result<Self, KeyRejected> {
+        Self::from_private_key(alg, private_key, Some(public_key))
+    }
+
+    /// The key pair of `private_key`, checked against `public_key` if
+    /// given.
+    fn from_private_key(
+        alg: &'static EcdsaSigningAlgorithm,
+        private_key: &[u8],
+        public_key: Option<&[u8]>,
+    ) -> Result<Self, KeyRejected> {
         let _dit = crate::platform::dit::enable();
         let mut key = Self {
             algorithm: alg,
             private_key: [0; MAX_LEN],
-            public_key: PublicKey::new(&[]),
+            public_key: PublicKey::new(alg.0, &[]),
         };
         if private_key.len() != alg.curve.len() {
             return Err(KeyRejected::invalid_encoding());
@@ -271,11 +345,38 @@ impl EcdsaKeyPair {
         }
         .ok_or_else(KeyRejected::invalid_component)?;
         let computed = computed.get(..computed_len).unwrap_or_default();
-        if computed != public_key {
+        if public_key.is_some_and(|public_key| computed != public_key) {
             return Err(KeyRejected::inconsistent_components());
         }
-        key.public_key = PublicKey::new(computed);
+        key.public_key = PublicKey::new(alg.0, computed);
         Ok(key)
+    }
+
+    /// Serializes the key pair as a PKCS#8 v1 document, in `ring`'s format.
+    /// As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// Never fails in practice; the `Result` matches `aws-lc-rs`.
+    pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
+        Ok(pkcs8::ec_document(
+            self.algorithm.curve.oid(),
+            self.private_key_bytes(),
+            self.public_key.as_ref(),
+        ))
+    }
+
+    /// The private key, for export with [`AsBigEndian`] or [`AsDer`]. As in
+    /// `aws-lc-rs`.
+    #[must_use]
+    pub const fn private_key(&self) -> EcdsaPrivateKey<'_> {
+        EcdsaPrivateKey(self)
+    }
+
+    fn private_key_bytes(&self) -> &[u8] {
+        self.private_key
+            .get(..self.algorithm.curve.len())
+            .unwrap_or_default()
     }
 
     /// Signs `message`. The nonce is RFC 6979's, hedged with fresh bytes
@@ -353,6 +454,43 @@ impl KeyPair for EcdsaKeyPair {
 
     fn public_key(&self) -> &PublicKey {
         &self.public_key
+    }
+}
+
+/// The private key of an [`EcdsaKeyPair`]: [`AsBigEndian`] gives it as a
+/// fixed-length integer, and [`AsDer`] as an RFC 5915 `ECPrivateKey` with
+/// its curve and public key.
+pub struct EcdsaPrivateKey<'a>(&'a EcdsaKeyPair);
+
+impl crate::encoding::sealed::Sealed for EcdsaPrivateKey<'_> {}
+
+impl AsBigEndian<EcPrivateKeyBin<'static>> for EcdsaPrivateKey<'_> {
+    fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
+        Ok(EcPrivateKeyBin::from_writer(|w| {
+            w.bytes(self.0.private_key_bytes());
+        }))
+    }
+}
+
+impl AsDer<EcPrivateKeyRfc5915Der<'static>> for EcdsaPrivateKey<'_> {
+    fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
+        let key = self.0;
+        Ok(EcPrivateKeyRfc5915Der::from_writer(|w| {
+            pkcs8::write_ec_private_key(
+                w,
+                key.algorithm.curve.oid(),
+                key.private_key_bytes(),
+                key.public_key.as_ref(),
+            );
+        }))
+    }
+}
+
+impl fmt::Debug for EcdsaPrivateKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("EcdsaPrivateKey")
+            .field(self.0.algorithm)
+            .finish()
     }
 }
 

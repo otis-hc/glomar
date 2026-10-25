@@ -189,7 +189,11 @@ pub(crate) fn unwrap_v1<'a>(input: &'a [u8], algorithm: &[u8]) -> Result<&'a [u8
 }
 
 /// `id-ecPublicKey` (RFC 5480 §2.1.1), as an encoded `OBJECT IDENTIFIER`.
-const EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+pub(crate) const EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+
+/// The longest RFC 5915 `ECPrivateKey` with parameters: P-521's.
+pub(crate) const MAX_EC_PRIVATE_KEY_LEN: usize =
+    der::tlv_len(ec_private_key_len(7, MAX_LEN, MAX_POINT_LEN));
 
 /// The private key and public point of an EC document.
 pub(crate) struct EcParsed {
@@ -204,6 +208,7 @@ impl EcParsed {
         self.private_key.get(..self.private_len).unwrap_or_default()
     }
 
+    /// Empty if the document has none.
     pub(crate) fn public_key(&self) -> &[u8] {
         self.public_key.get(..self.public_len).unwrap_or_default()
     }
@@ -215,33 +220,63 @@ impl Drop for EcParsed {
     }
 }
 
+/// The value length of an RFC 5915 `ECPrivateKey`; `curve_len` is 0 to
+/// omit `parameters`.
+const fn ec_private_key_len(curve_len: usize, private_len: usize, public_len: usize) -> usize {
+    let parameters = if curve_len == 0 {
+        0
+    } else {
+        der::tlv_len(curve_len)
+    };
+    3usize
+        .saturating_add(der::tlv_len(private_len))
+        .saturating_add(parameters)
+        .saturating_add(der::tlv_len(der::tlv_len(public_len.saturating_add(1))))
+}
+
+/// An RFC 5915 `ECPrivateKey` with its public key, and `parameters` naming
+/// `curve` unless it is empty.
+pub(crate) fn write_ec_private_key(
+    w: &mut Writer<'_>,
+    curve: &[u8],
+    private_key: &[u8],
+    public_key: &[u8],
+) {
+    let bit_string_len = public_key.len().saturating_add(1);
+    w.header(
+        der::SEQUENCE,
+        ec_private_key_len(curve.len(), private_key.len(), public_key.len()),
+    );
+    w.bytes(&[der::INTEGER, 1, 1]);
+    w.header(der::OCTET_STRING, private_key.len());
+    w.bytes(private_key);
+    if !curve.is_empty() {
+        w.header(der::CONTEXT_0, curve.len());
+        w.bytes(curve);
+    }
+    w.header(der::CONTEXT_1, der::tlv_len(bit_string_len));
+    w.header(der::BIT_STRING, bit_string_len);
+    w.bytes(&[0]);
+    w.bytes(public_key);
+}
+
 /// A v1 `PrivateKeyInfo` holding an RFC 5915 `ECPrivateKey` with its public
 /// key and no parameters, as `ring` writes. `curve` is the encoded curve
 /// `OBJECT IDENTIFIER`.
 pub(crate) fn ec_document(curve: &[u8], private_key: &[u8], public_key: &[u8]) -> Document {
     let algorithm_len = EC_PUBLIC_KEY.len().saturating_add(curve.len());
-    let bit_string_len = der::tlv_len(public_key.len().saturating_add(1));
-    let ec_private_key_len = 3usize
-        .saturating_add(der::tlv_len(private_key.len()))
-        .saturating_add(der::tlv_len(bit_string_len));
+    let wrapped_len = der::tlv_len(ec_private_key_len(0, private_key.len(), public_key.len()));
     let info_len = 3usize
         .saturating_add(der::tlv_len(algorithm_len))
-        .saturating_add(der::tlv_len(der::tlv_len(ec_private_key_len)));
+        .saturating_add(der::tlv_len(wrapped_len));
     Document::from_writer(|w| {
         w.header(der::SEQUENCE, info_len);
         w.bytes(&[der::INTEGER, 1, 0]);
         w.header(der::SEQUENCE, algorithm_len);
         w.bytes(&EC_PUBLIC_KEY);
         w.bytes(curve);
-        w.header(der::OCTET_STRING, der::tlv_len(ec_private_key_len));
-        w.header(der::SEQUENCE, ec_private_key_len);
-        w.bytes(&[der::INTEGER, 1, 1]);
-        w.header(der::OCTET_STRING, private_key.len());
-        w.bytes(private_key);
-        w.header(der::CONTEXT_1, bit_string_len);
-        w.header(der::BIT_STRING, public_key.len().saturating_add(1));
-        w.bytes(&[0]);
-        w.bytes(public_key);
+        w.header(der::OCTET_STRING, wrapped_len);
+        write_ec_private_key(w, &[], private_key, public_key);
     })
 }
 
@@ -253,6 +288,29 @@ pub(crate) fn parse_ec(
     curve: &[u8],
     private_len: usize,
 ) -> Result<EcParsed, KeyRejected> {
+    let parsed = parse_ec_private_key(unwrap_ec(input, curve)?, curve, private_len)?;
+    if parsed.public_key().is_empty() {
+        return Err(KeyRejected::invalid_encoding());
+    }
+    Ok(parsed)
+}
+
+/// An RFC 5915 `ECPrivateKey`, bare or in a v1 `PrivateKeyInfo`, as
+/// `aws-lc-rs` reads it: the public key is optional.
+pub(crate) fn parse_ec_der(
+    input: &[u8],
+    curve: &[u8],
+    private_len: usize,
+) -> Result<EcParsed, KeyRejected> {
+    match unwrap_ec(input, curve) {
+        Ok(wrapped) => parse_ec_private_key(wrapped, curve, private_len),
+        Err(e) if e == KeyRejected::wrong_algorithm() => Err(e),
+        Err(_) => parse_ec_private_key(input, curve, private_len),
+    }
+}
+
+/// The `privateKey` of a v1 `PrivateKeyInfo` for `curve`.
+fn unwrap_ec<'a>(input: &'a [u8], curve: &[u8]) -> Result<&'a [u8], KeyRejected> {
     let bad = KeyRejected::invalid_encoding;
     let mut outer = Reader::new(input);
     let mut info = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
@@ -269,11 +327,23 @@ pub(crate) fn parse_ec(
         return Err(KeyRejected::wrong_algorithm());
     }
     let wrapped = info.read(der::OCTET_STRING).ok_or_else(bad)?;
-    if !info.is_empty() {
-        return Err(bad());
+    if info.is_empty() {
+        Ok(wrapped)
+    } else {
+        Err(bad())
     }
+}
 
-    let mut octets = Reader::new(wrapped);
+/// An RFC 5915 `ECPrivateKey` for `curve` with a `private_len`-byte private
+/// key. `parameters`, if present, must name `curve`; `publicKey` may be
+/// absent.
+fn parse_ec_private_key(
+    input: &[u8],
+    curve: &[u8],
+    private_len: usize,
+) -> Result<EcParsed, KeyRejected> {
+    let bad = KeyRejected::invalid_encoding;
+    let mut octets = Reader::new(input);
     let mut key = Reader::new(octets.read(der::SEQUENCE).ok_or_else(bad)?);
     if !octets.is_empty() || key.read(der::INTEGER) != Some(&[1]) {
         return Err(bad());
@@ -285,11 +355,15 @@ pub(crate) fn parse_ec(
     if key.peek(der::CONTEXT_0) && key.read(der::CONTEXT_0) != Some(curve) {
         return Err(KeyRejected::wrong_algorithm());
     }
-    let public_key = Reader::new(key.read(der::CONTEXT_1).ok_or_else(bad)?)
-        .read(der::BIT_STRING)
-        .and_then(|bits| bits.strip_prefix(&[0]))
-        .filter(|point| point.len() <= MAX_POINT_LEN)
-        .ok_or_else(bad)?;
+    let public_key = if key.peek(der::CONTEXT_1) {
+        Reader::new(key.read(der::CONTEXT_1).ok_or_else(bad)?)
+            .read(der::BIT_STRING)
+            .and_then(|bits| bits.strip_prefix(&[0]))
+            .filter(|point| !point.is_empty() && point.len() <= MAX_POINT_LEN)
+            .ok_or_else(bad)?
+    } else {
+        &[]
+    };
     if !key.is_empty() {
         return Err(bad());
     }

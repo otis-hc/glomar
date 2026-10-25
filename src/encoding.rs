@@ -1,14 +1,15 @@
-//! DER serializations of keys, API-compatible with `aws_lc_rs::encoding`
-//! (for RSA keys only so far).
+//! Serializations of keys, API-compatible with `aws_lc_rs::encoding`.
 //!
 //! The types own fixed-size buffers; their lifetime parameter is unused and
-//! there only to match `aws-lc-rs`'s `Pkcs8V1Der<'static>` and
-//! `PublicKeyX509Der<'static>`.
+//! there only to match `aws-lc-rs`'s `Pkcs8V1Der<'static>` and the like.
+//! Those holding private keys are wiped from memory on drop (best effort).
 
 use crate::der::Writer;
 use crate::error::Unspecified;
+use crate::field;
 use crate::platform::hex::Hex;
 use crate::platform::zeroize::Zeroize;
+use crate::weierstrass::MAX_POINT_LEN;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -22,86 +23,94 @@ pub trait AsDer<T>: sealed::Sealed {
     fn as_der(&self) -> Result<T, Unspecified>;
 }
 
+/// Serializes a key as the big-endian bytes `T`. Sealed.
+pub trait AsBigEndian<T>: sealed::Sealed {
+    /// The big-endian encoding.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the key has no such encoding.
+    fn as_be_bytes(&self) -> Result<T, Unspecified>;
+}
+
 /// The longest PKCS#8 document: an 8192-bit RSA key with a 33-bit `e`.
 pub(crate) const MAX_PKCS8_LEN: usize = 4704;
 /// The longest `SubjectPublicKeyInfo`: an 8192-bit RSA key.
-const MAX_SPKI_LEN: usize = 1064;
+pub(crate) const MAX_SPKI_LEN: usize = 1064;
 
-/// A PKCS#8 v1 `PrivateKeyInfo` (RFC 5208). Contains the private key: it
-/// is wiped from memory on drop (best effort).
-#[derive(Clone)]
-pub struct Pkcs8V1Der<'a> {
-    bytes: [u8; MAX_PKCS8_LEN],
-    len: usize,
-    lifetime: PhantomData<&'a [u8]>,
-}
-
-impl Pkcs8V1Der<'_> {
-    pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Self {
-        let mut bytes = [0; MAX_PKCS8_LEN];
-        let mut w = Writer::new(&mut bytes);
-        write(&mut w);
-        let len = w.len();
-        Self {
-            bytes,
-            len,
-            lifetime: PhantomData,
+macro_rules! encodings {
+    ($($(#[$doc:meta])* $name:ident: $max:expr, $secrecy:ident;)+) => {$(
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $name<'a> {
+            bytes: [u8; $max],
+            len: usize,
+            lifetime: PhantomData<&'a [u8]>,
         }
-    }
-}
 
-impl AsRef<[u8]> for Pkcs8V1Der<'_> {
-    fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
-    }
-}
-
-impl fmt::Debug for Pkcs8V1Der<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pkcs8V1Der").finish_non_exhaustive()
-    }
-}
-
-impl Drop for Pkcs8V1Der<'_> {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
-    }
-}
-
-/// An X.509 `SubjectPublicKeyInfo` (RFC 5280 §4.1.2.7).
-#[derive(Clone)]
-pub struct PublicKeyX509Der<'a> {
-    bytes: [u8; MAX_SPKI_LEN],
-    len: usize,
-    lifetime: PhantomData<&'a [u8]>,
-}
-
-impl PublicKeyX509Der<'_> {
-    pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Self {
-        let mut bytes = [0; MAX_SPKI_LEN];
-        let mut w = Writer::new(&mut bytes);
-        write(&mut w);
-        let len = w.len();
-        Self {
-            bytes,
-            len,
-            lifetime: PhantomData,
+        impl $name<'_> {
+            pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Self {
+                let mut bytes = [0; $max];
+                let mut w = Writer::new(&mut bytes);
+                write(&mut w);
+                let len = w.len();
+                Self {
+                    bytes,
+                    len,
+                    lifetime: PhantomData,
+                }
+            }
         }
-    }
+
+        impl AsRef<[u8]> for $name<'_> {
+            fn as_ref(&self) -> &[u8] {
+                self.bytes.get(..self.len).unwrap_or_default()
+            }
+        }
+
+        secrecy!($secrecy $name);
+    )+};
 }
 
-impl AsRef<[u8]> for PublicKeyX509Der<'_> {
-    fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
-    }
+macro_rules! secrecy {
+    (secret $name:ident) => {
+        impl fmt::Debug for $name<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+
+        impl Drop for $name<'_> {
+            fn drop(&mut self) {
+                self.bytes.zeroize();
+            }
+        }
+    };
+    (public $name:ident) => {
+        impl fmt::Debug for $name<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple(stringify!($name))
+                    .field(&Hex(self.as_ref()))
+                    .finish()
+            }
+        }
+    };
 }
 
-impl fmt::Debug for PublicKeyX509Der<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PublicKeyX509Der")
-            .field(&Hex(self.as_ref()))
-            .finish()
-    }
+encodings! {
+    /// A PKCS#8 v1 `PrivateKeyInfo` (RFC 5208).
+    Pkcs8V1Der: MAX_PKCS8_LEN, secret;
+    /// An X.509 `SubjectPublicKeyInfo` (RFC 5280 §4.1.2.7).
+    PublicKeyX509Der: MAX_SPKI_LEN, public;
+    /// An EC private key as a fixed-length big-endian integer (SEC 1
+    /// §2.3.7).
+    EcPrivateKeyBin: field::MAX_LEN, secret;
+    /// An RFC 5915 `ECPrivateKey`, with its curve and public key.
+    EcPrivateKeyRfc5915Der: crate::pkcs8::MAX_EC_PRIVATE_KEY_LEN, secret;
+    /// An EC public key in SEC 1 §2.3.3 compressed form, `02` or `03 || X`.
+    EcPublicKeyCompressedBin: 1 + field::MAX_LEN, public;
+    /// An EC public key in SEC 1 §2.3.3 uncompressed form, `04 || X || Y`.
+    EcPublicKeyUncompressedBin: MAX_POINT_LEN, public;
 }
 
 pub(crate) mod sealed {

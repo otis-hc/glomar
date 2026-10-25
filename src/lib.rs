@@ -59,6 +59,7 @@ pub mod aead;
 pub mod agreement;
 pub mod cipher;
 pub mod cmac;
+pub mod constant_time;
 pub mod digest;
 pub mod encoding;
 pub mod error;

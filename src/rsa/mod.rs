@@ -69,6 +69,8 @@ const MAX_LEN: usize = MAX_LIMBS * 8;
 /// The longest DER `RSAPublicKey`: an 8192-bit modulus (and its sign byte)
 /// and a 33-bit exponent.
 const MAX_PUBLIC_KEY_LEN: usize = 1040;
+/// The `AlgorithmIdentifier` of an RSA `SubjectPublicKeyInfo`.
+const SPKI_ALGORITHM: [&[u8]; 2] = [&keypair::RSA_ENCRYPTION, &[]];
 
 /// Parameters for RSA signature verification: padding, digest and the
 /// allowed modulus lengths.
@@ -126,6 +128,23 @@ parameters! {
 impl VerificationAlgorithm for RsaParameters {}
 
 impl sealed::Sealed for RsaParameters {
+    /// A DER `RSAPublicKey` (RFC 8017 §A.1.1), bare or in an SPKI.
+    fn parse<'a>(&self, public_key: &'a [u8]) -> Result<&'a [u8], KeyRejected> {
+        let key = if parse_public_key(public_key).is_some() {
+            public_key
+        } else {
+            der::spki_key(public_key, SPKI_ALGORITHM)?
+        };
+        let (n, e) = parse_public_key(key).ok_or_else(KeyRejected::invalid_encoding)?;
+        parse_modulus::<MAX_LIMBS>(n, self.min_bits, MAX_LEN * 8)?;
+        parse_exponent(e, 3)?;
+        Ok(key)
+    }
+
+    fn spki_algorithm(&self) -> [&'static [u8]; 2] {
+        SPKI_ALGORITHM
+    }
+
     /// `public_key` is a DER `RSAPublicKey` (RFC 8017 §A.1.1).
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
         parse_public_key(public_key)
@@ -282,20 +301,8 @@ impl PublicKey {
     /// From a DER `SubjectPublicKeyInfo` for `rsaEncryption` (RFC 8017
     /// §A.1, RFC 5280 §4.1.2.7).
     fn from_spki(spki: &[u8], min_e: u64) -> Result<Self, KeyRejected> {
-        let bad = KeyRejected::invalid_encoding;
-        let mut outer = Reader::new(spki);
-        let mut info = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
-        if info.read(der::SEQUENCE).ok_or_else(bad)? != keypair::RSA_ENCRYPTION {
-            return Err(KeyRejected::wrong_algorithm());
-        }
-        let key = info
-            .read(der::BIT_STRING)
-            .and_then(|bits| bits.strip_prefix(&[0]))
-            .ok_or_else(bad)?;
-        let (n, e) = parse_public_key(key).ok_or_else(bad)?;
-        if !(outer.is_empty() && info.is_empty()) {
-            return Err(bad());
-        }
+        let key = der::spki_key(spki, SPKI_ALGORITHM)?;
+        let (n, e) = parse_public_key(key).ok_or_else(KeyRejected::invalid_encoding)?;
         Self::new(n, e, min_e)
     }
 }
@@ -304,17 +311,8 @@ impl crate::encoding::sealed::Sealed for PublicKey {}
 
 impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
-        let key = self.as_ref();
-        let algorithm_len = keypair::RSA_ENCRYPTION.len();
-        let bit_string_len = key.len().saturating_add(1);
-        let body_len = der::tlv_len(algorithm_len).saturating_add(der::tlv_len(bit_string_len));
         Ok(PublicKeyX509Der::from_writer(|w| {
-            w.header(der::SEQUENCE, body_len);
-            w.header(der::SEQUENCE, algorithm_len);
-            w.bytes(&keypair::RSA_ENCRYPTION);
-            w.header(der::BIT_STRING, bit_string_len);
-            w.bytes(&[0]);
-            w.bytes(key);
+            w.spki(SPKI_ALGORITHM, self.as_ref());
         }))
     }
 }

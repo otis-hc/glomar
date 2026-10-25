@@ -40,6 +40,37 @@ fn wycheproof_vectors() {
     }
 }
 
+/// An AEAD key derived with `into()` seals as one built from the same
+/// output by hand, for the shortest and longest keys.
+#[test]
+fn derives_aead_keys() {
+    use crate::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+    let ikm: [u8; 32] = rand::random();
+    let prk = Salt::new(HKDF_SHA256, b"salt").extract(&ikm);
+    for alg in [&aead::AES_128_GCM, &aead::AES_SIV_CMAC_512] {
+        let derived: UnboundKey = prk.expand(&[b"key"], alg).unwrap().into();
+        let mut bytes = std::vec![0; alg.key_len()];
+        prk.expand(&[b"key"], Len(bytes.len()))
+            .unwrap()
+            .fill(&mut bytes)
+            .unwrap();
+        let by_hand = UnboundKey::new(alg, &bytes).unwrap();
+        let (nonce, msg): ([u8; 12], [u8; 40]) = rand::random();
+        let sealed = [derived, by_hand].map(|key| {
+            let mut in_out = msg.to_vec();
+            LessSafeKey::new(key)
+                .seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(nonce),
+                    Aad::empty(),
+                    &mut in_out,
+                )
+                .unwrap();
+            in_out
+        });
+        assert_eq!(sealed[0], sealed[1], "{alg:?}");
+    }
+}
+
 /// HKDF from `RustCrypto`'s `hkdf` over its `sha1`, `sha2` and `sha3`.
 fn rustcrypto<D>(salt: &[u8], ikm: &[u8], info: &[&[u8]], okm: &mut [u8])
 where

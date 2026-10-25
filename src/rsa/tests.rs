@@ -1,7 +1,7 @@
 use super::*;
 use crate::rand::SystemRandom;
-use crate::signature::{KeyPair as _, UnparsedPublicKey};
-use crate::test_vectors::{Acvp, hex, wycheproof};
+use crate::signature::{KeyPair as _, ParsedPublicKey, UnparsedPublicKey};
+use crate::test_vectors::{Acvp, checked_spki, hex, wycheproof};
 use serde_json::Value;
 use std::vec::Vec;
 
@@ -62,9 +62,15 @@ fn wycheproof_verify() {
         let mut valid = 0;
         for group in groups(&json) {
             let key = field(group, "publicKeyAsn");
+            let parsed = ParsedPublicKey::new(algorithm, checked_spki(algorithm, &key, group)).ok();
             let key = UnparsedPublicKey::new(algorithm, &key);
             for t in group["tests"].as_array().unwrap() {
-                let ok = key.verify(&field(t, "msg"), &field(t, "sig")).is_ok();
+                let (msg, sig) = (field(t, "msg"), field(t, "sig"));
+                let ok = key.verify(&msg, &sig).is_ok();
+                let parsed_ok = parsed
+                    .as_ref()
+                    .is_some_and(|k| k.verify_sig(&msg, &sig).is_ok());
+                assert_eq!(ok, parsed_ok, "{file} tcId {}", t["tcId"]);
                 match t["result"].as_str().unwrap() {
                     "valid" => {
                         assert!(ok, "{file} tcId {}", t["tcId"]);

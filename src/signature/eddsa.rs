@@ -1,6 +1,7 @@
 //! Ed25519 and Ed448 key pairs (RFC 8032) and their verification.
 
 use super::{KeyPair, PublicKey, Signature, VerificationAlgorithm, sealed};
+use crate::der;
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
@@ -26,7 +27,39 @@ pub static ED448: EdDSAParameters = EdDSAParameters(Curve::Ed448);
 
 impl VerificationAlgorithm for EdDSAParameters {}
 
+impl EdDSAParameters {
+    const fn key_len(&self) -> usize {
+        match self.0 {
+            Curve::Ed25519 => 32,
+            Curve::Ed448 => 57,
+        }
+    }
+}
+
 impl sealed::Sealed for EdDSAParameters {
+    /// The raw key, or an RFC 8410 SPKI. Only the length is checked, as in
+    /// `aws-lc-rs`; the point is decoded when verifying.
+    fn parse<'a>(&self, public_key: &'a [u8]) -> Result<&'a [u8], KeyRejected> {
+        let key = if public_key.len() == self.key_len() {
+            public_key
+        } else {
+            der::spki_key(public_key, self.spki_algorithm())?
+        };
+        if key.len() == self.key_len() {
+            Ok(key)
+        } else {
+            Err(KeyRejected::invalid_encoding())
+        }
+    }
+
+    /// RFC 8410 §3: the curve's OID, without parameters.
+    fn spki_algorithm(&self) -> [&'static [u8]; 2] {
+        match self.0 {
+            Curve::Ed25519 => [&[0x06, 0x03, 0x2b, 0x65, 0x70], &[]],
+            Curve::Ed448 => [&[0x06, 0x03, 0x2b, 0x65, 0x71], &[]],
+        }
+    }
+
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
         match self.0 {
             Curve::Ed25519 => match (public_key.try_into(), signature.try_into()) {
@@ -45,7 +78,7 @@ impl sealed::Sealed for EdDSAParameters {
 macro_rules! key_pair {
     (
         $(#[$doc:meta])*
-        $name:ident, $secret:ty, $template:expr, $len:literal
+        $name:ident, $secret:ty, $template:expr, $algorithm:expr, $len:literal
     ) => {
         $(#[$doc])*
         pub struct $name {
@@ -151,7 +184,7 @@ macro_rules! key_pair {
             fn from_seed(seed: &[u8; $len]) -> Self {
                 let _dit = crate::platform::dit::enable();
                 let secret = <$secret>::from_seed(seed);
-                let public_key = PublicKey::new(&secret.public_key());
+                let public_key = PublicKey::new($algorithm, &secret.public_key());
                 Self { secret, public_key }
             }
 
@@ -187,6 +220,7 @@ key_pair!(
     Ed25519KeyPair,
     curve25519::ed25519::ExpandedSecret,
     pkcs8::ED25519,
+    &ED25519,
     32
 );
 
@@ -197,5 +231,6 @@ key_pair!(
     Ed448KeyPair,
     curve448::ed448::ExpandedSecret,
     pkcs8::ED448,
+    &ED448,
     57
 );

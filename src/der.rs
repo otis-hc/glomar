@@ -1,5 +1,8 @@
-//! The DER (ITU-T X.690 §10) that ECDSA signatures and PKCS#8 documents
-//! need: definite lengths in minimal form, and nothing else.
+//! The DER (ITU-T X.690 §10) that ECDSA signatures, PKCS#8 documents and
+//! X.509 public keys need: definite lengths in minimal form, and nothing
+//! else.
+
+use crate::error::KeyRejected;
 
 pub(crate) const INTEGER: u8 = 0x02;
 pub(crate) const BIT_STRING: u8 = 0x03;
@@ -115,6 +118,49 @@ impl<'a> Writer<'a> {
             self.bytes(&[0]);
         }
         self.bytes(magnitude);
+    }
+
+    /// An X.509 `SubjectPublicKeyInfo` (RFC 5280 §4.1.2.7) whose
+    /// `AlgorithmIdentifier` holds the concatenated `algorithm`.
+    pub(crate) fn spki(&mut self, algorithm: [&[u8]; 2], key: &[u8]) {
+        let [oid, params] = algorithm;
+        let algorithm_len = oid.len().saturating_add(params.len());
+        let bit_string_len = key.len().saturating_add(1);
+        self.header(
+            SEQUENCE,
+            tlv_len(algorithm_len).saturating_add(tlv_len(bit_string_len)),
+        );
+        self.header(SEQUENCE, algorithm_len);
+        self.bytes(oid);
+        self.bytes(params);
+        self.header(BIT_STRING, bit_string_len);
+        self.bytes(&[0]);
+        self.bytes(key);
+    }
+}
+
+/// The key of an X.509 `SubjectPublicKeyInfo` whose `AlgorithmIdentifier`
+/// holds exactly the concatenated `algorithm`.
+pub(crate) fn spki_key<'a>(
+    input: &'a [u8],
+    algorithm: [&[u8]; 2],
+) -> Result<&'a [u8], KeyRejected> {
+    let bad = KeyRejected::invalid_encoding;
+    let mut outer = Reader::new(input);
+    let mut info = Reader::new(outer.read(SEQUENCE).ok_or_else(bad)?);
+    let [oid, params] = algorithm;
+    let actual = info.read(SEQUENCE).ok_or_else(bad)?;
+    if actual.strip_prefix(oid) != Some(params) {
+        return Err(KeyRejected::wrong_algorithm());
+    }
+    let key = info
+        .read(BIT_STRING)
+        .and_then(|bits| bits.strip_prefix(&[0]))
+        .ok_or_else(bad)?;
+    if outer.is_empty() && info.is_empty() {
+        Ok(key)
+    } else {
+        Err(bad())
     }
 }
 

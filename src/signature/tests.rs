@@ -1,6 +1,6 @@
 use super::*;
 use crate::rand::SystemRandom;
-use crate::test_vectors::{hex, wycheproof};
+use crate::test_vectors::{checked_spki, hex, wycheproof};
 use std::vec::Vec;
 
 /// Every Wycheproof ECDSA case, DER and P1363: valid signatures verify,
@@ -34,6 +34,7 @@ fn wycheproof_ecdsa() {
         let mut valid = 0;
         for group in json["testGroups"].as_array().unwrap() {
             let key = hex(group["publicKey"]["uncompressed"].as_str().unwrap());
+            let parsed = ParsedPublicKey::new(algorithm, checked_spki(algorithm, &key, group)).ok();
             let key = UnparsedPublicKey::new(algorithm, &key);
             for t in group["tests"].as_array().unwrap() {
                 let (msg, sig) = (
@@ -41,6 +42,10 @@ fn wycheproof_ecdsa() {
                     hex(t["sig"].as_str().unwrap()),
                 );
                 let ok = key.verify(&msg, &sig).is_ok();
+                let parsed_ok = parsed
+                    .as_ref()
+                    .is_some_and(|k| k.verify_sig(&msg, &sig).is_ok());
+                assert_eq!(ok, parsed_ok, "{file} tcId {}", t["tcId"]);
                 match t["result"].as_str().unwrap() {
                     "valid" => {
                         assert!(ok, "{file} tcId {}", t["tcId"]);
@@ -171,4 +176,95 @@ fn round_trips() {
             .verify(b"message", sig.as_ref())
             .is_err()
     );
+}
+
+/// ECDSA keys export as SEC 1 integers and points, RFC 5915, PKCS#8 (which
+/// `ring` reads) and SPKI, and each export imports back to the same key.
+#[test]
+fn ecdsa_keys_export_and_import() {
+    use crate::encoding::{
+        AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915Der, EcPublicKeyCompressedBin,
+        EcPublicKeyUncompressedBin,
+    };
+    let rng = SystemRandom::new();
+    for (alg, ring_alg) in [
+        (
+            &ECDSA_P256_SHA256_ASN1_SIGNING,
+            Some(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING),
+        ),
+        (
+            &ECDSA_P384_SHA384_FIXED_SIGNING,
+            Some(&ring::signature::ECDSA_P384_SHA384_FIXED_SIGNING),
+        ),
+        (&ECDSA_P521_SHA512_ASN1_SIGNING, None),
+        (&ECDSA_P256K1_SHA256_FIXED_SIGNING, None),
+    ] {
+        let key = EcdsaKeyPair::generate(alg).unwrap();
+        let public = key.public_key().as_ref();
+
+        let rfc5915: EcPrivateKeyRfc5915Der<'_> = key.private_key().as_der().unwrap();
+        let pkcs8 = key.to_pkcs8v1().unwrap();
+        for der in [rfc5915.as_ref(), pkcs8.as_ref()] {
+            let imported = EcdsaKeyPair::from_private_key_der(alg, der).unwrap();
+            assert_eq!(imported.public_key().as_ref(), public);
+        }
+        let wrong_curve = if alg.curve.len() == 48 {
+            &ECDSA_P256_SHA256_FIXED_SIGNING
+        } else {
+            &ECDSA_P384_SHA384_FIXED_SIGNING
+        };
+        assert!(EcdsaKeyPair::from_private_key_der(wrong_curve, rfc5915.as_ref()).is_err());
+        if let Some(ring_alg) = ring_alg {
+            use ring::signature::KeyPair as _;
+            let ring_rng = ring::rand::SystemRandom::new();
+            let theirs =
+                ring::signature::EcdsaKeyPair::from_pkcs8(ring_alg, pkcs8.as_ref(), &ring_rng)
+                    .unwrap();
+            assert_eq!(theirs.public_key().as_ref(), public);
+        }
+
+        let d: EcPrivateKeyBin<'_> = key.private_key().as_be_bytes().unwrap();
+        assert!(
+            EcdsaKeyPair::from_private_key_and_public_key(alg, d.as_ref(), public, &rng).is_ok()
+        );
+        let uncompressed: EcPublicKeyUncompressedBin<'_> = key.public_key().as_be_bytes().unwrap();
+        assert_eq!(uncompressed.as_ref(), public);
+        let compressed: EcPublicKeyCompressedBin<'_> = key.public_key().as_be_bytes().unwrap();
+        let (x, y) = public[1..].split_at(alg.curve.len());
+        assert_eq!(compressed.as_ref()[0], 2 | (y[y.len() - 1] & 1));
+        assert_eq!(&compressed.as_ref()[1..], x);
+
+        let spki = key.public_key().as_der().unwrap();
+        let peer = ParsedPublicKey::new(alg.0, spki.as_ref()).unwrap();
+        let msg: [u8; 32] = rand::random();
+        peer.verify_sig(&msg, key.sign(&rng, &msg).unwrap().as_ref())
+            .unwrap();
+        assert!(ParsedPublicKey::new(wrong_curve.0, spki.as_ref()).is_err());
+    }
+}
+
+/// Wycheproof's `EdDSA` keys parse from SPKI as from raw bytes, and verify
+/// through [`ParsedPublicKey`] as the vectors say.
+#[test]
+fn eddsa_spki_wycheproof() {
+    for (file, algorithm) in [("ed25519_test", &ED25519), ("ed448_test", &ED448)] {
+        let json = wycheproof(file);
+        for group in json["testGroups"].as_array().unwrap() {
+            let raw = hex(group["publicKey"]["pk"].as_str().unwrap());
+            let parsed =
+                ParsedPublicKey::new(algorithm, checked_spki(algorithm, &raw, group)).unwrap();
+            for t in group["tests"].as_array().unwrap() {
+                let (msg, sig) = (
+                    hex(t["msg"].as_str().unwrap()),
+                    hex(t["sig"].as_str().unwrap()),
+                );
+                let ok = parsed.verify_sig(&msg, &sig).is_ok();
+                match t["result"].as_str().unwrap() {
+                    "valid" => assert!(ok, "{file} tcId {}", t["tcId"]),
+                    "invalid" => assert!(!ok, "{file} tcId {}", t["tcId"]),
+                    _ => {}
+                }
+            }
+        }
+    }
 }

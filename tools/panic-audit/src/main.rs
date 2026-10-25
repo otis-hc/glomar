@@ -15,12 +15,16 @@ use tachyon_crypto::cipher::{
     PaddedBlockEncryptingKey, UnboundCipherKey,
 };
 use tachyon_crypto::digest::{self, Context, ParallelXofContext, XofContext};
+use tachyon_crypto::encoding::{
+    AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915Der, EcPublicKeyCompressedBin,
+    EcPublicKeyUncompressedBin,
+};
 use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap};
 use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
 use tachyon_crypto::signature::{
-    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair,
+    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
 };
-use tachyon_crypto::{cmac, iv, rsa};
+use tachyon_crypto::{cmac, constant_time, iv, rsa};
 use tachyon_crypto::{hkdf, hmac};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
@@ -177,6 +181,24 @@ fn exercise_signature() {
             return;
         };
         let _ = black_box(key_pair.algorithm());
+        let _ = black_box(EcdsaKeyPair::from_private_key_der(alg, opaque_slice(&junk)).is_ok());
+        let _ = black_box(EcdsaKeyPair::generate(alg).is_ok());
+        let _ = black_box(key_pair.to_pkcs8v1().map(|doc| doc.as_ref().len()));
+        let private = key_pair.private_key();
+        let rfc5915: Result<EcPrivateKeyRfc5915Der<'_>, _> = private.as_der();
+        if let Ok(der) = rfc5915 {
+            let _ =
+                black_box(EcdsaKeyPair::from_private_key_der(alg, black_box(der.as_ref())).is_ok());
+        }
+        let d: Result<EcPrivateKeyBin<'_>, _> = private.as_be_bytes();
+        let _ = black_box(d.map(|d| d.as_ref().len()));
+        let public = key_pair.public_key();
+        let compressed: Result<EcPublicKeyCompressedBin<'_>, _> = public.as_be_bytes();
+        let uncompressed: Result<EcPublicKeyUncompressedBin<'_>, _> = public.as_be_bytes();
+        let _ = black_box((compressed.is_ok(), uncompressed.is_ok()));
+        if let Ok(spki) = public.as_der() {
+            parsed(&**alg, spki.as_ref(), &junk);
+        }
         let peer = signature::UnparsedPublicKey::new(&**alg, key_pair.public_key().as_ref());
         let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
         let bad = signature::UnparsedPublicKey::new(&**alg, opaque_slice(&junk));
@@ -208,6 +230,7 @@ fn exercise_rsa() {
         &signature::RSA_PSS_2048_8192_SHA512,
     ] {
         let alg = black_box(alg);
+        parsed(alg, opaque_slice(&junk), &junk);
         let bad = signature::UnparsedPublicKey::new(alg, opaque_slice(&junk));
         let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
         let components = signature::RsaPublicKeyComponents {
@@ -308,7 +331,9 @@ macro_rules! ed_key_pair {
 }
 ed_key_pair!(Ed25519KeyPair, Ed448KeyPair);
 
-fn eddsa<K: EdKeyPair>(algorithm: &'static signature::EdDSAParameters) {
+fn eddsa<K: EdKeyPair<PublicKey = signature::PublicKey>>(
+    algorithm: &'static signature::EdDSAParameters,
+) {
     let rng = SystemRandom::new();
     let Some(doc) = K::generate_pkcs8(&rng) else {
         return;
@@ -324,6 +349,9 @@ fn eddsa<K: EdKeyPair>(algorithm: &'static signature::EdDSAParameters) {
         return;
     };
     let sig = key_pair.sign(opaque_slice(&junk));
+    if let Ok(spki) = key_pair.public_key().as_der() {
+        parsed(algorithm, spki.as_ref(), &junk);
+    }
     let peer = signature::UnparsedPublicKey::new(algorithm, key_pair.public_key().as_ref());
     let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
     // Malformed keys and signatures of any length.
@@ -387,10 +415,27 @@ fn exercise_hmac_hkdf() {
         if let Ok(okm) = prk.expand(&info, mac) {
             drop(black_box(hmac::Key::from(okm)));
         }
+        if let Ok(okm) = prk.expand(&info, black_box(&aead::AES_SIV_CMAC_512)) {
+            drop(black_box(UnboundKey::from(okm)));
+        }
         drop(black_box(hkdf::Prk::new_less_safe(
             kdf,
             opaque_slice(&data),
         )));
+    }
+    let _ = black_box(constant_time::verify_slices_are_equal(
+        opaque_slice(&data),
+        opaque_len(&data, 299),
+    ));
+}
+
+/// [`ParsedPublicKey`] from `key` and from junk, and their encodings.
+fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], junk: &[u8; 300]) {
+    for bytes in [black_box(key), opaque_slice(junk)] {
+        if let Ok(parsed) = ParsedPublicKey::new(algorithm, bytes) {
+            let _ = black_box(parsed.verify_sig(opaque_slice(junk), opaque_slice(junk)));
+            let _ = black_box(parsed.as_der().map(|der| der.as_ref().len()));
+        }
     }
 }
 

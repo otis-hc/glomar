@@ -1,5 +1,7 @@
 //! Loading the pinned test vectors in `vectors/` (tests only).
 
+use crate::encoding::AsDer;
+use crate::signature::{ParsedPublicKey, VerificationAlgorithm};
 use serde_json::Value;
 use std::{string::String, vec::Vec};
 
@@ -71,4 +73,22 @@ impl Acvp {
         assert!(!cases.is_empty(), "no tests");
         cases
     }
+}
+
+/// A Wycheproof group's `publicKeyDer`, having checked that it and the
+/// group's `raw` key are accepted or rejected together as a
+/// [`ParsedPublicKey`], and both re-encode to exactly that SPKI.
+pub(crate) fn checked_spki(
+    algorithm: &'static dyn VerificationAlgorithm,
+    raw: &[u8],
+    group: &Value,
+) -> Vec<u8> {
+    let spki = hex(group["publicKeyDer"].as_str().unwrap());
+    let from_raw = ParsedPublicKey::new(algorithm, raw);
+    let from_spki = ParsedPublicKey::new(algorithm, &spki);
+    assert_eq!(from_raw.is_ok(), from_spki.is_ok(), "{algorithm:?}");
+    for parsed in [from_raw, from_spki].iter().flatten() {
+        assert_eq!(parsed.as_der().unwrap().as_ref(), spki, "{algorithm:?}");
+    }
+    spki
 }

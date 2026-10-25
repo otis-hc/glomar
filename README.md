@@ -96,6 +96,13 @@ extension is used where available.
   attacks; the signatures are standard RFC 8032 / FIPS 186-5 ones that
   every verifier accepts, but signing a message twice gives two different
   signatures.
+  - Key import and export in `aws-lc-rs`'s API: `EcdsaKeyPair::generate`,
+    `from_private_key_der` (RFC 5915, bare or in PKCS#8), `to_pkcs8v1` and
+    `private_key()` (`EcPrivateKeyBin`, `EcPrivateKeyRfc5915Der`); public
+    keys as X.509 `SubjectPublicKeyInfo` and, for ECDSA, compressed or
+    uncompressed SEC 1 points (`encoding::AsDer`, `encoding::AsBigEndian`).
+  - `ParsedPublicKey`: a key validated once, from its raw encoding or an
+    X.509 `SubjectPublicKeyInfo`, as in `aws-lc-rs`.
 - `rsa` and `signature`: RSA (RFC 8017) in pure Rust, on constant-time
   Montgomery arithmetic.
   - Signatures, PKCS#1 v1.5 and PSS: verification with 1024- to 8192-bit
@@ -116,7 +123,9 @@ extension is used where available.
 - `aead`: AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB and AES-SIV with
   AES-128/192/256 (GCM-SIV: 128/256), in `ring`'s API, with per-algorithm
   nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`) and
-  each standard's limits on plaintext and associated-data length.
+  each standard's limits on plaintext and associated-data length. Keys
+  derive from HKDF directly (`UnboundKey::from(okm)`), as in `ring`.
+- `constant_time::verify_slices_are_equal`.
 - `cipher`: AES CTR, CFB128, CBC, ECB, CBC/ECB with PKCS#7, and XTS-AES-128/256,
   in `aws-lc-rs`'s API.
 - `cmac`: AES-CMAC; `key_wrap`: AES-KW. Both in `aws-lc-rs`'s API.
@@ -145,7 +154,8 @@ These are deliberate, not findings:
 - **`EcdsaKeyPair` follows `ring` 0.17**, whose `from_pkcs8` and
   `from_private_key_and_public_key` take an RNG; `aws-lc-rs`'s take none.
   Code written for `aws-lc-rs` needs that one argument added.
-- **ECDSA and ECDH public keys are uncompressed points only**, as in `ring`.
+- **ECDSA and ECDH public keys are read as uncompressed points only**, as
+  in `ring`; ECDSA keys can be exported compressed.
 - **RSA keys follow `ring`'s rules**, extended to `aws-lc-rs`'s 8192 bits:
   private keys are two-prime, 2048 to 8192 bits (`ring`: 4096), with primes
   of a multiple of 512 bits and `65537 <= e < 2^33`; verification takes

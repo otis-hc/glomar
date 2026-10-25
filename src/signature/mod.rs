@@ -52,14 +52,21 @@ pub use ecdsa::{
     ECDSA_P384_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_ASN1_SIGNING,
     ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING, ECDSA_P521_SHA512_ASN1,
     ECDSA_P521_SHA512_ASN1_SIGNING, ECDSA_P521_SHA512_FIXED, ECDSA_P521_SHA512_FIXED_SIGNING,
-    EcdsaKeyPair, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm,
+    EcdsaKeyPair, EcdsaPrivateKey, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm,
 };
 pub use eddsa::{ED448, ED25519, Ed448KeyPair, Ed25519KeyPair, EdDSAParameters};
 
 /// An RSA key pair, for signing.
 pub type RsaKeyPair = crate::rsa::KeyPair;
 
-use crate::error::Unspecified;
+/// The public key of an [`EcdsaKeyPair`], as `aws-lc-rs` names it.
+pub type EcdsaPublicKey = PublicKey;
+
+use crate::encoding::{
+    AsBigEndian, AsDer, EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, MAX_SPKI_LEN,
+    PublicKeyX509Der,
+};
+use crate::error::{KeyRejected, Unspecified};
 use crate::platform::hex::Hex;
 use crate::weierstrass::MAX_POINT_LEN;
 use core::fmt;
@@ -109,20 +116,69 @@ impl fmt::Debug for Signature {
 }
 
 /// A public key: an `EdDSA` encoding, or an uncompressed SEC 1 point.
+/// [`AsDer`] gives its X.509 `SubjectPublicKeyInfo`, and [`AsBigEndian`]
+/// an ECDSA key's SEC 1 point, compressed or not.
 #[derive(Clone, Copy)]
 pub struct PublicKey {
+    algorithm: &'static dyn VerificationAlgorithm,
     bytes: [u8; MAX_POINT_LEN],
     len: usize,
 }
 
 impl PublicKey {
-    fn new(key: &[u8]) -> Self {
+    fn new(algorithm: &'static dyn VerificationAlgorithm, key: &[u8]) -> Self {
         let mut bytes = [0; MAX_POINT_LEN];
         bytes.iter_mut().zip(key).for_each(|(o, &b)| *o = b);
         Self {
+            algorithm,
             bytes,
             len: key.len().min(MAX_POINT_LEN),
         }
+    }
+
+    /// `x` and `y` of an ECDSA key, else `None`.
+    fn ec_coordinates(&self) -> Option<(&[u8], &[u8])> {
+        if self.algorithm.spki_algorithm()[0] != crate::pkcs8::EC_PUBLIC_KEY {
+            return None;
+        }
+        let (_, xy) = self.as_ref().split_first()?;
+        xy.split_at_checked(xy.len() >> 1)
+    }
+}
+
+impl crate::encoding::sealed::Sealed for PublicKey {}
+
+impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
+    fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
+        Ok(PublicKeyX509Der::from_writer(|w| {
+            w.spki(self.algorithm.spki_algorithm(), self.as_ref());
+        }))
+    }
+}
+
+impl AsBigEndian<EcPublicKeyUncompressedBin<'static>> for PublicKey {
+    /// # Errors
+    ///
+    /// [`Unspecified`] for an `EdDSA` key.
+    fn as_be_bytes(&self) -> Result<EcPublicKeyUncompressedBin<'static>, Unspecified> {
+        self.ec_coordinates().ok_or(Unspecified)?;
+        Ok(EcPublicKeyUncompressedBin::from_writer(|w| {
+            w.bytes(self.as_ref());
+        }))
+    }
+}
+
+impl AsBigEndian<EcPublicKeyCompressedBin<'static>> for PublicKey {
+    /// # Errors
+    ///
+    /// [`Unspecified`] for an `EdDSA` key.
+    fn as_be_bytes(&self) -> Result<EcPublicKeyCompressedBin<'static>, Unspecified> {
+        let (x, y) = self.ec_coordinates().ok_or(Unspecified)?;
+        let parity = y.last().map_or(0, |b| b & 1);
+        Ok(EcPublicKeyCompressedBin::from_writer(|w| {
+            w.bytes(&[0x02 | parity]);
+            w.bytes(x);
+        }))
     }
 }
 
@@ -156,6 +212,16 @@ pub struct UnparsedPublicKey<B> {
 }
 
 impl<B: AsRef<[u8]>> UnparsedPublicKey<B> {
+    /// Validates the key once, for [`ParsedPublicKey::verify_sig`]. As in
+    /// `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] as [`ParsedPublicKey::new`].
+    pub fn parse(&self) -> Result<ParsedPublicKey, KeyRejected> {
+        ParsedPublicKey::new(self.algorithm, self.bytes.as_ref())
+    }
+
     /// Wraps `bytes` as a public key for `algorithm`; it is validated during
     /// verification.
     pub const fn new(algorithm: &'static dyn VerificationAlgorithm, bytes: B) -> Self {
@@ -197,10 +263,124 @@ impl<B: AsRef<[u8]>> fmt::Debug for UnparsedPublicKey<B> {
     }
 }
 
+/// A public key validated once, for any number of verifications. As in
+/// `aws-lc-rs`; not in `ring`.
+///
+/// It takes the algorithm's raw encoding, as [`UnparsedPublicKey`] does, or
+/// an X.509 `SubjectPublicKeyInfo` for the algorithm. `as_ref` gives the
+/// bytes as passed, and [`AsDer`] the `SubjectPublicKeyInfo`.
+///
+/// # Example
+///
+/// ```
+/// use tachyon_crypto::encoding::AsDer;
+/// use tachyon_crypto::signature::{self, Ed25519KeyPair, KeyPair, ParsedPublicKey};
+///
+/// let pkcs8 = Ed25519KeyPair::generate_pkcs8(&tachyon_crypto::rand::SystemRandom::new())?;
+/// let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())?;
+/// let spki = key_pair.public_key().as_der()?;
+/// let peer = ParsedPublicKey::new(&signature::ED25519, spki.as_ref())?;
+/// peer.verify_sig(b"hello", key_pair.sign(b"hello").as_ref())?;
+/// # Ok::<(), Box<dyn core::error::Error>>(())
+/// ```
+#[derive(Clone)]
+pub struct ParsedPublicKey {
+    algorithm: &'static dyn VerificationAlgorithm,
+    bytes: [u8; MAX_SPKI_LEN],
+    len: usize,
+}
+
+impl ParsedPublicKey {
+    /// Validates `bytes` as a public key for `algorithm`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `bytes` is malformed, for another algorithm, or
+    /// (for RSA) of a size `algorithm` does not allow.
+    pub fn new<B: AsRef<[u8]>>(
+        algorithm: &'static dyn VerificationAlgorithm,
+        bytes: B,
+    ) -> Result<Self, KeyRejected> {
+        let input = bytes.as_ref();
+        algorithm.parse(input)?;
+        let mut bytes = [0; MAX_SPKI_LEN];
+        bytes
+            .get_mut(..input.len())
+            .ok_or_else(KeyRejected::too_large)?
+            .copy_from_slice(input);
+        Ok(Self {
+            algorithm,
+            bytes,
+            len: input.len(),
+        })
+    }
+
+    /// The algorithm this key is for.
+    #[must_use]
+    pub fn algorithm(&self) -> &'static dyn VerificationAlgorithm {
+        self.algorithm
+    }
+
+    /// Verifies `signature` over `message`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the signature is malformed or invalid.
+    pub fn verify_sig(&self, message: &[u8], signature: &[u8]) -> Result<(), Unspecified> {
+        let key = self.raw_key()?;
+        if self.algorithm.verify(key, message, signature) {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+
+    /// The key in the algorithm's raw encoding; validated by `new`.
+    fn raw_key(&self) -> Result<&[u8], Unspecified> {
+        self.algorithm.parse(self.as_ref()).map_err(|_| Unspecified)
+    }
+}
+
+impl crate::encoding::sealed::Sealed for ParsedPublicKey {}
+
+impl AsDer<PublicKeyX509Der<'static>> for ParsedPublicKey {
+    fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
+        let key = self.raw_key()?;
+        Ok(PublicKeyX509Der::from_writer(|w| {
+            w.spki(self.algorithm.spki_algorithm(), key);
+        }))
+    }
+}
+
+impl AsRef<[u8]> for ParsedPublicKey {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for ParsedPublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ParsedPublicKey")
+            .field(&self.algorithm)
+            .field(&Hex(self.as_ref()))
+            .finish()
+    }
+}
+
 pub(crate) mod sealed {
+    use crate::error::KeyRejected;
+
     pub trait Sealed {
-        /// Whether `signature` over `msg` verifies under `public_key`.
-        /// Variable time: every input is public.
+        /// The key in `public_key`, which is in the raw encoding `verify`
+        /// takes or an X.509 `SubjectPublicKeyInfo` wrapping it, validated.
+        fn parse<'a>(&self, public_key: &'a [u8]) -> Result<&'a [u8], KeyRejected>;
+
+        /// The contents of the key's X.509 `AlgorithmIdentifier`, in two
+        /// parts.
+        fn spki_algorithm(&self) -> [&'static [u8]; 2];
+
+        /// Whether `signature` over `msg` verifies under `public_key`, in
+        /// the raw encoding. Variable time: every input is public.
         fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool;
     }
 }
