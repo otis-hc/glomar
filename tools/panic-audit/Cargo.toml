@@ -19,7 +19,8 @@ bench = false
 probe = []
 
 [dependencies]
-tachyon-crypto = { path = "../.." }
+# no_std: the per-thread DRBG behind `std` is out of its reach.
+tachyon-crypto = { path = "../..", default-features = false }
 
 [lints]
 workspace = true

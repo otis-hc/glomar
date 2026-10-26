@@ -39,7 +39,8 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   x25519-dalek, ed25519-dalek and RustCrypto (`sha1`, `sha2`, `sha3`, `shake`,
   `hmac`, `hkdf`, `aes` and its modes; `p256`, `p384`, `p521` and `k256` in
   fuzzing), and differential fuzzing.
-- **One runtime dependency:** `getrandom`.
+- **One runtime dependency:** `getrandom` (and wasm-bindgen under the opt-in
+  `wasm-js` feature, on `wasm32-unknown-unknown` only).
 - **Drop-in for `ring` and for `aws-lc-rs`.** Module paths, types and
   signatures follow both, so either rename works:
 
@@ -95,7 +96,7 @@ extension is used where available.
 
 ### Targets
 
-Every Rust target builds, `no_std` included. How much is guaranteed differs:
+Every Rust target builds, `no_std` included (`default-features = false`). How much is guaranteed differs:
 
 | Targets | Constant time | Zeroization |
 | --- | --- | --- |
@@ -110,9 +111,29 @@ Every Rust target builds, `no_std` included. How much is guaranteed differs:
 > with optimisations no Rust-side barrier reaches. Don't rely on it for
 > secrets an attacker on the same machine can time.
 
-Randomness comes from `getrandom`. Where it has no OS source
+## Randomness
+
+Every random value tachyon draws itself (keys, nonces, IVs, blinding,
+signature hedging) and every `SystemRandom` comes from one source:
+
+| Build | Default | Override (final binary only) |
+|---|---|---|
+| `std` feature (default) | a per-thread `rand::Drbg`: SP 800-90A `HMAC_DRBG`, reseeded from the OS before every request | `--cfg tachyon_rng="os"`: the OS CSPRNG directly |
+| `default-features = false` | the OS CSPRNG directly | `--cfg tachyon_rng="drbg"`: a fresh `Drbg` per call (slower: each collects CPU jitter) |
+
+> [!NOTE]
+> The override is a `--cfg`, not a cargo feature, so no dependency can
+> switch it on for you. Set it in the application's `.cargo/config.toml`:
+>
+> ```toml
+> [build]
+> rustflags = ['--cfg', 'tachyon_rng="os"']
+> ```
+
+The OS CSPRNG is `getrandom`'s. Where there is none
 (`wasm32-unknown-unknown`, bare metal), the application chooses one:
-enable `getrandom`'s `wasm_js` feature in a browser, or register a
+enable tachyon's `wasm-js` feature for Web Crypto (browsers, workers,
+Node.js), or register a
 [custom backend](https://docs.rs/getrandom/latest/getrandom/#custom-backend).
 
 ## Available now
@@ -180,7 +201,11 @@ enable `getrandom`'s `wasm_js` feature in a browser, or register a
 - `digest`: SHA-1 (`SHA1_FOR_LEGACY_USE_ONLY`), SHA-224/256/384/512,
   SHA-512/224, SHA-512/256, SHA3-224/256/384/512, SHAKE128/256
   (`XofContext`), and cSHAKE128/256 (`XofContext::new_cshake`, SP 800-185).
-- `rand`: `SystemRandom`, `SecureRandom`, `generate`.
+- `rand`: `SystemRandom`, `SecureRandom`, `generate`, and `Drbg`:
+  `HMAC_DRBG` with SHA-512 (SP 800-90A) with prediction resistance,
+  over-seeded from the OS and personalized with zero-credit CPU timing
+  jitter, machine identifiers and the caller's own bytes
+  (`Drbg::with_personalization`).
 - `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once.
 
 ## Design decisions

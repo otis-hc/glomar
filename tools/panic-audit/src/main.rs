@@ -20,7 +20,7 @@ use tachyon_crypto::encoding::{
     EcPublicKeyUncompressedBin,
 };
 use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
-use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
+use tachyon_crypto::rand::{self, Drbg, SecureRandom, SystemRandom};
 use tachyon_crypto::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
 };
@@ -77,6 +77,12 @@ fn exercise_rand() {
     let _ = black_box(rand::fill(black_box(&mut buf)));
     let dyn_rng: &dyn SecureRandom = black_box(&rng);
     let _ = black_box(rand::generate::<[u8; 32]>(dyn_rng).map(rand::Random::expose));
+    if let Ok(drbg) = black_box(Drbg::new()) {
+        let _ = black_box(drbg.fill(black_box(&mut buf)));
+    }
+    if let Ok(drbg) = black_box(Drbg::with_personalization(black_box(&buf))) {
+        let _ = black_box(drbg.fill(black_box(&mut buf)));
+    }
 }
 
 fn exercise_agreement() {

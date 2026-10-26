@@ -17,6 +17,14 @@ publish = false
 [dependencies]
 getrandom.workspace = true
 
+[features]
+default = ["std"]
+# Per-thread `rand::Drbg` behind `SystemRandom`; see the README's "Randomness".
+std = []
+# Web Crypto (`crypto.getRandomValues`) on wasm32-unknown-unknown, for
+# browsers, workers and Node.js; pulls in wasm-bindgen there, nothing elsewhere.
+wasm-js = ["getrandom/wasm_js"]
+
 [dev-dependencies]
 rand.workspace = true
 serde_json = "1"
@@ -51,9 +59,15 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = [".", "tools/ct-audit", "tools/ctgrind", "tools/panic-audit"]
+members = [
+    ".",
+    "tools/ct-audit",
+    "tools/ctgrind",
+    "tools/jitter-dump",
+    "tools/panic-audit",
+]
 # panic-audit builds only with `--profile audit` (no_std needs panic = "abort"),
-# ct-audit only with `--cfg tachyon_audit`.
+# ct-audit and jitter-dump only with `--cfg tachyon_audit`.
 default-members = [".", "tools/ctgrind"]
 # Separate workspace: cargo-fuzz needs nightly and its own lockfile.
 exclude = ["fuzz"]
@@ -94,6 +108,7 @@ unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(fuzzing)',
     'cfg(tachyon_audit)',
     'cfg(tachyon_static_dispatch)',
+    'cfg(tachyon_rng, values("os", "drbg"))',
 ] }
 
 [workspace.lints.clippy]

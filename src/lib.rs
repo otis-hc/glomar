@@ -27,7 +27,7 @@
     )
 )]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 /// `$asm` where s2n-bignum's assembly is linked (x86-64 and `AArch64` Linux,

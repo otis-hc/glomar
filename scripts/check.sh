@@ -9,14 +9,16 @@ source scripts/lib.sh
 (cd vectors && sha256sum --quiet -c vectors.sha256)
 
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --exclude panic-audit --exclude ct-audit
+cargo clippy --workspace --all-targets --exclude panic-audit --exclude ct-audit --exclude jitter-dump
 cargo clippy -p panic-audit --profile audit
 # Code behind `--cfg tachyon_audit`, in its own target dir to keep the cache.
 for features in "" "--features probe"; do
     CARGO_TARGET_DIR="$(target_dir)/ct-audit-clippy" RUSTFLAGS="--cfg tachyon_audit" \
         cargo clippy -p ct-audit -p tachyon-crypto --all-targets $features
 done
-cargo test --workspace --exclude panic-audit --exclude ct-audit
+CARGO_TARGET_DIR="$(target_dir)/ct-audit-clippy" RUSTFLAGS="--cfg tachyon_audit" \
+    cargo clippy -p jitter-dump --all-targets
+cargo test --workspace --exclude panic-audit --exclude ct-audit --exclude jitter-dump
 
 # Software only (the hardware paths compiled out), and 32-bit x86, which
 # shares the SIMD code. The CPU running this picks hardware where it can, so
@@ -29,11 +31,23 @@ CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" 
     curve25519:: curve448:: weierstrass:: signature:: agreement:: s2n_bignum:: keccak:: digest:: \
     hmac:: hkdf:: sha1:: chacha:: poly1305::
 cargo clippy -p tachyon-crypto --lib --target i686-unknown-linux-gnu
+# `SystemRandom`'s other sources (src/rand.rs): without `std`, and each
+# `tachyon_rng` override with and without it.
+rng_dir="$(target_dir)/rng"
+for rng in "" os drbg; do
+    for features in "" --no-default-features; do
+        [[ -z "$rng$features" ]] && continue
+        CARGO_TARGET_DIR="$rng_dir" RUSTFLAGS="${rng:+--cfg tachyon_rng=\"$rng\"}" \
+            cargo clippy -p tachyon-crypto --all-targets $features
+        CARGO_TARGET_DIR="$rng_dir" RUSTFLAGS="${rng:+--cfg tachyon_rng=\"$rng\"}" \
+            cargo test -p tachyon-crypto --lib $features -- rand::
+    done
+done
 # Every other target compiles: those with stable inline asm keep the asm
 # barriers, the rest fall back to volatile accesses (SECURITY.md). The
 # 32-bit Arm and RISC-V, RISC-V 64 and LoongArch builds assemble the asm.
 # Targets without an OS CSPRNG leave `getrandom` to the application; its
-# `custom` backend stands in here.
+# `custom` backend stands in here. They have no `std` either.
 cross_dir="$(target_dir)/cross"
 for target in armv7-unknown-linux-gnueabihf riscv64gc-unknown-linux-gnu \
     loongarch64-unknown-linux-gnu powerpc64le-unknown-linux-gnu sparc64-unknown-linux-gnu \
@@ -42,14 +56,17 @@ for target in armv7-unknown-linux-gnueabihf riscv64gc-unknown-linux-gnu \
 done
 for target in wasm32-unknown-unknown thumbv7em-none-eabihf riscv32imac-unknown-none-elf; do
     CARGO_TARGET_DIR="$cross_dir-custom" RUSTFLAGS='--cfg getrandom_backend="custom"' \
-        cargo clippy -p tachyon-crypto --lib --target "$target"
+        cargo clippy -p tachyon-crypto --lib --no-default-features --target "$target"
 done
+# Web Crypto (`wasm-js`).
+CARGO_TARGET_DIR="$cross_dir" cargo clippy -p tachyon-crypto --lib --features wasm-js \
+    --target wasm32-unknown-unknown
 for target in armv7-unknown-linux-gnueabihf riscv64gc-unknown-linux-gnu loongarch64-unknown-linux-gnu; do
     CARGO_TARGET_DIR="$cross_dir" cargo build -p tachyon-crypto --lib --release --target "$target"
 done
 for target in thumbv7em-none-eabihf riscv32imac-unknown-none-elf; do
     CARGO_TARGET_DIR="$cross_dir-custom" RUSTFLAGS='--cfg getrandom_backend="custom"' \
-        cargo build -p tachyon-crypto --lib --release --target "$target"
+        cargo build -p tachyon-crypto --lib --release --no-default-features --target "$target"
 done
 # Big-endian under QEMU: s390x with the asm barriers, PowerPC without.
 for arch in s390x powerpc64; do

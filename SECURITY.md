@@ -187,6 +187,15 @@ flow, memory addresses, or operands of variable-latency instructions.
 - ECDH peer keys are fully validated (SP 800-56A §5.6.2.3.3): uncompressed
   SEC 1 encoding only, coordinates below p, on the curve. Every curve has
   cofactor 1, so that excludes small-subgroup and invalid-curve attacks.
+- `rand::Drbg` (SP 800-90A `HMAC_DRBG`, SHA-512, 256-bit strength) credits
+  entropy to the operating system's CSPRNG only: 512 bits and a 256-bit
+  nonce at instantiation, twice the minimum, and a 512-bit reseed before
+  every request (prediction resistance), so a copied state (`fork`) does
+  not repeat output. CPU-jitter samples, the cycle counter, ASLR addresses,
+  the x86 CPUID identity and the caller's bytes form the personalization
+  string, credited with no entropy; the jitter's min-entropy is unmeasured
+  (`scripts/jitter.sh` gathers the SP 800-90B data). It is checked against
+  NIST's ACVP `hmacDRBG` vectors, with and without prediction resistance.
 - ECDSA signing hedges RFC 6979's nonce with fresh randomness
   (draft-irtf-cfrg-det-sigs-with-noise-05 §4); Ed448 signing hedges like
   Ed25519 (§3). ASN.1 signatures must be strict DER; `r` and `s` must be in
@@ -249,7 +258,8 @@ flow, memory addresses, or operands of variable-latency instructions.
   first or risk a padding oracle. ECB
   reveals equal blocks.
 
-**Supply chain.** The only runtime dependency is `getrandom`. The fiat-crypto
+**Supply chain.** The only runtime dependency is `getrandom` (with the opt-in
+`wasm-js` feature, its wasm-bindgen backend on `wasm32-unknown-unknown`). The fiat-crypto
 and s2n-bignum code is vendored from pinned commits, hash-checked on every
 gate run and reproducible with `tools/vendor.sh --check`. fiat's one
 transformation deletes attribute lines; s2n-bignum's sources are

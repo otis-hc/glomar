@@ -1,0 +1,21 @@
+[package]
+name = "jitter-dump"
+description = "Raw CPU-jitter samples for NIST SP 800-90B entropy assessment (dev-only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "jitter-dump"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+tachyon-crypto = { path = "../.." }
+
+[lints]
+workspace = true

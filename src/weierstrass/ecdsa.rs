@@ -3,10 +3,11 @@
 
 use super::point::Point;
 use super::{Affine, Curve};
+use crate::digest;
 use crate::field::{Field, MAX_LEN, Scalar};
 use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
-use crate::{digest, hmac};
+use crate::rand::hmac_drbg::HmacDrbg;
 
 /// Signs `msg` with private key `d`, which must be a valid key, and hash
 /// `digest`, writing `r` and `s` into the first `LEN` bytes of each. `z`,
@@ -44,10 +45,10 @@ pub(crate) fn sign<C: Curve>(
     let pad = |used: usize| zeros.get(..used.wrapping_neg() & block.wrapping_sub(1));
     let d = d.get(..len)?;
     match z {
-        None => drbg.seed(&[d, h1_octets]),
+        None => drbg.update(&[d, h1_octets]),
         Some(z) => {
             let used = digest.output_len().wrapping_add(1).wrapping_add(len);
-            drbg.seed(&[z, pad(used)?, d, pad(len)?, h1_octets]);
+            drbg.update(&[z, pad(used)?, d, pad(len)?, h1_octets]);
         }
     }
 
@@ -55,7 +56,7 @@ pub(crate) fn sign<C: Curve>(
     // the state on (step h.3). Sixteen rejections in a row never happen.
     let mut result = None;
     for _ in 0..16 {
-        let (mut k, in_range) = drbg.candidate::<C>();
+        let (mut k, in_range) = candidate::<C>(&mut drbg);
         if in_range.bit() == 1 {
             let (r, s) = sign_with_nonce::<C>(&x, &k, &e);
             if r.is_zero().bit() == 0 && s.is_zero().bit() == 0 {
@@ -66,7 +67,7 @@ pub(crate) fn sign<C: Curve>(
         if result.is_some() {
             break;
         }
-        drbg.update(0x00, &[]);
+        drbg.update(&[]);
     }
     x.zeroize();
     let (r, s) = result?;
@@ -154,99 +155,21 @@ fn bits2int<C: Curve>(input: &[u8], out: &mut [u8]) {
     }
 }
 
-/// RFC 6979 §3.2's `HMAC_DRBG` (SP 800-90A §10.1.2). Its state is secret and
-/// wiped on drop (best effort).
-pub(crate) struct HmacDrbg {
-    algorithm: hmac::Algorithm,
-    k: hmac::Key,
-    v: [u8; digest::MAX_OUTPUT_LEN],
-}
-
-impl HmacDrbg {
-    /// Steps b and c: `V = 0x01 0x01 ...`, `K = 0x00 0x00 ...`.
-    pub(crate) fn new(digest: &'static digest::Algorithm) -> Self {
-        let algorithm = hmac::Algorithm::new(digest);
-        let hlen = digest.output_len();
-        let mut v = [0; digest::MAX_OUTPUT_LEN];
-        v.iter_mut().take(hlen).for_each(|b| *b = 1);
-        let zeros = [0; digest::MAX_OUTPUT_LEN];
-        Self {
-            algorithm,
-            k: hmac::Key::new(algorithm, zeros.get(..hlen).unwrap_or_default()),
-            v,
-        }
-    }
-
-    fn v(&self) -> &[u8] {
-        let hlen = self.algorithm.digest_algorithm().output_len();
-        self.v.get(..hlen).unwrap_or_default()
-    }
-
-    /// `HMAC_K(V || sep || parts...)`, or `HMAC_K(V)` without `sep`.
-    fn mac(&self, sep: Option<u8>, parts: &[&[u8]]) -> hmac::Tag {
-        let mut ctx = hmac::Context::with_key(&self.k);
-        ctx.update(self.v());
-        if let Some(sep) = sep {
-            ctx.update(&[sep]);
-        }
-        for part in parts {
-            ctx.update(part);
-        }
-        ctx.sign()
-    }
-
-    /// `K = HMAC_K(V || sep || parts...)`, then `V = HMAC_K(V)`.
-    fn update(&mut self, sep: u8, parts: &[&[u8]]) {
-        let mut k = self.mac(Some(sep), parts);
-        self.k = hmac::Key::new(self.algorithm, k.as_ref());
-        k.zeroize();
-        self.next_v();
-    }
-
-    fn next_v(&mut self) {
-        let mut v = self.mac(None, &[]);
-        self.v.iter_mut().zip(v.as_ref()).for_each(|(o, &b)| *o = b);
-        v.zeroize();
-    }
-
-    /// Steps d to g.
-    pub(crate) fn seed(&mut self, provided: &[&[u8]]) {
-        self.update(0x00, provided);
-        self.update(0x01, provided);
-    }
-
-    /// Steps h.1 and h.2: a candidate nonce, and whether it is in
-    /// `[1, n - 1]`. Constant time.
-    pub(crate) fn candidate<C: Curve>(&mut self) -> (C::Scalar, Choice) {
-        let len = C::Scalar::LEN;
-        // At least `qlen` bits: `LEN` bytes plus one more output's worth.
-        let mut t = [0; MAX_LEN + digest::MAX_OUTPUT_LEN];
-        let mut filled = 0;
-        while filled < len {
-            self.next_v();
-            let v = self.v;
-            let hlen = self.algorithm.digest_algorithm().output_len();
-            t.iter_mut()
-                .skip(filled)
-                .zip(v.iter().take(hlen))
-                .for_each(|(o, &b)| *o = b);
-            filled = filled.wrapping_add(hlen);
-        }
-        let mut k = [0; MAX_LEN];
-        let k = k.get_mut(..len).unwrap_or_default();
-        bits2int::<C>(t.get(..filled).unwrap_or_default(), k);
-        t.zeroize();
-        let (nonce, below_n) = C::Scalar::from_be_ct(k);
-        k.zeroize();
-        let in_range = below_n.bit() & (nonce.is_zero().bit() ^ 1);
-        (nonce, Choice::from_bit(in_range))
-    }
-}
-
-impl Drop for HmacDrbg {
-    fn drop(&mut self) {
-        self.v.zeroize();
-    }
+/// RFC 6979 §3.2 steps h.1 and h.2: a candidate nonce, and whether it is in
+/// `[1, n - 1]`. Constant time.
+pub(crate) fn candidate<C: Curve>(drbg: &mut HmacDrbg) -> (C::Scalar, Choice) {
+    // `bits2int` reads only the first `LEN` bytes of `T`.
+    let mut t = [0; MAX_LEN];
+    let t = t.get_mut(..C::Scalar::LEN).unwrap_or_default();
+    drbg.squeeze(t);
+    let mut k = [0; MAX_LEN];
+    let k = k.get_mut(..t.len()).unwrap_or_default();
+    bits2int::<C>(t, k);
+    t.zeroize();
+    let (nonce, below_n) = C::Scalar::from_be_ct(k);
+    k.zeroize();
+    let in_range = below_n.bit() & (nonce.is_zero().bit() ^ 1);
+    (nonce, Choice::from_bit(in_range))
 }
 
 #[cfg(test)]

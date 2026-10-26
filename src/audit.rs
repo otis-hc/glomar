@@ -1,5 +1,5 @@
-//! Entry points for `tools/ct-audit`. Compiled only with `--cfg tachyon_audit`;
-//! never part of the public API.
+//! Entry points for `tools/ct-audit` and `tools/jitter-dump`. Compiled only
+//! with `--cfg tachyon_audit`; never part of the public API.
 //!
 //! Each `kernel_*` must compile to straight-line code; each `op_*` is a whole
 //! operation on secrets. `tools/asm-audit.py` finds them by name in the linked
@@ -21,8 +21,9 @@ use crate::digest::{
 };
 use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
 use crate::platform::ct::{Choice, Select};
+use crate::rand::hmac_drbg::HmacDrbg;
 use crate::rsa::crt::{Crt, N_LIMBS, PRIME_LIMBS};
-use crate::weierstrass::ecdsa::{HmacDrbg, sign_with_nonce};
+use crate::weierstrass::ecdsa::{candidate, sign_with_nonce};
 use crate::weierstrass::p256::{self, P256};
 use crate::weierstrass::p384::P384;
 use crate::weierstrass::p521::{self, P521};
@@ -636,8 +637,8 @@ fn op_ecdsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let (private, _) = C::Scalar::from_be_ct(key);
         let hash = C::Scalar::reduce_be(public);
         let mut drbg = HmacDrbg::new(&SHA256);
-        drbg.seed(&[secret, key, public]);
-        let (nonce, _) = drbg.candidate::<C>();
+        drbg.update(&[secret, key, public]);
+        let (nonce, _) = candidate::<C>(&mut drbg);
         let (r, s) = sign_with_nonce::<C>(&private, &nonce, &hash);
         fold(out, &be_bytes(&r));
         fold(out, &be_bytes(&s));
@@ -770,4 +771,10 @@ fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
         &[pkcs1_valid.bit(), oaep_valid.bit(), p0, p1, o0, o1],
     );
     out
+}
+
+/// Raw samples of [`Drbg`](crate::rand::Drbg)'s CPU-jitter noise source,
+/// for SP 800-90B assessment. `false` where there is no cycle counter.
+pub fn jitter_samples(out: &mut [u64]) -> bool {
+    crate::rand::jitter::samples(out)
 }

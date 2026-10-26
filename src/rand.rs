@@ -1,4 +1,6 @@
-//! Cryptographically secure randomness from the operating system.
+//! Cryptographically secure randomness: [`SystemRandom`], the crate's
+//! default (a per-thread [`Drbg`] with `std`, else the operating system's
+//! CSPRNG), or a [`Drbg`] of your own.
 //!
 //! # Example
 //!
@@ -15,6 +17,12 @@
 
 use crate::error::Unspecified;
 use core::fmt;
+
+mod drbg;
+pub(crate) mod hmac_drbg;
+pub(crate) mod jitter;
+
+pub use drbg::Drbg;
 
 /// A secure random number generator.
 ///
@@ -87,12 +95,20 @@ pub fn fill(dest: &mut [u8]) -> Result<(), Unspecified> {
     SystemRandom::new().fill(dest)
 }
 
-/// The operating system's CSPRNG, via `getrandom`.
+/// The crate's default source, behind every random value it draws itself:
+///
+/// - with the `std` feature (the default), a [`Drbg`] per thread, created on
+///   first use;
+/// - without it, the operating system's CSPRNG, via `getrandom`.
+///
+/// The final binary can override either with `--cfg tachyon_rng="os"`
+/// (always the operating system) or `--cfg tachyon_rng="drbg"` (without
+/// `std`: a fresh [`Drbg`] per call, which collects jitter each time).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemRandom(());
 
 impl SystemRandom {
-    /// Creates a handle to the operating system's CSPRNG.
+    /// Creates a handle to the default source.
     #[must_use]
     pub const fn new() -> Self {
         Self(())
@@ -101,8 +117,44 @@ impl SystemRandom {
 
 impl sealed::SecureRandom for SystemRandom {
     fn fill_impl(&self, dest: &mut [u8]) -> Result<(), Unspecified> {
-        getrandom::fill(dest).map_err(|_| Unspecified)
+        default_fill(dest)
     }
+}
+
+#[cfg(all(feature = "std", not(tachyon_rng = "os")))]
+fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
+    std::thread_local! {
+        static DRBG: core::cell::OnceCell<Drbg> = const { core::cell::OnceCell::new() };
+    }
+    // Once the thread's locals are destroyed, a one-off DRBG.
+    DRBG.try_with(|cell| {
+        let drbg = if let Some(drbg) = cell.get() {
+            drbg
+        } else {
+            let fresh = Drbg::new()?;
+            cell.get_or_init(|| fresh)
+        };
+        drbg.fill(dest)
+    })
+    .unwrap_or_else(|_| Drbg::new()?.fill(dest))
+}
+
+#[cfg(all(not(feature = "std"), tachyon_rng = "drbg"))]
+fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
+    Drbg::new()?.fill(dest)
+}
+
+#[cfg(any(
+    tachyon_rng = "os",
+    all(not(feature = "std"), not(tachyon_rng = "drbg"))
+))]
+fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
+    os_fill(dest)
+}
+
+/// The operating system's CSPRNG.
+fn os_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
+    getrandom::fill(dest).map_err(|_| Unspecified)
 }
 
 mod sealed {
