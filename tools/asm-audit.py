@@ -81,6 +81,8 @@ REVIEWED = {
     "vxorpd": "VEX/EVEX form of XORPD: XORPS (Table 1) in the double domain",
     "andps": "bitwise AND in the float domain, as PAND (Table 1)",
     "vandps": "bitwise AND in the float domain, as VPAND (Table 1)",
+    "andpd": "bitwise AND in the double domain, as PAND (Table 1)",
+    "vandpd": "bitwise AND in the double domain, as VPAND (Table 1)",
     "movbe": "MOV fused with BSWAP, both in Table 1",
     "bzhi": "LLVM's lowering of a constant mask (count 51) on BMI2 targets",
     "shufps": "lane shuffle by immediate in the float domain, as PSHUFD (Table 1)",
@@ -122,6 +124,10 @@ REVIEWED = {
 S2N_P521 = ("tachyon_bignum_", "tachyon_p521_", "Lp521_")
 SCOPED = {
     "xchg": (("tachyon_crypto::platform::cpu::",), "saves rbx, which LLVM reserves, around CPUID"),
+    "cmpxchg": (
+        ("<tachyon_crypto::aead::limits::", "tachyon_crypto::aead::limits::"),
+        "an AEAD key's usage counters, charged from public lengths only",
+    ),
     "stc": (S2N_P521, "sets CF, no data operand; covered by s2n-bignum's constant-time proof"),
     "cmc": (S2N_P521, "complements CF, no data operand; covered by s2n-bignum's constant-time proof"),
 }

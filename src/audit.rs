@@ -29,12 +29,12 @@ use crate::weierstrass::p521::{self, P521};
 use crate::weierstrass::point::Point as WPoint;
 use crate::weierstrass::secp256k1::Secp256k1;
 use crate::weierstrass::{Curve, shared_point};
-use crate::{aead, aes, chacha, cipher, cmac, hkdf, hmac, key_wrap, poly1305, polyval};
+use crate::{aead, aes, chacha, cipher, cmac, gmac, hkdf, hmac, key_wrap, kmac, poly1305, polyval};
 
 /// Runs every kernel and operation on `secret`, with `public` for the
 /// non-secret operands, and returns outputs that are meant to be revealed.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 41] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 44] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -93,6 +93,9 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 41] {
         op_cipher(secret, public),
         op_cmac(secret),
         op_key_wrap(secret),
+        op_kwp(secret),
+        op_gmac(secret, public),
+        op_kmac_cshake(secret),
         be_bytes(&kernel_p256_fe(p256_a, p256_b)),
         be_bytes(&kernel_p521_fe(p521_a, p521_b)),
         be_bytes(&kernel_p448_fe(p448_a, p448_b)),
@@ -351,6 +354,49 @@ fn op_key_wrap(secret: &[u8; 64]) -> [u8; 32] {
     let mut out = [0; 32];
     fold(&mut out, data.as_flattened());
     fold(&mut out, &[ok.bit()]);
+    out
+}
+
+/// KWP's unwrap checks the length and padding it recovers on masks.
+#[inline(never)]
+fn op_kwp(secret: &[u8; 64]) -> [u8; 32] {
+    let mut data = [[0u8; 8]; 4];
+    data.as_flattened_mut().copy_from_slice(&secret[32..]);
+    let (ok, len) = key_wrap::audit_padded_round_trip(&secret[..16], 27, &mut data);
+    let mut out = [0; 32];
+    fold(&mut out, data.as_flattened());
+    fold(&mut out, &[ok.bit()]);
+    fold(&mut out, &len.to_le_bytes());
+    out
+}
+
+#[inline(never)]
+fn op_gmac(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let nonce = aead::Nonce::assume_unique_for_key(*public.first_chunk().unwrap_or(&[0; 12]));
+    if let Ok(key) = gmac::Key::new(gmac::AES_256, &secret[..32])
+        && let Ok(tag) = gmac::sign(&key, nonce, &secret[32..])
+    {
+        let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+        fold(&mut out, tag.as_ref());
+        fold(&mut out, &[ok.bit()]);
+    }
+    out
+}
+
+/// KMAC over a secret key and message, and cSHAKE over a secret input.
+#[inline(never)]
+fn op_kmac_cshake(secret: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let key = kmac::Key::new(&kmac::KMAC256, &secret[..32], b"audit");
+    let mut tag = [0; 32];
+    if kmac::sign(&key, &secret[32..], &mut tag).is_ok() {
+        fold(&mut out, &tag);
+    }
+    let mut xof = XofContext::new_cshake(&SHAKE256, b"", b"audit");
+    xof.update(secret);
+    xof.finish().squeeze(&mut tag);
+    fold(&mut out, &tag);
     out
 }
 

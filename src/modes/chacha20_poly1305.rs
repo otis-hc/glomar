@@ -33,7 +33,7 @@ impl<const N: usize> Aead for Key<N> {
             return Choice::from_bit(0);
         };
         let mac = start(&state, aad);
-        let ok = tag_matches(&finish(mac, aad, in_out), tag);
+        let ok = tag_matches(finish(mac, aad, in_out), tag);
         state[12] = 1;
         chacha::apply_keystream(&mut state, in_out);
         overwrite(&mut state, [0; 16]);

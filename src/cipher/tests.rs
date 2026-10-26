@@ -147,8 +147,14 @@ fn wycheproof_modes() {
                     .less_safe_encrypt(&mut msg, iv(&field("iv")))
                     .unwrap();
                 assert_eq!(msg, field("ct"), "tcId {}", t["tcId"]);
+            } else if pt.is_err() {
+                // A whole-block ciphertext failed only on its padding: no
+                // plaintext may be left behind.
+                if !ct.is_empty() && ct.as_chunks::<16>().1.is_empty() {
+                    assert!(ct.iter().all(|&b| b == 0), "tcId {}", t["tcId"]);
+                }
             } else {
-                assert!(pt.is_err(), "tcId {}", t["tcId"]);
+                panic!("tcId {} accepted", t["tcId"]);
             }
             checked += 1;
         }

@@ -93,6 +93,7 @@ impl Salt {
     /// RFC 5869 §2.2: `PRK = HMAC-Hash(salt, secret)`.
     #[must_use]
     pub fn extract(&self, secret: &[u8]) -> Prk {
+        let _dit = crate::platform::dit::enable();
         let mut prk = hmac::sign(&self.0, secret);
         let key = hmac::Key::new(self.0.algorithm(), prk.as_ref());
         prk.zeroize();
@@ -172,12 +173,19 @@ impl Okm<'_, Algorithm> {
 }
 
 /// Output keying material: the result of [`Prk::expand`], not yet computed.
-#[derive(Debug)]
 pub struct Okm<'a, L: KeyType> {
     prk: &'a Prk,
     info: &'a [&'a [u8]],
     len: L,
     len_cached: usize,
+}
+
+impl<L: KeyType> core::fmt::Debug for Okm<'_, L> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Okm")
+            .field("len", &self.len_cached)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<L: KeyType> Okm<'_, L> {
@@ -202,6 +210,7 @@ impl<L: KeyType> Okm<'_, L> {
     /// [`Self::fill`] for an `out` of the right length; RFC 5869 §2.3:
     /// `T(i) = HMAC-Hash(PRK, T(i - 1) || info || i)`.
     pub(crate) fn fill_exact(self, out: &mut [u8]) {
+        let _dit = crate::platform::dit::enable();
         let key = &self.prk.0;
         let hash_len = key.algorithm().digest_algorithm().output_len().max(1);
         let mut t: Option<hmac::Tag> = None;

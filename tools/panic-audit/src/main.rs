@@ -19,12 +19,12 @@ use tachyon_crypto::encoding::{
     AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915Der, EcPublicKeyCompressedBin,
     EcPublicKeyUncompressedBin,
 };
-use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap};
+use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
 use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
 use tachyon_crypto::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
 };
-use tachyon_crypto::{chacha, cmac, constant_time, iv, poly1305, rsa};
+use tachyon_crypto::{chacha, cmac, constant_time, gmac, iv, kmac, poly1305, rsa};
 use tachyon_crypto::{hkdf, hmac};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
@@ -57,6 +57,7 @@ extern "C" fn main() -> i32 {
     exercise_rsa();
     exercise_rsa_encryption();
     exercise_aead();
+    exercise_randomized_nonce_key();
     exercise_chacha_poly1305();
     exercise_cipher();
     exercise_mac_and_wrap();
@@ -143,6 +144,13 @@ fn exercise_digest() {
                 .get_mut(..black_box(211))
                 .unwrap_or_default(),
         );
+        black_box(out);
+
+        let mut cshake =
+            XofContext::new_cshake(algorithm, opaque_len(&data, 4), opaque_slice(&data));
+        cshake.update(opaque_slice(&data));
+        let mut out = [0u8; 300];
+        cshake.finish().squeeze(black_box(&mut out[..]));
         black_box(out);
     }
 }
@@ -574,6 +582,33 @@ fn exercise_aead() {
     }
 }
 
+/// A key that draws its own nonces, sealing then opening.
+fn exercise_randomized_nonce_key() {
+    let data = [0x5au8; 300];
+    for algorithm in [&aead::AES_256_GCM, &aead::XCHACHA20_POLY1305] {
+        let Ok(key) = aead::RandomizedNonceKey::new(black_box(algorithm), opaque_len(&data, 32))
+        else {
+            continue;
+        };
+        let _ = black_box(key.algorithm());
+        let mut buffer = Buffer {
+            bytes: [0x5a; 400],
+            len: black_box(137),
+        };
+        let sealed = key.seal_in_place_append_tag(Aad::from(opaque_slice(&data)), &mut buffer);
+        if let Ok(nonce) = sealed {
+            let _ =
+                black_box(key.open_in_place(nonce, Aad::empty(), black_box(&mut buffer.bytes[..])));
+        }
+        let mut in_out = data;
+        if let Ok((nonce, tag)) = key.seal_in_place_separate_tag(Aad::empty(), &mut in_out[..]) {
+            black_box(tag);
+            let range = black_box(19usize)..;
+            let _ = black_box(key.open_within(nonce, Aad::empty(), &mut in_out[..], range));
+        }
+    }
+}
+
 fn exercise_chacha_poly1305() {
     let data = [0x5au8; 300];
     let key = black_box(&[0x5a; 32]);
@@ -698,6 +733,61 @@ fn exercise_mac_and_wrap() {
                     .is_ok(),
             );
         }
+        if let Ok(kek) = AesKek::new(black_box(cipher), opaque_len(&data, 16)) {
+            let _ = black_box(
+                kek.wrap_with_padding(opaque_len(&data, 37), black_box(&mut out[..]))
+                    .is_ok(),
+            );
+        }
+        if let Ok(kek) = AesKek::new(black_box(cipher), opaque_len(&data, 16)) {
+            let _ = black_box(
+                kek.unwrap_with_padding(opaque_len(&data, 48), black_box(&mut out[..]))
+                    .is_ok(),
+            );
+        }
+    }
+    for algorithm in [gmac::AES_128, gmac::AES_192, gmac::AES_256] {
+        let _ = black_box((algorithm.key_len(), algorithm.tag_len()));
+        if let Ok(key) = gmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
+            let _ = black_box(key.algorithm());
+            let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
+            if let Ok(n) = nonce() {
+                let _ = black_box(gmac::sign(&key, n, opaque_slice(&data)));
+            }
+            if let Ok(n) = nonce() {
+                let _ = black_box(gmac::verify(
+                    &key,
+                    n,
+                    opaque_slice(&data),
+                    opaque_len(&data, 16),
+                ));
+            }
+        }
+    }
+    let rng = SystemRandom::new();
+    for algorithm in [&kmac::KMAC128, &kmac::KMAC256] {
+        let key = kmac::Key::new(
+            black_box(algorithm),
+            opaque_slice(&data),
+            opaque_len(&data, 9),
+        );
+        let _ = black_box((key.algorithm(), algorithm.key_len()));
+        let mut tag = [0u8; 300];
+        let tag = black_box(&mut tag[..])
+            .get_mut(..black_box(33))
+            .unwrap_or_default();
+        let _ = black_box(kmac::sign(&key, opaque_slice(&data), tag));
+        let _ = black_box(kmac::verify(
+            &key,
+            opaque_slice(&data),
+            opaque_len(&data, 3),
+        ));
+        let mut ctx = kmac::Context::with_key(&key);
+        ctx.update(opaque_slice(&data));
+        let _ = black_box(ctx.clone().verify(opaque_len(&data, 77)));
+        let _ = black_box(ctx.clone().sign(tag));
+        ctx.finish_xof().squeeze(tag);
+        let _ = black_box(kmac::Key::generate(algorithm, b"", &rng).is_ok());
     }
 }
 

@@ -59,6 +59,8 @@ fn matches_rustcrypto() {
         tiers.extend(cpu::ChaChaAvx2::get().map(ChaChaTier::ChaChaAvx2));
         tiers.extend(cpu::ChaChaAvx512::get().map(ChaChaTier::ChaChaAvx512));
     }
+    #[cfg(target_arch = "aarch64")]
+    tiers.extend(cpu::ChaChaNeon::get().map(ChaChaTier::ChaChaNeon));
     let rounds = if cfg!(miri) { 2 } else { 24 };
     for _ in 0..rounds {
         let (key, nonce): ([u8; KEY_LEN], [u8; NONCE_LEN]) = (rand::random(), rand::random());

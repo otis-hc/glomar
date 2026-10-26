@@ -33,13 +33,18 @@ impl<C: BlockCipher> Aead for Key<C> {
             in_out.fill(0);
             return Choice::from_bit(0);
         };
-        let ok = tag_matches(&self.crypt(iv, aad, in_out, Direction::Decrypt), tag);
+        let ok = tag_matches(self.crypt(iv, aad, in_out, Direction::Decrypt), tag);
         ct::keep_or_wipe(in_out, ok);
         ok
     }
 }
 
 impl<C: BlockCipher> Key<C> {
+    /// GMAC (§3): the tag over `aad` with no payload.
+    pub(crate) fn gmac(&self, iv: &[u8; NONCE_LEN], aad: &[u8]) -> Block {
+        self.crypt(iv, aad, &mut [], Direction::Encrypt)
+    }
+
     /// §7.1 steps 2-6 (§7.2 for decryption): the payload under counters from
     /// `inc32(J0)`, and the tag `E(J0) ^ GHASH(A || 0^v || C || 0^u ||
     /// [len(A)]_64 || [len(C)]_64)`.

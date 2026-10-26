@@ -18,17 +18,23 @@ mod imp {
     /// the assembler needs no `+dit`.
     const DIT: u64 = 1 << 24;
 
+    /// `!Send`: `PSTATE.DIT` is per thread, so the guard must drop on the
+    /// thread that set it.
     #[must_use]
     pub(crate) struct Guard {
         restore: bool,
+        _thread: core::marker::PhantomData<*const ()>,
     }
 
     pub(crate) fn enable() -> Guard {
-        if !supported() || read() {
-            return Guard { restore: false };
+        let restore = supported() && !read();
+        if restore {
+            write(DIT);
         }
-        write(DIT);
-        Guard { restore: true }
+        Guard {
+            restore,
+            _thread: core::marker::PhantomData,
+        }
     }
 
     impl Drop for Guard {

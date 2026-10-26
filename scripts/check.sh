@@ -32,6 +32,18 @@ cargo clippy -p tachyon-crypto --lib --target i686-unknown-linux-gnu
 # AArch64: built, not just checked, so s2n-bignum's ARM assembly is assembled.
 cargo clippy -p tachyon-crypto --lib --target aarch64-linux-android
 cargo build -p tachyon-crypto --lib --target aarch64-linux-android
+# AArch64 Linux under QEMU: every Arm tier (`max`), a CPU without SHA-3 and
+# SHA-512 (Cortex-A53), and software only.
+aarch64_env
+aarch64_dir="$(target_dir)/aarch64"
+CARGO_TARGET_DIR="$aarch64_dir" cargo clippy -p tachyon-crypto --all-targets --target aarch64-unknown-linux-gnu
+for cpu in max cortex-a53; do
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$(aarch64_runner "$cpu")" CARGO_TARGET_DIR="$aarch64_dir" \
+        cargo test -p tachyon-crypto --lib --release --target aarch64-unknown-linux-gnu
+done
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$(aarch64_runner max)" CARGO_TARGET_DIR="$aarch64_dir-soft" \
+    RUSTFLAGS="--cfg tachyon_static_dispatch" \
+    cargo test -p tachyon-crypto --lib --release --target aarch64-unknown-linux-gnu
 
 # Panic freedom: links only if no panic path survives optimisation. Codegen
 # units change what LLVM can inline, so both extremes are checked, and so are

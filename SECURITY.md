@@ -24,9 +24,14 @@ has no undefined behaviour, never panics and never reads out of bounds.
   each behind a token that exists only once the feature is known present
   (enabled by the target or reported by CPUID); unaligned vector loads and
   stores of whole arrays (`src/platform/simd.rs`); and `XGETBV` after CPUID
-  reports OSXSAVE. On AArch64, reading and writing `PSTATE.DIT` once the OS
-  reports `FEAT_DIT`, and declaring libc's `getauxval`
-  (`src/platform/dit.rs`). On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
+  reports OSXSAVE. On AArch64: calls into `#[target_feature]` functions
+  behind the same kind of token (enabled by the target or reported in the
+  kernel's `AT_HWCAP`); Advanced SIMD loads and stores of whole arrays
+  (`src/platform/neon.rs`); reading and writing `PSTATE.DIT` once the OS
+  reports `FEAT_DIT`; and declaring libc's `getauxval`
+  (`src/platform/dit.rs`, `src/platform/cpu.rs`). A token for a 512-bit
+  x86 tier also stands for AVX2, which its tails use, so AVX-512 counts as
+  present only with AVX2. On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
   assembly (`src/s2n_bignum/`): every argument is a reference to a
   fixed-size array and the output a fresh local, which are the buffer sizes
   and non-aliasing its proofs assume of the caller. Those sizes are checked at
@@ -49,9 +54,15 @@ flow, memory addresses, or operands of variable-latency instructions.
 - By construction: secrets flow through `ct::Choice` masks behind an
   optimisation barrier; table lookups scan every entry; division is forbidden.
   Software AES is bitsliced (no tables); software GHASH and POLYVAL use
-  integer multiplication on masked operands. AES-NI, VAES, PCLMULQDQ,
-  VPCLMULQDQ, SHA-NI, ANDN and the AVX2 / AVX-512 integer instructions of
-  the Keccak and fused AES kernels are all in Intel's DOIT list. The fused
+  integer multiplication on masked operands (on 32-bit targets, only
+  32x32->32-bit multiplies, as some cores' 32x32->64 ones are variable
+  time). AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN and the AVX2 /
+  AVX-512 integer instructions of the Keccak and fused AES kernels are all
+  in Intel's DOIT list. On AArch64, Arm's A64 ISA (2026-09) marks each
+  instruction the Arm tiers use (AESE, AESD, AESMC, AESIMC, PMULL, the
+  SHA-1, SHA-256 and SHA-512 instructions, EOR3, RAX1, XAR, BCAX) a
+  data-independent-time instruction under `PSTATE.DIT`, which every public
+  operation on secrets sets. The fused
   kernels' counters and tweaks are vector arithmetic, never branches.
   Which implementation runs depends only on CPUID, never on data.
   s2n-bignum's assembly is proven, by the same theorems, to take branches and
@@ -94,9 +105,12 @@ flow, memory addresses, or operands of variable-latency instructions.
   and the gate's ECDSA and ECDH operations are the constant-time cores
   (nonce derivation, `(r, s)`, `[d]Q`), not the public success checks around
   them.
-- Authentication verdicts (AEAD tags, PKCS#7 padding, the KW integrity
-  check) stay `Choice`s until the final `Ok`/`Err`; on failure the output
-  buffer is zeroed with a mask, not a branch.
+- Authentication verdicts (AEAD tags, PKCS#7 padding, the KW and KWP
+  integrity checks, GMAC, KMAC, HMAC and CMAC tags) stay `Choice`s until
+  the final `Ok`/`Err`; on failure the output buffer is zeroed with a mask,
+  not a branch, and the expected tag is wiped. An AEAD key's usage counts
+  are charged from public lengths only, a failed open once its `Err` is
+  returned.
 - Checked by `scripts/ct.sh` on the machine code of `tools/ct-audit`, for eight
   configurations of opt-level, LTO, codegen units and target CPU:
   - `tools/asm-audit.py`: every function reachable from a secret-handling
@@ -116,7 +130,9 @@ flow, memory addresses, or operands of variable-latency instructions.
     indirect call (asm-audit).
 
   The checks cover x86-64 with the gate's toolchain; rerun them after every
-  toolchain upgrade. Valgrind executes only the implementations the gate's
+  toolchain upgrade. The AArch64 code is not checked on its machine code;
+  it is built from the same constant-time constructions and run, for
+  correctness, under QEMU and Miri (below). Valgrind executes only the implementations the gate's
   CPU has (and Valgrind supports); the others (VAES, VPCLMULQDQ, AVX-512
   and SHA-NI on the current gate machine) are linked
   into the runtime-dispatch builds, so asm-audit checks their instructions,
@@ -153,6 +169,12 @@ flow, memory addresses, or operands of variable-latency instructions.
   ed25519-dalek, and hedged signatures verified by both; agreement of every
   AES, GHASH/POLYVAL and SHA-2 implementation with RustCrypto; every fused
   CTR, XEX and GCM kernel, and every Keccak tier, against the portable code;
+  KWP against NIST ACVP, Wycheproof and RustCrypto; GMAC against ACVP and
+  Wycheproof; KMAC and cSHAKE against SP 800-185's samples, Wycheproof and
+  ACVP's byte-aligned cases; the AArch64 tiers under QEMU user mode (every
+  extension, a Cortex-A53 without SHA-3 and SHA-512, and software only),
+  and under Miri through line-by-line transcriptions of Arm's pseudocode for
+  the instructions Miri lacks;
   and differential fuzzing of X25519, Ed25519, every hash, the AES modes
   and RSA (key parsing, signing and verification, against `ring`) against
   independent implementations.
@@ -204,14 +226,25 @@ flow, memory addresses, or operands of variable-latency instructions.
   follows. If the system RNG fails, RFC 8032's deterministic nonce is used.
 - AEADs enforce each standard's limits on plaintext and associated-data
   length (e.g. OCB's offsets are defined below `2^32` blocks of either).
+- Every AEAD key counts what it seals and the forgeries it rejects, each
+  charged by length, and fails closed once an attacker's advantage could
+  pass `2^-57` (draft-irtf-cfrg-aead-limits-13 for GCM, ChaCha20-Poly1305
+  and CCM; RFC 8452 §9 for GCM-SIV; the OCB3 and SIV birthday bounds). A
+  4-byte CCM tag cannot meet that bound, so it gets `2^-20` (2048 failed
+  opens). `RandomizedNonceKey` draws its own nonces and allows `2^32` per
+  key below 128 bits (SP 800-38D §8.3). The counters live in the key: a
+  second key from the same bytes starts afresh.
+- KMAC refuses tags under 32 bits (SP 800-185 §8.4.2); GMAC takes 96-bit
+  nonces only.
 - AEADs never release unauthenticated plaintext. GCM-SIV and SIV tolerate
   nonce reuse (revealing only message equality); for GCM, CCM and OCB it is
   catastrophic, and short tags (CCM's 4 and 8 bytes) weaken forgery
   resistance, as their standards say.
 - XTS keys whose halves are equal are rejected (FIPS 140-3 IG C.I).
 - The unauthenticated `cipher` modes provide no integrity. CBC-PKCS#7
-  decryption checks the padding in constant time, but whether it failed is
-  returned: protocols must authenticate first or risk a padding oracle. ECB
+  decryption checks the padding in constant time and zeroes the buffer if
+  it fails, but whether it failed is returned: protocols must authenticate
+  first or risk a padding oracle. ECB
   reveals equal blocks.
 
 **Supply chain.** The only runtime dependency is `getrandom`. The fiat-crypto
@@ -239,12 +272,15 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
 
 - **Zeroization.** Keys, shared secrets, hash and sponge states (which hold
   keyed state once HMAC and KDFs use them), and unexposed `rand::Random`
-  values are wiped on drop with volatile writes. Copies in registers or
-  spilled stack slots are not.
+  values are wiped on drop with volatile writes, as are the expanded-key
+  copies the AES kernels load into vector registers and spill. Other
+  copies in registers or spilled stack slots are not.
 - **Hardware timing modes.** Intel Ice Lake and newer only guarantee
   data-independent timing with DOITM enabled by the kernel.
 - **Other architectures.** The code is portable (32-bit x86 shares the
-  SIMD code), but constant time is checked only on x86-64. On AArch64,
+  SIMD code), but constant time is checked only on x86-64; AArch64's
+  hardware tiers are tested under QEMU and Miri, not on silicon by the
+  gate. On AArch64,
   every public operation on secrets sets `PSTATE.DIT` (Data Independent
   Timing) for its duration where the CPU has `FEAT_DIT` (Linux and Android:
   `HWCAP_DIT`; every Apple silicon Mac), and restores the caller's value;

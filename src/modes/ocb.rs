@@ -63,7 +63,7 @@ impl<C: BlockCipher> Aead for Key<C> {
             return Choice::from_bit(0);
         }
         let (offset, checksum) = self.crypt(nonce, in_out, Direction::Decrypt);
-        let ok = tag_matches(&self.tag(offset, checksum, aad), tag);
+        let ok = tag_matches(self.tag(offset, checksum, aad), tag);
         ct::keep_or_wipe(in_out, ok);
         ok
     }

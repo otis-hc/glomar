@@ -31,7 +31,7 @@ impl<C: BlockCipher> Aead for Key<C> {
         let mut v = [0; BLOCK_LEN];
         v.iter_mut().zip(tag).for_each(|(v, t)| *v = *t);
         self.ctr(&v, in_out);
-        let ok = tag_matches(&self.s2v(aad, nonce, in_out), tag);
+        let ok = tag_matches(self.s2v(aad, nonce, in_out), tag);
         ct::keep_or_wipe(in_out, ok);
         ok
     }

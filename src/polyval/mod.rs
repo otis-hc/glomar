@@ -6,6 +6,8 @@
 //! `mulX(ByteReverse(H))` (RFC 8452, Appendix A), so its blocks are read
 //! big-endian.
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
 mod soft;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) mod x86;
@@ -35,6 +37,8 @@ enum Key {
     Vpclmul256([u128; 16], x86::Vpclmul256),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Vpclmul512([u128; 32], x86::Vpclmul512),
+    #[cfg(target_arch = "aarch64")]
+    Pmull(u128, aarch64::Pmull),
 }
 
 /// A POLYVAL or GHASH key with its powers, computed once. Wiped on drop
@@ -53,7 +57,7 @@ pub(crate) struct Hash<'a> {
 impl HashKey {
     /// POLYVAL with the 16-byte key `h`, for about `blocks` blocks of input:
     /// a key used once computes only the powers that input can use.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) fn polyval(h: &Block, blocks: usize) -> Self {
         Self::new(
             u128::from_le_bytes(*h),
@@ -64,7 +68,7 @@ impl HashKey {
     }
 
     /// POLYVAL with the 16-byte key `h`.
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     pub(crate) const fn polyval(h: &Block, blocks: usize) -> Self {
         Self::new(
             u128::from_le_bytes(*h),
@@ -75,7 +79,7 @@ impl HashKey {
     }
 
     /// GHASH with the hash subkey `h = E_K(0^128)`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) fn ghash(h: &Block) -> Self {
         Self::new(
             mul_x(u128::from_be_bytes(*h)),
@@ -86,7 +90,7 @@ impl HashKey {
     }
 
     /// GHASH with the hash subkey `h = E_K(0^128)`.
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     pub(crate) const fn ghash(h: &Block) -> Self {
         Self::new(
             mul_x(u128::from_be_bytes(*h)),
@@ -107,13 +111,22 @@ impl HashKey {
         )
     }
 
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     const fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
         let ClmulTier::SoftClmul(t) = tier;
         Self {
             key: Key::Soft(h, t),
             order,
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
+        let key = match tier {
+            ClmulTier::SoftClmul(t) => Key::Soft(h, t),
+            ClmulTier::Pmull(t) => Key::Pmull(h, (&t).into()),
+        };
+        Self { key, order }
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -170,6 +183,8 @@ impl Hash<'_> {
             Key::Vpclmul256(p, t) => x86::update256(*t, p, acc, blocks, order),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Key::Vpclmul512(p, t) => x86::update512(*t, p, acc, blocks, order),
+            #[cfg(target_arch = "aarch64")]
+            Key::Pmull(h, t) => aarch64::update(*t, *h, acc, blocks, order),
         };
     }
 
@@ -225,6 +240,8 @@ impl Drop for HashKey {
             Key::Vpclmul256(p, _) => p.as_mut_slice(),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Key::Vpclmul512(p, _) => p.as_mut_slice(),
+            #[cfg(target_arch = "aarch64")]
+            Key::Pmull(h, _) => core::slice::from_mut(h),
         };
         for w in wiped {
             crate::platform::zeroize::overwrite(w, 0);

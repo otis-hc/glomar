@@ -4,6 +4,8 @@
 //! state, so the states are kept lane-major; the strided copies between
 //! states and lanes go through [`opaque`] to stay scalar (no gathers).
 
+#[cfg(target_arch = "aarch64")]
+use super::aarch64;
 use super::keccak_f1600;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::x86;
@@ -26,6 +28,8 @@ pub(crate) fn permute_with<const N: usize>(tier: KeccakTier, lanes: &mut Lanes<N
         KeccakTier::KeccakAvx512(t) => x86::permute_avx512(t, lanes),
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         KeccakTier::KeccakAvx2(t) => x86::permute_avx2(t, lanes),
+        #[cfg(target_arch = "aarch64")]
+        KeccakTier::KeccakSha3(t) => aarch64::permute_sha3(t, lanes),
         KeccakTier::SoftKeccak(_) => {
             let mut state = [0; 25];
             for j in 0..N {
@@ -222,6 +226,8 @@ mod tests {
             tiers.extend(cpu::KeccakAvx2::get().map(KeccakTier::KeccakAvx2));
             tiers.extend(cpu::KeccakAvx512::get().map(KeccakTier::KeccakAvx512));
         }
+        #[cfg(target_arch = "aarch64")]
+        tiers.extend(cpu::KeccakSha3::get().map(KeccakTier::KeccakSha3));
         for tier in tiers {
             check::<4>(tier);
             check::<8>(tier);

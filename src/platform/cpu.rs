@@ -6,27 +6,32 @@
 //!
 //! - A feature the target enables (e.g. `-C target-cpu=native`) is used
 //!   unconditionally; the tiers below it are not compiled in.
-//! - Any other feature is detected once at runtime with CPUID.
+//! - Any other feature is detected once at runtime: with CPUID on x86, and
+//!   on `AArch64` Linux and Android with the kernel's `AT_HWCAP`. Elsewhere
+//!   (e.g. macOS, whose targets enable every feature used here) only target
+//!   features count.
 //! - `--cfg tachyon_static_dispatch` turns runtime detection off: only what
 //!   the target enables is used, and the detection code is not compiled in.
 //!
-//! Miri cannot run CPUID, so under Miri only target features count.
+//! Miri cannot run CPUID or read the auxiliary vector, so under Miri only
+//! target features count.
 //!
-//! A family lists its tiers best first, each with the target features that
-//! guarantee it and the CPUID bits that detect it, then its software floor.
-//! [`family!`] derives the rest: a tier is possible unless a better one is
-//! guaranteed, and the fallback is the best guaranteed tier, else software.
+//! A family lists its tiers best first, each with its architecture (`x86`
+//! or `arm`), the target features that guarantee it and the feature bits
+//! that detect it, then its software floor. [`family!`] derives the rest: a
+//! tier is possible unless a better one is guaranteed, and the fallback is
+//! the best guaranteed tier, else software.
 
 /// Declares the tier tokens of one family and the family enum. A tier's
 /// `static` predicate must imply its features on the current architecture.
 macro_rules! family {
     (
-        $(#[$doc:meta])* $family:ident {
-            $($(#[$tdoc:meta])* $tier:ident: static($($static:tt)*), detect($bits:expr);)+
+        $(#[$doc:meta])* $family:ident [$($detects:ident),+] {
+            $($(#[$tdoc:meta])* $tier:ident: $arch:ident static($($static:tt)*), detect($bits:expr);)+
             _ => $soft:ident;
         }
     ) => {
-        family!(@tiers [] $({ $(#[$tdoc])* $tier ($($static)*) ($bits) })+);
+        family!(@tiers [] $({ $(#[$tdoc])* $tier $arch ($($static)*) ($bits) })+);
 
         /// The portable implementation.
         #[cfg(not(any($(all($($static)*)),+)))]
@@ -57,63 +62,75 @@ macro_rules! family {
             $soft($soft),
         }
 
-        impl $family {
-            /// The best tier available.
-            #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri)))]
-            pub(crate) fn get() -> Self {
-                $(
-                    if let Some(token) = $tier::get() {
-                        return Self::$tier(token);
-                    }
-                )+
-                if let Some(token) = $soft::get() {
-                    return Self::$soft(token);
+        family!(@get $family [$($detects),+] {
+            $(
+                if let Some(token) = $tier::get() {
+                    return Self::$tier(token);
                 }
-                Self::FLOOR
+            )+
+            if let Some(token) = $soft::get() {
+                return Self::$soft(token);
             }
-
-            /// The best tier available, known at compile time.
-            #[cfg(not(all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))))]
-            pub(crate) const fn get() -> Self {
-                $(
-                    if let Some(token) = $tier::get() {
-                        return Self::$tier(token);
-                    }
-                )+
-                if let Some(token) = $soft::get() {
-                    return Self::$soft(token);
-                }
-                Self::FLOOR
-            }
-        }
+            Self::FLOOR
+        });
 
         family!(@floor $family [] $({ $tier ($($static)*) })+ ; $soft);
     };
 
+    // `get` runs detection where one of the family's architectures does.
+    (@get $family:ident [x86] { $($body:tt)* }) => {
+        family!(@get $family (all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))) { $($body)* });
+    };
+    (@get $family:ident [x86, arm] { $($body:tt)* }) => {
+        family!(@get $family (any(all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri)), all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(tachyon_static_dispatch), not(miri)))) { $($body)* });
+    };
+    (@get $family:ident ($($rt:tt)*) { $($body:tt)* }) => {
+        impl $family {
+            /// The best tier available.
+            #[cfg($($rt)*)]
+            pub(crate) fn get() -> Self {
+                $($body)*
+            }
+
+            /// The best tier available, known at compile time.
+            #[cfg(not($($rt)*))]
+            pub(crate) const fn get() -> Self {
+                $($body)*
+            }
+        }
+    };
+
     (@tiers [$($better:tt)*]) => {};
-    (@tiers [$($better:tt)*] { $(#[$doc:meta])* $tier:ident ($($static:tt)*) ($bits:expr) } $($rest:tt)*) => {
+    // Each architecture's runtime detection, when it is compiled in.
+    (@tiers [$($better:tt)*] { $(#[$doc:meta])* $tier:ident x86 ($($static:tt)*) ($bits:expr) } $($rest:tt)*) => {
+        family!(@tier [$($better)*] (all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))) { $(#[$doc])* $tier ($($static)*) ($bits) } $($rest)*);
+    };
+    (@tiers [$($better:tt)*] { $(#[$doc:meta])* $tier:ident arm ($($static:tt)*) ($bits:expr) } $($rest:tt)*) => {
+        family!(@tier [$($better)*] (all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(tachyon_static_dispatch), not(miri))) { $(#[$doc])* $tier ($($static)*) ($bits) } $($rest)*);
+    };
+    (@tier [$($better:tt)*] ($($rt:tt)*) { $(#[$doc:meta])* $tier:ident ($($static:tt)*) ($bits:expr) } $($rest:tt)*) => {
         $(#[$doc])*
-        #[cfg(all(not(any($($better)*)), any(all($($static)*), all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri)))))]
+        #[cfg(all(not(any($($better)*)), any(all($($static)*), $($rt)*)))]
         #[derive(Clone, Copy)]
         pub(crate) struct $tier(());
 
         $(#[$doc])*
-        #[cfg(not(all(not(any($($better)*)), any(all($($static)*), all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))))))]
+        #[cfg(not(all(not(any($($better)*)), any(all($($static)*), $($rt)*))))]
         #[derive(Clone, Copy)]
         pub(crate) enum $tier {}
 
         impl $tier {
-            #[cfg(all(not(any($($better)*)), any(all($($static)*), all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))), all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))))]
+            #[cfg(all(not(any($($better)*)), $($rt)*))]
             pub(crate) fn get() -> Option<Self> {
                 (cfg!(all($($static)*)) || detected($bits)).then_some(Self(()))
             }
 
-            #[cfg(all(not(any($($better)*)), all($($static)*), not(all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri)))))]
+            #[cfg(all(not(any($($better)*)), all($($static)*), not($($rt)*)))]
             pub(crate) const fn get() -> Option<Self> {
                 Some(Self(()))
             }
 
-            #[cfg(not(all(not(any($($better)*)), any(all($($static)*), all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))))))]
+            #[cfg(not(all(not(any($($better)*)), any(all($($static)*), $($rt)*))))]
             pub(crate) const fn get() -> Option<Self> {
                 None
             }
@@ -139,17 +156,20 @@ macro_rules! family {
 
 family!(
     /// AES.
-    AesTier {
+    AesTier [x86, arm] {
         /// VAES on 512-bit registers.
-        Vaes512: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3", target_feature = "avx512f", target_feature = "avx512bw", target_feature = "vaes"),
+        Vaes512: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3", target_feature = "avx512f", target_feature = "avx512bw", target_feature = "vaes"),
             detect(bits::AES | bits::AVX512 | bits::VAES);
         /// VAES on 256-bit registers.
-        Vaes256: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3", target_feature = "avx2", target_feature = "vaes"),
+        Vaes256: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3", target_feature = "avx2", target_feature = "vaes"),
             detect(bits::AES | bits::AVX2 | bits::VAES);
         /// AES-NI, one 128-bit block per instruction, with SSSE3 (which every
         /// AES-NI CPU has) for byte shuffles.
-        AesNi: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3"),
+        AesNi: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3"),
             detect(bits::AES);
+        /// The Armv8 Cryptographic Extension: AESE, AESD, AESMC, AESIMC.
+        ArmAes: arm static(target_arch = "aarch64", target_feature = "aes"),
+            detect(arm::AES);
         // Bitsliced AES.
         _ => SoftAes;
     }
@@ -157,16 +177,19 @@ family!(
 
 family!(
     /// GHASH and POLYVAL's carry-less multiplication.
-    ClmulTier {
+    ClmulTier [x86, arm] {
         /// VPCLMULQDQ on 512-bit registers.
-        Vpclmul512: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "pclmulqdq", target_feature = "ssse3", target_feature = "avx512f", target_feature = "avx512bw", target_feature = "vpclmulqdq"),
+        Vpclmul512: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "pclmulqdq", target_feature = "ssse3", target_feature = "avx512f", target_feature = "avx512bw", target_feature = "vpclmulqdq"),
             detect(bits::CLMUL | bits::AVX512 | bits::VPCLMUL);
         /// VPCLMULQDQ on 256-bit registers.
-        Vpclmul256: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "pclmulqdq", target_feature = "ssse3", target_feature = "avx2", target_feature = "vpclmulqdq"),
+        Vpclmul256: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "pclmulqdq", target_feature = "ssse3", target_feature = "avx2", target_feature = "vpclmulqdq"),
             detect(bits::CLMUL | bits::AVX2 | bits::VPCLMUL);
         /// PCLMULQDQ on 128-bit registers.
-        Clmul: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "pclmulqdq", target_feature = "ssse3"),
+        Clmul: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "pclmulqdq", target_feature = "ssse3"),
             detect(bits::CLMUL);
+        /// PMULL and PMULL2 (64 x 64-bit carry-less products).
+        Pmull: arm static(target_arch = "aarch64", target_feature = "aes"),
+            detect(arm::AES);
         // Carry-less multiplication with integer multiplies.
         _ => SoftClmul;
     }
@@ -174,10 +197,13 @@ family!(
 
 family!(
     /// SHA-1.
-    Sha1Tier {
+    Sha1Tier [x86, arm] {
         /// SHA-NI (SHA1RNDS4, SHA1NEXTE, SHA1MSG1, SHA1MSG2).
-        Sha1Ni: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha", target_feature = "sse4.1"),
+        Sha1Ni: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha", target_feature = "sse4.1"),
             detect(bits::SHA);
+        /// SHA1C, SHA1P, SHA1M, SHA1H, SHA1SU0, SHA1SU1.
+        ArmSha1: arm static(target_arch = "aarch64", target_feature = "sha2"),
+            detect(arm::SHA2);
         // Portable compression.
         _ => SoftSha1;
     }
@@ -185,10 +211,13 @@ family!(
 
 family!(
     /// SHA-224 and SHA-256.
-    Sha256Tier {
+    Sha256Tier [x86, arm] {
         /// SHA-NI (SHA256RNDS2, SHA256MSG1, SHA256MSG2).
-        ShaNi: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha", target_feature = "sse4.1"),
+        ShaNi: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha", target_feature = "sse4.1"),
             detect(bits::SHA);
+        /// SHA256H, SHA256H2, SHA256SU0, SHA256SU1.
+        ArmSha256: arm static(target_arch = "aarch64", target_feature = "sha2"),
+            detect(arm::SHA2);
         // Portable compression.
         _ => SoftSha256;
     }
@@ -196,10 +225,13 @@ family!(
 
 family!(
     /// SHA-384, SHA-512 and SHA-512/t.
-    Sha512Tier {
+    Sha512Tier [x86, arm] {
         /// The SHA512 extension (VSHA512RNDS2, VSHA512MSG1, VSHA512MSG2).
-        Sha512Ni: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha512", target_feature = "avx2"),
+        Sha512Ni: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha512", target_feature = "avx2"),
             detect(bits::SHA512 | bits::AVX2);
+        /// `FEAT_SHA512`: SHA512H, SHA512H2, SHA512SU0, SHA512SU1.
+        ArmSha512: arm static(target_arch = "aarch64", target_feature = "sha3"),
+            detect(arm::SHA3);
         // Portable compression.
         _ => SoftSha512;
     }
@@ -207,9 +239,9 @@ family!(
 
 family!(
     /// One Keccak-f[1600] permutation.
-    KeccakScalarTier {
+    KeccakScalarTier [x86] {
         /// ANDN for χ's `!a & b`.
-        KeccakBmi1: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "bmi1"),
+        KeccakBmi1: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "bmi1"),
             detect(bits::BMI1);
         _ => SoftKeccakScalar;
     }
@@ -217,13 +249,17 @@ family!(
 
 family!(
     /// Several Keccak-f[1600] permutations at once.
-    KeccakTier {
+    KeccakTier [x86, arm] {
         /// Eight states in 512-bit registers.
-        KeccakAvx512: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f"),
+        KeccakAvx512: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f"),
             detect(bits::AVX512);
         /// Four states in 256-bit registers.
-        KeccakAvx2: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2"),
+        KeccakAvx2: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2"),
             detect(bits::AVX2);
+        /// Two states in 128-bit registers, with `FEAT_SHA3`'s EOR3, RAX1,
+        /// XAR and BCAX.
+        KeccakSha3: arm static(target_arch = "aarch64", target_feature = "sha3"),
+            detect(arm::SHA3);
         // One state at a time.
         _ => SoftKeccak;
     }
@@ -231,16 +267,19 @@ family!(
 
 family!(
     /// `ChaCha20` keystream, several blocks at once, a block per 32-bit lane.
-    ChaChaTier {
+    ChaChaTier [x86, arm] {
         /// Sixteen blocks in 512-bit registers.
-        ChaChaAvx512: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f"),
+        ChaChaAvx512: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx512f"),
             detect(bits::AVX512);
         /// Eight blocks in 256-bit registers.
-        ChaChaAvx2: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2"),
+        ChaChaAvx2: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2"),
             detect(bits::AVX2);
         /// Four blocks in 128-bit registers, with PSHUFB for the byte rotations.
-        ChaChaSsse3: static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "ssse3"),
+        ChaChaSsse3: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "ssse3"),
             detect(bits::SSSE3);
+        /// Four blocks in 128-bit Advanced SIMD registers.
+        ChaChaNeon: arm static(target_arch = "aarch64", target_feature = "neon"),
+            detect(arm::NEON);
         // One block at a time.
         _ => SoftChaCha;
     }
@@ -287,12 +326,54 @@ mod bits {
     pub(super) const AVX2: u32 = 1 << 2; // AVX, AVX2, YMM state
     pub(super) const VAES: u32 = 1 << 3;
     pub(super) const VPCLMUL: u32 = 1 << 4; // VPCLMULQDQ
-    pub(super) const AVX512: u32 = 1 << 5; // AVX-512 F and BW, ZMM and opmask state
+    pub(super) const AVX512: u32 = 1 << 5; // AVX-512 F and BW, AVX2, ZMM and opmask state
     pub(super) const SHA: u32 = 1 << 6; // SHA-NI, SSE4.1, SSSE3
     pub(super) const SHA512: u32 = 1 << 7;
     pub(super) const ADX: u32 = 1 << 8; // BMI2, ADX
     pub(super) const BMI1: u32 = 1 << 9;
     pub(super) const SSSE3: u32 = 1 << 10; // SSSE3, SSE2
+}
+
+/// `AT_HWCAP` bits (Linux `arch/arm64/include/uapi/asm/hwcap.h`), grouped
+/// as Rust's target features group them: `aes` is AES and PMULL, `sha2` is
+/// SHA-1 and SHA-256, `sha3` is SHA-3 and SHA-512 (and implies `sha2`).
+#[allow(dead_code, reason = "only AArch64 tiers detect these")]
+mod arm {
+    const FP: u64 = 1 << 0;
+    const ASIMD: u64 = 1 << 1;
+    pub(super) const NEON: u64 = FP | ASIMD;
+    pub(super) const AES: u64 = NEON | 1 << 3 | 1 << 4;
+    pub(super) const SHA2: u64 = NEON | 1 << 5 | 1 << 6;
+    pub(super) const SHA3: u64 = SHA2 | 1 << 17 | 1 << 21;
+}
+
+/// Whether the kernel reports every feature in `bits`; `AT_HWCAP` is read
+/// once.
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android"),
+    not(tachyon_static_dispatch),
+    not(miri)
+))]
+fn detected(bits: u64) -> bool {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    const AT_HWCAP: core::ffi::c_ulong = 16;
+    // `AT_HWCAP` never has bit 63 set, so it marks "read".
+    const READ: u64 = 1 << 63;
+    static CACHE: AtomicU64 = AtomicU64::new(0);
+
+    #[allow(unsafe_code, reason = "declares libc's getauxval")]
+    unsafe extern "C" {
+        /// Any argument is valid; unknown ones return 0.
+        safe fn getauxval(kind: core::ffi::c_ulong) -> core::ffi::c_ulong;
+    }
+
+    let mut hwcap = CACHE.load(Ordering::Relaxed);
+    if hwcap & READ == 0 {
+        hwcap = (getauxval(AT_HWCAP) & !READ) | READ;
+        CACHE.store(hwcap, Ordering::Relaxed);
+    }
+    hwcap & bits == bits
 }
 
 /// Whether CPUID reports every feature in `bits`.
@@ -341,10 +422,16 @@ mod runtime {
             edx: 0,
         };
         let leaf1 = __cpuid(1);
-        let (leaf7, leaf7_1) = if __cpuid(0).eax >= 7 {
-            (__cpuid_count(7, 0), __cpuid_count(7, 1))
+        let leaf7 = if __cpuid(0).eax >= 7 {
+            __cpuid_count(7, 0)
         } else {
-            (none, none)
+            none
+        };
+        // Leaf 7's EAX is its highest subleaf.
+        let leaf7_1 = if leaf7.eax >= 1 {
+            __cpuid_count(7, 1)
+        } else {
+            none
         };
 
         #[allow(unsafe_code, reason = "calls the XSAVE-enabled XGETBV wrapper")]
@@ -363,7 +450,8 @@ mod runtime {
         let ssse3 = sse2 && bit(leaf1.ecx, 9);
         let sse41 = bit(leaf1.ecx, 19);
         let avx2 = os_avx && bit(leaf1.ecx, 28) && bit(leaf7.ebx, 5);
-        let avx512 = os_avx512 && bit(leaf7.ebx, 16) && bit(leaf7.ebx, 30);
+        // The 512-bit tiers fall back to their AVX2 code for short tails.
+        let avx512 = avx2 && os_avx512 && bit(leaf7.ebx, 16) && bit(leaf7.ebx, 30);
 
         let mut features = 0;
         for (on, feature) in [

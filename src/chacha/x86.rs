@@ -6,7 +6,7 @@
 //! Back in block order, each group of four words is transposed with in-lane
 //! unpacks only, so 128-bit lane `l` of transposed row `r` is block `4l + r`.
 
-use super::{BLOCK_LEN, chacha_rounds, quarter_round, xor_blocks};
+use super::{BLOCK_LEN, blocks, chacha_rounds, quarter_round, xor_blocks};
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_or_si128, _mm_set1_epi32, _mm_setr_epi32,
@@ -68,35 +68,6 @@ fn apply8(state: &mut [u32; 16], in_out: &mut [u8]) {
 #[target_feature(enable = "ssse3")]
 fn apply4(state: &mut [u32; 16], in_out: &mut [u8]) {
     xor_blocks(state, in_out, 0, |s| blocks4(s));
-}
-
-/// `4 * $lanes` keystream blocks from `$state`, the block counter (word 12)
-/// stepping by `$offsets` across 32-bit lanes.
-macro_rules! blocks {
-    ($state:expr, $lanes:literal, $splat:path, $offsets:expr, $add:path, $xor:path, $rotl:ident, $transpose:path, $store:path) => {{
-        let mut input = (*$state).map(|w| $splat(w.cast_signed()));
-        input[12] = $add(input[12], $offsets);
-        let mut x = input;
-        chacha_rounds!(x, $add, $xor, $rotl);
-        let mut out = [[0; BLOCK_LEN]; 4 * $lanes];
-        let groups = x.as_chunks::<4>().0.iter().zip(input.as_chunks::<4>().0);
-        for (g, ([a, b, c, d], [ia, ib, ic, id])) in groups.enumerate() {
-            let words = [$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)];
-            let rows = $transpose(words).map(|row| $store(row));
-            for (lane, quad) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                for (block, row) in quad.iter_mut().zip(&rows) {
-                    if let (Some(dst), Some(src)) =
-                        (block.as_chunks_mut::<16>().0.get_mut(g), row.get(lane))
-                    {
-                        *dst = *src;
-                    }
-                }
-            }
-        }
-        overwrite(&mut x, [$splat(0); 16]);
-        overwrite(&mut input, [$splat(0); 16]);
-        out
-    }};
 }
 
 #[target_feature(enable = "ssse3")]

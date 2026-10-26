@@ -14,6 +14,7 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   optimisation barrier, volatile writes for zeroization, the declarations of
   s2n-bignum's functions, on x86 / x86-64 calls into CPU-feature-gated
   intrinsics, unaligned vector loads and stores, and `XGETBV`, and on AArch64
+  calls into CPU-feature-gated intrinsics, Advanced SIMD loads and stores,
   reading and writing `PSTATE.DIT` and declaring libc's `getauxval`. Each use
   is allowed individually, with its reason.
 - **Proven arithmetic where tests are weakest.** Field and scalar arithmetic
@@ -53,29 +54,35 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
 
 | Family | Implementations, best first |
 |---|---|
-| AES | VAES on 512-bit registers, VAES on 256-bit registers, AES-NI, bitsliced software |
-| GHASH, POLYVAL | VPCLMULQDQ 512-bit, VPCLMULQDQ 256-bit, PCLMULQDQ, integer-multiply software |
-| ChaCha20, XChaCha20 | AVX-512 (16 blocks at once), AVX2 (8), SSSE3 (4), software |
-| SHA-1 | SHA-NI, software |
-| SHA-224/256 | SHA-NI, software |
-| SHA-384/512 | SHA512 extension, software |
-| Keccak-f[1600] | BMI1 (ANDN), software |
-| Keccak-f[1600], 4 or 8 states | AVX-512 (8 at once), AVX2 (4 at once), software |
+| Family | x86 / x86-64 | AArch64 | Floor |
+|---|---|---|---|
+| AES | VAES 512-bit, VAES 256-bit, AES-NI | AESE/AESD/AESMC/AESIMC | bitsliced software |
+| GHASH, POLYVAL | VPCLMULQDQ 512-bit, VPCLMULQDQ 256-bit, PCLMULQDQ | PMULL | integer-multiply software (32-bit multiplies on 32-bit targets) |
+| ChaCha20, XChaCha20 | AVX-512 (16 blocks at once), AVX2 (8), SSSE3 (4) | Advanced SIMD (4) | software |
+| SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | software |
+| SHA-224/256 | SHA-NI | SHA256H/H2/SU0/SU1 | software |
+| SHA-384/512 | SHA512 extension | `FEAT_SHA512` | software |
+| Keccak-f[1600] | BMI1 (ANDN) | | software |
+| Keccak-f[1600], 4 or 8 states | AVX-512 (8 at once), AVX2 (4 at once) | `FEAT_SHA3` (2 at once: EOR3, RAX1, XAR, BCAX) | software |
 
-The choice is per family, on x86 and x86-64:
+The choice is per family:
 
 - A feature the target enables (`-C target-cpu=...` or
   `-C target-feature=...`) is used unconditionally, and the implementations
   below it are not compiled in.
-- Other features are detected once at runtime with CPUID (no `std`
-  needed).
+- Other features are detected once at runtime (no `std` needed): with CPUID
+  on x86, and with the kernel's `AT_HWCAP` on AArch64 Linux and Android.
+  Elsewhere (macOS, whose AArch64 targets enable all of the above, Windows,
+  the BSDs) only target features count.
 - `--cfg tachyon_static_dispatch` turns runtime detection off: only what the
   target enables is used, and the detection code is not compiled in. Use it
   when the build targets exactly the machine it runs on.
 
 Other architectures use the software implementations. On AArch64 (Linux,
 Android, macOS) every operation on secrets runs with `PSTATE.DIT` set where
-the CPU has `FEAT_DIT`, and restores the caller's value afterwards.
+the CPU has `FEAT_DIT`, and restores the caller's value afterwards; Arm's
+A64 ISA marks every instruction above a data-independent-time instruction
+under it.
 
 Note: Intel's data-operand-independent timing (DOIT) list, revision of
 2026-02-23, does not yet include the SHA512 extension (VSHA512RNDS2,
@@ -126,6 +133,11 @@ extension is used where available.
   nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`) and
   each standard's limits on plaintext and associated-data length. Keys
   derive from HKDF directly (`UnboundKey::from(okm)`), as in `ring`.
+  - Every key enforces usage limits (draft-irtf-cfrg-aead-limits): once the
+    data it sealed or the forgeries it rejected could give an attacker more
+    than `2^-57` advantage, it refuses to seal or open (see the `aead` docs).
+  - `RandomizedNonceKey`, as in `aws-lc-rs`: the key draws every nonce
+    itself, at most `2^32` per key under 128 bits (SP 800-38D §8.3).
   - ChaCha20-Poly1305 (`CHACHA20_POLY1305`, RFC 8439), as in `ring`, and
     XChaCha20-Poly1305 (`XCHACHA20_POLY1305`, draft-irtf-cfrg-xchacha-03),
     whose 24-byte nonces can be random; neither `ring` nor `aws-lc-rs` has
@@ -137,10 +149,13 @@ extension is used where available.
 - `constant_time::verify_slices_are_equal`.
 - `cipher`: AES CTR, CFB128, CBC, ECB, CBC/ECB with PKCS#7, and XTS-AES-128/256,
   in `aws-lc-rs`'s API.
-- `cmac`: AES-CMAC; `key_wrap`: AES-KW. Both in `aws-lc-rs`'s API.
+- `cmac`: AES-CMAC; `key_wrap`: AES-KW and AES-KWP (RFC 5649). All in
+  `aws-lc-rs`'s API.
+- `gmac`: AES-GMAC (SP 800-38D), with 96-bit nonces; `kmac`: KMAC128 and
+  KMAC256 and their XOF form (SP 800-185). Neither crate has these.
 - `digest`: SHA-1 (`SHA1_FOR_LEGACY_USE_ONLY`), SHA-224/256/384/512,
-  SHA-512/224, SHA-512/256, SHA3-224/256/384/512, and SHAKE128/256
-  (`XofContext`).
+  SHA-512/224, SHA-512/256, SHA3-224/256/384/512, SHAKE128/256
+  (`XofContext`), and cSHAKE128/256 (`XofContext::new_cshake`, SP 800-185).
 - `rand`: `SystemRandom`, `SecureRandom`, `generate`.
 - `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once.
 
@@ -177,9 +192,9 @@ These are deliberate, not findings:
 ```sh
 tools/vendor.sh                     # fetch vendor/ and vectors/ from pinned upstream (network)
 tools/vendor.sh --check             # ... and diff against what is checked in
-scripts/check.sh                    # hashes, fmt, clippy, tests, panic audit
+scripts/check.sh                    # hashes, fmt, clippy, tests (x86 and AArch64 under QEMU), panic audit
 scripts/ct.sh                       # constant-time matrix: machine code + Valgrind
-scripts/miri.sh                     # hardware paths under Miri, for CPUs this one lacks (nightly)
+scripts/miri.sh                     # x86 and AArch64 hardware paths under Miri (nightly)
 scripts/fuzz.sh [secs] [target...]  # differential fuzzing (nightly + cargo-fuzz)
 ```
 

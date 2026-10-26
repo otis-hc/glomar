@@ -42,7 +42,7 @@ impl Aead for Key {
         let mut counter = [0; BLOCK_LEN];
         counter.iter_mut().zip(tag).for_each(|(c, t)| *c = *t);
         ctr(&enc, &counter, in_out);
-        let ok = tag_matches(&self::tag(&auth, &enc, nonce, aad, in_out), tag);
+        let ok = tag_matches(self::tag(&auth, &enc, nonce, aad, in_out), tag);
         overwrite(&mut auth, [0; BLOCK_LEN]);
         ct::keep_or_wipe(in_out, ok);
         ok

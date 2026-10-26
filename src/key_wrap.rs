@@ -1,5 +1,5 @@
-//! AES Key Wrap, KW (SP 800-38F §6.2, RFC 3394), API-compatible with
-//! `aws-lc-rs::key_wrap`.
+//! AES Key Wrap: KW (SP 800-38F §6.2, RFC 3394) and KWP, with padding
+//! (§6.3, RFC 5649), API-compatible with `aws-lc-rs::key_wrap`.
 //!
 //! # Example
 //!
@@ -18,7 +18,7 @@
 use crate::aes::Aes;
 use crate::block::BlockCipher as _;
 use crate::error::Unspecified;
-use crate::modes::kw::{ICV1, SEMIBLOCK, semiblocks, unwrap, wrap};
+use crate::modes::kw::{ICV1, SEMIBLOCK, semiblocks, unwrap, unwrap_padded, wrap, wrap_padded};
 #[cfg(tachyon_audit)]
 use crate::platform::ct::Choice;
 use core::fmt;
@@ -117,6 +117,34 @@ pub trait KeyWrap: sealed::Sealed {
     ) -> Result<&'output mut [u8], Unspecified>;
 }
 
+/// Key wrapping with padding (KWP), for key data of any length.
+pub trait KeyWrapPadded: sealed::Sealed {
+    /// Wraps `plaintext`, 1 to `2^32 - 1` bytes, into `output`, which needs
+    /// its length rounded up to 8, plus 8.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if a length is unsuitable.
+    fn wrap_with_padding<'output>(
+        self,
+        plaintext: &[u8],
+        output: &'output mut [u8],
+    ) -> Result<&'output mut [u8], Unspecified>;
+
+    /// Unwraps `ciphertext` into `output`, which needs 8 bytes less, and
+    /// returns the key data.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if a length is unsuitable or the integrity check
+    /// fails; the output is then zeroed.
+    fn unwrap_with_padding<'output>(
+        self,
+        ciphertext: &[u8],
+        output: &'output mut [u8],
+    ) -> Result<&'output mut [u8], Unspecified>;
+}
+
 /// An AES key-encryption key.
 pub type AesKek = KeyEncryptionKey<AesBlockCipher>;
 
@@ -199,6 +227,62 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
     }
 }
 
+impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
+    fn wrap_with_padding<'output>(
+        self,
+        plaintext: &[u8],
+        output: &'output mut [u8],
+    ) -> Result<&'output mut [u8], Unspecified> {
+        let _dit = crate::platform::dit::enable();
+        let len = u32::try_from(plaintext.len()).map_err(|_| Unspecified)?;
+        let padded = plaintext
+            .len()
+            .checked_next_multiple_of(SEMIBLOCK)
+            .ok_or(Unspecified)?;
+        let total = padded.checked_add(SEMIBLOCK).ok_or(Unspecified)?;
+        let output = output.get_mut(..total).ok_or(Unspecified)?;
+        let (a, r) = output
+            .split_first_chunk_mut::<SEMIBLOCK>()
+            .ok_or(Unspecified)?;
+        let (r, []) = r.as_chunks_mut::<SEMIBLOCK>() else {
+            return Err(Unspecified);
+        };
+        if len == 0 {
+            return Err(Unspecified);
+        }
+        let flat = r.as_flattened_mut();
+        flat.fill(0);
+        flat.iter_mut().zip(plaintext).for_each(|(o, p)| *o = *p);
+        *a = wrap_padded(&self.aes, len, r);
+        Ok(output)
+    }
+
+    fn unwrap_with_padding<'output>(
+        self,
+        ciphertext: &[u8],
+        output: &'output mut [u8],
+    ) -> Result<&'output mut [u8], Unspecified> {
+        let _dit = crate::platform::dit::enable();
+        let (a, c) = ciphertext
+            .split_first_chunk::<SEMIBLOCK>()
+            .ok_or(Unspecified)?;
+        let output = output.get_mut(..c.len()).ok_or(Unspecified)?;
+        let (r, []) = output.as_chunks_mut::<SEMIBLOCK>() else {
+            return Err(Unspecified);
+        };
+        if r.is_empty() {
+            return Err(Unspecified);
+        }
+        r.as_flattened_mut().copy_from_slice(c);
+        let (ok, len) = unwrap_padded(&self.aes, *a, r);
+        if ok.bit() == 1 {
+            output.get_mut(..len).ok_or(Unspecified)
+        } else {
+            Err(Unspecified)
+        }
+    }
+}
+
 /// Wrap then unwrap of `data` under `key`, with the unwrap verdict
 /// unrevealed, for `tools/ct-audit`.
 #[cfg(tachyon_audit)]
@@ -208,6 +292,21 @@ pub(crate) fn audit_round_trip(key: &[u8], data: &mut [[u8; SEMIBLOCK]]) -> Choi
     };
     let a = wrap(&aes, ICV1, data);
     unwrap(&aes, a, data)
+}
+
+/// KWP wrap then unwrap of `data`'s first `len` bytes under `key`, with
+/// the unwrap verdict and length unrevealed, for `tools/ct-audit`.
+#[cfg(tachyon_audit)]
+pub(crate) fn audit_padded_round_trip(
+    key: &[u8],
+    len: u32,
+    data: &mut [[u8; SEMIBLOCK]],
+) -> (Choice, usize) {
+    let Some(aes) = Aes::new(key) else {
+        return (Choice::from_bit(0), 0);
+    };
+    let a = wrap_padded(&aes, len, data);
+    unwrap_padded(&aes, a, data)
 }
 
 #[cfg(test)]

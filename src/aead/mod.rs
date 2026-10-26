@@ -31,6 +31,13 @@
 //! When opening fails, the buffer is zeroed: unauthenticated plaintext is
 //! never released.
 //!
+//! Every key enforces usage limits (draft-irtf-cfrg-aead-limits): it counts
+//! the data it seals and the forgeries it rejects, and once either passes
+//! the point where an attacker's advantage could exceed `2^-57` (`2^-20`
+//! for 4-byte CCM tags, which cannot do better), every further seal and
+//! open fails. Make a new key long before then; GCM, for example, allows
+//! `2^36` blocks (1 TiB) per key.
+//!
 //! # Example
 //!
 //! ```
@@ -53,6 +60,12 @@ use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
+use limits::{Limits, Usage};
+
+mod limits;
+mod randomized;
+
+pub use randomized::RandomizedNonceKey;
 
 /// The recommended nonce length in bytes, as in `ring`.
 pub const NONCE_LEN: usize = 12;
@@ -78,6 +91,7 @@ pub struct Algorithm {
     max_input_len: u64,
     /// Longest associated data, in bytes.
     max_aad_len: u64,
+    limits: Limits,
 }
 
 /// The mode behind each algorithm, one line per mode: an [`Id`], and an
@@ -197,7 +211,7 @@ const fn ccm_max(nonce_len: usize) -> u64 {
 }
 
 macro_rules! algorithm {
-    ($(#[$doc:meta])* $name:ident: $id:ident, key $key:literal, nonce $nonce:literal in $lens:expr, tag $tag:literal, max $max:expr, aad $aad:expr) => {
+    ($(#[$doc:meta])* $name:ident: $id:ident, key $key:literal, nonce $nonce:literal in $lens:expr, tag $tag:literal, max $max:expr, aad $aad:expr, limits $limits:expr) => {
         $(#[$doc])*
         pub static $name: Algorithm = Algorithm {
             id: Id::$id,
@@ -208,71 +222,72 @@ macro_rules! algorithm {
             tag_len: $tag,
             max_input_len: $max,
             max_aad_len: $aad,
+            limits: $limits,
         };
     };
 }
 
 algorithm!(/// AES-128 in GCM (SP 800-38D).
-    AES_128_GCM: Gcm, key 16, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
+    AES_128_GCM: Gcm, key 16, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX, limits limits::GCM);
 algorithm!(/// AES-192 in GCM (SP 800-38D).
-    AES_192_GCM: Gcm, key 24, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
+    AES_192_GCM: Gcm, key 24, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX, limits limits::GCM);
 algorithm!(/// AES-256 in GCM (SP 800-38D).
-    AES_256_GCM: Gcm, key 32, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
+    AES_256_GCM: Gcm, key 32, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX, limits limits::GCM);
 algorithm!(/// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
-    AES_128_GCM_SIV: GcmSiv, key 16, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX);
+    AES_128_GCM_SIV: GcmSiv, key 16, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX, limits limits::MISUSE_RESISTANT);
 algorithm!(/// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.
-    AES_256_GCM_SIV: GcmSiv, key 32, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX);
+    AES_256_GCM_SIV: GcmSiv, key 32, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX, limits limits::MISUSE_RESISTANT);
 algorithm!(/// `AEAD_AES_128_CCM` (RFC 5116 §5.3). Plaintexts up to `2^24 - 1` bytes.
-    AES_128_CCM: Ccm, key 16, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX);
+    AES_128_CCM: Ccm, key 16, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX, limits limits::ccm(16));
 algorithm!(/// AES-192 in CCM (SP 800-38C) with RFC 5116's nonce and tag sizes.
     /// Plaintexts up to `2^24 - 1` bytes.
-    AES_192_CCM: Ccm, key 24, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX);
+    AES_192_CCM: Ccm, key 24, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX, limits limits::ccm(16));
 algorithm!(/// `AEAD_AES_256_CCM` (RFC 5116 §5.4). Plaintexts up to `2^24 - 1` bytes.
-    AES_256_CCM: Ccm, key 32, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX);
+    AES_256_CCM: Ccm, key 32, nonce 12 in 12..=12, tag 16, max ccm_max(12), aad u64::MAX, limits limits::ccm(16));
 algorithm!(/// `AEAD_AES_128_CCM_8` (RFC 6655 §6), as in TLS's `CCM_8` suites.
-    AES_128_CCM_8: Ccm, key 16, nonce 12 in 12..=12, tag 8, max ccm_max(12), aad u64::MAX);
+    AES_128_CCM_8: Ccm, key 16, nonce 12 in 12..=12, tag 8, max ccm_max(12), aad u64::MAX, limits limits::ccm(8));
 algorithm!(/// `AEAD_AES_256_CCM_8` (RFC 6655 §6), as in TLS's `CCM_8` suites.
-    AES_256_CCM_8: Ccm, key 32, nonce 12 in 12..=12, tag 8, max ccm_max(12), aad u64::MAX);
+    AES_256_CCM_8: Ccm, key 32, nonce 12 in 12..=12, tag 8, max ccm_max(12), aad u64::MAX, limits limits::ccm(8));
 algorithm!(/// AES-128 in CCM with a 13-byte nonce and 16-byte tag, as in Matter.
     /// Plaintexts up to 65535 bytes.
-    AES_128_CCM_13_16: Ccm, key 16, nonce 13 in 13..=13, tag 16, max ccm_max(13), aad u64::MAX);
+    AES_128_CCM_13_16: Ccm, key 16, nonce 13 in 13..=13, tag 16, max ccm_max(13), aad u64::MAX, limits limits::ccm(16));
 algorithm!(/// AES-128 in CCM with a 13-byte nonce and 8-byte tag, as in IEEE
     /// 802.15.4 (`MIC-64`). Plaintexts up to 65535 bytes.
-    AES_128_CCM_13_8: Ccm, key 16, nonce 13 in 13..=13, tag 8, max ccm_max(13), aad u64::MAX);
+    AES_128_CCM_13_8: Ccm, key 16, nonce 13 in 13..=13, tag 8, max ccm_max(13), aad u64::MAX, limits limits::ccm(8));
 algorithm!(/// AES-128 in CCM with a 13-byte nonce and 4-byte tag, as in
     /// Bluetooth LE link-layer encryption. Plaintexts up to 65535 bytes.
-    AES_128_CCM_13_4: Ccm, key 16, nonce 13 in 13..=13, tag 4, max ccm_max(13), aad u64::MAX);
+    AES_128_CCM_13_4: Ccm, key 16, nonce 13 in 13..=13, tag 4, max ccm_max(13), aad u64::MAX, limits limits::ccm(4));
 algorithm!(/// `AEAD_AES_128_OCB_TAGLEN128` (RFC 7253 §6).
-    AES_128_OCB: Ocb, key 16, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX);
+    AES_128_OCB: Ocb, key 16, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX, limits limits::ocb(16));
 algorithm!(/// `AEAD_AES_192_OCB_TAGLEN128` (RFC 7253 §6).
-    AES_192_OCB: Ocb, key 24, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX);
+    AES_192_OCB: Ocb, key 24, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX, limits limits::ocb(16));
 algorithm!(/// `AEAD_AES_256_OCB_TAGLEN128` (RFC 7253 §6).
-    AES_256_OCB: Ocb, key 32, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX);
+    AES_256_OCB: Ocb, key 32, nonce 12 in 1..=15, tag 16, max OCB_MAX, aad OCB_MAX, limits limits::ocb(16));
 algorithm!(/// `AEAD_AES_128_OCB_TAGLEN96` (RFC 7253 §6).
-    AES_128_OCB_TAGLEN96: Ocb, key 16, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX);
+    AES_128_OCB_TAGLEN96: Ocb, key 16, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX, limits limits::ocb(12));
 algorithm!(/// `AEAD_AES_192_OCB_TAGLEN96` (RFC 7253 §6).
-    AES_192_OCB_TAGLEN96: Ocb, key 24, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX);
+    AES_192_OCB_TAGLEN96: Ocb, key 24, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX, limits limits::ocb(12));
 algorithm!(/// `AEAD_AES_256_OCB_TAGLEN96` (RFC 7253 §6).
-    AES_256_OCB_TAGLEN96: Ocb, key 32, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX);
+    AES_256_OCB_TAGLEN96: Ocb, key 32, nonce 12 in 1..=15, tag 12, max OCB_MAX, aad OCB_MAX, limits limits::ocb(12));
 algorithm!(/// `AEAD_AES_128_OCB_TAGLEN64` (RFC 7253 §6).
-    AES_128_OCB_TAGLEN64: Ocb, key 16, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX);
+    AES_128_OCB_TAGLEN64: Ocb, key 16, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX, limits limits::ocb(8));
 algorithm!(/// `AEAD_AES_192_OCB_TAGLEN64` (RFC 7253 §6).
-    AES_192_OCB_TAGLEN64: Ocb, key 24, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX);
+    AES_192_OCB_TAGLEN64: Ocb, key 24, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX, limits limits::ocb(8));
 algorithm!(/// `AEAD_AES_256_OCB_TAGLEN64` (RFC 7253 §6).
-    AES_256_OCB_TAGLEN64: Ocb, key 32, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX);
+    AES_256_OCB_TAGLEN64: Ocb, key 32, nonce 12 in 1..=15, tag 8, max OCB_MAX, aad OCB_MAX, limits limits::ocb(8));
 algorithm!(/// `AEAD_AES_SIV_CMAC_256` (RFC 5297 §6.1): AES-128 for both S2V and
     /// CTR, nonce-misuse resistant. The tag is the synthetic IV `V`, which
     /// RFC 5297's wire format places before the ciphertext.
-    AES_SIV_CMAC_256: Siv, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
+    AES_SIV_CMAC_256: Siv, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX, limits limits::MISUSE_RESISTANT);
 algorithm!(/// `AEAD_AES_SIV_CMAC_384` (RFC 5297 §6.2): AES-192, nonce-misuse resistant.
-    AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
+    AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX, limits limits::MISUSE_RESISTANT);
 algorithm!(/// `AEAD_AES_SIV_CMAC_512` (RFC 5297 §6.3): AES-256, nonce-misuse resistant.
-    AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX);
+    AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max u64::MAX, aad u64::MAX, limits limits::MISUSE_RESISTANT);
 algorithm!(/// `AEAD_CHACHA20_POLY1305` (RFC 8439 §2.8).
-    CHACHA20_POLY1305: ChaCha20Poly1305, key 32, nonce 12 in 12..=12, tag 16, max CHACHA_MAX, aad u64::MAX);
+    CHACHA20_POLY1305: ChaCha20Poly1305, key 32, nonce 12 in 12..=12, tag 16, max CHACHA_MAX, aad u64::MAX, limits limits::CHACHA20_POLY1305);
 algorithm!(/// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 §2), with 24-byte
     /// nonces safe to pick at random. Not in `ring` or `aws-lc-rs`.
-    XCHACHA20_POLY1305: XChaCha20Poly1305, key 32, nonce 24 in 24..=24, tag 16, max CHACHA_MAX, aad u64::MAX);
+    XCHACHA20_POLY1305: XChaCha20Poly1305, key 32, nonce 24 in 24..=24, tag 16, max CHACHA_MAX, aad u64::MAX, limits limits::CHACHA20_POLY1305);
 
 /// A nonce for a single seal or open, of up to [`MAX_NONCE_LEN`] bytes.
 pub struct Nonce {
@@ -312,7 +327,7 @@ impl Nonce {
 }
 
 impl Nonce {
-    const fn into_parts(self) -> ([u8; MAX_NONCE_LEN], usize) {
+    pub(crate) const fn into_parts(self) -> ([u8; MAX_NONCE_LEN], usize) {
         (self.bytes, self.len)
     }
 }
@@ -443,6 +458,7 @@ impl fmt::Debug for Tag {
 pub struct UnboundKey {
     algorithm: &'static Algorithm,
     inner: Inner,
+    usage: Usage,
 }
 
 impl UnboundKey {
@@ -457,7 +473,11 @@ impl UnboundKey {
             return Err(Unspecified);
         }
         let inner = Inner::new(algorithm.id, key_bytes, algorithm.tag_len).ok_or(Unspecified)?;
-        Ok(Self { algorithm, inner })
+        Ok(Self {
+            algorithm,
+            inner,
+            usage: Usage::new(),
+        })
     }
 
     /// The algorithm of this key.
@@ -491,6 +511,12 @@ impl UnboundKey {
         let (bytes, len) = nonce.into_parts();
         let nonce = bytes.get(..len).unwrap_or_default();
         self.check(nonce, aad, in_out)?;
+        if !self
+            .usage
+            .seal(&self.algorithm.limits, aad.len(), in_out.len())
+        {
+            return Err(Unspecified);
+        }
         let full = self.inner.seal(nonce, aad, in_out).ok_or(Unspecified)?;
         Ok(Tag::truncate(full, self.algorithm.tag_len))
     }
@@ -506,6 +532,9 @@ impl UnboundKey {
         if self.open_choice(nonce, aad, in_out, tag).bit() == 1 {
             Ok(())
         } else {
+            // The verdict is public now; the counters never see it secret.
+            self.usage
+                .failed(&self.algorithm.limits, aad.len(), in_out.len());
             Err(Unspecified)
         }
     }
@@ -523,7 +552,11 @@ impl UnboundKey {
         let (bytes, len) = nonce.into_parts();
         let nonce = bytes.get(..len).unwrap_or_default();
         let tag = tag.as_ref();
-        if self.check(nonce, aad, in_out).is_err() || tag.len() != self.algorithm.tag_len {
+        let limits = &self.algorithm.limits;
+        if self.check(nonce, aad, in_out).is_err()
+            || tag.len() != self.algorithm.tag_len
+            || !self.usage.may_open(limits, aad.len(), in_out.len())
+        {
             in_out.fill(0);
             return Choice::from_bit(0);
         }
@@ -594,7 +627,11 @@ impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundKey {
         okm.fill_exact(key);
         let inner = Inner::new(algorithm.id, key, algorithm.tag_len).unwrap_or(Inner::Unusable);
         bytes.zeroize();
-        Self { algorithm, inner }
+        Self {
+            algorithm,
+            inner,
+            usage: Usage::new(),
+        }
     }
 }
 

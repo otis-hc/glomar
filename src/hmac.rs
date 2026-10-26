@@ -63,9 +63,18 @@ pub static HMAC_SHA3_384: Algorithm = Algorithm(&digest::SHA3_384);
 /// HMAC-SHA3-512. Not in `ring` or `aws-lc-rs`.
 pub static HMAC_SHA3_512: Algorithm = Algorithm(&digest::SHA3_512);
 
-/// An HMAC tag.
-#[derive(Clone, Copy, Debug)]
+/// An HMAC tag. Its `Debug` omits the value, which callers may use as a
+/// key (a PRF output).
+#[derive(Clone, Copy)]
 pub struct Tag(Digest);
+
+impl fmt::Debug for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tag")
+            .field("algorithm", self.0.algorithm())
+            .finish_non_exhaustive()
+    }
+}
 
 impl Zeroize for Tag {
     fn zeroize(&mut self) {
@@ -93,6 +102,7 @@ impl Key {
     /// than its output weaken the MAC (§3).
     #[must_use]
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Self {
+        let _dit = crate::platform::dit::enable();
         let digest = algorithm.0;
         let mut hashed =
             (key_value.len() > digest.block_len()).then(|| digest::digest(digest, key_value));
@@ -188,12 +198,14 @@ impl Context {
 
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
+        let _dit = crate::platform::dit::enable();
         self.inner.update(data);
     }
 
     /// Finishes the computation: `H(K ^ opad || H(K ^ ipad || message))`.
     #[must_use]
     pub fn sign(self) -> Tag {
+        let _dit = crate::platform::dit::enable();
         let Self { inner, mut outer } = self;
         let mut inner = inner.finish();
         outer.update(inner.as_ref());
@@ -224,7 +236,11 @@ pub fn sign(key: &Key, data: &[u8]) -> Tag {
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    if ct::bytes_equal(sign(key, data).as_ref(), tag).bit() == 1 {
+    let _dit = crate::platform::dit::enable();
+    let mut expected = sign(key, data);
+    let ok = ct::bytes_equal(expected.as_ref(), tag);
+    expected.zeroize();
+    if ok.bit() == 1 {
         Ok(())
     } else {
         Err(Unspecified)

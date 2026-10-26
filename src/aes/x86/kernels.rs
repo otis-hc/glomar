@@ -85,7 +85,7 @@ macro_rules! kernels {
             kind: Counter,
             blocks: &mut [Block],
         ) -> usize {
-            let keys = keys.map(|key| $bc(load128(&key)));
+            let mut keys = keys.map(|key| $bc(load128(&key)));
             let [first, ..] = keys;
             let middle = keys.get(1..rounds).unwrap_or_default();
             let last = keys.get(rounds).copied().unwrap_or(first);
@@ -147,6 +147,7 @@ macro_rules! kernels {
                 let [s] = state;
                 *chunk = $store($xor($load(chunk), s));
             }
+            overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
             groups
                 .len()
                 .wrapping_mul($group)
@@ -164,7 +165,7 @@ macro_rules! kernels {
             tweak: u128,
             blocks: &mut [Block],
         ) -> (usize, u128) {
-            let keys = keys.map(|key| $bc(load128(&key)));
+            let mut keys = keys.map(|key| $bc(load128(&key)));
             let [first, ..] = keys;
             let middle = keys.get(1..rounds).unwrap_or_default();
             let last = keys.get(rounds).copied().unwrap_or(first);
@@ -237,6 +238,7 @@ macro_rules! kernels {
                 let [s] = state;
                 *chunk = $store($xor(s, tw));
             }
+            overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
             let [next, ..] = $store(t);
             let done = groups
                 .len()
@@ -261,7 +263,7 @@ macro_rules! kernels {
             blocks: &mut [Block],
             direction: Direction,
         ) -> (usize, u128) {
-            let keys = keys.map(|key| $bc(load128(&key)));
+            let mut keys = keys.map(|key| $bc(load128(&key)));
             let [first, ..] = keys;
             let middle = keys.get(1..rounds).unwrap_or_default();
             let last = keys.get(rounds).copied().unwrap_or(first);
@@ -349,6 +351,7 @@ macro_rules! kernels {
                 acc = absorb(previous, acc);
             }
             overwrite(&mut hash_keys, [$zero(); 8]);
+            overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
             (groups.len().wrapping_mul($group), from_vector(acc))
         }
     };

@@ -1,0 +1,283 @@
+//! Per-key usage limits (draft-irtf-cfrg-aead-limits-13): past them an
+//! attacker's advantage exceeds `p = 2^-57`, so the key fails closed.
+//!
+//! Each key counts two budgets. `data` is what the confidentiality bound
+//! (and, where the bound has a `(v + q)` term, the integrity one) charges
+//! per message: the draft's `s + q` for GCM, `2L` per message for CCM, `σ`
+//! for the others. `forgeries` is what a failed open costs: one per attempt
+//! where the bound is `v / 2^t`, `L' + 1` for Poly1305. Charging by each
+//! message's own length makes the bounds hold without assuming a maximum
+//! `L`.
+
+use core::sync::atomic::Ordering;
+
+#[cfg(not(target_has_atomic = "64"))]
+use core::sync::atomic::AtomicU32 as Counter;
+#[cfg(target_has_atomic = "64")]
+use core::sync::atomic::AtomicU64 as Counter;
+#[cfg(target_has_atomic = "64")]
+type Stored = u64;
+#[cfg(not(target_has_atomic = "64"))]
+type Stored = u32;
+/// The counter's saturation value.
+#[cfg(target_has_atomic = "64")]
+const STORED_MAX: u64 = u64::MAX;
+#[cfg(not(target_has_atomic = "64"))]
+const STORED_MAX: u64 = 0xffff_ffff;
+
+/// How a message is charged, from `L = ⌈aad / 16⌉ + ⌈input / 16⌉`.
+#[derive(Clone, Copy)]
+pub(super) enum Charge {
+    Nothing,
+    One,
+    /// `L + 1`: GCM's `s + q` (§6.2.1).
+    BlocksPlusOne,
+    /// `L + 2`: Poly1305's `L' + 1`, with its length block (§6.3.2).
+    BlocksPlusTwo,
+    /// `2 (L + 2)`: CCM's `2L`, with `B_0` and the AAD length (§6.4).
+    TwiceBlocksPlusTwo,
+}
+
+impl Charge {
+    fn cost(self, aad_len: usize, input_len: usize) -> u64 {
+        let blocks = |len: usize| u64::try_from(len.div_ceil(16)).unwrap_or(u64::MAX);
+        let l = blocks(aad_len).saturating_add(blocks(input_len));
+        match self {
+            Self::Nothing => 0,
+            Self::One => 1,
+            Self::BlocksPlusOne => l.saturating_add(1),
+            Self::BlocksPlusTwo => l.saturating_add(2),
+            Self::TwiceBlocksPlusTwo => l.saturating_add(2).saturating_mul(2),
+        }
+    }
+}
+
+/// An algorithm's budgets; `u64::MAX` is unlimited.
+pub(super) struct Limits {
+    pub(super) seal: Charge,
+    /// Charged to `data` per failed open, for bounds with a `(v + q)` term.
+    pub(super) failure_data: Charge,
+    pub(super) data: u64,
+    pub(super) failure: Charge,
+    pub(super) forgeries: u64,
+}
+
+const UNLIMITED: u64 = u64::MAX;
+
+/// §6.2: `q + s <= p^(1/2) 2^(129/2)`; IA's `v <= p 2^127 / (L + 1)` is
+/// past `2^64` for every allowed `L`.
+pub(super) const GCM: Limits = Limits {
+    seal: Charge::BlocksPlusOne,
+    failure_data: Charge::Nothing,
+    data: 1 << 36,
+    failure: Charge::Nothing,
+    forgeries: UNLIMITED,
+};
+
+/// §6.3: no confidentiality limit; `v (L' + 1) <= p 2^103`. `XChaCha20`'s
+/// per-nonce subkey only adds a PRF term.
+pub(super) const CHACHA20_POLY1305: Limits = Limits {
+    seal: Charge::Nothing,
+    failure_data: Charge::Nothing,
+    data: UNLIMITED,
+    failure: Charge::BlocksPlusTwo,
+    forgeries: 1 << 46,
+};
+
+/// §6.4, §6.5, each half of the bound at `p / 2`: `2L (v + q) <= 2^35`
+/// and `v <= p 2^(t - 1)`. A 4-byte tag cannot meet `p = 2^-57` (one guess
+/// wins with `2^-32`), so it gets `p = 2^-20`, as in Bluetooth LE, whose
+/// link layer re-keys after a failure.
+pub(super) const fn ccm(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::TwiceBlocksPlusTwo,
+        failure_data: Charge::TwiceBlocksPlusTwo,
+        data: 1 << 35,
+        failure: Charge::One,
+        forgeries: match tag_len {
+            4 => 1 << 11,
+            8 => 1 << 6,
+            _ => UNLIMITED,
+        },
+    }
+}
+
+/// Not in the draft. OCB3 (Krovetz and Rogaway, FSE 2011, Thm. 1):
+/// `6σ² / 2^128` over every block queried, plus `2^-τ` per forgery.
+pub(super) const fn ocb(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::BlocksPlusOne,
+        failure_data: Charge::BlocksPlusOne,
+        data: 1 << 34,
+        failure: Charge::One,
+        forgeries: match tag_len {
+            8 => 1 << 7,
+            12 => 1 << 39,
+            _ => UNLIMITED,
+        },
+    }
+}
+
+/// Not in the draft. RFC 8452 §9: `2^48` blocks for `2^-32`, a `σ²`
+/// bound, so `2^35` for `2^-57`. SIV (RFC 5297) has the same birthday
+/// bound on its CMAC and CTR.
+pub(super) const MISUSE_RESISTANT: Limits = Limits {
+    seal: Charge::BlocksPlusOne,
+    failure_data: Charge::BlocksPlusOne,
+    data: 1 << 35,
+    failure: Charge::Nothing,
+    forgeries: UNLIMITED,
+};
+
+/// A key's spent budgets. They only grow, so an exhausted key stays so.
+pub(super) struct Usage {
+    data: Counter,
+    forgeries: Counter,
+}
+
+impl Usage {
+    pub(super) const fn new() -> Self {
+        Self {
+            data: Counter::new(0),
+            forgeries: Counter::new(0),
+        }
+    }
+
+    /// Charges a seal; `false`, charging nothing, if it would overspend or
+    /// the key is spent.
+    pub(super) fn seal(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
+        self.may_open(limits, 0, 0)
+            && charge(
+                &self.data,
+                limits.seal.cost(aad_len, input_len),
+                limits.data,
+            )
+    }
+
+    /// Whether an open may run: the draft's `v` counts every forgery
+    /// attempt, so this one must fit the budgets as if it fails.
+    pub(super) fn may_open(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
+        let fits = |counter: &Counter, charge: Charge, budget: u64| {
+            within(
+                load(counter).saturating_add(charge.cost(aad_len, input_len)),
+                budget,
+            )
+        };
+        fits(&self.forgeries, limits.failure, limits.forgeries)
+            && fits(&self.data, limits.failure_data, limits.data)
+    }
+
+    /// Charges a failed open, once its verdict is public.
+    pub(super) fn failed(&self, limits: &Limits, aad_len: usize, input_len: usize) {
+        add(&self.data, limits.failure_data.cost(aad_len, input_len));
+        add(&self.forgeries, limits.failure.cost(aad_len, input_len));
+    }
+}
+
+/// Whether `spent` is within `budget`. A saturated counter is past every
+/// budget but [`UNLIMITED`].
+fn within(spent: u64, budget: u64) -> bool {
+    budget == UNLIMITED || spent <= clamp(budget)
+}
+
+/// `budget`, below the counter's saturation value.
+fn clamp(budget: u64) -> u64 {
+    budget.min(STORED_MAX.saturating_sub(1))
+}
+
+/// Adds `cost`, saturating.
+fn add(counter: &Counter, cost: u64) {
+    let cost = narrow(cost);
+    update(counter, |c| Some(c.saturating_add(cost)));
+}
+
+/// Adds `cost` unless the total would pass `budget`.
+fn charge(counter: &Counter, cost: u64, budget: u64) -> bool {
+    let budget = narrow(if budget == UNLIMITED {
+        budget
+    } else {
+        clamp(budget)
+    });
+    let cost = narrow(cost);
+    update(counter, |c| {
+        c.checked_add(cost).filter(|&total| total <= budget)
+    })
+}
+
+#[cfg(target_has_atomic = "64")]
+fn load(counter: &Counter) -> u64 {
+    counter.load(Ordering::Relaxed)
+}
+
+#[cfg(not(target_has_atomic = "64"))]
+fn load(counter: &Counter) -> u64 {
+    u64::from(counter.load(Ordering::Relaxed))
+}
+
+/// Replaces the count `c` with `f(c)` atomically; `false` if `f` refuses.
+/// Never inlined, so `tools/asm-audit.py` finds its CMPXCHG here, on
+/// public lengths only.
+#[inline(never)]
+fn update(counter: &Counter, f: impl Fn(Stored) -> Option<Stored>) -> bool {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = f(current) else {
+            return false;
+        };
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// `value`, saturated to the counter's width.
+fn narrow(value: u64) -> Stored {
+    Stored::try_from(value).unwrap_or(Stored::MAX)
+}
+
+/// Seals under random nonces. Below 128 bits, nonces collide: SP 800-38D
+/// §8.3 allows `2^32` random 96-bit IVs per key, which this applies to every
+/// nonce under 16 bytes.
+pub(super) struct RandomNonces(Counter);
+
+impl RandomNonces {
+    pub(super) const fn new() -> Self {
+        Self(Counter::new(0))
+    }
+
+    /// Takes one nonce of `len` bytes; `false` once they run out.
+    pub(super) fn take(&self, len: usize) -> bool {
+        len >= 16 || charge(&self.0, 1, 1 << 32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Seals are charged by length and refused, uncharged, past the
+    /// budget; an open runs only if its failure would fit, and failed opens
+    /// spend it too where the bound says so.
+    #[test]
+    fn data_budget_is_charged_by_length() {
+        let blocks = rand::random_range(1..100u64);
+        let limits = Limits {
+            seal: Charge::BlocksPlusOne,
+            failure_data: Charge::BlocksPlusOne,
+            data: 3 * (blocks + 1),
+            failure: Charge::Nothing,
+            forgeries: UNLIMITED,
+        };
+        let len = usize::try_from(blocks * 16).unwrap();
+        let usage = Usage::new();
+        assert!(usage.seal(&limits, 0, len));
+        assert!(usage.seal(&limits, len - 15, 0));
+        assert!(!usage.seal(&limits, 0, len + 1));
+        assert!(usage.may_open(&limits, 0, len));
+        assert!(!usage.may_open(&limits, 0, len + 16));
+        usage.failed(&limits, 0, len + 16);
+        assert!(!usage.may_open(&limits, 0, 0));
+        assert!(!usage.seal(&limits, 0, 0));
+    }
+}

@@ -37,9 +37,11 @@ pub(crate) trait Aead: Sized {
 }
 
 /// The computed tag, cut to the given tag's length, compared in constant
-/// time.
-fn tag_matches(computed: &Block, tag: &[u8]) -> Choice {
-    crate::platform::ct::bytes_equal(computed.get(..tag.len()).unwrap_or_default(), tag)
+/// time, then wiped: on failure it is the forgery the caller lacked.
+fn tag_matches(mut computed: Block, tag: &[u8]) -> Choice {
+    let ok = crate::platform::ct::bytes_equal(computed.get(..tag.len()).unwrap_or_default(), tag);
+    crate::platform::zeroize::overwrite(&mut computed, [0; crate::block::BLOCK_LEN]);
+    ok
 }
 
 /// Bit lengths for the GCM and GCM-SIV length blocks. Inputs are bounded

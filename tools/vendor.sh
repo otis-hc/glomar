@@ -81,7 +81,8 @@ WYCHEPROOF_FILES=(
     hmac_sha3_224_test hmac_sha3_256_test hmac_sha3_384_test hmac_sha3_512_test
     hkdf_sha1_test hkdf_sha256_test hkdf_sha384_test hkdf_sha512_test
     aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_cmac_test
-    aes_cbc_pkcs5_test aes_xts_test aes_wrap_test
+    aes_cbc_pkcs5_test aes_xts_test aes_wrap_test aes_kwp_test aes_gmac_test
+    kmac128_no_customization_test kmac256_no_customization_test
     chacha20_poly1305_test xchacha20_poly1305_test
     rsa_signature_2048_sha256_test rsa_signature_2048_sha512_test rsa_signature_3072_sha384_test
     rsa_signature_4096_sha512_test rsa_signature_8192_sha256_test
@@ -95,10 +96,11 @@ WYCHEPROOF_FILES=(
 ACVP_DIRS=(
     SHA2-224-1.0 SHA2-256-1.0 SHA2-384-1.0 SHA2-512-1.0 SHA2-512-224-1.0 SHA2-512-256-1.0
     SHA3-224-2.0 SHA3-256-2.0 SHA3-384-2.0 SHA3-512-2.0
-    SHAKE-128-1.0 SHAKE-256-1.0
+    SHAKE-128-1.0 SHAKE-256-1.0 cSHAKE-128-1.0 cSHAKE-256-1.0 KMAC-128-1.0 KMAC-256-1.0
     EDDSA-KeyGen-1.0 EDDSA-SigGen-1.0 EDDSA-SigVer-1.0
     ACVP-AES-ECB-1.0 ACVP-AES-CBC-1.0 ACVP-AES-CFB128-1.0 ACVP-AES-CTR-1.0 ACVP-AES-XTS-2.0
     ACVP-AES-GCM-1.0 ACVP-AES-GCM-SIV-1.0 ACVP-AES-CCM-1.0 CMAC-AES-1.0 ACVP-AES-KW-1.0
+    ACVP-AES-KWP-1.0 ACVP-AES-GMAC-1.0
     RSA-SigVer-FIPS186-5 RSA-SigGen-FIPS186-5 RSA-SignaturePrimitive-2.0
     RSA-DecryptionPrimitive-Sp800-56Br2
     HMAC-SHA-1-2.0 HMAC-SHA2-224-2.0 HMAC-SHA2-256-2.0 HMAC-SHA2-384-2.0 HMAC-SHA2-512-2.0

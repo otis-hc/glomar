@@ -54,10 +54,11 @@ fn barrier(mut value: u64) -> u64 {
 pub(crate) struct Choice(u8);
 
 impl Choice {
-    /// `bit` must be 0 or 1.
+    /// `bit` should be 0 or 1; only its low bit is kept, so [`Self::mask`]
+    /// is always `0` or `0xff`.
     #[inline]
     pub(crate) fn from_bit(bit: u8) -> Self {
-        let [low, ..] = barrier(u64::from(bit)).to_le_bytes();
+        let [low, ..] = barrier(u64::from(bit & 1)).to_le_bytes();
         Self(low)
     }
 

@@ -369,7 +369,7 @@ macro_rules! bulk {
         $(#[$doc])*
         #[target_feature(enable = $features)]
         fn $name<'a>(keys: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &'a mut [Block]) -> &'a mut [Block] {
-            let keys = keys.map(|key| $broadcast(load128(&key)));
+            let mut keys = keys.map(|key| $broadcast(load128(&key)));
             let [first, ..] = keys;
             let middle = keys.get(1..rounds).unwrap_or_default();
             let last = keys.get(rounds).copied().unwrap_or(first);
@@ -401,6 +401,7 @@ macro_rules! bulk {
                 let [s] = state;
                 *group = $store(s);
             }
+            overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
             rest
         }
     };

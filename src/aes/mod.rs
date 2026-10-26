@@ -1,10 +1,14 @@
 //! The AES block cipher (FIPS 197) for AES-128, AES-192 and AES-256.
 //!
 //! [`Aes`] picks the best implementation for the CPU once per key (see
-//! [`crate::platform::cpu`]): VAES on 512- or 256-bit registers, AES-NI, or
-//! bitsliced software, behind [`BlockCipher`], so every mode is the same code
+//! [`crate::platform::cpu`]): VAES on 512- or 256-bit registers, AES-NI, the
+//! Armv8 AES instructions, or bitsliced software, behind [`BlockCipher`], so every mode is the same code
 //! for each.
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(all(target_arch = "aarch64", miri))]
+mod aarch64_miri;
 mod soft;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
@@ -35,6 +39,8 @@ enum Keys {
     Vaes256(x86::RoundKeys, cpu::Vaes256),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Vaes512(x86::RoundKeys, cpu::Vaes512),
+    #[cfg(target_arch = "aarch64")]
+    Arm(aarch64::RoundKeys, cpu::ArmAes),
 }
 
 impl Aes {
@@ -58,6 +64,8 @@ impl Aes {
             AesTier::Vaes256(t) => Keys::Vaes256(hardware_keys((&t).into(), key, rounds), t),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             AesTier::Vaes512(t) => Keys::Vaes512(hardware_keys((&t).into(), key, rounds), t),
+            #[cfg(target_arch = "aarch64")]
+            AesTier::ArmAes(t) => Keys::Arm(aarch64::RoundKeys::new(t, key), t),
         };
         Self { rounds, keys }
     }
@@ -79,6 +87,8 @@ impl BlockCipher for Aes {
             Keys::Vaes256(k, t) => x86::encrypt_vaes256(t.into(), k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes512(k, t) => x86::encrypt_vaes512(t.into(), k, rounds, blocks),
+            #[cfg(target_arch = "aarch64")]
+            Keys::Arm(k, t) => aarch64::encrypt(*t, k, rounds, blocks),
         }
     }
 
@@ -92,6 +102,8 @@ impl BlockCipher for Aes {
             Keys::Vaes256(k, t) => x86::decrypt_vaes256(t.into(), k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes512(k, t) => x86::decrypt_vaes512(t.into(), k, rounds, blocks),
+            #[cfg(target_arch = "aarch64")]
+            Keys::Arm(k, t) => aarch64::decrypt(*t, k, rounds, blocks),
         }
     }
 

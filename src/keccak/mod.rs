@@ -2,10 +2,16 @@
 //!
 //! The state is 25 lanes, `A[x, y]` at index `x + 5y`. Only XOR, AND, NOT and
 //! fixed rotations: constant time by construction. [`parallel`] runs four or
-//! eight states at once, in SIMD lanes where the CPU has them, for the
+//! eight states at once, in SIMD lanes where the CPU has them (two per
+//! register with `AArch64`'s `FEAT_SHA3`), for the
 //! independent hashes of ML-KEM, ML-DSA and SLH-DSA.
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(all(target_arch = "aarch64", miri))]
+mod aarch64_miri;
 pub(crate) mod parallel;
+pub(crate) mod sp800_185;
 pub(crate) mod sponge;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;

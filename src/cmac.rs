@@ -185,7 +185,9 @@ impl Context {
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
         let _dit = crate::platform::dit::enable();
-        let ok = ct::bytes_equal(&self.state.finish(), tag);
+        let mut expected = self.state.finish();
+        let ok = ct::bytes_equal(&expected, tag);
+        crate::platform::zeroize::overwrite(&mut expected, [0; TAG_LEN]);
         if ok.bit() == 1 {
             Ok(())
         } else {

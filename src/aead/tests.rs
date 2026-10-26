@@ -439,3 +439,72 @@ fn gcm_refuses_other_nonce_lengths() {
     );
     assert!(in_out[..32].iter().all(|&b| b == 0), "nonce length {len}");
 }
+
+/// A randomized-nonce key draws a fresh nonce of the algorithm's length
+/// per seal, and opens what it sealed.
+#[test]
+fn randomized_nonce_keys_round_trip() {
+    for algorithm in [
+        &AES_128_GCM,
+        &AES_256_GCM_SIV,
+        &CHACHA20_POLY1305,
+        &XCHACHA20_POLY1305,
+    ] {
+        let key_bytes: Vec<u8> = (0..algorithm.key_len()).map(|_| rand::random()).collect();
+        let key = RandomizedNonceKey::new(algorithm, &key_bytes).unwrap();
+        let msg: Vec<u8> = (0..rand::random_range(0..100))
+            .map(|_| rand::random())
+            .collect();
+        let mut sealed = msg.clone();
+        let nonce = key
+            .seal_in_place_append_tag(Aad::from(b"ad"), &mut sealed)
+            .unwrap();
+        let (other, _) = key
+            .seal_in_place_separate_tag(Aad::empty(), &mut [])
+            .unwrap();
+        assert_eq!(nonce.as_ref().len(), algorithm.nonce_len());
+        assert_ne!(nonce.as_ref(), other.as_ref());
+        assert_eq!(
+            key.open_in_place(nonce, Aad::from(b"ad"), &mut sealed)
+                .unwrap(),
+            msg
+        );
+    }
+}
+
+/// `CCM_8`'s integrity limit (draft-irtf-cfrg-aead-limits §6.5): 64
+/// forgery attempts, the last of which could succeed. After 63 rejected
+/// forgeries the key still opens genuine messages; after the 64th it
+/// refuses everything.
+#[test]
+fn ccm_8_key_dies_after_its_forgery_budget() {
+    let key =
+        LessSafeKey::new(UnboundKey::new(&AES_128_CCM_8, &rand::random::<[u8; 16]>()).unwrap());
+    let nonce = rand::random::<[u8; 12]>();
+    let mut genuine = rand::random::<[u8; 24]>().to_vec();
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::empty(),
+        &mut genuine,
+    )
+    .unwrap();
+    let open = |data: &[u8]| {
+        let mut data = data.to_vec();
+        key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut data)
+            .is_ok()
+    };
+    let mut forged = genuine.clone();
+    let flip = rand::random_range(0..forged.len());
+    forged[flip] ^= 1;
+    for _ in 0..63 {
+        assert!(!open(&forged));
+    }
+    assert!(open(&genuine));
+    assert!(!open(&forged));
+    assert!(!open(&genuine));
+    let mut more = std::vec![0; 8];
+    assert!(
+        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut more)
+            .is_err()
+    );
+}

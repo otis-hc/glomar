@@ -30,6 +30,11 @@ impl<const RATE: usize> Sponge<RATE> {
         self.buffer.update(data, |block| absorb(state, block));
     }
 
+    /// Bytes absorbed since the last whole block, below `RATE`.
+    pub(crate) const fn buffered(&self) -> usize {
+        self.buffer.len()
+    }
+
     /// Pads with `suffix` and pad10*1 (FIPS 202 §5.1) and switches to
     /// squeezing.
     pub(crate) fn finish(mut self, suffix: u8) -> Squeeze<RATE> {

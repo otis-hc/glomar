@@ -1,7 +1,12 @@
 //! SHA-1, transcribed from FIPS 180-4 §6.1, for legacy protocols only: it is
 //! broken for collision resistance (`SHAttered`, 2017). Only add, rotate and
-//! logic ops: constant time by construction. Uses SHA-NI where available.
+//! logic ops: constant time by construction. Uses SHA-NI or the Armv8 SHA-1
+//! instructions where available.
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(all(target_arch = "aarch64", miri))]
+mod aarch64_miri;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), miri))]
@@ -52,6 +57,8 @@ impl Sha1 {
             Sha1Tier::SoftSha1(_) => blocks.iter().for_each(|block| compress(state, block)),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
+            #[cfg(target_arch = "aarch64")]
+            Sha1Tier::ArmSha1(t) => aarch64::sha1(t, state, blocks),
         });
     }
 
@@ -156,20 +163,29 @@ mod tests {
         }
     }
 
-    /// SHA-NI, where the CPU (or Miri's target features) has it, against the
-    /// portable compression.
+    /// SHA-NI or the Arm SHA-1 instructions, where the CPU (or Miri's
+    /// target features) has them, against the portable compression.
     #[test]
     fn tiers_agree() {
+        let blocks: std::vec::Vec<[u8; 64]> = (0..3).map(|_| rand::random()).collect();
+        let mut software = IV;
+        for block in &blocks {
+            compress(&mut software, block);
+        }
+        let mut hardware = std::vec::Vec::new();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if let Some(token) = crate::platform::cpu::Sha1Ni::get() {
-            let blocks: std::vec::Vec<[u8; 64]> = (0..3).map(|_| rand::random()).collect();
-            let (mut hardware, mut software) = (IV, IV);
-            x86::sha1(token, &mut hardware, &blocks);
-            for block in &blocks {
-                compress(&mut software, block);
-            }
-            assert_eq!(hardware, software);
+            let mut state = IV;
+            x86::sha1(token, &mut state, &blocks);
+            hardware.push(state);
         }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(token) = crate::platform::cpu::ArmSha1::get() {
+            let mut state = IV;
+            aarch64::sha1(token, &mut state, &blocks);
+            hardware.push(state);
+        }
+        assert!(hardware.iter().all(|state| *state == software));
     }
 
     /// Agrees with `ring` on random messages fed in two random pieces.

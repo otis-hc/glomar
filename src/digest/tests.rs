@@ -282,3 +282,85 @@ fn xof_streams_split_anywhere() {
         assert_eq!(pieces, shake(algorithm, &msg, len), "{algorithm:?}");
     }
 }
+
+fn cshake(algorithm: &'static XofAlgorithm, n: &[u8], s: &[u8], msg: &[u8], len: usize) -> Vec<u8> {
+    let mut xof = XofContext::new_cshake(algorithm, n, s);
+    xof.update(msg);
+    let mut out = std::vec![0; len];
+    xof.finish().squeeze(&mut out);
+    out
+}
+
+/// SP 800-185's cSHAKE samples (NIST CSRC, `cSHAKE_samples.pdf`), NIST
+/// ACVP's byte-aligned cases, and cSHAKE without name or customization
+/// being SHAKE.
+#[test]
+fn cshake_vectors() {
+    let (short, long): (Vec<u8>, Vec<u8>) = ((0..4).collect(), (0..200).collect());
+    let s = b"Email Signature".as_slice();
+    for (algorithm, msg, out) in [
+        (
+            &SHAKE128,
+            &short,
+            "c1c36925b6409a04f1b504fcbca9d82b4017277cb5ed2b2065fc1d3814d5aaf5",
+        ),
+        (
+            &SHAKE128,
+            &long,
+            "c5221d50e4f822d96a2e8881a961420f294b7b24fe3d2094baed2c6524cc166b",
+        ),
+        (
+            &SHAKE256,
+            &short,
+            "d008828e2b80ac9d2218ffee1d070c48b8e4c87bff32c9699d5b6896eee0edd164020e2be0560858d9c00c037e34a96937c561a74c412bb4c746469527281c8c",
+        ),
+        (
+            &SHAKE256,
+            &long,
+            "07dc27b11e51fbac75bc7b3c1d983e8b4b85fb1defaf218912ac864302730917 27f42b17ed1df63e8ec118f04b23633c1dfb1574c8fb55cb45da8e25afb092bb",
+        ),
+    ] {
+        let out = hex(&out.replace(' ', ""));
+        assert_eq!(
+            cshake(algorithm, b"", s, msg, out.len()),
+            out,
+            "{algorithm:?}"
+        );
+    }
+    let mut checked = 0;
+    for (dir, algorithm) in [("cSHAKE-128-1.0", &SHAKE128), ("cSHAKE-256-1.0", &SHAKE256)] {
+        for case in Acvp::load(dir).cases() {
+            let (g, t, e) = (case.group, case.test, case.expected);
+            let bits = |n: &str| t[n].as_u64().unwrap();
+            if g["testType"] != "AFT" || bits("len") & 7 != 0 || bits("outLen") & 7 != 0 {
+                continue;
+            }
+            let custom = |n: &str| t[n].as_str().unwrap().as_bytes().to_vec();
+            let s = t["customizationHex"]
+                .as_str()
+                .map_or_else(|| custom("customization"), hex);
+            let len = usize::try_from(bits("outLen") >> 3).unwrap();
+            let md = cshake(
+                algorithm,
+                &custom("functionName"),
+                &s,
+                &hex(t["msg"].as_str().unwrap()),
+                len,
+            );
+            assert_eq!(
+                md,
+                hex(e["md"].as_str().unwrap()),
+                "{dir} tcId {}",
+                t["tcId"]
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2, "only {checked} ACVP cases checked");
+    let msg: [u8; 50] = rand::random();
+    let mut shake = XofContext::new(&SHAKE256);
+    shake.update(&msg);
+    let mut expected = [0; 40];
+    shake.finish().squeeze(&mut expected);
+    assert_eq!(cshake(&SHAKE256, b"", b"", &msg, 40), expected);
+}

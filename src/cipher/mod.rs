@@ -550,7 +550,7 @@ impl PaddedBlockDecryptingKey {
     /// # Errors
     ///
     /// [`Unspecified`] if the context or length does not suit the mode or the
-    /// padding is invalid.
+    /// padding is invalid; on invalid padding `in_out` is zeroed.
     pub fn decrypt<'in_out>(
         &self,
         in_out: &'in_out mut [u8],
@@ -559,6 +559,7 @@ impl PaddedBlockDecryptingKey {
         let _dit = crate::platform::dit::enable();
         let plaintext = self.inner.decrypt(in_out, context)?;
         let (valid, len) = pkcs7::unpad(plaintext);
+        crate::platform::ct::keep_or_wipe(plaintext, valid);
         if valid.bit() == 1 {
             plaintext.get_mut(..len).ok_or(Unspecified)
         } else {

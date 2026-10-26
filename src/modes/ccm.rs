@@ -39,7 +39,7 @@ impl<C: BlockCipher> Aead for Key<C> {
         self.ctr(nonce, &mut mask, in_out);
         let mut expected = self.mac(nonce, aad, in_out);
         xor_into(&mut expected, &mask);
-        let ok = tag_matches(&expected, tag);
+        let ok = tag_matches(expected, tag);
         ct::keep_or_wipe(in_out, ok);
         overwrite(&mut expected, [0; BLOCK_LEN]);
         ok

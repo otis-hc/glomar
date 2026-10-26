@@ -20,6 +20,7 @@ use crate::platform::ct;
 /// assert!(verify_slices_are_equal(b"tag", b"tah").is_err());
 /// ```
 pub fn verify_slices_are_equal(a: &[u8], b: &[u8]) -> Result<(), Unspecified> {
+    let _dit = crate::platform::dit::enable();
     if ct::bytes_equal(a, b).bit() == 1 {
         Ok(())
     } else {

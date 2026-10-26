@@ -99,3 +99,88 @@ fn matches_rustcrypto() {
         assert_eq!(unwrap_with(&raw_key, &theirs).unwrap(), pt);
     }
 }
+
+fn wrap_padded_with(raw_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Unspecified> {
+    let mut out = std::vec![0; plaintext.len().next_multiple_of(8) + 8];
+    AesKek::new(cipher(raw_key.len()).unwrap(), raw_key)?
+        .wrap_with_padding(plaintext, &mut out)
+        .map(|o| o.to_vec())
+}
+
+fn unwrap_padded_with(raw_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Unspecified> {
+    let mut out = std::vec![0; ciphertext.len()];
+    AesKek::new(cipher(raw_key.len()).unwrap(), raw_key)?
+        .unwrap_with_padding(ciphertext, &mut out)
+        .map(|o| o.to_vec())
+}
+
+/// KWP: NIST ACVP (forward cipher), Wycheproof, and `RustCrypto`'s `aes-kw`
+/// on random keys and key data of random length, the one-block case
+/// (up to 8 bytes) included.
+#[test]
+fn kwp_vectors_and_rustcrypto() {
+    use ::aes_kw::cipher::KeyInit;
+    let mut checked = 0;
+    let set = Acvp::load("ACVP-AES-KWP-1.0");
+    for case in set.cases() {
+        let (g, t, e) = (case.group, case.test, case.expected);
+        if g["kwCipher"] != "cipher" {
+            continue;
+        }
+        let raw_key = hex(t["key"].as_str().unwrap());
+        if g["direction"] == "encrypt" {
+            let ct = wrap_padded_with(&raw_key, &hex(t["pt"].as_str().unwrap())).unwrap();
+            assert_eq!(ct, hex(e["ct"].as_str().unwrap()), "tcId {}", t["tcId"]);
+        } else {
+            let pt = unwrap_padded_with(&raw_key, &hex(t["ct"].as_str().unwrap())).ok();
+            assert_eq!(pt, e["pt"].as_str().map(hex), "tcId {}", t["tcId"]);
+        }
+        checked += 1;
+    }
+    for group in wycheproof("aes_kwp_test")["testGroups"].as_array().unwrap() {
+        for t in group["tests"].as_array().unwrap() {
+            let field = |name: &str| hex(t[name].as_str().unwrap());
+            let (raw_key, msg, ct) = (field("key"), field("msg"), field("ct"));
+            if cipher(raw_key.len()).is_none() {
+                continue;
+            }
+            let unwrapped = unwrap_padded_with(&raw_key, &ct);
+            if t["result"] == "valid" {
+                assert_eq!(
+                    wrap_padded_with(&raw_key, &msg).unwrap(),
+                    ct,
+                    "tcId {}",
+                    t["tcId"]
+                );
+                assert_eq!(unwrapped.unwrap(), msg, "tcId {}", t["tcId"]);
+            } else {
+                assert!(unwrapped.is_err(), "tcId {}", t["tcId"]);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 200, "only {checked} cases checked");
+
+    for key_len in [16, 24, 32] {
+        let raw_key: Vec<u8> = (0..key_len).map(|_| rand::random()).collect();
+        let pt: Vec<u8> = (0..rand::random_range(1..100))
+            .map(|_| rand::random())
+            .collect();
+        let mut buf = std::vec![0; pt.len().next_multiple_of(8) + 8];
+        let theirs = match key_len {
+            16 => ::aes_kw::KwpAes128::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut buf),
+            24 => ::aes_kw::KwpAes192::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut buf),
+            _ => ::aes_kw::KwpAes256::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut buf),
+        }
+        .unwrap()
+        .to_vec();
+        assert_eq!(wrap_padded_with(&raw_key, &pt).unwrap(), theirs);
+        assert_eq!(unwrap_padded_with(&raw_key, &theirs).unwrap(), pt);
+    }
+}

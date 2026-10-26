@@ -30,6 +30,8 @@
 //! [`aead::CHACHA20_POLY1305`]: crate::aead::CHACHA20_POLY1305
 //! [`aead::XCHACHA20_POLY1305`]: crate::aead::XCHACHA20_POLY1305
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
 #[cfg(test)]
 mod tests;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -53,7 +55,7 @@ macro_rules! quarter_round {
         $x[$b] = $rotl!($xor($x[$b], $x[$c]), 7);
     };
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 use quarter_round;
 
 /// The 20 rounds (RFC 8439 §2.3) on `$x`, 16 words of any lane width:
@@ -72,8 +74,39 @@ macro_rules! chacha_rounds {
         }
     };
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 use chacha_rounds;
+
+/// `4 * $lanes` keystream blocks from `$state`, the block counter (word 12)
+/// stepping by `$offsets` across 32-bit lanes.
+macro_rules! blocks {
+    ($state:expr, $lanes:literal, $splat:path, $offsets:expr, $add:path, $xor:path, $rotl:ident, $transpose:path, $store:path) => {{
+        let mut input = (*$state).map(|w| $splat(w.cast_signed()));
+        input[12] = $add(input[12], $offsets);
+        let mut x = input;
+        chacha_rounds!(x, $add, $xor, $rotl);
+        let mut out = [[0; BLOCK_LEN]; 4 * $lanes];
+        let groups = x.as_chunks::<4>().0.iter().zip(input.as_chunks::<4>().0);
+        for (g, ([a, b, c, d], [ia, ib, ic, id])) in groups.enumerate() {
+            let words = [$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)];
+            let rows = $transpose(words).map(|row| $store(row));
+            for (lane, quad) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                for (block, row) in quad.iter_mut().zip(&rows) {
+                    if let (Some(dst), Some(src)) =
+                        (block.as_chunks_mut::<16>().0.get_mut(g), row.get(lane))
+                    {
+                        *dst = *src;
+                    }
+                }
+            }
+        }
+        overwrite(&mut x, [$splat(0); 16]);
+        overwrite(&mut input, [$splat(0); 16]);
+        out
+    }};
+}
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+use blocks;
 
 const fn add(a: u32, b: u32) -> u32 {
     a.wrapping_add(b)
@@ -241,6 +274,8 @@ fn apply_keystream_with(tier: ChaChaTier, state: &mut [u32; 16], in_out: &mut [u
         ChaChaTier::ChaChaAvx2(t) => x86::apply_avx2(t, state, in_out),
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         ChaChaTier::ChaChaSsse3(t) => x86::apply_ssse3(t, state, in_out),
+        #[cfg(target_arch = "aarch64")]
+        ChaChaTier::ChaChaNeon(t) => aarch64::apply_neon(t, state, in_out),
         ChaChaTier::SoftChaCha(_) => {
             xor_blocks(state, in_out, 0, |s| [block(s)]);
         }

@@ -11,6 +11,8 @@ pub(crate) fn tiers() -> Vec<AesTier> {
         tiers.extend(cpu::Vaes256::get().map(AesTier::Vaes256));
         tiers.extend(cpu::Vaes512::get().map(AesTier::Vaes512));
     }
+    #[cfg(target_arch = "aarch64")]
+    tiers.extend(cpu::ArmAes::get().map(AesTier::ArmAes));
     tiers
 }
 

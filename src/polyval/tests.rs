@@ -11,6 +11,8 @@ pub(crate) fn tiers() -> Vec<ClmulTier> {
         tiers.extend(cpu::Vpclmul256::get().map(ClmulTier::Vpclmul256));
         tiers.extend(cpu::Vpclmul512::get().map(ClmulTier::Vpclmul512));
     }
+    #[cfg(target_arch = "aarch64")]
+    tiers.extend(cpu::Pmull::get().map(ClmulTier::Pmull));
     tiers
 }
 
