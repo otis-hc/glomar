@@ -26,7 +26,7 @@ enum Key {
 impl Key {
     fn new(mode: Mode, key: &[u8], nonce_len: usize, tag_len: usize) -> Option<Self> {
         let ok = match mode {
-            Mode::Gcm => nonce_len >= 1 && (4..=16).contains(&tag_len),
+            Mode::Gcm => nonce_len == 12 && (4..=16).contains(&tag_len),
             Mode::GcmSiv | Mode::ChaCha => nonce_len == 12 && tag_len == 16,
             Mode::Ccm => {
                 (7..=13).contains(&nonce_len) && (4..=16).contains(&tag_len) && tag_len & 1 == 0
@@ -135,7 +135,7 @@ fn acvp() {
             }
             checked += 1;
         }
-        assert!(checked >= 60, "{dir}: only {checked} cases checked");
+        assert!(checked >= 30, "{dir}: only {checked} cases checked");
     }
 }
 
@@ -332,4 +332,110 @@ fn matches_rustcrypto() {
             "{algorithm:?}: plaintext released"
         );
     }
+}
+
+/// Nonces from a counter that fails after `limit` of them, and keeps failing.
+struct Counter {
+    next: u64,
+    limit: u64,
+}
+
+impl NonceSequence for Counter {
+    fn advance(&mut self) -> Result<Nonce, Unspecified> {
+        if self.next >= self.limit {
+            return Err(Unspecified);
+        }
+        self.next += 1;
+        let mut nonce = [0; NONCE_LEN];
+        nonce[4..].copy_from_slice(&self.next.to_be_bytes());
+        Ok(Nonce::assume_unique_for_key(nonce))
+    }
+}
+
+/// `SealingKey` and `OpeningKey` take the nonces of their sequences in
+/// step, agree with `LessSafeKey` under the same nonce, and fail once the
+/// sequence is exhausted, without touching the buffer.
+#[test]
+fn bound_keys_follow_their_nonce_sequences() {
+    let key_bytes: [u8; 32] = rand::random();
+    let unbound = || UnboundKey::new(&CHACHA20_POLY1305, &key_bytes).unwrap();
+    let limit = rand::random_range(1..8);
+    let mut sealing = SealingKey::new(unbound(), Counter { next: 0, limit });
+    let mut opening = OpeningKey::new(unbound(), Counter { next: 0, limit });
+    let less_safe = LessSafeKey::new(unbound());
+    for i in 1..=limit {
+        let msg: Vec<u8> = (0..rand::random_range(0..100))
+            .map(|_| rand::random())
+            .collect();
+        let mut sealed = msg.clone();
+        sealing
+            .seal_in_place_append_tag(Aad::empty(), &mut sealed)
+            .unwrap();
+        let mut nonce = [0; NONCE_LEN];
+        nonce[4..].copy_from_slice(&i.to_be_bytes());
+        let mut expected = msg.clone();
+        less_safe
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::empty(),
+                &mut expected,
+            )
+            .unwrap();
+        assert_eq!(sealed, expected);
+        assert_eq!(
+            opening.open_in_place(Aad::empty(), &mut sealed).unwrap(),
+            msg
+        );
+    }
+    let mut buffer = std::vec![7; 40];
+    assert!(
+        sealing
+            .seal_in_place_separate_tag(Aad::empty(), &mut buffer)
+            .is_err()
+    );
+    assert!(opening.open_within(Aad::empty(), &mut buffer, 0..).is_err());
+    assert_eq!(buffer, [7; 40]);
+}
+
+/// `open_within` refuses a range that starts past the end or leaves no
+/// room for the tag, before decrypting anything.
+#[test]
+fn open_within_rejects_impossible_ranges() {
+    let key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &rand::random::<[u8; 16]>()).unwrap());
+    let len = rand::random_range(0..64);
+    let mut in_out = std::vec![9; len];
+    let nonce = || Nonce::assume_unique_for_key(rand::random());
+    // Past the end, or leaving fewer than 16 bytes for the tag.
+    for start in [len + 1 + rand::random_range(0..8), len.saturating_sub(15)] {
+        assert!(
+            key.open_within(nonce(), Aad::empty(), &mut in_out, start..)
+                .is_err()
+        );
+        assert_eq!(in_out, std::vec![9; len], "start {start}");
+    }
+}
+
+/// AES-GCM takes 96-bit nonces only: any other length fails to seal, and
+/// fails to open with the plaintext area wiped.
+#[test]
+fn gcm_refuses_other_nonce_lengths() {
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &rand::random::<[u8; 32]>()).unwrap());
+    assert_eq!(AES_256_GCM.nonce_lens(), 12..=12);
+    let len = loop {
+        let len = rand::random_range(1..=MAX_NONCE_LEN);
+        if len != NONCE_LEN {
+            break len;
+        }
+    };
+    let nonce = || Nonce::try_assume_unique_for_key(&std::vec![1; len]).unwrap();
+    let mut in_out = std::vec![7; 48];
+    assert!(
+        key.seal_in_place_separate_tag(nonce(), Aad::empty(), &mut in_out)
+            .is_err()
+    );
+    assert!(
+        key.open_in_place(nonce(), Aad::empty(), &mut in_out)
+            .is_err()
+    );
+    assert!(in_out[..32].iter().all(|&b| b == 0), "nonce length {len}");
 }

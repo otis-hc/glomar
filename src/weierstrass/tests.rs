@@ -4,7 +4,7 @@ use super::p521::P521;
 use super::secp256k1::Secp256k1;
 use super::*;
 use crate::rand::SystemRandom;
-use crate::test_vectors::{hex, wycheproof};
+use crate::test_vectors::{Acvp, hex, wycheproof};
 use std::vec::Vec;
 
 /// Big-endian hex as exactly `len` bytes, dropping Wycheproof's sign byte.
@@ -124,4 +124,113 @@ fn wycheproof_ecdh_vectors() {
         "ecdh_secp256k1_test",
         "3056301006072a8648ce3d020106052b8104000a034200",
     );
+}
+
+/// The ACVP hash names this crate's digests answer to.
+fn acvp_digest(name: &serde_json::Value) -> Option<&'static crate::digest::Algorithm> {
+    use crate::digest::*;
+    Some(match name.as_str()? {
+        "SHA2-224" => &SHA224,
+        "SHA2-256" => &SHA256,
+        "SHA2-384" => &SHA384,
+        "SHA2-512" => &SHA512,
+        "SHA2-512/224" => &SHA512_224,
+        "SHA2-512/256" => &SHA512_256,
+        "SHA3-224" => &SHA3_224,
+        "SHA3-256" => &SHA3_256,
+        "SHA3-384" => &SHA3_384,
+        "SHA3-512" => &SHA3_512,
+        _ => return None,
+    })
+}
+
+/// NIST ACVP ECDSA (FIPS 186-5) on one curve: `KeyGen`'s `Q` is `[d]G`;
+/// `KeyVer` accepts exactly the valid public keys; `SigVer` exactly the
+/// valid signatures; and `SigGen`'s signatures, made under each group's key
+/// with a random nonce, verify. SHAKE and SP 800-106 randomized hashing are not
+/// offered and are skipped. Returns the number of cases checked.
+fn acvp_ecdsa<C: Curve>(curve: &str) -> usize {
+    let text = |v: &serde_json::Value, n: &str| std::string::String::from(v[n].as_str().unwrap());
+    // `None` for a coordinate too long to be any field element.
+    let coordinate = |v: &serde_json::Value, n: &str| {
+        let bytes = hex(v[n].as_str().unwrap());
+        let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+        let digits = &bytes[start..];
+        (digits.len() <= C::Fe::LEN).then(|| fixed(&text(v, n), C::Fe::LEN))
+    };
+    let point = |v: &serde_json::Value| {
+        let (x, y) = (coordinate(v, "qx")?, coordinate(v, "qy")?);
+        Some([&[4][..], &x, &y].concat())
+    };
+    let mut checked = 0;
+    let set = Acvp::load("ECDSA-KeyGen-FIPS186-5");
+    for case in set.cases().iter().filter(|c| c.group["curve"] == curve) {
+        let mut q = std::vec![0; point_len::<C>()];
+        public_key::<C>(&fixed(&text(case.expected, "d"), C::Scalar::LEN), &mut q).unwrap();
+        assert_eq!(
+            Some(q),
+            point(case.expected),
+            "KeyGen tcId {}",
+            case.test["tcId"]
+        );
+        checked += 1;
+    }
+    let set = Acvp::load("ECDSA-KeyVer-FIPS186-5");
+    for case in set.cases().iter().filter(|c| c.group["curve"] == curve) {
+        let decoded = point(case.test).and_then(|q| Affine::<C>::decode(&q));
+        let valid = case.expected["testPassed"].as_bool().unwrap();
+        assert_eq!(
+            decoded.is_some(),
+            valid,
+            "KeyVer tcId {}",
+            case.test["tcId"]
+        );
+        checked += 1;
+    }
+    for (dir, keys) in [
+        ("ECDSA-SigVer-FIPS186-5", false),
+        ("ECDSA-SigGen-FIPS186-5", true),
+    ] {
+        let set = Acvp::load(dir);
+        for case in set.cases().iter().filter(|c| c.group["curve"] == curve) {
+            // SP 800-106 randomized hashing signs a randomized message.
+            let Some(digest) = acvp_digest(&case.group["hashAlg"]) else {
+                continue;
+            };
+            if !case.group["conformance"].is_null() {
+                continue;
+            }
+            let (key, sig) = if keys {
+                (case.expected_group, case.expected)
+            } else {
+                (case.test, case.test)
+            };
+            let q = Affine::<C>::decode(&point(key).unwrap()).unwrap();
+            let (r, s) = (
+                fixed(&text(sig, "r"), C::Scalar::LEN),
+                fixed(&text(sig, "s"), C::Scalar::LEN),
+            );
+            let msg = hex(case.test["message"].as_str().unwrap());
+            let valid = case.expected["testPassed"].as_bool().unwrap_or(true);
+            assert_eq!(
+                ecdsa::verify::<C>(&q, digest, &msg, &r, &s),
+                valid,
+                "{dir} tcId {}",
+                case.test["tcId"]
+            );
+            checked += 1;
+        }
+    }
+    checked
+}
+
+#[test]
+fn acvp_ecdsa_vectors() {
+    for (curve, checked) in [
+        ("P-256", acvp_ecdsa::<P256>("P-256")),
+        ("P-384", acvp_ecdsa::<P384>("P-384")),
+        ("P-521", acvp_ecdsa::<P521>("P-521")),
+    ] {
+        assert!(checked >= 100, "{curve}: only {checked} cases");
+    }
 }

@@ -147,7 +147,10 @@ inherits = "release"
 lto = false
 panic = "abort"
 
-# Release codegen with symbols, for Valgrind constant-time checks.
+# Release codegen with symbols, for Valgrind constant-time checks. Aborting
+# on panic drops the landing pads, which only unwinding runs and
+# tools/panic-audit proves unreachable.
 [profile.ct]
 inherits = "release"
 debug = true
+panic = "abort"

@@ -3,7 +3,7 @@
 //!
 //! | Algorithm | Standard | Key | Nonce | Tag |
 //! |---|---|---|---|---|
-//! | [`AES_128_GCM`], [`AES_192_GCM`], [`AES_256_GCM`] | SP 800-38D | 16, 24, 32 | 1–128 (12 recommended) | 16 |
+//! | [`AES_128_GCM`], [`AES_192_GCM`], [`AES_256_GCM`] | SP 800-38D | 16, 24, 32 | 12 | 16 |
 //! | [`AES_128_GCM_SIV`], [`AES_256_GCM_SIV`] | RFC 8452 | 16, 32 | 12 | 16 |
 //! | [`AES_128_CCM`], [`AES_192_CCM`], [`AES_256_CCM`] | SP 800-38C, RFC 5116 | 16, 24, 32 | 12 | 16 |
 //! | [`AES_128_CCM_8`], [`AES_256_CCM_8`] | RFC 6655 | 16, 32 | 12 | 8 |
@@ -16,9 +16,6 @@
 //! Lengths are in bytes. [`Algorithm::nonce_len`] is the recommended nonce
 //! length, which [`Nonce::assume_unique_for_key`] produces; other lengths
 //! in the algorithm's range go through [`Nonce::try_assume_unique_for_key`].
-//! GCM's range of 1 to 128 bytes is deliberate (SP 800-38D §5.2.1.1); IVs
-//! other than 12 bytes are hashed into the counter block, so random ones
-//! have SP 800-38D §8.3's weaker bounds.
 //!
 //! Plaintext and associated data are bounded as each standard requires (GCM:
 //! `2^36 - 32` and `2^61 - 1` bytes; GCM-SIV: `2^36` each; OCB: `2^32 - 1`
@@ -216,11 +213,11 @@ macro_rules! algorithm {
 }
 
 algorithm!(/// AES-128 in GCM (SP 800-38D).
-    AES_128_GCM: Gcm, key 16, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
+    AES_128_GCM: Gcm, key 16, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
 algorithm!(/// AES-192 in GCM (SP 800-38D).
-    AES_192_GCM: Gcm, key 24, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
+    AES_192_GCM: Gcm, key 24, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
 algorithm!(/// AES-256 in GCM (SP 800-38D).
-    AES_256_GCM: Gcm, key 32, nonce 12 in 1..=MAX_NONCE_LEN, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
+    AES_256_GCM: Gcm, key 32, nonce 12 in 12..=12, tag 16, max GCM_MAX, aad GCM_AAD_MAX);
 algorithm!(/// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
     AES_128_GCM_SIV: GcmSiv, key 16, nonce 12 in 12..=12, tag 16, max GCM_SIV_MAX, aad GCM_SIV_MAX);
 algorithm!(/// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.

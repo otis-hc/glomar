@@ -142,18 +142,12 @@ extension is used where available.
   SHA-512/224, SHA-512/256, SHA3-224/256/384/512, and SHAKE128/256
   (`XofContext`).
 - `rand`: `SystemRandom`, `SecureRandom`, `generate`.
-- `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once,
-  for ML-KEM, ML-DSA and SLH-DSA.
+- `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once.
 
 ## Design decisions
 
 These are deliberate, not findings:
 
-- **AES-GCM accepts IVs of 1 to 128 bytes**, as SP 800-38D §5.2.1.1 defines
-  them and ACVP and Wycheproof test them. `nonce_len()` and
-  `Nonce::assume_unique_for_key` stay at the recommended 12 bytes; a
-  non-96-bit IV is hashed into the counter block, so random IVs then have
-  SP 800-38D §8.3's weaker collision bounds. `ring` accepts only 12 bytes.
 - **Signatures are hedged, not deterministic** (see above): Ed25519 and
   Ed448 as draft-irtf-cfrg-det-sigs-with-noise-05 §3 specifies, ECDSA as its
   §4 does, on top of RFC 6979. If the RNG fails, the deterministic nonce is
@@ -169,10 +163,12 @@ These are deliberate, not findings:
   private keys are two-prime, 2048 to 8192 bits (`ring`: 4096), with primes
   of a multiple of 512 bits and `65537 <= e < 2^33`; verification takes
   1024 to 8192 bits and `3 <= e < 2^33`. Multi-prime keys are rejected.
-- **RSA PKCS#1 v1.5 decryption returns `Err` on bad padding**, as
-  `aws-lc-rs` does. Its check is constant time (no Marvin-style timing
-  leak), but the `Ok`/`Err` result is itself Bleichenbacher's padding
-  oracle wherever an attacker can observe it: use OAEP.
+- **RSA PKCS#1 v1.5 decryption rejects bad padding implicitly**, as
+  OpenSSL 3.2 and later do by default (draft-irtf-cfrg-rsa-guidance §7.2),
+  where `aws-lc-rs` returns `Err`: it returns a pseudo-random message
+  derived from the key and ciphertext, byte for byte OpenSSL's, so there
+  is no Bleichenbacher oracle to observe. The protocol notices only when
+  the message fails to authenticate. Prefer OAEP for new designs.
 - **secp256k1 ECDSA accepts high `s`**, as FIPS 186-5 and SEC 1 define
   ECDSA; Bitcoin's low-`s` rule belongs to its protocol.
 

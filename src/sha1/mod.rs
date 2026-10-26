@@ -86,11 +86,18 @@ fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
         *word = u32::from_be_bytes(*bytes);
     }
     let mut v = *state;
-    for (&k, f) in K.iter().zip([ch, parity, maj, parity]) {
+    // The round function by quarter, matched rather than taken from an
+    // array of function pointers, which asm-audit cannot follow.
+    for (quarter, &k) in K.iter().enumerate() {
         for _ in 0..20 {
+            let f = match quarter {
+                0 => ch(v[1], v[2], v[3]),
+                2 => maj(v[1], v[2], v[3]),
+                _ => parity(v[1], v[2], v[3]),
+            };
             let t = v[0]
                 .rotate_left(5)
-                .wrapping_add(f(v[1], v[2], v[3]))
+                .wrapping_add(f)
                 .wrapping_add(v[4])
                 .wrapping_add(k)
                 .wrapping_add(w[0]);

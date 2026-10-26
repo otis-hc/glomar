@@ -38,8 +38,10 @@ has no undefined behaviour, never panics and never reads out of bounds.
 - Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts
   and integer division. Only the vendored fiat-crypto modules may use `as`.
 - `tools/panic-audit` links the whole public API only if no panic path survives
-  optimisation, with 1 and 16 codegen units; a probe with a deliberate panic
-  must fail to link.
+  optimisation, with 1 and 16 codegen units, software-only dispatch, the
+  `x86-64-v3` floor, opt-level `s`, and for AArch64; every public function
+  must be called there (`scripts/check.sh` checks by name), and a probe with
+  a deliberate panic must fail to link on the panic sentinel.
 
 **Timing side channels.** The adversary shares the core or an SMT sibling,
 runs cache attacks, and has precise timers. Secrets never influence control
@@ -58,7 +60,10 @@ flow, memory addresses, or operands of variable-latency instructions.
   below like the Rust code. Signature verification (Ed25519, Ed448, ECDSA,
   RSA) may be variable time (the Rust paths are): every input to it (key,
   message, signature) is public.
-- RSA signing and decryption share one constant-time core: Montgomery
+- RSA signing and decryption share one constant-time core, blinded as in
+  `BoringSSL` and `aws-lc`: it sees `x * r^e` for a fresh random `r`, and
+  its result is multiplied by `r^-1` (a constant-time binary extended GCD),
+  so its input is uniform and unrelated to `x`. The core: Montgomery
   multiplication with a masked final subtraction, a fixed 4-bit window
   whose table entries are read by scanning the whole table, and Garner's
   CRT recombination, all on masks; results are written as fixed-length
@@ -70,14 +75,16 @@ flow, memory addresses, or operands of variable-latency instructions.
   block on masks and fold every failure into one verdict, so their timing
   reveals neither which check failed nor where the message starts until
   the verdict is returned: no Manger or Marvin timing oracle. PKCS#1 v1.5
-  decryption still returns that verdict, which is Bleichenbacher's oracle
-  wherever an attacker sees it (see below).
+  decryption returns no verdict at all: an invalid block selects, on masks,
+  a synthetic message from an HMAC of the ciphertext under a key derived
+  from `d` (implicit rejection, below).
 - RSA key generation reveals only why discarded candidates were rejected
   (below the `√2` bound, too close to `p`, a small factor, `e | w - 1`, a
   Miller-Rabin witness); each is drawn independently. Miller-Rabin, GCD,
   LCM, division and `e^-1` on kept values are constant time.
-- The gate's RSA operations are the CRT core on secret-derived moduli and
-  exponents, and both padding decoders on secret blocks; not the key
+- The gate's RSA operations are the CRT core and blinding's inversion on
+  secret-derived moduli and exponents, and the padding decoders (OAEP,
+  PKCS#1 v1.5 with and without implicit rejection) on secret blocks; not the key
   checks, the public self-check, or key generation's rejection loop.
 - Rejection sampling reveals one bit per rejected candidate, as FIPS 186-5
   §A.2.2 and §A.3.2 allow: EC private key generation and RFC 6979's nonce
@@ -97,9 +104,16 @@ flow, memory addresses, or operands of variable-latency instructions.
     timing (DOIT) table, or a reviewed exception the run prints (VEX forms of
     listed moves, `movbe`, and `bzhi` for constant masks on BMI2 targets).
     The field, scalar, point and ladder kernels must also be straight-line.
+    Every call and jump is followed, conditional ones included; an indirect
+    one must resolve, by a dataflow over its function, to known functions
+    or to the function's own jump tables (read from the binary), or the
+    check fails. The audit build aborts on panic, so it has no landing
+    pads, and panic paths are not followed: panic-audit rules them out.
   - Valgrind memcheck runs every operation with tainted secrets: no branch or
     address may depend on them.
-  - Both tools first prove they catch a planted secret branch and `div`.
+  - Both tools first prove they catch planted leaks, each for its own
+    reason: a secret branch (both), a secret `div` and an unresolvable
+    indirect call (asm-audit).
 
   The checks cover x86-64 with the gate's toolchain; rerun them after every
   toolchain upgrade. Valgrind executes only the implementations the gate's
@@ -168,9 +182,13 @@ flow, memory addresses, or operands of variable-latency instructions.
   length and in `[1, n - 1]`.
 - RSA decryption rejects ciphertexts outside `1 < c < n - 1`
   (SP 800-56B rev. 2 §7.1.2.1). OAEP failures are one undifferentiated
-  error. PKCS#1 v1.5 decryption returns whether the padding was valid, as
-  `aws-lc-rs` does: a padding oracle (Bleichenbacher, 1998) wherever that
-  is observable, so it is for legacy protocols only.
+  error. PKCS#1 v1.5 decryption rejects invalid padding implicitly, as
+  OpenSSL 3.2 and later do by default (draft-irtf-cfrg-rsa-guidance-08
+  §7.2, checked against its Appendix B): the result is a synthetic message
+  of synthetic length, `IRPRF` output under
+  `KDK = HMAC-SHA256(SHA256(d), C)`, so whether the padding was valid is
+  never returned, closing Bleichenbacher's (1998) oracle. `d` is used as
+  stored, as the draft asks.
 - RSA key generation follows FIPS 186-5 §A.1.3: random primes above
   `√2 · 2^(bits - 1)`, `|p - q| >= 2^(bits - 99)`, trial division by 1024
   primes and `aws-lc`'s Miller-Rabin round counts; `d > 2^(nlen / 2)`, and
@@ -180,7 +198,6 @@ flow, memory addresses, or operands of variable-latency instructions.
   identity, under which any `([S]B, S)` verifies.
 - `EdDSA` PKCS#8 parsing matches `ring`'s two byte layouts exactly; `from_pkcs8`
   requires v2 and checks the public key against the seed.
-- `SecureRandom` is sealed.
 - Ed25519 signing hedges its nonce with 32 fresh random bytes
   (draft-irtf-cfrg-det-sigs-with-noise-05 §3), so a fault during signing no
   longer yields two signatures sharing `r`, from which the secret scalar
@@ -192,10 +209,6 @@ flow, memory addresses, or operands of variable-latency instructions.
   catastrophic, and short tags (CCM's 4 and 8 bytes) weaken forgery
   resistance, as their standards say.
 - XTS keys whose halves are equal are rejected (FIPS 140-3 IG C.I).
-- AES-GCM accepts IVs of 1 to 128 bytes by design (SP 800-38D §5.2.1.1);
-  12 bytes is the recommended length. A non-96-bit IV is hashed into `J0`,
-  so random IVs have SP 800-38D §8.3's weaker collision bounds. This is a
-  documented choice, not a finding.
 - The unauthenticated `cipher` modes provide no integrity. CBC-PKCS#7
   decryption checks the padding in constant time, but whether it failed is
   returned: protocols must authenticate first or risk a padding oracle. ECB

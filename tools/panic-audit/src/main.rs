@@ -62,6 +62,8 @@ extern "C" fn main() -> i32 {
     exercise_mac_and_wrap();
     exercise_hmac_hkdf();
     exercise_parallel_xof();
+    exercise_bound_keys();
+    exercise_accessors();
     #[cfg(feature = "probe")]
     probe();
     0
@@ -204,6 +206,7 @@ fn exercise_signature() {
         let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
         let bad = signature::UnparsedPublicKey::new(&**alg, opaque_slice(&junk));
         let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+        let _ = black_box(bad.parse().is_ok());
     }
     for alg in [
         &signature::ECDSA_P256_SHA384_ASN1,
@@ -241,6 +244,20 @@ fn exercise_rsa() {
         let _ = black_box(components.verify(alg, opaque_slice(&junk), opaque_slice(&junk)));
     }
     let _ = black_box(RsaKeyPair::from_der(opaque_slice(&junk)).is_ok());
+    let components = rsa::KeyPairComponents {
+        public_key: signature::RsaPublicKeyComponents {
+            n: opaque_slice(&junk),
+            e: opaque_len(&junk, 3),
+        },
+        d: opaque_slice(&junk),
+        p: opaque_len(&junk, 128),
+        q: opaque_len(&junk, 128),
+        dP: opaque_len(&junk, 128),
+        dQ: opaque_len(&junk, 128),
+        qInv: opaque_len(&junk, 128),
+    };
+    let rejected = RsaKeyPair::from_components(&components).map(|_| ());
+    let _ = black_box(rejected.map_err(|e| e.description_()));
     let Ok(key_pair) = RsaKeyPair::from_pkcs8(opaque_slice(&junk)) else {
         return;
     };
@@ -268,12 +285,18 @@ fn exercise_rsa_encryption() {
     if let Ok(public) = rsa::PublicEncryptingKey::from_der(opaque_slice(&junk)) {
         if let Ok(oaep) = rsa::OaepPublicEncryptingKey::new(public.clone()) {
             let alg = black_box(&rsa::OAEP_SHA256_MGF1SHA256);
+            let _ = black_box((
+                oaep.ciphertext_size(),
+                oaep.max_plaintext_size(alg),
+                alg.id(),
+            ));
             let _ = black_box(
                 oaep.encrypt(alg, opaque_slice(&junk), &mut out, None)
                     .is_ok(),
             );
         }
         if let Ok(pkcs1) = rsa::Pkcs1PublicEncryptingKey::new(public) {
+            let _ = black_box((pkcs1.ciphertext_size(), pkcs1.max_plaintext_size()));
             let _ = black_box(pkcs1.encrypt(opaque_slice(&junk), &mut out).is_ok());
         }
     }
@@ -293,6 +316,12 @@ fn exercise_rsa_encryption() {
     if let Ok(pkcs1) = rsa::Pkcs1PrivateDecryptingKey::new(private) {
         ciphertext[255] = black_box(7);
         let _ = black_box(pkcs1.decrypt(black_box(&ciphertext), &mut out).is_ok());
+        let session_key = black_box(&mut out)
+            .get_mut(..black_box(48))
+            .unwrap_or_default();
+        let _ = black_box(pkcs1.decrypt_session_key(black_box(&ciphertext), session_key));
+        let _ = black_box((pkcs1.key_size_bits(), pkcs1.key_size_bytes()));
+        let _ = black_box(pkcs1.min_output_size());
     }
 }
 
@@ -520,6 +549,10 @@ fn exercise_aead() {
         }
         let mut in_out = data;
         if let Ok(n) = nonce() {
+            let tag = key.seal_in_place_separate_tag(n, Aad::empty(), black_box(&mut in_out[..]));
+            let _ = black_box(tag.map(|t| t.as_ref().len()));
+        }
+        if let Ok(n) = nonce() {
             let _ = black_box(key.open_in_place(
                 n,
                 Aad::from(opaque_slice(&data)),
@@ -718,4 +751,81 @@ fn probe() {
     let mut dst = [0u8; 4];
     dst.copy_from_slice(black_box::<&[u8]>(&[0u8; 5]));
     black_box(dst);
+}
+
+/// Nonces from a counter that runs out after `u8::MAX` uses.
+struct Counter(u8);
+
+impl aead::NonceSequence for Counter {
+    fn advance(&mut self) -> Result<Nonce, tachyon_crypto::error::Unspecified> {
+        self.0 = self
+            .0
+            .checked_add(1)
+            .ok_or(tachyon_crypto::error::Unspecified)?;
+        let mut nonce = [0; aead::NONCE_LEN];
+        nonce[0] = self.0;
+        Ok(Nonce::assume_unique_for_key(nonce))
+    }
+}
+
+/// [`aead::SealingKey`] and [`aead::OpeningKey`] with a [`aead::NonceSequence`].
+fn exercise_bound_keys() {
+    use aead::{BoundKey, OpeningKey, SealingKey};
+    let data = [0x5au8; 300];
+    let algorithm = black_box(&aead::AES_256_GCM);
+    let (Ok(sealing), Ok(opening)) = (
+        UnboundKey::new(algorithm, opaque_len(&data, 32)),
+        UnboundKey::new(algorithm, opaque_len(&data, 32)),
+    ) else {
+        return;
+    };
+    let mut sealing = SealingKey::new(sealing, Counter(black_box(0)));
+    let mut opening = OpeningKey::new(opening, Counter(black_box(0)));
+    let _ = black_box((sealing.algorithm(), opening.algorithm()));
+    let mut buffer = Buffer {
+        bytes: [0x5a; 400],
+        len: black_box(137),
+    };
+    let _ = black_box(sealing.seal_in_place_append_tag(Aad::empty(), &mut buffer));
+    let mut in_out = data;
+    let _ = black_box(sealing.seal_in_place_separate_tag(Aad::empty(), &mut in_out[..]));
+    let _ = black_box(
+        opening
+            .open_in_place(Aad::empty(), black_box(&mut in_out[..]))
+            .is_ok(),
+    );
+    let range = black_box(19usize)..;
+    let _ = black_box(
+        opening
+            .open_within(Aad::empty(), &mut in_out[..], range)
+            .is_ok(),
+    );
+}
+
+/// Lengths, identifiers and other accessors.
+fn exercise_accessors() {
+    let aead = black_box(&aead::CHACHA20_POLY1305);
+    let _ = black_box((
+        aead.key_len(),
+        aead.nonce_len(),
+        aead.tag_len(),
+        aead.nonce_lens(),
+    ));
+    let digest = black_box(&digest::SHA3_256);
+    let _ = black_box((digest.block_len(), digest.output_len()));
+    let cipher = black_box(&cipher::AES_256);
+    let _ = black_box((cipher.id(), cipher.key_len(), cipher.block_len()));
+    let cmac = black_box(cmac::AES_192);
+    let _ = black_box((cmac.key_len(), cmac.tag_len()));
+    let _ = black_box(black_box(hmac::HMAC_SHA384).digest_algorithm());
+    let _ = black_box(black_box(hkdf::HKDF_SHA512).hmac_algorithm());
+    let size = black_box(rsa::KeySize::Rsa4096);
+    let _ = black_box((size.len(), size.is_empty()));
+    if let Ok(kek) = AesKek::new(black_box(&key_wrap::AES_192), &[0x5a; 24]) {
+        let _ = black_box(kek.block_cipher_id());
+    }
+    let data = [0x5au8; 300];
+    let nonce = Nonce::assume_unique_for_key(black_box([0; aead::NONCE_LEN]));
+    let _ = black_box(Nonce::try_assume_unique_for_key(opaque_slice(&data)).is_ok());
+    black_box(nonce);
 }

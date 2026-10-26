@@ -252,3 +252,35 @@ fn matches_rustcrypto() {
         assert_eq!(ours, theirs, "AES-{}", key_len * 8);
     }
 }
+
+/// `encrypt` picks a fresh random IV and returns it as the context that
+/// `decrypt` needs; IVs of any other length than 16 bytes are refused.
+#[test]
+fn random_ivs_round_trip() {
+    let raw: [u8; 32] = rand::random();
+    let msg: Vec<u8> = (0..rand::random_range(0..5) * 16)
+        .map(|_| rand::random())
+        .collect();
+    for (encrypting, decrypting) in [
+        (
+            EncryptingKey::ctr(key(&AES_256, &raw)),
+            DecryptingKey::ctr(key(&AES_256, &raw)),
+        ),
+        (
+            EncryptingKey::cbc(key(&AES_256, &raw)),
+            DecryptingKey::cbc(key(&AES_256, &raw)),
+        ),
+    ] {
+        let (encrypting, decrypting) = (encrypting.unwrap(), decrypting.unwrap());
+        let (mut first, mut second) = (msg.clone(), msg.clone());
+        let context = encrypting.encrypt(&mut first).unwrap();
+        encrypting.encrypt(&mut second).unwrap();
+        assert!(msg.is_empty() || first != second, "IV reused");
+        assert_eq!(decrypting.decrypt(&mut first, context).unwrap(), msg);
+    }
+    let wrong = rand::random_range(0..40);
+    if wrong != 16 {
+        let bytes = std::vec![0; wrong];
+        assert!(FixedLength::<16>::try_from(&bytes[..]).is_err());
+    }
+}

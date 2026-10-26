@@ -11,7 +11,9 @@
 use super::padding::mgf1;
 use crate::digest::{self, Algorithm};
 use crate::error::Unspecified;
+use crate::hmac;
 use crate::platform::ct::{self, Choice};
+use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
 
 /// EME-OAEP encoding of `msg` into `em`, as long as the modulus.
@@ -129,6 +131,67 @@ pub(crate) fn pkcs1_decode(em: &[u8]) -> (Choice, usize) {
     let [short, ..] = (index.wrapping_sub(10) >> usize::BITS.wrapping_sub(1)).to_le_bytes();
     let valid = head & (looking ^ 1) & (Choice::from_bit(short).bit() ^ 1);
     (Choice::from_bit(valid), index.wrapping_add(1))
+}
+
+/// EME-PKCS1-v1_5 decoding with implicit rejection, as OpenSSL 3.2+ does
+/// it by default (draft-irtf-cfrg-rsa-guidance-08 §7.2 steps 3 to 5): an
+/// invalid `em` decodes to a pseudo-random message drawn from `kdk`, so no
+/// verdict exists to leak. Overwrites `em` with the chosen block and returns
+/// where its message starts; the offset, which the message's length reveals
+/// anyway, is the only output that depends on `em`'s validity, and it is
+/// pseudo-random for invalid blocks.
+pub(crate) fn pkcs1_decode_implicit(em: &mut [u8], kdk: &[u8; KDK_LEN]) -> usize {
+    let k = em.len();
+    let mut synthetic = [0; super::MAX_LEN];
+    let synthetic = synthetic.get_mut(..k).unwrap_or_default();
+    irprf(kdk, b"message", synthetic);
+    let mut lengths = [0; 256];
+    irprf(kdk, b"length", &mut lengths);
+
+    // The last of 128 candidates below `k - 10`, masked to its bit length
+    // (OpenSSL's `ossl_rsa_padding_check_PKCS1_type_2`); 0 if none is.
+    let max = k.saturating_sub(10);
+    let mut mask = max;
+    for shift in [1, 2, 4, 8] {
+        mask |= mask >> shift;
+    }
+    let mut synthetic_len = 0;
+    for pair in lengths.as_chunks::<2>().0 {
+        let candidate = usize::from(u16::from_be_bytes(*pair)) & mask;
+        // Both are below 2^16, so the difference wraps only if `candidate < max`.
+        let [below, ..] =
+            (candidate.wrapping_sub(max) >> usize::BITS.wrapping_sub(1)).to_le_bytes();
+        let take = usize_mask(below);
+        synthetic_len = (candidate & take) | (synthetic_len & !take);
+    }
+
+    let (valid, start) = pkcs1_decode(em);
+    let take = usize_mask(valid.bit());
+    let start = (start & take) | (k.wrapping_sub(synthetic_len) & !take);
+    let keep = valid.mask();
+    for (e, &s) in em.iter_mut().zip(synthetic.iter()) {
+        *e = (*e & keep) | (s & !keep);
+    }
+    synthetic.zeroize();
+    start
+}
+
+/// The length of an implicit-rejection key, a SHA-256 HMAC output.
+pub(crate) const KDK_LEN: usize = 32;
+
+/// IRPRF (draft-irtf-cfrg-rsa-guidance-08 §7.1): `out` from SHA-256 HMACs
+/// under `kdk` of `I || label || bitLength`, `I` counting from 0, both as
+/// 16-bit big-endian integers. `out` is at most 8192 bits.
+fn irprf(kdk: &[u8; KDK_LEN], label: &[u8], out: &mut [u8]) {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, kdk);
+    let bits = u16::try_from(out.len().saturating_mul(8)).unwrap_or(u16::MAX);
+    for (i, chunk) in (0u16..).zip(out.chunks_mut(KDK_LEN)) {
+        let mut ctx = hmac::Context::with_key(&key);
+        ctx.update(&i.to_be_bytes());
+        ctx.update(label);
+        ctx.update(&bits.to_be_bytes());
+        copy(chunk, ctx.sign().as_ref());
+    }
 }
 
 /// EME-PKCS1-v1_5 decoding of `em` into `key` (RFC 5246 §7.4.7.1): `key`

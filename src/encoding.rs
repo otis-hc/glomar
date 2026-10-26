@@ -49,16 +49,18 @@ macro_rules! encodings {
         }
 
         impl $name<'_> {
-            pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Self {
+            pub(crate) fn from_writer(
+                write: impl FnOnce(&mut Writer<'_>),
+            ) -> Result<Self, Unspecified> {
                 let mut bytes = [0; $max];
                 let mut w = Writer::new(&mut bytes);
                 write(&mut w);
-                let len = w.len();
-                Self {
+                let len = w.finish().ok_or(Unspecified)?;
+                Ok(Self {
                     bytes,
                     len,
                     lifetime: PhantomData,
-                }
+                })
             }
         }
 

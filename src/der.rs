@@ -67,26 +67,38 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Writes elements into a fixed buffer. Writing past its end is dropped,
-/// which callers rule out by sizing the buffer for the largest output.
+/// Writes elements into a fixed buffer. Anything that does not fit, in the
+/// buffer or in a length field, fails [`Self::finish`]: the output is then
+/// incomplete, never silently truncated.
 pub(crate) struct Writer<'a> {
     out: &'a mut [u8],
     len: usize,
+    overflowed: bool,
 }
 
 impl<'a> Writer<'a> {
     pub(crate) const fn new(out: &'a mut [u8]) -> Self {
-        Self { out, len: 0 }
+        Self {
+            out,
+            len: 0,
+            overflowed: false,
+        }
     }
 
-    pub(crate) const fn len(&self) -> usize {
-        self.len
+    /// The length written, or `None` if any write did not fit.
+    pub(crate) const fn finish(self) -> Option<usize> {
+        if self.overflowed {
+            None
+        } else {
+            Some(self.len)
+        }
     }
 
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         let free = self.out.iter_mut().skip(self.len);
         let written = free.zip(bytes).map(|(o, &b)| *o = b).count();
         self.len = self.len.wrapping_add(written);
+        self.overflowed |= written != bytes.len();
     }
 
     /// A tag and the length of the value that follows it.
@@ -99,7 +111,7 @@ impl<'a> Writer<'a> {
                 self.bytes(&[0x82]);
                 self.bytes(&word.to_be_bytes());
             }
-            _ => {}
+            _ => self.overflowed = true,
         }
     }
 
@@ -199,7 +211,7 @@ mod tests {
             let mut buf = [0; 80];
             let mut w = Writer::new(&mut buf);
             w.unsigned(&value);
-            let len = w.len();
+            let len = w.finish().unwrap();
             let start = value.iter().position(|&b| b != 0).unwrap_or(value.len());
             assert_eq!(
                 Reader::new(&buf[..len]).read_unsigned(),
@@ -216,5 +228,19 @@ mod tests {
         ] {
             assert!(Reader::new(bad).read_unsigned().is_none(), "{bad:x?}");
         }
+    }
+
+    #[test]
+    fn writes_that_do_not_fit_fail() {
+        let value: [u8; 32] = core::array::from_fn(|_| rand::random::<u8>() | 0x01);
+        let mut buf = [0; 40];
+        let room = rand::random_range(0..=33);
+        let mut w = Writer::new(&mut buf[..room]);
+        w.unsigned(&value);
+        assert_eq!(w.finish(), None, "room {room}");
+
+        let mut w = Writer::new(&mut buf);
+        w.header(SEQUENCE, rand::random_range(0x1_0000..usize::MAX));
+        assert_eq!(w.finish(), None);
     }
 }

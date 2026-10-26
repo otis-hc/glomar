@@ -6,6 +6,7 @@
 //! binary, so they stay `#[inline(never)]`. [`run`] calls all of them, so
 //! Valgrind also checks them with tainted secrets.
 
+use crate::bignum::Modulus;
 use crate::block::BlockCipher;
 use crate::curve448::{
     self, edwards::Point as Point448, field::Fe as Fe448, scalar::Scalar as Scalar448,
@@ -282,13 +283,8 @@ fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// Matching encrypting and decrypting constructors for one mode.
-type Pair = (
-    fn(cipher::UnboundCipherKey) -> Result<cipher::EncryptingKey, crate::error::Unspecified>,
-    fn(cipher::UnboundCipherKey) -> Result<cipher::DecryptingKey, crate::error::Unspecified>,
-);
-
-/// CTR, CFB, CBC and ECB both ways, then XTS and PKCS#7 unpadding.
+/// CTR, CFB, CBC and ECB both ways, then XTS and PKCS#7 unpadding. Modes are
+/// picked by `match`, not function pointers, which asm-audit cannot follow.
 #[inline(never)]
 fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     use cipher::{DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
@@ -303,13 +299,7 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     data.iter_mut()
         .zip(secret.iter().cycle())
         .for_each(|(d, s)| *d = *s);
-    let modes: [Pair; 4] = [
-        (EncryptingKey::ctr, DecryptingKey::ctr),
-        (EncryptingKey::cfb128, DecryptingKey::cfb128),
-        (EncryptingKey::cbc, DecryptingKey::cbc),
-        (EncryptingKey::ecb, DecryptingKey::ecb),
-    ];
-    for (i, (encrypting, decrypting)) in modes.into_iter().enumerate() {
+    for i in 0..4 {
         let context = || {
             if i == 3 {
                 EncryptionContext::None
@@ -317,7 +307,15 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
                 iv()
             }
         };
-        let (Ok(Ok(e)), Ok(Ok(d))) = (key().map(encrypting), key().map(decrypting)) else {
+        let (Ok(k1), Ok(k2)) = (key(), key()) else {
+            continue;
+        };
+        let (Ok(e), Ok(d)) = (match i {
+            0 => (EncryptingKey::ctr(k1), DecryptingKey::ctr(k2)),
+            1 => (EncryptingKey::cfb128(k1), DecryptingKey::cfb128(k2)),
+            2 => (EncryptingKey::cbc(k1), DecryptingKey::cbc(k2)),
+            _ => (EncryptingKey::ecb(k1), DecryptingKey::ecb(k2)),
+        }) else {
             continue;
         };
         let len = if i < 2 { 597 } else { 592 };
@@ -657,10 +655,10 @@ fn op_mac_kdf(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 }
 
 /// RSA signing's secret step (RFC 8017 §5.1.2): both CRT exponentiations,
-/// with their Montgomery set-up, and Garner's recombination, on odd 1024-bit
-/// moduli and exponents made from the secret. Primality does not matter to
-/// timing; the key checks and the public self-check are left out. The input
-/// is public.
+/// with their Montgomery set-up, Garner's recombination, and blinding's
+/// inversion, on odd 1024-bit moduli and exponents made from the secret.
+/// Primality does not matter to timing; the key checks and the public
+/// self-check are left out. The input is public.
 #[inline(never)]
 fn op_rsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let [s0, s1] = halves(secret);
@@ -680,14 +678,29 @@ fn op_rsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let m = crt.private_op(&words_from_be::<N_LIMBS>(&cycled::<256>(public)));
     let mut out = [0; 256];
     words_to_be(&m.0, &mut out);
-    fold_slice(&out)
+    let mut out = fold_slice(&out);
+    // Blinding's inversion, of a secret below a secret modulus.
+    let modulus = Modulus::new(&p, 1024);
+    let (inverse, invertible) = modulus.invert(&modulus.reduce_once(&q));
+    fold(&mut out, &be_words(&inverse));
+    fold(&mut out, &[invertible.bit()]);
+    out
+}
+
+fn be_words(x: &[u64]) -> [u8; 32] {
+    let mut out = [0; 32];
+    for word in x {
+        fold(&mut out, &word.to_be_bytes());
+    }
+    out
 }
 
 /// RSA decryption's padding checks (RFC 8017 §7.1.2 step 3, §7.2.2 step 3)
 /// on a secret block that starts as both schemes require, so the scans run
 /// past their first checks. Only the verdict and the message's offset are
 /// revealed, as the API does: the timing side of Bleichenbacher's, Manger's
-/// and Marvin's attacks. The session-key decoding reveals nothing.
+/// and Marvin's attacks. The session-key decoding reveals nothing; implicit
+/// rejection, under a secret key, only the offset of its chosen message.
 #[inline(never)]
 fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
     let mut em = cycled::<256>(secret);
@@ -696,9 +709,14 @@ fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
     let (pkcs1_valid, pkcs1_start) = crate::rsa::eme::pkcs1_decode(&em);
     let mut session_key = cycled::<32>(secret);
     crate::rsa::eme::pkcs1_decode_session_key(&em, &mut session_key);
+    let mut implicit = em;
+    let implicit_start =
+        crate::rsa::eme::pkcs1_decode_implicit(&mut implicit, &cycled(&secret[3..]));
     let (oaep_valid, oaep_start) = crate::rsa::eme::oaep_decode(&SHA256, b"", &mut em);
     let mut out = fold_slice(&em);
     fold(&mut out, &session_key);
+    fold(&mut out, &implicit);
+    fold(&mut out, &implicit_start.to_le_bytes()[..2]);
     // Offsets are below 2^16; folding whole `usize`s gets vectorised.
     let ([p0, p1, ..], [o0, o1, ..]) = (pkcs1_start.to_le_bytes(), oaep_start.to_le_bytes());
     fold(

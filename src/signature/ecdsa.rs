@@ -232,7 +232,7 @@ impl EcdsaKeyPair {
             CurveId::P521 => generate::<P521>(rng, &mut private_key, &mut public_key),
             CurveId::P256K1 => generate::<Secp256k1>(rng, &mut private_key, &mut public_key),
         };
-        let doc = generated.map(|public_len| {
+        let doc = generated.and_then(|public_len| {
             pkcs8::ec_document(
                 curve.oid(),
                 private_key.get(..curve.len()).unwrap_or_default(),
@@ -359,11 +359,11 @@ impl EcdsaKeyPair {
     ///
     /// Never fails in practice; the `Result` matches `aws-lc-rs`.
     pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-        Ok(pkcs8::ec_document(
+        pkcs8::ec_document(
             self.algorithm.curve.oid(),
             self.private_key_bytes(),
             self.public_key.as_ref(),
-        ))
+        )
     }
 
     /// The private key, for export with [`AsBigEndian`] or [`AsDer`]. As in
@@ -422,17 +422,18 @@ impl EcdsaKeyPair {
                 right.iter_mut().zip(&*s).for_each(|(o, &b)| *o = b);
                 len.saturating_mul(2)
             }),
-            Format::Asn1 => Signature::new(|out| {
+            Format::Asn1 => Signature::try_new(|out| {
                 let mut pair = [0; super::MAX_LEN];
                 let mut w = Writer::new(&mut pair);
                 w.unsigned(r);
                 w.unsigned(s);
-                let pair_len = w.len();
+                let pair_len = w.finish()?;
                 let mut w = Writer::new(out);
                 w.header(der::SEQUENCE, pair_len);
                 w.bytes(pair.get(..pair_len).unwrap_or_default());
-                w.len()
-            }),
+                w.finish()
+            })
+            .ok_or(Unspecified)?,
         })
     }
 
@@ -466,23 +467,23 @@ impl crate::encoding::sealed::Sealed for EcdsaPrivateKey<'_> {}
 
 impl AsBigEndian<EcPrivateKeyBin<'static>> for EcdsaPrivateKey<'_> {
     fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
-        Ok(EcPrivateKeyBin::from_writer(|w| {
+        EcPrivateKeyBin::from_writer(|w| {
             w.bytes(self.0.private_key_bytes());
-        }))
+        })
     }
 }
 
 impl AsDer<EcPrivateKeyRfc5915Der<'static>> for EcdsaPrivateKey<'_> {
     fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
         let key = self.0;
-        Ok(EcPrivateKeyRfc5915Der::from_writer(|w| {
+        EcPrivateKeyRfc5915Der::from_writer(|w| {
             pkcs8::write_ec_private_key(
                 w,
                 key.algorithm.curve.oid(),
                 key.private_key_bytes(),
                 key.public_key.as_ref(),
             );
-        }))
+        })
     }
 }
 

@@ -99,3 +99,27 @@ fn matches_rustcrypto() {
         assert_eq!(ctx.sign().unwrap().as_ref(), theirs.as_slice());
     }
 }
+
+/// A `Context` fed the message in random pieces signs as the one-shot
+/// `sign`, and `verify` accepts exactly that tag.
+#[test]
+fn incremental_matches_one_shot() {
+    let key = Key::new(AES_128, &::rand::random::<[u8; 16]>()).unwrap();
+    let msg: Vec<u8> = (0..::rand::random_range(0..200))
+        .map(|_| ::rand::random())
+        .collect();
+    let mut ctx = Context::with_key(&key);
+    let mut rest = &msg[..];
+    while !rest.is_empty() {
+        let (piece, tail) = rest.split_at(::rand::random_range(1..=rest.len()));
+        ctx.update(piece).unwrap();
+        rest = tail;
+    }
+    let tag = sign(&key, &msg).unwrap();
+    assert_eq!(ctx.clone().sign().unwrap().as_ref(), tag.as_ref());
+    assert!(ctx.verify(tag.as_ref()).is_ok());
+    let mut forged = tag.as_ref().to_vec();
+    let byte = ::rand::random_range(0..forged.len());
+    forged[byte] ^= 1 << ::rand::random_range(0..8);
+    assert!(verify(&key, &msg, &forged).is_err());
+}

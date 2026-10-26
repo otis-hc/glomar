@@ -7,7 +7,7 @@
 //! `ring`'s structure: version 1, the named curve, and the public key.
 
 use crate::der::{self, Reader, Writer};
-use crate::error::KeyRejected;
+use crate::error::{KeyRejected, Unspecified};
 use crate::field::MAX_LEN;
 use crate::platform::zeroize::Zeroize;
 use crate::weierstrass::MAX_POINT_LEN;
@@ -27,12 +27,12 @@ pub struct Document {
 }
 
 impl Document {
-    fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Self {
+    fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Result<Self, Unspecified> {
         let mut bytes = [0; MAX_DOCUMENT_LEN];
         let mut w = Writer::new(&mut bytes);
         write(&mut w);
-        let len = w.len();
-        Self { bytes, len }
+        let len = w.finish().ok_or(Unspecified)?;
+        Ok(Self { bytes, len })
     }
 }
 
@@ -92,7 +92,7 @@ pub(crate) static ED448: EdTemplate = EdTemplate {
 
 impl EdTemplate {
     /// A v2 document. `seed` and `public_key` are `key_len` bytes.
-    pub(crate) fn document(&self, seed: &[u8], public_key: &[u8]) -> Document {
+    pub(crate) fn document(&self, seed: &[u8], public_key: &[u8]) -> Result<Document, Unspecified> {
         Document::from_writer(|w| {
             w.bytes(self.v2_prefix);
             w.bytes(seed);
@@ -263,7 +263,11 @@ pub(crate) fn write_ec_private_key(
 /// A v1 `PrivateKeyInfo` holding an RFC 5915 `ECPrivateKey` with its public
 /// key and no parameters, as `ring` writes. `curve` is the encoded curve
 /// `OBJECT IDENTIFIER`.
-pub(crate) fn ec_document(curve: &[u8], private_key: &[u8], public_key: &[u8]) -> Document {
+pub(crate) fn ec_document(
+    curve: &[u8],
+    private_key: &[u8],
+    public_key: &[u8],
+) -> Result<Document, Unspecified> {
     let algorithm_len = EC_PUBLIC_KEY.len().saturating_add(curve.len());
     let wrapped_len = der::tlv_len(ec_private_key_len(0, private_key.len(), public_key.len()));
     let info_len = 3usize
@@ -399,7 +403,7 @@ mod tests {
                 (0..len).map(|_| rand::random()).collect(),
                 (0..len).map(|_| rand::random()).collect(),
             );
-            let doc = template.document(&seed, &public_key);
+            let doc = template.document(&seed, &public_key).unwrap();
             let parsed = template.parse(doc.as_ref(), false).unwrap();
             assert_eq!(
                 (parsed.seed(), parsed.public_key()),
@@ -420,7 +424,7 @@ mod tests {
         let curve = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
         let private_key: [u8; 66] = core::array::from_fn(|_| rand::random());
         let public_key: [u8; 133] = core::array::from_fn(|_| rand::random());
-        let doc = ec_document(&curve, &private_key, &public_key);
+        let doc = ec_document(&curve, &private_key, &public_key).unwrap();
         assert_eq!(doc.as_ref().len(), MAX_DOCUMENT_LEN);
         let parsed = parse_ec(doc.as_ref(), &curve, 66).unwrap();
         assert_eq!(parsed.private_key(), private_key);

@@ -92,3 +92,113 @@ pub(crate) fn checked_spki(
     }
     spki
 }
+
+/// One key of draft-irtf-cfrg-rsa-guidance's Appendix B: its modulus size,
+/// PKCS#8 document, and implicit-rejection cases.
+pub(crate) struct RsaGuidanceKey {
+    pub(crate) bits: usize,
+    pub(crate) pkcs8: Vec<u8>,
+    pub(crate) cases: Vec<RsaGuidanceCase>,
+}
+
+/// A ciphertext and the message it decrypts to, real or synthetic.
+pub(crate) struct RsaGuidanceCase {
+    pub(crate) name: String,
+    pub(crate) ciphertext: Vec<u8>,
+    pub(crate) message: Vec<u8>,
+}
+
+/// Appendix B of draft-irtf-cfrg-rsa-guidance-08, parsed from the pinned
+/// text: page headers and footers dropped, hex and base64 joined across
+/// lines.
+pub(crate) fn rsa_guidance() -> Vec<RsaGuidanceKey> {
+    enum Field {
+        None,
+        Key,
+        Ciphertext,
+        Hex,
+        Ascii,
+    }
+    let path = String::from(env!("CARGO_MANIFEST_DIR"))
+        + "/vectors/rsa-guidance/draft-irtf-cfrg-rsa-guidance-08-appendix-b.txt";
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (mut keys, mut field, mut base64) =
+        (Vec::<RsaGuidanceKey>::new(), Field::None, String::new());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if line.starts_with("Kario ") || line.starts_with("Internet-Draft ") || trimmed.is_empty() {
+            continue;
+        }
+        let is_hex = trimmed.bytes().all(|b| b.is_ascii_hexdigit());
+        if let Some(bits) = line
+            .strip_prefix("B.")
+            .and_then(|l| l.split_once("-bit key"))
+        {
+            let bits = bits.0.rsplit(' ').next().unwrap().parse().unwrap();
+            keys.push(RsaGuidanceKey {
+                bits,
+                pkcs8: Vec::new(),
+                cases: Vec::new(),
+            });
+            field = Field::None;
+        } else if line.starts_with("B.") {
+            let name = String::from(line.split_once("  ").unwrap().1);
+            let key = keys.last_mut().unwrap();
+            key.cases.push(RsaGuidanceCase {
+                name,
+                ciphertext: Vec::new(),
+                message: Vec::new(),
+            });
+            field = Field::None;
+        } else if trimmed == "-----BEGIN PRIVATE KEY-----" {
+            field = Field::Key;
+        } else if trimmed == "-----END PRIVATE KEY-----" {
+            keys.last_mut().unwrap().pkcs8 = decode_base64(&base64);
+            base64.clear();
+            field = Field::None;
+        } else if trimmed == "Hex encoded ciphertext:" {
+            field = Field::Ciphertext;
+        } else if trimmed.starts_with("Hex encoded") && trimmed.ends_with("message:") {
+            field = Field::Hex;
+        } else if trimmed.starts_with("ASCII encoded") && trimmed.ends_with("message:") {
+            field = Field::Ascii;
+        } else {
+            let case = keys.last_mut().and_then(|k| k.cases.last_mut());
+            match (&field, case) {
+                (Field::Key, _) => base64.push_str(trimmed),
+                (Field::Ciphertext, Some(c)) if is_hex => c.ciphertext.extend(hex(trimmed)),
+                (Field::Hex, Some(c)) if is_hex => c.message.extend(hex(trimmed)),
+                (Field::Ascii, Some(c)) => {
+                    c.message = trimmed.as_bytes().to_vec();
+                    field = Field::None;
+                }
+                _ => field = Field::None,
+            }
+        }
+    }
+    for key in &mut keys {
+        key.cases.retain(|c| !c.ciphertext.is_empty());
+    }
+    keys
+}
+
+fn decode_base64(text: &str) -> Vec<u8> {
+    let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+    for c in text.bytes().filter(|&c| c != b'=') {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("not base64: {c}"),
+        };
+        acc = (acc << 6 | u32::from(value)) & 0xffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits).to_le_bytes()[0]);
+        }
+    }
+    out
+}

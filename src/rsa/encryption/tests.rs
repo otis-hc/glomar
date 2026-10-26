@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_vectors::{hex, wycheproof};
+use crate::test_vectors::{hex, rsa_guidance, wycheproof};
 use std::vec::Vec;
 
 const OAEP: [&OaepAlgorithm; 4] = [
@@ -15,7 +15,9 @@ fn field(value: &serde_json::Value, name: &str) -> Vec<u8> {
 
 /// Every Wycheproof OAEP and PKCS#1 v1.5 decryption case: valid ciphertexts
 /// give the message, invalid ones (bad padding, wrong label, `c >= n`, ...)
-/// an error.
+/// an error, except that PKCS#1 v1.5's bad padding is rejected implicitly:
+/// a message, the same one each time (checked against known answers in
+/// [`implicit_rejection`]).
 #[test]
 fn wycheproof_decrypt() {
     for (file, algorithm) in [
@@ -51,7 +53,14 @@ fn wycheproof_decrypt() {
                         );
                         valid += 1;
                     }
-                    _ => assert!(result.is_err(), "{file} tcId {}", t["tcId"]),
+                    _ if algorithm.is_some() => {
+                        assert!(result.is_err(), "{file} tcId {}", t["tcId"]);
+                    }
+                    _ => {
+                        let first = result.map(|m| m.to_vec());
+                        let again = pkcs1.decrypt(&ct, &mut out).map(|m| m.to_vec());
+                        assert_eq!(first, again, "{file} tcId {}", t["tcId"]);
+                    }
                 }
                 if algorithm.is_none() {
                     session_key(&pkcs1, &ct, t);
@@ -60,6 +69,34 @@ fn wycheproof_decrypt() {
         }
         assert!(valid >= 10, "{file}: {valid} valid cases");
     }
+}
+
+/// draft-irtf-cfrg-rsa-guidance-08 Appendix B: each ciphertext, valid or
+/// not, decrypts to the listed message, real or synthetic, as OpenSSL's
+/// implicit rejection gives it. Keys whose primes are not a multiple of 512
+/// bits are rejected, as by every constructor here.
+#[test]
+fn implicit_rejection() {
+    let mut checked = 0;
+    for key in rsa_guidance() {
+        let Ok(private) = PrivateDecryptingKey::from_pkcs8(&key.pkcs8) else {
+            assert_ne!(key.bits & 1023, 0, "{}-bit key rejected", key.bits);
+            continue;
+        };
+        let pkcs1 = Pkcs1PrivateDecryptingKey::new(private).unwrap();
+        let mut out = std::vec![0; pkcs1.min_output_size()];
+        for case in &key.cases {
+            assert_eq!(
+                pkcs1.decrypt(&case.ciphertext, &mut out).unwrap(),
+                case.message,
+                "{}-bit key: {}",
+                key.bits,
+                case.name
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 30, "only {checked} cases");
 }
 
 /// `decrypt_session_key` gives a valid case's message to a buffer of its

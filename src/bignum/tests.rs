@@ -53,6 +53,23 @@ fn arithmetic_matches_long_division() {
         e_limbs[0] = e;
         let secret = modulus.normal_form(&modulus.pow(&mont(&a), &e_limbs, 64));
         assert_eq!(secret, modulus.pow_vartime(&a, e));
+
+        // Random moduli often share a small factor with `a`; Euclid, which
+        // confirms it, is cubic in the length, so only on short ones.
+        let (inverse, invertible) = modulus.invert(&a);
+        if invertible.bit() == 1 {
+            assert_eq!(
+                modulus.normal_form(&modulus.mul(&mont(&a), &mont(&inverse))),
+                one()
+            );
+        } else if len <= 4 {
+            assert_ne!(
+                euclid(&a[..len], &m),
+                padded(&[1])[..len],
+                "{a:x?} mod {m:x?}"
+            );
+        }
+        assert_eq!(modulus.invert(&[0; MAX_LIMBS]).1.bit(), 0);
     }
 }
 

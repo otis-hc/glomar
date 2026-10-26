@@ -1,6 +1,7 @@
 //! RSA key pairs: parsing, `ring`'s validation, and signing.
 
 use super::crt::{Crt, N_LIMBS, PRIME_LIMBS};
+use super::eme;
 use super::keygen::KeySize;
 use super::padding::RsaSignatureEncoding;
 use super::{PublicKey, PublicKeyComponents, RsaEncoding, bit_len, byte_len};
@@ -10,6 +11,7 @@ use crate::digest;
 use crate::encoding::{AsDer, Pkcs8V1Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
+use crate::hmac;
 use crate::pkcs8;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::{SecureRandom, SystemRandom};
@@ -312,17 +314,70 @@ impl KeyPair {
         Some(())
     }
 
-    /// `x^d mod n` for public `x < n`. Released only if its `e`-th power is
-    /// `x`: a faulty CRT half would otherwise give a result `y` with
-    /// `gcd(y^e - x, n)` a prime.
+    /// The implicit-rejection key for `ciphertext` (draft-irtf-cfrg-rsa-guidance-08
+    /// §7.2 step 3.1): `HMAC-SHA256(SHA256(d as k bytes), ciphertext)`. `d`
+    /// is used as stored, never recomputed, as the draft asks.
+    pub(super) fn rejection_key(&self, ciphertext: &[u8]) -> [u8; eme::KDK_LEN] {
+        let mut d = [0; super::MAX_LEN];
+        let k = self.public.modulus_len();
+        words_to_be(&self.d.0, d.get_mut(..k).unwrap_or_default());
+        let mut d_hash = digest::digest(&digest::SHA256, d.get(..k).unwrap_or_default());
+        d.zeroize();
+        // The key is private-key equivalent (§7.2 step 3.1.b).
+        let key = hmac::Key::new(hmac::HMAC_SHA256, d_hash.as_ref());
+        d_hash.zeroize();
+        let mut kdk = [0; eme::KDK_LEN];
+        kdk.iter_mut()
+            .zip(hmac::sign(&key, ciphertext).as_ref())
+            .for_each(|(k, &t)| *k = t);
+        kdk
+    }
+
+    /// `x^d mod n` for public `x < n`, blinded as `BoringSSL` and `aws-lc`
+    /// do: the CRT core gets `x * r^e` for a fresh random `r`, uniform and
+    /// unrelated to `x`, and its result `y * r` is multiplied by `r^-1`.
+    /// Released only if its `e`-th power is `x`: a faulty CRT half would
+    /// otherwise give a result `y` with `gcd(y^e - x, n)` a prime. `None` also
+    /// if the system RNG fails.
     fn private(&self, x: &[u64; N_LIMBS]) -> Option<Secret<N_LIMBS>> {
         let n = &self.public.n;
         if n.contains(x).bit() == 0 {
             return None;
         }
-        let y = self.crt.private_op(x);
+        let (r, r_inv) = self.blinding()?;
+        let r_e = Secret(n.pow_vartime(&r.0, self.public.e));
+        let blinded = Secret(n.mul(&n.mont_form(x), &r_e.0));
+        let y_r = self.crt.private_op(&blinded.0);
+        let y = Secret(n.mul(&n.mont_form(&y_r.0), &r_inv.0));
         let check = n.pow_vartime(&y.0, self.public.e);
         (bignum::equal(&check, x).bit() == 1).then_some(y)
+    }
+
+    /// A random `r` in `[1, n)` and `r^-1 mod n`. Draws whose top bits put
+    /// them at or above `n` (fewer than half) are discarded; whether one
+    /// was says nothing about the `r` kept.
+    fn blinding(&self) -> Option<(Secret<N_LIMBS>, Secret<N_LIMBS>)> {
+        let n = &self.public.n;
+        let k = self.public.modulus_len();
+        let mut bytes = [0; super::MAX_LEN];
+        let bytes = bytes.get_mut(..k)?;
+        let excess = (k << 3).saturating_sub(self.public.bits);
+        for _ in 0..64 {
+            crate::rand::fill(bytes).ok()?;
+            *bytes.first_mut()? &= 0xff >> excess;
+            let r = Secret(words_from_be::<N_LIMBS>(bytes));
+            bytes.zeroize();
+            if n.contains(&r.0).bit() == 0 {
+                continue;
+            }
+            // Zero, or a factor of `n`, is not invertible.
+            let (r_inv, invertible) = n.invert(&r.0);
+            let r_inv = Secret(r_inv);
+            if invertible.bit() == 1 {
+                return Some((r, r_inv));
+            }
+        }
+        None
     }
 }
 
@@ -354,23 +409,23 @@ impl AsDer<Pkcs8V1Der<'static>> for KeyPair {
         for component in self.crt.components() {
             integer(&mut w, component, half);
         }
-        let key_len = w.len();
+        let key_len = w.finish().ok_or(Unspecified)?;
         let mut wrapped = Scratch([0; crate::encoding::MAX_PKCS8_LEN]);
         let mut w = Writer::new(&mut wrapped.0);
         w.header(der::SEQUENCE, key_len);
         w.bytes(key.0.get(..key_len).unwrap_or_default());
-        let wrapped_len = w.len();
+        let wrapped_len = w.finish().ok_or(Unspecified)?;
         let info_len = 3usize
             .saturating_add(der::tlv_len(RSA_ENCRYPTION.len()))
             .saturating_add(der::tlv_len(wrapped_len));
-        Ok(Pkcs8V1Der::from_writer(|w| {
+        Pkcs8V1Der::from_writer(|w| {
             w.header(der::SEQUENCE, info_len);
             w.bytes(&[der::INTEGER, 1, 0]);
             w.header(der::SEQUENCE, RSA_ENCRYPTION.len());
             w.bytes(&RSA_ENCRYPTION);
             w.header(der::OCTET_STRING, wrapped_len);
             w.bytes(wrapped.0.get(..wrapped_len).unwrap_or_default());
-        }))
+        })
     }
 }
 

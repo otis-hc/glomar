@@ -37,7 +37,9 @@ mod probe {
 
     pub(crate) fn run(secret: &[u8; 64]) -> u64 {
         let [first, second, ..] = *secret;
-        let out = kernel_probe_branch(first) ^ op_probe_division(u64::from(second));
+        let out = kernel_probe_branch(first)
+            ^ op_probe_division(u64::from(second))
+            ^ op_probe_indirect(u64::from(first), black_box(u64::reverse_bits));
         ctgrind::unpoison(&out);
         out
     }
@@ -57,5 +59,12 @@ mod probe {
     #[inline(never)]
     fn op_probe_division(secret: u64) -> u64 {
         u64::MAX.checked_div(black_box(secret) | 1).unwrap_or(0)
+    }
+
+    /// A call through a function pointer from the caller: asm-audit cannot
+    /// know the callee, so it must reject the call.
+    #[inline(never)]
+    fn op_probe_indirect(secret: u64, callee: fn(u64) -> u64) -> u64 {
+        callee(secret)
     }
 }

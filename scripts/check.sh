@@ -34,13 +34,60 @@ cargo clippy -p tachyon-crypto --lib --target aarch64-linux-android
 cargo build -p tachyon-crypto --lib --target aarch64-linux-android
 
 # Panic freedom: links only if no panic path survives optimisation. Codegen
-# units change what LLVM can inline, so both extremes are checked.
-for units in 1 16; do
-    CARGO_PROFILE_AUDIT_CODEGEN_UNITS=$units cargo build -p panic-audit --profile audit
-    "$(target_dir)/audit/panic-audit"
+# units change what LLVM can inline, so both extremes are checked, and so are
+# the builds that compile other code: software only, the AVX2 tiers as the
+# floor, and opt-level s, which inlines less. Each has its own target dir.
+# Every public function must be called there; by name, so one call covers
+# every type's function of that name.
+uncovered=()
+while read -r name; do
+    rg -qw "$name" tools/panic-audit/src/main.rs || uncovered+=("$name")
+done < <(rg -o --no-filename '^\s*pub (const )?(unsafe )?fn (\w+)' -r '$3' src \
+    -g '!**/tests.rs' -g '!src/audit.rs' -g '!src/fuzzing.rs' -g '!src/test_vectors.rs' | sort -u)
+if ((${#uncovered[@]})); then
+    echo "check: tools/panic-audit never calls: ${uncovered[*]}" >&2
+    exit 1
+fi
+audit_configs=(
+    "default 1 3"
+    "default 16 3"
+    "soft 1 3 --cfg tachyon_static_dispatch"
+    "x86-64-v3 1 3 -C target-cpu=x86-64-v3"
+    "size 1 s"
+)
+for config in "${audit_configs[@]}"; do
+    read -r name units opt flags <<<"$config"
+    dir="$(target_dir)/panic-audit-$name"
+    CARGO_TARGET_DIR="$dir" CARGO_PROFILE_AUDIT_CODEGEN_UNITS=$units \
+        CARGO_PROFILE_AUDIT_OPT_LEVEL=$opt RUSTFLAGS="$flags" \
+        cargo build -p panic-audit --profile audit
+    "$dir/audit/panic-audit"
 done
-if cargo build -p panic-audit --profile audit --features probe 2>/dev/null; then
-    echo "check: panic audit linked despite a deliberate panic" >&2
+# AArch64, without an NDK: libc is stubbed by empty archives, so the link,
+# rooted at `main`, fails on libc's symbols; a surviving panic path adds the
+# sentinel. `memcpy` shows the link reached live code at all.
+stubs="$(mktemp -d)"
+trap 'rm -rf "$stubs"' EXIT
+for lib in c m dl; do printf '!<arch>\n' >"$stubs/lib$lib.a"; done
+lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | rg -o 'host: (\S+)' -r '$1')/bin/rust-lld"
+aarch64_audit() {
+    CARGO_TARGET_DIR="$(target_dir)/panic-audit-aarch64" \
+        RUSTFLAGS="-C linker=$lld -C linker-flavor=ld.lld -C link-arg=--entry=main -C link-arg=--error-limit=0 -L $stubs" \
+        cargo build -p panic-audit --profile audit --target aarch64-linux-android "$@" 2>&1 || true
+}
+link="$(aarch64_audit)"
+if ! rg -q 'undefined symbol: memcpy' <<<"$link" || rg -q 'tachyon_panic_path_reachable' <<<"$link"; then
+    echo "check: AArch64 panic audit did not link cleanly" >&2
+    exit 1
+fi
+if ! rg -q 'undefined symbol: tachyon_panic_path_reachable' <<<"$(aarch64_audit --features probe)"; then
+    echo "check: AArch64 panic audit missed a deliberate panic" >&2
+    exit 1
+fi
+# It must fail at the link, on the sentinel, not for any other reason.
+if probe="$(cargo build -p panic-audit --profile audit --features probe 2>&1)" \
+    || ! rg -q 'undefined (symbol|reference to).*tachyon_panic_path_reachable' <<<"$probe"; then
+    echo "check: panic audit did not reject a deliberate panic at the link" >&2
     exit 1
 fi
 

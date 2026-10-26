@@ -19,7 +19,9 @@
 //!   and then re-exports identically;
 //! - each side decrypts the other's ciphertext of the message;
 //! - `aws-lc-rs`'s ciphertext and the label with arbitrary bytes changed
-//!   decrypt to the same message for both, or fail for both;
+//!   decrypt to the same message for both, or fail for both, except that
+//!   for PKCS#1 v1.5 padding `aws-lc-rs` rejects, ours rejects implicitly:
+//!   the same synthetic message on every call;
 //! - PKCS#1 v1.5 `decrypt_session_key` agrees with `aws-lc-rs`'s decryption
 //!   when the message is as long as the buffer, and otherwise leaves the
 //!   buffer untouched.
@@ -339,13 +341,18 @@ fn encryption(
             let bent = bend(lc_ct, ct_edits);
             let mut lc_out = vec![0; k];
             let expected = theirs.decrypt(&bent, &mut lc_out).map(|m| m.to_vec());
-            assert!(
-                same(
-                    &ours.decrypt(&bent, &mut out).map(|m| m.to_vec()),
-                    &expected
+            // Implicit rejection: where `aws-lc-rs` rejects the padding, ours
+            // returns a synthetic message, the same one every time. Ours fails
+            // only on public facts (length, range), which fail `aws-lc-rs` too.
+            let decrypted = ours.decrypt(&bent, &mut out).map(|m| m.to_vec());
+            match &expected {
+                Ok(m) => assert_eq!(decrypted.as_ref().ok(), Some(m), "PKCS#1 v1.5 decryption"),
+                Err(_) => assert_eq!(
+                    decrypted,
+                    ours.decrypt(&bent, &mut out).map(|m| m.to_vec()),
+                    "PKCS#1 v1.5 implicit rejection"
                 ),
-                "PKCS#1 v1.5 decryption"
-            );
+            }
 
             // `label` stands in for the caller's random session key.
             let mut session_key = label[..label.len().min(msg.len())].to_vec();

@@ -40,14 +40,20 @@ build() {
 echo "ct: probe"
 build 3 fat 1 x86-64 --features probe
 report="$(python3 -I tools/asm-audit.py "$bin" src/audit.rs tools/ct-audit/src/main.rs || true)"
-for planted in kernel_probe_branch op_probe_division; do
-    if ! rg -q "FAIL $planted" <<<"$report"; then
-        echo "ct: asm-audit missed $planted" >&2
+# Each probe must fail for its own reason, not e.g. for being inlined away.
+for planted in "kernel_probe_branch:conditional branch" "op_probe_division:div " \
+    "op_probe_indirect:unresolved indirect (call|jmp)"; do
+    probe=${planted%%:*} reason=${planted#*:}
+    if ! rg -qU "^\s+$reason[^\n]*\n\s+in [^\n]*\b$probe\$" <<<"$report"; then
+        echo "ct: asm-audit missed $probe ($reason)" >&2
         exit 1
     fi
 done
-if valgrind -q --error-exitcode=1 "$bin" 2>/dev/null; then
-    echo "ct: Valgrind missed the planted secret branch" >&2
+# A distinct exit code: the binary's own failures exit with 1.
+status=0
+leaks="$(valgrind -q --error-exitcode=99 "$bin" 2>&1)" || status=$?
+if ((status != 99)) || ! rg -qU 'Conditional jump or move depends on uninitialised[^\n]*\n[^\n]*kernel_probe_branch' <<<"$leaks"; then
+    echo "ct: Valgrind missed the planted secret branch (exit $status)" >&2
     exit 1
 fi
 

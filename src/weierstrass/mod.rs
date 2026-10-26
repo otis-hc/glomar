@@ -186,7 +186,7 @@ pub(crate) fn shared_point<C: Curve>(d: &[u8], q: &Affine<C>) -> (Affine<C>, Cho
 fn s2n_mul<C: Curve, const W: usize>(
     k: &C::Scalar,
     point: &Affine<C>,
-    mul: fn(&[u64; W], &crate::s2n_bignum::Affine<W>) -> crate::s2n_bignum::Affine<W>,
+    mul: impl Fn(&[u64; W], &crate::s2n_bignum::Affine<W>) -> crate::s2n_bignum::Affine<W>,
 ) -> (Affine<C>, Choice) {
     use crate::platform::zeroize::overwrite;
     let mut buf = [0; MAX_LEN];

@@ -1,10 +1,6 @@
-//! GCM (SP 800-38D §7) with IVs of any length from 1 to 128 bytes.
-//!
-//! Accepting IVs other than 96 bits is a deliberate design choice, not an
-//! oversight: SP 800-38D §5.2.1.1 defines them, ACVP and Wycheproof test
-//! them, and protocols use them. A non-96-bit IV is hashed into `J0`, so
-//! random IVs then have the weaker collision bounds of SP 800-38D §8.3;
-//! 12 bytes stays the recommended length (`Algorithm::nonce_len`).
+//! GCM (SP 800-38D §7) with 96-bit IVs only, as in `ring`: other lengths
+//! are hashed into `J0`, which weakens the collision bounds of random IVs
+//! (SP 800-38D §8.3), so they fail closed.
 
 use super::{Aead, bits, tag_matches};
 use crate::aead::NONCE_LEN;
@@ -28,11 +24,16 @@ impl<C: BlockCipher> Aead for Key<C> {
     }
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
-        Some(self.crypt(nonce, aad, in_out, Direction::Encrypt))
+        let iv = <&[u8; NONCE_LEN]>::try_from(nonce).ok()?;
+        Some(self.crypt(iv, aad, in_out, Direction::Encrypt))
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
-        let ok = tag_matches(&self.crypt(nonce, aad, in_out, Direction::Decrypt), tag);
+        let Ok(iv) = <&[u8; NONCE_LEN]>::try_from(nonce) else {
+            in_out.fill(0);
+            return Choice::from_bit(0);
+        };
+        let ok = tag_matches(&self.crypt(iv, aad, in_out, Direction::Decrypt), tag);
         ct::keep_or_wipe(in_out, ok);
         ok
     }
@@ -42,8 +43,17 @@ impl<C: BlockCipher> Key<C> {
     /// §7.1 steps 2-6 (§7.2 for decryption): the payload under counters from
     /// `inc32(J0)`, and the tag `E(J0) ^ GHASH(A || 0^v || C || 0^u ||
     /// [len(A)]_64 || [len(C)]_64)`.
-    fn crypt(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], direction: Direction) -> Block {
-        let j0 = self.j0(nonce);
+    fn crypt(
+        &self,
+        iv: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+        direction: Direction,
+    ) -> Block {
+        // §7.1 step 2 for a 96-bit IV: `J0 = IV || 0^31 || 1`.
+        let mut j0 = [0; BLOCK_LEN];
+        j0[..NONCE_LEN].copy_from_slice(iv);
+        j0[15] = 1;
         let mut ghash = self.ghash.start();
         ghash.update_padded(aad);
         let mut counter = j0;
@@ -57,22 +67,5 @@ impl<C: BlockCipher> Key<C> {
         let mut tag = self.cipher.encrypt_block(j0);
         xor_into(&mut tag, &ghash.finish());
         tag
-    }
-
-    /// §7.1 step 2: `IV || 0^31 || 1` for a 96-bit IV, otherwise
-    /// `GHASH(IV || 0^(s + 64) || [len(IV)]_64)`.
-    fn j0(&self, iv: &[u8]) -> Block {
-        let mut j0 = [0; BLOCK_LEN];
-        if let Ok(iv) = <&[u8; NONCE_LEN]>::try_from(iv) {
-            j0[..NONCE_LEN].copy_from_slice(iv);
-            j0[15] = 1;
-        } else {
-            let mut ghash = self.ghash.start();
-            ghash.update_padded(iv);
-            j0[8..].copy_from_slice(&bits(iv.len()).to_be_bytes());
-            ghash.update(&[j0]);
-            j0 = ghash.finish();
-        }
-        j0
     }
 }

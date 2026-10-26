@@ -34,6 +34,9 @@ FIAT_COMMIT=1e721c6f18c43b90922e7bc57fd64848e5cff2be
 WYCHEPROOF_COMMIT=d17cc89fa5c8f4f4d378b5385ebf75da5d0926c9
 ACVP_COMMIT=975de31eb83d87039ec88934fdc47d8c312b892d
 S2N_COMMIT=330672965f9ee29eaa27df14c484806d7b8ef0bc
+# PKCS#1 v1.5 implicit-rejection vectors: Appendix B of this draft.
+RSA_GUIDANCE=draft-irtf-cfrg-rsa-guidance-08
+RSA_GUIDANCE_SHA256=e449bac303df7beba4d5f132d1e4ee6458bb183f2c02f44f0cfd1ea083472ae7
 
 FIAT_FILES=(
     curve25519_64 curve25519_scalar_64 p448_solinas_64
@@ -98,6 +101,10 @@ ACVP_DIRS=(
     ACVP-AES-GCM-1.0 ACVP-AES-GCM-SIV-1.0 ACVP-AES-CCM-1.0 CMAC-AES-1.0 ACVP-AES-KW-1.0
     RSA-SigVer-FIPS186-5 RSA-SigGen-FIPS186-5 RSA-SignaturePrimitive-2.0
     RSA-DecryptionPrimitive-Sp800-56Br2
+    HMAC-SHA-1-2.0 HMAC-SHA2-224-2.0 HMAC-SHA2-256-2.0 HMAC-SHA2-384-2.0 HMAC-SHA2-512-2.0
+    HMAC-SHA3-224-2.0 HMAC-SHA3-256-2.0 HMAC-SHA3-384-2.0 HMAC-SHA3-512-2.0
+    KDA-HKDF-Sp800-56Cr2
+    ECDSA-KeyGen-FIPS186-5 ECDSA-KeyVer-FIPS186-5 ECDSA-SigGen-FIPS186-5 ECDSA-SigVer-FIPS186-5
 )
 
 work="$(mktemp -d)"
@@ -241,6 +248,19 @@ for d in "${ACVP_DIRS[@]}"; do
     mkdir -p "$out/vectors/acvp/$d"
     cp "$work/src/acvp/gen-val/json-files/$d"/{prompt,expectedResults}.json "$out/vectors/acvp/$d/"
 done
+guidance="$work/$RSA_GUIDANCE.txt"
+curl -sfL --proto '=https' -o "$guidance" "https://www.ietf.org/archive/id/$RSA_GUIDANCE.txt"
+echo "$RSA_GUIDANCE_SHA256  $guidance" | sha256sum --quiet -c
+mkdir -p "$out/vectors/rsa-guidance"
+sed -n '/^Appendix B\.  Test Vectors$/,/^Author.s Address$/p' "$guidance" | sed '$d' \
+    >"$out/vectors/rsa-guidance/$RSA_GUIDANCE-appendix-b.txt"
+{
+    echo "From $RSA_GUIDANCE (https://www.ietf.org/archive/id/$RSA_GUIDANCE.txt):"
+    echo
+    sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$guidance" | sed '$d' \
+        | rg -v '^(Kario  |Internet-Draft  )|\f' | cat -s
+} >"$out/vectors/rsa-guidance/NOTICE.md"
+
 # The NIST software notice asks to be kept intact with every copy.
 sed -n '/^## License/,/^## Contributions/p' "$work/src/acvp/README.md" | sed '$d' \
     >"$out/vectors/acvp/NOTICE.md"

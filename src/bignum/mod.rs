@@ -146,6 +146,35 @@ impl<const L: usize> Modulus<L> {
         Choice::from_bit(bit)
     }
 
+    /// `x^-1 mod m` for `x < m`, and 1 if it exists (`gcd(x, m) = 1`).
+    /// Constant time: Stein's binary extended GCD on masks, keeping
+    /// `a = ka * x` and `b = kb * x mod m` from `a = x`, `b = m`. Each of the
+    /// `2 * 64 * len` steps makes `a` even (subtracting `b`, after a swap if
+    /// `a < b`) and halves it, so `a` reaches 0 and `b` the GCD.
+    pub(crate) fn invert(&self, x: &[u64; L]) -> ([u64; L], Choice) {
+        let (mut a, mut b, mut ka, mut kb) = (*x, self.m, one::<L>(), [0; L]);
+        let modulus = self.cut(&self.m);
+        for _ in 0..self.len << 7 {
+            let (a, b) = (self.cut_mut(&mut a), self.cut_mut(&mut b));
+            let (ka, kb) = (self.cut_mut(&mut ka), self.cut_mut(&mut kb));
+            let odd = mask(a.first().copied().unwrap_or(0) & 1);
+            let swap = odd & mask(borrow(a, b));
+            swap_masked(a, b, swap);
+            swap_masked(ka, kb, swap);
+            sub_masked(a, b, odd);
+            let under = sub_masked(ka, kb, odd);
+            add_masked(ka, modulus, mask(under));
+            shr1(a, 0);
+            let carry = add_masked(ka, modulus, mask(ka.first().copied().unwrap_or(0) & 1));
+            shr1(ka, carry);
+        }
+        let invertible = equal(self.cut(&b), self.cut(&one()));
+        a.zeroize();
+        b.zeroize();
+        ka.zeroize();
+        (kb, invertible)
+    }
+
     /// `x^e mod m` for `x < m`: constant time in `x`, not in `e`, which must
     /// be public and nonzero.
     pub(crate) fn pow_vartime(&self, x: &[u64; L], e: u64) -> [u64; L] {
@@ -337,6 +366,25 @@ fn shl1(x: &mut [u64]) -> u64 {
         carry = next;
     }
     carry
+}
+
+/// `x >>= 1`, shifting `top` (0 or 1) in at the top.
+fn shr1(x: &mut [u64], top: u64) {
+    let mut carry = top;
+    for limb in x.iter_mut().rev() {
+        let next = *limb & 1;
+        *limb = (*limb >> 1) | (carry << 63);
+        carry = next;
+    }
+}
+
+/// Swaps `x` and `y` where `mask` is set.
+fn swap_masked(x: &mut [u64], y: &mut [u64], mask: u64) {
+    for (a, b) in x.iter_mut().zip(y) {
+        let t = (*a ^ *b) & mask;
+        *a ^= t;
+        *b ^= t;
+    }
 }
 
 /// 1 if `x < y`, for equal lengths.

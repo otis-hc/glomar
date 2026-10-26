@@ -99,6 +99,13 @@ impl Signature {
         let len = write(&mut bytes);
         Self { bytes, len }
     }
+
+    /// As [`Self::new`], for an encoding that can fail.
+    fn try_new(write: impl FnOnce(&mut [u8; MAX_LEN]) -> Option<usize>) -> Option<Self> {
+        let mut bytes = [0; MAX_LEN];
+        let len = write(&mut bytes)?;
+        Some(Self { bytes, len })
+    }
 }
 
 impl AsRef<[u8]> for Signature {
@@ -150,9 +157,9 @@ impl crate::encoding::sealed::Sealed for PublicKey {}
 
 impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
-        Ok(PublicKeyX509Der::from_writer(|w| {
+        PublicKeyX509Der::from_writer(|w| {
             w.spki(self.algorithm.spki_algorithm(), self.as_ref());
-        }))
+        })
     }
 }
 
@@ -162,9 +169,9 @@ impl AsBigEndian<EcPublicKeyUncompressedBin<'static>> for PublicKey {
     /// [`Unspecified`] for an `EdDSA` key.
     fn as_be_bytes(&self) -> Result<EcPublicKeyUncompressedBin<'static>, Unspecified> {
         self.ec_coordinates().ok_or(Unspecified)?;
-        Ok(EcPublicKeyUncompressedBin::from_writer(|w| {
+        EcPublicKeyUncompressedBin::from_writer(|w| {
             w.bytes(self.as_ref());
-        }))
+        })
     }
 }
 
@@ -175,10 +182,10 @@ impl AsBigEndian<EcPublicKeyCompressedBin<'static>> for PublicKey {
     fn as_be_bytes(&self) -> Result<EcPublicKeyCompressedBin<'static>, Unspecified> {
         let (x, y) = self.ec_coordinates().ok_or(Unspecified)?;
         let parity = y.last().map_or(0, |b| b & 1);
-        Ok(EcPublicKeyCompressedBin::from_writer(|w| {
+        EcPublicKeyCompressedBin::from_writer(|w| {
             w.bytes(&[0x02 | parity]);
             w.bytes(x);
-        }))
+        })
     }
 }
 
@@ -307,7 +314,9 @@ impl ParsedPublicKey {
         bytes
             .get_mut(..input.len())
             .ok_or_else(KeyRejected::too_large)?
-            .copy_from_slice(input);
+            .iter_mut()
+            .zip(input)
+            .for_each(|(b, &i)| *b = i);
         Ok(Self {
             algorithm,
             bytes,
@@ -346,9 +355,9 @@ impl crate::encoding::sealed::Sealed for ParsedPublicKey {}
 impl AsDer<PublicKeyX509Der<'static>> for ParsedPublicKey {
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
         let key = self.raw_key()?;
-        Ok(PublicKeyX509Der::from_writer(|w| {
+        PublicKeyX509Der::from_writer(|w| {
             w.spki(self.algorithm.spki_algorithm(), key);
-        }))
+        })
     }
 }
 

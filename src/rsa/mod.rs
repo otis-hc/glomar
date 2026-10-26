@@ -277,14 +277,14 @@ impl PublicKey {
         let mut w = Writer::new(&mut body);
         w.unsigned(n);
         w.unsigned(e);
-        let body_len = w.len();
+        let body_len = w.finish().ok_or_else(KeyRejected::too_large)?;
         let body = body.get(..body_len).unwrap_or_default();
         let mut der = [0; MAX_PUBLIC_KEY_LEN];
         let mut w = Writer::new(&mut der);
         w.header(der::SEQUENCE, body.len());
         w.bytes(body);
         Ok(Self {
-            der_len: w.len(),
+            der_len: w.finish().ok_or_else(KeyRejected::too_large)?,
             der,
             n: Modulus::new(&limbs, bits),
             bits,
@@ -311,9 +311,9 @@ impl crate::encoding::sealed::Sealed for PublicKey {}
 
 impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
-        Ok(PublicKeyX509Der::from_writer(|w| {
+        PublicKeyX509Der::from_writer(|w| {
             w.spki(SPKI_ALGORITHM, self.as_ref());
-        }))
+        })
     }
 }
 

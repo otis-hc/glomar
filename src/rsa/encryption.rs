@@ -1,10 +1,10 @@
 //! RSA encryption, API-compatible with `aws_lc_rs::rsa`: RSAES-OAEP (RFC
 //! 8017 §7.1) and RSAES-PKCS1-v1_5 (§7.2), with keys of 2048 to 8192 bits.
 //!
-//! PKCS#1 v1.5 decryption is a padding oracle (Bleichenbacher, 1998)
-//! wherever an attacker can tell success from failure, by the result,
-//! timing elsewhere, or behaviour. Its check here is constant time, but the
-//! verdict is the result: use OAEP for anything new.
+//! PKCS#1 v1.5 decryption rejects invalid padding implicitly
+//! (draft-irtf-cfrg-rsa-guidance-08 §7.2), returning a synthetic message
+//! instead of a verdict, so it is no Bleichenbacher (1998) padding oracle.
+//! Use OAEP for anything new.
 
 use super::eme;
 use super::keygen::KeySize;
@@ -14,6 +14,7 @@ use crate::digest::{self, Algorithm};
 use crate::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
+use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SystemRandom;
 use core::fmt;
@@ -124,7 +125,7 @@ impl PrivateDecryptingKey {
         &self,
         ciphertext: &[u8],
         plaintext: &'p mut [u8],
-        decode: impl FnOnce(&mut [u8]) -> (crate::platform::ct::Choice, usize),
+        decode: impl FnOnce(&mut [u8]) -> (Choice, usize),
     ) -> Result<&'p mut [u8], Unspecified> {
         let _dit = crate::platform::dit::enable();
         let k = self.key_size_bytes();
@@ -432,21 +433,35 @@ impl Pkcs1PrivateDecryptingKey {
 
     /// Decrypts `ciphertext`, as long as the modulus, into `plaintext`, at
     /// least [`Self::min_output_size`] bytes, returning the plaintext's
-    /// prefix that holds the message. The padding check is constant time;
-    /// its verdict is the result, which is a padding oracle if observable.
+    /// prefix that holds the message.
+    ///
+    /// Invalid padding is rejected implicitly, as OpenSSL 3.2 and later do
+    /// by default (draft-irtf-cfrg-rsa-guidance-08 §7.2): instead of an
+    /// error, the result is a pseudo-random message of pseudo-random length,
+    /// derived from the private key and the ciphertext, so the same
+    /// ciphertext always gives the same message. Which one was returned is
+    /// not revealed, by the result or its timing, so there is no
+    /// Bleichenbacher oracle; a protocol notices only later, when the
+    /// message does not authenticate. For the same key and ciphertext, the
+    /// message is byte for byte OpenSSL's. Unlike `aws-lc-rs`, which returns
+    /// an error.
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] for a ciphertext of the wrong length or outside
-    /// `1 < c < n - 1` (SP 800-56B rev. 2 §7.1.2.1), invalid padding, or a
+    /// [`Unspecified`], from public facts only: a ciphertext of the wrong
+    /// length or outside `1 < c < n - 1` (SP 800-56B rev. 2 §7.1.2.1), or a
     /// short `plaintext`.
     pub fn decrypt<'plaintext>(
         &self,
         ciphertext: &[u8],
         plaintext: &'plaintext mut [u8],
     ) -> Result<&'plaintext mut [u8], Unspecified> {
-        self.private_key
-            .decrypt(ciphertext, plaintext, |em| eme::pkcs1_decode(em))
+        let mut kdk = self.private_key.0.rejection_key(ciphertext);
+        let result = self.private_key.decrypt(ciphertext, plaintext, |em| {
+            (Choice::from_bit(1), eme::pkcs1_decode_implicit(em, &kdk))
+        });
+        kdk.zeroize();
+        result
     }
 
     /// Decrypts `ciphertext`, as long as the modulus, into `session_key`

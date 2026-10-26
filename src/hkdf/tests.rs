@@ -1,5 +1,6 @@
 use super::*;
-use crate::test_vectors::{hex, wycheproof};
+use crate::test_vectors::{Acvp, hex, wycheproof};
+use std::vec::Vec;
 
 struct Len(usize);
 
@@ -38,6 +39,60 @@ fn wycheproof_vectors() {
             }
         }
     }
+}
+
+/// NIST ACVP KDA HKDF (SP 800-56C rev. 2 §5.1), one-step expansion, for
+/// the hashes HKDF is offered with: `IKM = Z || T` (the hybrid shared
+/// secret), and `info` the fixed info `uPartyInfo || vPartyInfo || L`, each
+/// party's ID then its ephemeral data, if any, and `L` in bits as 32 bits.
+/// AFT cases give the DKM; VAL cases a DKM, matched exactly when valid.
+/// SHA-224, SHA-512/224 and SHA-512/256 are skipped, as are multi-expansion
+/// groups.
+#[test]
+fn acvp() {
+    let set = Acvp::load("KDA-HKDF-Sp800-56Cr2");
+    let mut checked = 0;
+    for case in set.cases() {
+        let (g, t) = (case.group, case.test);
+        let Some(algorithm) = (match g["kdfConfiguration"]["hmacAlg"].as_str() {
+            Some("SHA2-256") => Some(HKDF_SHA256),
+            Some("SHA2-384") => Some(HKDF_SHA384),
+            Some("SHA2-512") => Some(HKDF_SHA512),
+            Some("SHA3-224") => Some(HKDF_SHA3_224),
+            Some("SHA3-256") => Some(HKDF_SHA3_256),
+            Some("SHA3-384") => Some(HKDF_SHA3_384),
+            Some("SHA3-512") => Some(HKDF_SHA3_512),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let config = &g["kdfConfiguration"];
+        assert_eq!(config["fixedInfoPattern"], "uPartyInfo||vPartyInfo||l");
+        assert_eq!(config["fixedInfoEncoding"], "concatenation");
+        let field = |v: &serde_json::Value, n: &str| v[n].as_str().map_or_else(Vec::new, hex);
+        let p = &t["kdfParameter"];
+        let ikm = [field(p, "z"), field(p, "t")].concat();
+        let bits = u32::try_from(p["l"].as_u64().unwrap()).unwrap();
+        let mut info = Vec::new();
+        for party in [&t["fixedInfoPartyU"], &t["fixedInfoPartyV"]] {
+            info.extend(field(party, "partyId"));
+            info.extend(field(party, "ephemeralData"));
+        }
+        info.extend(bits.to_be_bytes());
+        let prk = Salt::new(algorithm, &field(p, "salt")).extract(&ikm);
+        let mut dkm = std::vec![0; usize::try_from(bits >> 3).unwrap()];
+        prk.expand(&[&info], Len(dkm.len()))
+            .unwrap()
+            .fill(&mut dkm)
+            .unwrap();
+        let id = &t["tcId"];
+        match case.expected["testPassed"].as_bool() {
+            Some(valid) => assert_eq!(dkm == field(t, "dkm"), valid, "tcId {id}"),
+            None => assert_eq!(dkm, field(case.expected, "dkm"), "tcId {id}"),
+        }
+        checked += 1;
+    }
+    assert!(checked >= 600, "only {checked} cases");
 }
 
 /// An AEAD key derived with `into()` seals as one built from the same
@@ -86,7 +141,7 @@ where
 #[test]
 fn matches_rustcrypto() {
     type Oracle = fn(&[u8], &[u8], &[&[u8]], &mut [u8]);
-    let random = |len| -> std::vec::Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    let random = |len| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     let algorithms: [(Algorithm, Oracle); 8] = [
         (HKDF_SHA1_FOR_LEGACY_USE_ONLY, rustcrypto::<::sha1::Sha1>),
         (HKDF_SHA256, rustcrypto::<::sha2::Sha256>),

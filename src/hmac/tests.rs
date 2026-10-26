@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_vectors::{hex, wycheproof};
+use crate::test_vectors::{Acvp, hex, wycheproof};
 use std::vec::Vec;
 
 /// Every Wycheproof case, truncated tags included: a valid tag is a prefix
@@ -38,6 +38,40 @@ fn wycheproof_vectors() {
                 }
             }
         }
+    }
+}
+
+/// NIST ACVP HMAC (revision 2.0) for every hash: each MAC, truncated to
+/// `macLen`, is a prefix of ours. Keys and messages are whole bytes.
+#[test]
+fn acvp() {
+    for (dir, algorithm) in [
+        ("HMAC-SHA-1-2.0", HMAC_SHA1_FOR_LEGACY_USE_ONLY),
+        ("HMAC-SHA2-224-2.0", HMAC_SHA224),
+        ("HMAC-SHA2-256-2.0", HMAC_SHA256),
+        ("HMAC-SHA2-384-2.0", HMAC_SHA384),
+        ("HMAC-SHA2-512-2.0", HMAC_SHA512),
+        ("HMAC-SHA3-224-2.0", HMAC_SHA3_224),
+        ("HMAC-SHA3-256-2.0", HMAC_SHA3_256),
+        ("HMAC-SHA3-384-2.0", HMAC_SHA3_384),
+        ("HMAC-SHA3-512-2.0", HMAC_SHA3_512),
+    ] {
+        let set = Acvp::load(dir);
+        let cases = set.cases();
+        for case in &cases {
+            let (t, field) = (case.test, |v: &serde_json::Value, n: &str| {
+                hex(v[n].as_str().unwrap())
+            });
+            assert_eq!(t["msgLen"].as_u64().unwrap() & 7, 0, "{dir}");
+            let mac = field(case.expected, "mac");
+            assert_eq!(
+                mac.len() * 8,
+                usize::try_from(t["macLen"].as_u64().unwrap()).unwrap()
+            );
+            let tag = sign(&Key::new(algorithm, &field(t, "key")), &field(t, "msg"));
+            assert_eq!(tag.as_ref()[..mac.len()], mac, "{dir} tcId {}", t["tcId"]);
+        }
+        assert!(cases.len() >= 100, "{dir}");
     }
 }
 

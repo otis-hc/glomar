@@ -254,3 +254,31 @@ fn matches_rustcrypto_incrementally() {
         assert_eq!(ours, theirs);
     }
 }
+
+/// SHAKE absorbs and squeezes in any pieces as in one: the stream does not
+/// depend on how calls split it.
+#[test]
+fn xof_streams_split_anywhere() {
+    for algorithm in [&SHAKE128, &SHAKE256] {
+        let msg: Vec<u8> = (0..rand::random_range(0..400))
+            .map(|_| rand::random())
+            .collect();
+        let len = rand::random_range(0..600);
+        let mut xof = XofContext::new(algorithm);
+        let mut rest = &msg[..];
+        while !rest.is_empty() {
+            let (piece, tail) = rest.split_at(rand::random_range(1..=rest.len()));
+            xof.update(piece);
+            rest = tail;
+        }
+        let mut reader = xof.finish();
+        let mut pieces = std::vec![0; len];
+        let mut out = &mut pieces[..];
+        while !out.is_empty() {
+            let (piece, tail) = out.split_at_mut(rand::random_range(1..=out.len()));
+            reader.squeeze(piece);
+            out = tail;
+        }
+        assert_eq!(pieces, shake(algorithm, &msg, len), "{algorithm:?}");
+    }
+}

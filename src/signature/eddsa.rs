@@ -98,7 +98,7 @@ macro_rules! key_pair {
                 let key_pair = Self::from_seed(&seed);
                 let doc = $template.document(&seed, key_pair.public_key.as_ref());
                 seed.zeroize();
-                Ok(doc)
+                doc
             }
 
             /// Parses a PKCS#8 v2 document, checking that its public key
