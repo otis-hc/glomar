@@ -14,6 +14,7 @@ pub(crate) mod x86;
 
 use crate::block::{BLOCK_LEN, Block};
 use crate::platform::cpu::{self, ClmulTier};
+use crate::platform::ct::Choice;
 
 /// Byte order of input blocks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,19 +80,7 @@ impl HashKey {
     }
 
     /// GHASH with the hash subkey `h = E_K(0^128)`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     pub(crate) fn ghash(h: &Block) -> Self {
-        Self::new(
-            mul_x(u128::from_be_bytes(*h)),
-            Order::Ghash,
-            ClmulTier::get(),
-            usize::MAX,
-        )
-    }
-
-    /// GHASH with the hash subkey `h = E_K(0^128)`.
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
-    pub(crate) const fn ghash(h: &Block) -> Self {
         Self::new(
             mul_x(u128::from_be_bytes(*h)),
             Order::Ghash,
@@ -270,8 +259,9 @@ const fn element(block: &Block, order: Order) -> u128 {
 }
 
 /// `v x` (RFC 8452, Appendix A, `mulX_POLYVAL`).
-const fn mul_x(v: u128) -> u128 {
-    let carry = 0u128.wrapping_sub(v >> 127);
+fn mul_x(v: u128) -> u128 {
+    let [top, ..] = v.to_be_bytes();
+    let carry = 0u128.wrapping_sub(u128::from(Choice::from_bit(top >> 7).bit()));
     (v << 1) ^ (carry & (1 << 127 | 1 << 126 | 1 << 121 | 1))
 }
 

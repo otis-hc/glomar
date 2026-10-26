@@ -358,7 +358,8 @@ mod arm {
 fn detected(bits: u64) -> bool {
     use core::sync::atomic::{AtomicU64, Ordering};
     const AT_HWCAP: core::ffi::c_ulong = 16;
-    // `AT_HWCAP` never has bit 63 set, so it marks "read".
+    // Marks "read"; masked off the kernel's value, so a future HWCAP bit 63
+    // is only lost, never misread.
     const READ: u64 = 1 << 63;
     static CACHE: AtomicU64 = AtomicU64::new(0);
 

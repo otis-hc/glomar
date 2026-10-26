@@ -88,7 +88,7 @@ impl BlockCipher for Aes {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes512(k, t) => x86::encrypt_vaes512(t.into(), k, rounds, blocks),
             #[cfg(target_arch = "aarch64")]
-            Keys::Arm(k, t) => aarch64::encrypt(*t, k, rounds, blocks),
+            Keys::Arm(k, t) => aarch64::encrypt(t.into(), k, rounds, blocks),
         }
     }
 
@@ -103,7 +103,7 @@ impl BlockCipher for Aes {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes512(k, t) => x86::decrypt_vaes512(t.into(), k, rounds, blocks),
             #[cfg(target_arch = "aarch64")]
-            Keys::Arm(k, t) => aarch64::decrypt(*t, k, rounds, blocks),
+            Keys::Arm(k, t) => aarch64::decrypt(t.into(), k, rounds, blocks),
         }
     }
 

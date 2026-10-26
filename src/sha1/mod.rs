@@ -166,6 +166,7 @@ mod tests {
     /// SHA-NI or the Arm SHA-1 instructions, where the CPU (or Miri's
     /// target features) has them, against the portable compression.
     #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     fn tiers_agree() {
         let blocks: std::vec::Vec<[u8; 64]> = (0..3).map(|_| rand::random()).collect();
         let mut software = IV;

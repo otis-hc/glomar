@@ -1,53 +1,11 @@
 //! Constant-time primitives.
 //!
 //! Secrets flow through [`Choice`] (a 0/1 byte) and masks, never through
-//! `bool` or `if`. [`barrier`] hides a value's origin from LLVM, which
-//! otherwise may turn mask arithmetic back into a branch (as clang did to
-//! Kyber, "Clangover").
+//! `bool` or `if`. [`barrier::value`] hides a value's origin from LLVM,
+//! which otherwise may turn mask arithmetic back into a branch (as clang did
+//! to Kyber, "Clangover").
 
-/// Returns `value` unchanged, opaque to the optimiser.
-#[inline]
-fn barrier(mut value: u64) -> u64 {
-    #[cfg(all(not(miri), target_pointer_width = "64"))]
-    #[allow(
-        unsafe_code,
-        reason = "the optimisation barrier is an empty inline asm block"
-    )]
-    // SAFETY: an empty asm block that only claims to read and write one
-    // register; it touches no memory, stack or flags.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(reg) value, options(pure, nomem, nostack, preserves_flags));
-    }
-    #[cfg(all(not(miri), not(target_pointer_width = "64")))]
-    {
-        // A `u64` needs two registers here.
-        let [l0, l1, l2, l3, h0, h1, h2, h3] = value.to_le_bytes();
-        let (mut low, mut high) = (
-            u32::from_le_bytes([l0, l1, l2, l3]),
-            u32::from_le_bytes([h0, h1, h2, h3]),
-        );
-        #[allow(
-            unsafe_code,
-            reason = "the optimisation barrier is an empty inline asm block"
-        )]
-        // SAFETY: an empty asm block that only claims to read and write two
-        // registers; it touches no memory, stack or flags.
-        unsafe {
-            core::arch::asm!(
-                "/* {0} {1} */",
-                inout(reg) low,
-                inout(reg) high,
-                options(pure, nomem, nostack, preserves_flags),
-            );
-        }
-        value = u64::from(high) << 32 | u64::from(low);
-    }
-    #[cfg(miri)]
-    {
-        value = core::hint::black_box(value);
-    }
-    value
-}
+use super::barrier;
 
 /// A secret bit, 0 or 1.
 #[derive(Clone, Copy)]
@@ -58,23 +16,21 @@ impl Choice {
     /// is always `0` or `0xff`.
     #[inline]
     pub(crate) fn from_bit(bit: u8) -> Self {
-        let [low, ..] = barrier(u64::from(bit & 1)).to_le_bytes();
+        let [low, ..] = barrier::value(u64::from(bit & 1)).to_le_bytes();
         Self(low)
     }
 
     /// 1 if `a == b`.
     #[inline]
     pub(crate) fn equal(a: u8, b: u8) -> Self {
-        // Only `a ^ b == 0` borrows into the top bit.
-        let [low, ..] = (u64::from(a ^ b).wrapping_sub(1) >> 63).to_le_bytes();
-        Self::from_bit(low)
+        Self::is_zero(u64::from(a ^ b))
     }
 
     /// 1 if `x == 0`. `x` passes the barrier first: when it is an OR of
     /// words, LLVM otherwise fuses the test into a vector `movmskps`.
     #[inline]
     pub(crate) fn is_zero(x: u64) -> Self {
-        let x = barrier(x);
+        let x = barrier::value(x);
         let [low, ..] = (((x | x.wrapping_neg()) >> 63) ^ 1).to_le_bytes();
         Self::from_bit(low)
     }
@@ -126,7 +82,7 @@ pub(crate) trait Select: Copy {
 /// Intel's DOIT list and leak through Gather Data Sampling.
 #[inline]
 pub(crate) fn opaque(x: u64) -> u64 {
-    barrier(x)
+    barrier::value(x)
 }
 
 /// Whether every byte of `bytes` is zero, without data-dependent branches.
@@ -135,5 +91,5 @@ pub(crate) fn opaque(x: u64) -> u64 {
 #[inline]
 pub(crate) fn is_zero(bytes: &[u8]) -> bool {
     let acc = bytes.iter().fold(0u64, |acc, &b| acc | u64::from(b));
-    barrier(acc) == 0
+    barrier::value(acc) == 0
 }

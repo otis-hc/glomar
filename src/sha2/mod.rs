@@ -446,7 +446,11 @@ fn advance<T: Copy>(w: &[T; 16], next: T) -> [T; 16] {
     core::array::from_fn(|i| w.get(i.wrapping_add(1)).copied().unwrap_or(next))
 }
 
-#[cfg(test)]
+// Only the hardware tiers are tested here.
+#[cfg(all(
+    test,
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod tests {
     use super::*;
     use crate::platform::cpu;

@@ -18,3 +18,14 @@ aarch64_env() {
 aarch64_runner() {
     echo "qemu-aarch64 -cpu $1 -L /usr/aarch64-linux-gnu"
 }
+
+# Big-endian Linux $1 (s390x or powerpc64), cross-built with the Debian
+# toolchain (gcc-$1-linux-gnu, libc6-dev-<arch>-cross) and run under
+# qemu-user.
+big_endian_env() {
+    local triple="$1-unknown-linux-gnu" var
+    var=$(tr 'a-z-' 'A-Z_' <<<"$triple")
+    export "CARGO_TARGET_${var}_LINKER=$1-linux-gnu-gcc"
+    export "CARGO_TARGET_${var}_RUNNER=qemu-${1/powerpc64/ppc64} -L /usr/$1-linux-gnu"
+    export "CC_${triple//-/_}=$1-linux-gnu-gcc"
+}

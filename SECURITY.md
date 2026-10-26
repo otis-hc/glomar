@@ -19,8 +19,9 @@ A claim is **guaranteed** only when a gate checks it: `scripts/check.sh`,
 signatures, peer public keys, encoded documents. For any of them the library
 has no undefined behaviour, never panics and never reads out of bounds.
 - Safe Rust: `unsafe` is denied crate-wide and allowed per item, with a
-  reason, only for the `ct` optimisation barrier, `zeroize`'s volatile
-  writes, and on x86 / x86-64: calls into `#[target_feature]` functions,
+  reason, only for the optimiser barriers under `ct` and `zeroize`
+  (`src/platform/barrier.rs`: empty `asm!` blocks, or volatile accesses on
+  targets without stable inline asm), and on x86 / x86-64: calls into `#[target_feature]` functions,
   each behind a token that exists only once the feature is known present
   (enabled by the target or reported by CPUID); unaligned vector loads and
   stores of whole arrays (`src/platform/simd.rs`); and `XGETBV` after CPUID
@@ -28,8 +29,9 @@ has no undefined behaviour, never panics and never reads out of bounds.
   behind the same kind of token (enabled by the target or reported in the
   kernel's `AT_HWCAP`); Advanced SIMD loads and stores of whole arrays
   (`src/platform/neon.rs`); reading and writing `PSTATE.DIT` once the OS
-  reports `FEAT_DIT`; and declaring libc's `getauxval`
-  (`src/platform/dit.rs`, `src/platform/cpu.rs`). A token for a 512-bit
+  reports `FEAT_DIT`; and declaring libc's `getauxval` and, on Apple
+  platforms, calling `sysctlbyname` (`src/platform/dit.rs`,
+  `src/platform/cpu.rs`). A token for a 512-bit
   x86 tier also stands for AVX2, which its tails use, so AVX-512 counts as
   present only with AVX2. On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
   assembly (`src/s2n_bignum/`): every argument is a reference to a
@@ -272,20 +274,35 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
 
 - **Zeroization.** Keys, shared secrets, hash and sponge states (which hold
   keyed state once HMAC and KDFs use them), and unexposed `rand::Random`
-  values are wiped on drop with volatile writes, as are the expanded-key
+  values are wiped on drop (byte buffers by a `memset` followed by an empty
+  `asm!` that may read them, so they are not dead stores; fixed-size values
+  by one volatile store), as are the expanded-key
   copies the AES kernels load into vector registers and spill. Other
   copies in registers or spilled stack slots are not.
 - **Hardware timing modes.** Intel Ice Lake and newer only guarantee
-  data-independent timing with DOITM enabled by the kernel.
+  data-independent timing with DOITM enabled by the kernel, which a user
+  space library cannot do. On Apple M1 and M2, `PSTATE.DIT` does not turn
+  off the data memory-dependent prefetcher (GoFetch); on M3 and later it
+  does.
+- **Targets without stable inline asm** (WebAssembly, PowerPC, MIPS, SPARC
+  and the rest). Everything builds, but the optimiser barriers fall back to
+  volatile accesses: a volatile read in place of the empty `asm!` (LLVM may
+  not assume its value, yet nothing checks the machine code), and a volatile
+  write per byte for wiping. On WebAssembly the engine recompiles the module
+  with its own optimiser, which no barrier in the Rust source reaches:
+  treat constant time there as absent. Big-endian correctness is tested on
+  s390x and PowerPC under QEMU.
 - **Other architectures.** The code is portable (32-bit x86 shares the
   SIMD code), but constant time is checked only on x86-64; AArch64's
   hardware tiers are tested under QEMU and Miri, not on silicon by the
   gate. On AArch64,
   every public operation on secrets sets `PSTATE.DIT` (Data Independent
   Timing) for its duration where the CPU has `FEAT_DIT` (Linux and Android:
-  `HWCAP_DIT`; every Apple silicon Mac), and restores the caller's value;
-  s2n-bignum's AArch64 constant time relies on it. The gate assembles that
-  code but does not run it.
+  `HWCAP_DIT`; Apple platforms: `hw.optional.arm.FEAT_DIT`, and every
+  Apple silicon Mac), and restores the caller's value; s2n-bignum's
+  AArch64 constant time relies on it. Elsewhere (Windows, the BSDs) DIT is
+  not set. The gate assembles s2n-bignum's AArch64 code but does not run
+  it.
 
 ### Out of scope
 

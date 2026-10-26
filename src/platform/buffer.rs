@@ -12,6 +12,8 @@ pub(crate) struct BlockBuffer<const B: usize> {
 
 impl<const B: usize> BlockBuffer<B> {
     pub(crate) const fn new() -> Self {
+        // `update` never ends on empty blocks.
+        const { assert!(B > 0) };
         Self {
             bytes: [0; B],
             len: 0,

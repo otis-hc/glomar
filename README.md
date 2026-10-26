@@ -11,11 +11,13 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   AWS's s2n-bignum for elliptic-curve scalar multiplication on x86-64 and
   AArch64 Linux, vendored and linked with `global_asm!`; other targets, and
   Miri, run the Rust implementation. `unsafe` is limited to an empty `asm!`
-  optimisation barrier, volatile writes for zeroization, the declarations of
+  optimisation barrier and one after each wipe (volatile accesses where
+  inline asm is unstable), the declarations of
   s2n-bignum's functions, on x86 / x86-64 calls into CPU-feature-gated
   intrinsics, unaligned vector loads and stores, and `XGETBV`, and on AArch64
   calls into CPU-feature-gated intrinsics, Advanced SIMD loads and stores,
-  reading and writing `PSTATE.DIT` and declaring libc's `getauxval`. Each use
+  reading and writing `PSTATE.DIT`, declaring libc's `getauxval` and calling
+  Apple's `sysctlbyname`. Each use
   is allowed individually, with its reason.
 - **Proven arithmetic where tests are weakest.** Field and scalar arithmetic
   for every curve (Curve25519, Curve448, P-256, P-384, P-521, secp256k1) is
@@ -79,7 +81,7 @@ The choice is per family:
   when the build targets exactly the machine it runs on.
 
 Other architectures use the software implementations. On AArch64 (Linux,
-Android, macOS) every operation on secrets runs with `PSTATE.DIT` set where
+Android, Apple platforms) every operation on secrets runs with `PSTATE.DIT` set where
 the CPU has `FEAT_DIT`, and restores the caller's value afterwards; Arm's
 A64 ISA marks every instruction above a data-independent-time instruction
 under it.
@@ -90,6 +92,28 @@ VSHA512MSG1, VSHA512MSG2), nor the other 2023–24 crypto additions (SM3, SM4,
 Key Locker). That is an absence of a guarantee, not a known leak; the
 extension is used where available.
 [SECURITY.md](SECURITY.md) spells out what is and isn't guaranteed.
+
+### Targets
+
+Every Rust target builds, `no_std` included. How much is guaranteed differs:
+
+| Targets | Constant time | Zeroization |
+| --- | --- | --- |
+| x86-64 | checked on the machine code (`scripts/ct.sh`) | `asm!`-kept wipes |
+| AArch64, 32-bit x86 | same constructions and `asm!` barriers, not checked on the machine code | `asm!`-kept wipes |
+| Arm, RISC-V, LoongArch, s390x, Arm64EC | `asm!` barriers, software tiers only | `asm!`-kept wipes |
+| **Everything else** (WebAssembly, PowerPC, MIPS, SPARC, ...) | **best effort:** volatile reads in place of the barriers, and a wasm engine recompiles the code | volatile writes |
+
+> [!WARNING]
+> On WebAssembly, constant time is not something the library can provide:
+> the engine (V8, SpiderMonkey, Wasmtime, ...) compiles the module again,
+> with optimisations no Rust-side barrier reaches. Don't rely on it for
+> secrets an attacker on the same machine can time.
+
+Randomness comes from `getrandom`. Where it has no OS source
+(`wasm32-unknown-unknown`, bare metal), the application chooses one:
+enable `getrandom`'s `wasm_js` feature in a browser, or register a
+[custom backend](https://docs.rs/getrandom/latest/getrandom/#custom-backend).
 
 ## Available now
 
@@ -192,14 +216,16 @@ These are deliberate, not findings:
 ```sh
 tools/vendor.sh                     # fetch vendor/ and vectors/ from pinned upstream (network)
 tools/vendor.sh --check             # ... and diff against what is checked in
-scripts/check.sh                    # hashes, fmt, clippy, tests (x86 and AArch64 under QEMU), panic audit
+scripts/check.sh                    # hashes, fmt, clippy, tests (x86, AArch64, s390x, PowerPC under QEMU), every-target builds, panic audit
 scripts/ct.sh                       # constant-time matrix: machine code + Valgrind
 scripts/miri.sh                     # x86 and AArch64 hardware paths under Miri (nightly)
 scripts/fuzz.sh [secs] [target...]  # differential fuzzing (nightly + cargo-fuzz)
 ```
 
 The gates need Valgrind, GNU binutils (`objdump`, `readelf`), `rg`,
-`python3` and the `i686-unknown-linux-gnu` Rust target.
+`python3`, qemu-user, the Debian cross toolchains for AArch64, s390x and
+PowerPC (`gcc-<arch>-linux-gnu`, `libc6-dev-<arch>-cross`), and the Rust
+targets `scripts/check.sh` names.
 
 ## License
 

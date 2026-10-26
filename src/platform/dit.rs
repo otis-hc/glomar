@@ -5,12 +5,13 @@
 //! DIT and restores the caller's value on drop, as `BoringSSL` and `aws-lc` do.
 //!
 //! Set where the OS reports `FEAT_DIT`: `HWCAP_DIT` on Linux and Android, and
-//! on every Apple silicon Mac. Elsewhere, and on other architectures, the
-//! guard does nothing.
+//! `hw.optional.arm.FEAT_DIT` on Apple platforms (every Apple silicon Mac has
+//! it; macOS 11 lacks the key). Elsewhere (e.g. Windows, the BSDs), and on
+//! other architectures, the guard does nothing.
 
 #[cfg(all(
     target_arch = "aarch64",
-    any(target_os = "linux", target_os = "android", target_os = "macos"),
+    any(target_os = "linux", target_os = "android", target_vendor = "apple"),
     not(miri)
 ))]
 mod imp {
@@ -19,7 +20,8 @@ mod imp {
     const DIT: u64 = 1 << 24;
 
     /// `!Send`: `PSTATE.DIT` is per thread, so the guard must drop on the
-    /// thread that set it.
+    /// thread that set it. Guards drop in reverse order of creation, as
+    /// scopes do: the outermost one clears DIT.
     #[must_use]
     pub(crate) struct Guard {
         restore: bool,
@@ -67,10 +69,53 @@ mod imp {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    const fn supported() -> bool {
-        // Every Apple silicon core implements FEAT_DIT.
-        true
+    /// `sysctlbyname("hw.optional.arm.FEAT_DIT")`, cached; on macOS, true
+    /// without the key.
+    #[cfg(target_vendor = "apple")]
+    fn supported() -> bool {
+        use core::ffi::{c_char, c_int, c_void};
+        use core::sync::atomic::{AtomicU8, Ordering};
+        const UNKNOWN: u8 = 0;
+        const YES: u8 = 1;
+        const NO: u8 = 2;
+        static CACHE: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+        #[allow(unsafe_code, reason = "declares libSystem's sysctlbyname")]
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                old_len: *mut usize,
+                new: *mut c_void,
+                new_len: usize,
+            ) -> c_int;
+        }
+
+        let mut state = CACHE.load(Ordering::Relaxed);
+        if state == UNKNOWN {
+            let mut value: c_int = 0;
+            let mut len = size_of::<c_int>();
+            #[allow(unsafe_code, reason = "calls sysctlbyname")]
+            // SAFETY: a NUL-terminated name, and `old`/`old_len` describe
+            // `value`; nothing is written (`new` is null).
+            let status = unsafe {
+                sysctlbyname(
+                    c"hw.optional.arm.FEAT_DIT".as_ptr(),
+                    (&raw mut value).cast(),
+                    &raw mut len,
+                    core::ptr::null_mut(),
+                    0,
+                )
+            };
+            let reported = if status == 0 {
+                value == 1
+            } else {
+                cfg!(target_os = "macos")
+            };
+            state = if reported { YES } else { NO };
+            CACHE.store(state, Ordering::Relaxed);
+        }
+        state == YES
     }
 
     /// `getauxval(AT_HWCAP) & HWCAP_DIT`, cached.
@@ -105,7 +150,7 @@ mod imp {
 
 #[cfg(not(all(
     target_arch = "aarch64",
-    any(target_os = "linux", target_os = "android", target_os = "macos"),
+    any(target_os = "linux", target_os = "android", target_vendor = "apple"),
     not(miri)
 )))]
 mod imp {

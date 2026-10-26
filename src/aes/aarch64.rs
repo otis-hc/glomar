@@ -25,13 +25,23 @@ impl RoundKeys {
     }
 }
 
+/// Proof that the AES extension is usable.
+#[derive(Clone, Copy)]
+pub(super) struct ArmAes(());
+
+impl From<&cpu::ArmAes> for ArmAes {
+    fn from(_: &cpu::ArmAes) -> Self {
+        Self(())
+    }
+}
+
 impl Drop for RoundKeys {
     fn drop(&mut self) {
         overwrite(&mut self.0, [[0; 16]; MAX_ROUNDS + 1]);
     }
 }
 
-pub(super) fn encrypt(_: cpu::ArmAes, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+pub(super) fn encrypt(_: ArmAes, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
     #[allow(unsafe_code, reason = "calls an AES-extension function")]
     // SAFETY: the token proves the AES extension is available.
     unsafe {
@@ -39,7 +49,7 @@ pub(super) fn encrypt(_: cpu::ArmAes, keys: &RoundKeys, rounds: usize, blocks: &
     }
 }
 
-pub(super) fn decrypt(_: cpu::ArmAes, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+pub(super) fn decrypt(_: ArmAes, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
     #[allow(unsafe_code, reason = "calls an AES-extension function")]
     // SAFETY: the token proves the AES extension is available.
     unsafe {

@@ -79,6 +79,7 @@ use chacha_rounds;
 
 /// `4 * $lanes` keystream blocks from `$state`, the block counter (word 12)
 /// stepping by `$offsets` across 32-bit lanes.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! blocks {
     ($state:expr, $lanes:literal, $splat:path, $offsets:expr, $add:path, $xor:path, $rotl:ident, $transpose:path, $store:path) => {{
         let mut input = (*$state).map(|w| $splat(w.cast_signed()));

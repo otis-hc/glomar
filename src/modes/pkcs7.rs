@@ -36,8 +36,8 @@ pub(crate) fn unpad(data: &[u8]) -> (Choice, usize) {
     let mut bad = n32.wrapping_sub(1) >> 4;
     for (from_end, &byte) in (1u32..).zip(last.iter().rev()) {
         // 1 exactly when `from_end <= n`: the byte is padding.
-        let inside = (n32.wrapping_sub(from_end) >> 31) ^ 1;
-        bad |= 0u32.wrapping_sub(inside) & u32::from(byte ^ n);
+        let [inside, ..] = ((n32.wrapping_sub(from_end) >> 31) ^ 1).to_le_bytes();
+        bad |= u32::from(Choice::from_bit(inside).mask() & (byte ^ n));
     }
     let valid = Choice::is_zero(u64::from(bad));
     let len = data.len().wrapping_sub(usize::from(n & valid.mask()));

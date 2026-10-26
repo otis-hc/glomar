@@ -3,6 +3,7 @@
 
 #[cfg(all(target_arch = "aarch64", miri))]
 pub(crate) mod asl;
+mod barrier;
 pub(crate) mod buffer;
 pub(crate) mod cpu;
 pub(crate) mod ct;
