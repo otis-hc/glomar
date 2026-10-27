@@ -163,6 +163,10 @@ family!(
         /// VAES on 256-bit registers.
         Vaes256: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3", target_feature = "avx2", target_feature = "vaes"),
             detect(bits::AES | bits::AVX2 | bits::VAES);
+        /// AES-NI with AVX's three-operand encoding: no register copies
+        /// for the destructive SSE forms.
+        AesNiAvx: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3", target_feature = "avx"),
+            detect(bits::AES | bits::AVX);
         /// AES-NI, one 128-bit block per instruction, with SSSE3 (which every
         /// AES-NI CPU has) for byte shuffles.
         AesNi: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "aes", target_feature = "ssse3"),
@@ -332,6 +336,7 @@ mod bits {
     pub(super) const ADX: u32 = 1 << 8; // BMI2, ADX
     pub(super) const BMI1: u32 = 1 << 9;
     pub(super) const SSSE3: u32 = 1 << 10; // SSSE3, SSE2
+    pub(super) const AVX: u32 = 1 << 11; // AVX, YMM state
 }
 
 /// `AT_HWCAP` bits (Linux `arch/arm64/include/uapi/asm/hwcap.h`), grouped
@@ -394,7 +399,9 @@ fn detected(bits: u32) -> bool {
     not(miri)
 ))]
 mod runtime {
-    use super::bits::{ADX, AES, AVX2, AVX512, BMI1, CLMUL, SHA, SHA512, SSSE3, VAES, VPCLMUL};
+    use super::bits::{
+        ADX, AES, AVX, AVX2, AVX512, BMI1, CLMUL, SHA, SHA512, SSSE3, VAES, VPCLMUL,
+    };
 
     const DETECTED: u32 = 1 << 31;
 
@@ -450,7 +457,8 @@ mod runtime {
         let sse2 = bit(leaf1.edx, 26);
         let ssse3 = sse2 && bit(leaf1.ecx, 9);
         let sse41 = bit(leaf1.ecx, 19);
-        let avx2 = os_avx && bit(leaf1.ecx, 28) && bit(leaf7.ebx, 5);
+        let avx = os_avx && bit(leaf1.ecx, 28);
+        let avx2 = avx && bit(leaf7.ebx, 5);
         // The 512-bit tiers fall back to their AVX2 code for short tails.
         let avx512 = avx2 && os_avx512 && bit(leaf7.ebx, 16) && bit(leaf7.ebx, 30);
 
@@ -458,6 +466,7 @@ mod runtime {
         for (on, feature) in [
             (ssse3 && bit(leaf1.ecx, 25), AES),
             (bit(leaf1.ecx, 1) && ssse3, CLMUL),
+            (avx, AVX),
             (avx2, AVX2),
             (bit(leaf7.ecx, 9), VAES),
             (bit(leaf7.ecx, 10), VPCLMUL),

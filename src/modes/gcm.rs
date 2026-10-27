@@ -4,7 +4,7 @@
 
 use super::{Aead, bits, tag_matches};
 use crate::aead::NONCE_LEN;
-use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction, xor_into};
+use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction};
 use crate::platform::ct::{self, Choice};
 use crate::platform::zeroize::overwrite;
 use crate::polyval::HashKey;
@@ -69,8 +69,7 @@ impl<C: BlockCipher> Key<C> {
         lengths[..8].copy_from_slice(&bits(aad.len()).to_be_bytes());
         lengths[8..].copy_from_slice(&bits(in_out.len()).to_be_bytes());
         ghash.update(&[lengths]);
-        let mut tag = self.cipher.encrypt_block(j0);
-        xor_into(&mut tag, &ghash.finish());
-        tag
+        let mask = u128::from_ne_bytes(self.cipher.encrypt_block(j0));
+        (mask ^ u128::from_ne_bytes(ghash.finish())).to_ne_bytes()
     }
 }

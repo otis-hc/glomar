@@ -1,7 +1,8 @@
 //! The AES block cipher (FIPS 197) for AES-128, AES-192 and AES-256.
 //!
 //! [`Aes`] picks the best implementation for the CPU once per key (see
-//! [`crate::platform::cpu`]): VAES on 512- or 256-bit registers, AES-NI, the
+//! [`crate::platform::cpu`]): VAES on 512- or 256-bit registers, AES-NI (with
+//! AVX's encoding where available), the
 //! Armv8 AES instructions, or bitsliced software, behind [`BlockCipher`], so every mode is the same code
 //! for each.
 
@@ -36,6 +37,8 @@ enum Keys {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Ni(x86::RoundKeys, cpu::AesNi),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    NiAvx(x86::RoundKeys, cpu::AesNiAvx),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Vaes256(x86::RoundKeys, cpu::Vaes256),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Vaes512(x86::RoundKeys, cpu::Vaes512),
@@ -61,6 +64,8 @@ impl Aes {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             AesTier::AesNi(t) => Keys::Ni(hardware_keys((&t).into(), key, rounds), t),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            AesTier::AesNiAvx(t) => Keys::NiAvx(hardware_keys((&t).into(), key, rounds), t),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             AesTier::Vaes256(t) => Keys::Vaes256(hardware_keys((&t).into(), key, rounds), t),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             AesTier::Vaes512(t) => Keys::Vaes512(hardware_keys((&t).into(), key, rounds), t),
@@ -84,6 +89,8 @@ impl BlockCipher for Aes {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Ni(k, t) => x86::encrypt(t.into(), k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Keys::NiAvx(k, t) => x86::encrypt_avx(t.into(), k, rounds, blocks),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes256(k, t) => x86::encrypt_vaes256(t.into(), k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes512(k, t) => x86::encrypt_vaes512(t.into(), k, rounds, blocks),
@@ -98,6 +105,8 @@ impl BlockCipher for Aes {
             Keys::Soft(k, _) => soft::decrypt_blocks(k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Ni(k, t) => x86::decrypt(t.into(), k, rounds, blocks),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Keys::NiAvx(k, t) => x86::decrypt_avx(t.into(), k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::Vaes256(k, t) => x86::decrypt_vaes256(t.into(), k, rounds, blocks),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -174,6 +183,7 @@ impl Aes {
         match &self.keys {
             Keys::Soft(..) => None,
             Keys::Ni(k, t) => Some((k, x86::Width::W128(t.into()))),
+            Keys::NiAvx(k, t) => Some((k, x86::Width::W128Avx(t.into()))),
             Keys::Vaes256(k, t) => Some((k, x86::Width::W256(t.into()))),
             Keys::Vaes512(k, t) => Some((k, x86::Width::W512(t.into()))),
         }
@@ -208,7 +218,7 @@ const fn rounds(len: usize) -> Option<usize> {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn hardware_keys(aesni: x86::Aesni, key: &[u8], rounds: usize) -> x86::RoundKeys {
-    let mut enc = expand(key, |word| x86::sub_word(aesni, word));
+    let mut enc = x86::expand(aesni, key);
     let keys = x86::RoundKeys::new(aesni, enc, rounds);
     overwrite(&mut enc, [[0; 16]; MAX_ROUNDS + 1]);
     keys

@@ -127,6 +127,9 @@ pub(crate) fn portable_ctr<C: BlockCipher>(
     kind: Counter,
     data: &mut [u8],
 ) {
+    if data.is_empty() {
+        return;
+    }
     let mut keystream = [[0; BLOCK_LEN]; BATCH];
     for chunk in data.chunks_mut(BATCH * BLOCK_LEN) {
         let blocks = chunk.len().div_ceil(BLOCK_LEN);
@@ -175,6 +178,9 @@ pub(crate) fn portable_gctr_ghash<C: BlockCipher>(
     ghash: &mut Hash<'_>,
     direction: Direction,
 ) {
+    if data.is_empty() {
+        return;
+    }
     if direction == Direction::Decrypt {
         ghash.update_padded(data);
     }

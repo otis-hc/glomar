@@ -293,11 +293,12 @@ on x86-64 and AArch64:
 | `p521` | ❌ | ✅ | ✅ |
 | `secp256k1` | ❌ | ECDSA | ✅ |
 | `rsa` (PKCS#1 v1.5, 2048 and 3072 bits) | ✅ | ✅ | ❌ |
-| `mlkem`, `mldsa` | ❌ | ✅ | ❌ |
-| `curve448`, `slhdsa` | ❌ | ❌ | ❌ |
+| `mlkem`, `mldsa` | ❌ | ✅ | ✅ |
+| `curve448`, `slhdsa` | ❌ | ❌ | ✅ |
 
-RustCrypto's `rsa` (open Marvin advisory), `ml-kem`, `ml-dsa`, `slh-dsa`,
-`x448` and `ed448-goldilocks` are left out as unaudited or pre-release.
+RustCrypto's `ml-kem`, `ml-dsa`, `slh-dsa`, `x448` and `ed448-goldilocks`
+are unaudited or pre-release, for speed comparison only. Its `rsa` (open
+Marvin advisory) is left out.
 
 ## License
 

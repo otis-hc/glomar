@@ -8,6 +8,7 @@ pub(crate) fn tiers() -> Vec<AesTier> {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         tiers.extend(cpu::AesNi::get().map(AesTier::AesNi));
+        tiers.extend(cpu::AesNiAvx::get().map(AesTier::AesNiAvx));
         tiers.extend(cpu::Vaes256::get().map(AesTier::Vaes256));
         tiers.extend(cpu::Vaes512::get().map(AesTier::Vaes512));
     }

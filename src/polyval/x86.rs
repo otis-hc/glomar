@@ -66,18 +66,19 @@ impl From<Vpclmul512> for Vpclmul256 {
     }
 }
 
-/// `H^1..=H^N`.
-pub(super) fn powers<const N: usize>(_: Pclmul, h: u128) -> [u128; N] {
+/// `H^1..=H^n`, then zeros up to `N`.
+pub(super) fn powers<const N: usize>(_: Pclmul, h: u128, n: usize) -> [u128; N] {
     #[allow(unsafe_code, reason = "calls a PCLMULQDQ function")]
     // SAFETY: `Pclmul` proves PCLMULQDQ and SSSE3 are available.
     unsafe {
-        powers_of(h)
+        powers_of(h, n)
     }
 }
 
+/// `powers` are `H^1..=H^n`; whole groups of eight need `n = 8`.
 pub(super) fn update128(
     _: Pclmul,
-    powers: &[u128; 8],
+    powers: &[u128],
     acc: u128,
     blocks: &[Block],
     order: Order,
@@ -118,8 +119,10 @@ pub(super) fn update512(
 }
 
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn update_clmul(powers: &[u128; 8], acc: u128, blocks: &[Block], order: Order) -> u128 {
-    let (acc, rest) = bulk128(powers, acc, blocks, order);
+fn update_clmul(powers: &[u128], acc: u128, blocks: &[Block], order: Order) -> u128 {
+    let (acc, rest) = powers
+        .first_chunk::<8>()
+        .map_or((acc, blocks), |eight| bulk128(eight, acc, blocks, order));
     tail(powers, acc, rest, order)
 }
 
@@ -191,29 +194,49 @@ fn dot(a: __m128i, b: __m128i) -> __m128i {
     reduce(lo, hi)
 }
 
+/// `H^k = dot(H^half, H^(k-half))`: a chain of `log2 n` products, not `n`.
 #[target_feature(enable = "pclmulqdq")]
-fn powers_of<const N: usize>(h: u128) -> [u128; N] {
-    let h = to_vector(h);
-    let mut power = h;
-    let mut powers = [0; N];
-    for p in &mut powers {
-        *p = from_vector(power);
-        power = dot(power, h);
+fn powers_of<const N: usize>(h: u128, n: usize) -> [u128; N] {
+    let mut powers = [_mm_setzero_si128(); N];
+    for k in 0..n.min(N) {
+        let (done, todo) = powers.split_at_mut(k);
+        let half = k.wrapping_add(1) >> 1;
+        let power = match (
+            done.get(half.wrapping_sub(1)),
+            done.get(k.wrapping_sub(half)),
+        ) {
+            (Some(&a), Some(&b)) => dot(a, b),
+            _ => to_vector(h),
+        };
+        if let Some(p) = todo.first_mut() {
+            *p = power;
+        }
     }
-    powers
+    let out = powers.map(|p| from_vector(p));
+    overwrite(&mut powers, [_mm_setzero_si128(); N]);
+    out
 }
 
+/// Chunks of up to `powers.len()` blocks, block `j` of `k` times
+/// `H^(k-j)`, one reduction per chunk.
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn tail(powers: &[u128; 8], acc: u128, blocks: &[Block], order: Order) -> u128 {
-    let [h, ..] = *powers;
-    let h = to_vector(h);
+fn tail(powers: &[u128], acc: u128, blocks: &[Block], order: Order) -> u128 {
     let mut acc = to_vector(acc);
-    for block in blocks {
-        let mut x = load128(block);
-        if order == Order::Ghash {
-            x = _mm_shuffle_epi8(x, reverse_mask());
+    for chunk in blocks.chunks(powers.len().max(1)) {
+        let used = powers.get(..chunk.len()).unwrap_or_default();
+        let (mut lo, mut hi) = (_mm_setzero_si128(), _mm_setzero_si128());
+        let mut carry = acc;
+        for (block, &power) in chunk.iter().zip(used.iter().rev()) {
+            let mut x = load128(block);
+            if order == Order::Ghash {
+                x = _mm_shuffle_epi8(x, reverse_mask());
+            }
+            let (l, h) = mul(_mm_xor_si128(x, carry), to_vector(power));
+            carry = _mm_setzero_si128();
+            lo = _mm_xor_si128(lo, l);
+            hi = _mm_xor_si128(hi, h);
         }
-        acc = dot(_mm_xor_si128(acc, x), h);
+        acc = reduce(lo, hi);
     }
     from_vector(acc)
 }
@@ -255,6 +278,10 @@ macro_rules! bulk {
             blocks: &'a [Block],
             order: Order,
         ) -> (u128, &'a [Block]) {
+            let (groups, rest) = blocks.as_chunks::<$group>();
+            if groups.is_empty() {
+                return (acc, rest);
+            }
             // Block j of each group is multiplied by H^($group - j).
             let mut table = [[0; 16]; $group];
             for (t, p) in table.iter_mut().zip(powers.iter().rev()) {
@@ -268,7 +295,6 @@ macro_rules! bulk {
             let reverse = $broadcast(reverse_mask());
 
             let mut acc = to_vector(acc);
-            let (groups, rest) = blocks.as_chunks::<$group>();
             for group in groups {
                 let (mut lo, mut mid, mut hi) = ($zero(), $zero(), $zero());
                 let mut carry = $zext(acc);

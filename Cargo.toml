@@ -59,6 +59,12 @@ k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+# Unaudited (pre-release where pinned); benches only.
+ml-dsa = "0.1.1"
+ml-kem = { version = "0.3.3", features = ["getrandom"] }
+ed448-goldilocks = "=0.14.0-pre.15"
+slh-dsa = "=0.2.0-rc.5"
+x448 = "=0.14.0-pre.12"
 
 # AWS-LC's C and assembly build only for these; elsewhere its benches compile out.
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]

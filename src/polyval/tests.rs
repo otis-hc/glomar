@@ -32,7 +32,8 @@ fn rfc8452_example() {
     }
 }
 
-/// Every tier agrees with the software one, fed in two random pieces.
+/// Every tier agrees with the software one, fed in two random pieces, under
+/// a random length hint (which may undercount).
 #[test]
 fn tiers_agree() {
     for order in [Order::Polyval, Order::Ghash] {
@@ -50,7 +51,7 @@ fn tiers_agree() {
             expected = soft::dot(expected ^ element(block, order), h);
         }
         for tier in tiers() {
-            let key = HashKey::new(h, order, tier, usize::MAX);
+            let key = HashKey::new(h, order, tier, rand::random_range(0..160));
             let mut hash = key.start();
             hash.update(&blocks[..cut]);
             hash.update(&blocks[cut..]);

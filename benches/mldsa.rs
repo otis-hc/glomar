@@ -1,6 +1,7 @@
-//! ML-DSA-44, -65 and -87 key generation, hedged signing and verification
-//! against aws-lc-rs; ring has no ML-DSA, and `RustCrypto`'s `ml-dsa` is
-//! unaudited.
+//! ML-DSA-44, -65 and -87 key generation, signing and verification against
+//! aws-lc-rs and `RustCrypto`'s (unaudited) `ml-dsa`; ring has no ML-DSA.
+//! Signing is hedged, except `RustCrypto`'s, which is deterministic through
+//! its public API; that only skips one 32-byte random draw.
 
 #![allow(
     clippy::unwrap_used,
@@ -30,6 +31,25 @@ macro_rules! mldsa {
             b.iter(|| key.sign(black_box(&$msg), &mut out));
         });
         $group.bench_function(BenchmarkId::new(concat!("Verify/", $label), $set), |b| {
+            b.iter(|| peer.verify(black_box(&$msg), &sig));
+        });
+    }};
+}
+
+macro_rules! rustcrypto {
+    ($group:ident, $params:ident, $set:literal, $msg:ident) => {{
+        use ml_dsa::{Generate as _, Keypair as _, Signer as _, SigningKey, Verifier as _};
+        let key = SigningKey::<ml_dsa::$params>::generate();
+        let peer = key.verifying_key();
+        let sig = key.sign(&$msg);
+        peer.verify(&$msg, &sig).unwrap();
+        $group.bench_function(BenchmarkId::new("KeyGen/RustCrypto", $set), |b| {
+            b.iter(SigningKey::<ml_dsa::$params>::generate);
+        });
+        $group.bench_function(BenchmarkId::new("Sign/RustCrypto", $set), |b| {
+            b.iter(|| key.sign(black_box(&$msg)));
+        });
+        $group.bench_function(BenchmarkId::new("Verify/RustCrypto", $set), |b| {
             b.iter(|| peer.verify(black_box(&$msg), &sig));
         });
     }};
@@ -97,6 +117,11 @@ fn bench(c: &mut Criterion) {
             "87",
             msg
         );
+    }
+    if should_run("rustcrypto") {
+        rustcrypto!(group, MlDsa44, "44", msg);
+        rustcrypto!(group, MlDsa65, "65", msg);
+        rustcrypto!(group, MlDsa87, "87", msg);
     }
 
     group.finish();

@@ -12,9 +12,9 @@ use crate::block::{Counter, Direction};
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_aesdec_si128, _mm_aesdeclast_si128, _mm_aesenc_si128,
-    _mm_aesenclast_si128, _mm_aesimc_si128, _mm_aeskeygenassist_si128, _mm_cvtsi128_si32,
-    _mm_set_epi32, _mm_setzero_si128, _mm_xor_si128, _mm256_aesdec_epi128,
-    _mm256_aesdeclast_epi128, _mm256_aesenc_epi128, _mm256_aesenclast_epi128,
+    _mm_aesenclast_si128, _mm_aesimc_si128, _mm_cvtsi128_si32, _mm_set_epi8, _mm_set1_epi32,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_slli_si128, _mm_xor_si128,
+    _mm256_aesdec_epi128, _mm256_aesdeclast_epi128, _mm256_aesenc_epi128, _mm256_aesenclast_epi128,
     _mm256_broadcastsi128_si256, _mm256_setzero_si256, _mm256_xor_si256, _mm512_aesdec_epi128,
     _mm512_aesdeclast_epi128, _mm512_aesenc_epi128, _mm512_aesenclast_epi128,
     _mm512_broadcast_i32x4, _mm512_setzero_si512, _mm512_xor_si512,
@@ -27,6 +27,10 @@ use crate::platform::zeroize::overwrite;
 #[derive(Clone, Copy)]
 pub(super) struct Aesni(());
 
+/// Proof that AES-NI, SSSE3 and AVX are usable.
+#[derive(Clone, Copy)]
+pub(super) struct AesniAvx(());
+
 /// Proof that VAES on 256-bit registers (with AVX2) is usable.
 #[derive(Clone, Copy)]
 pub(super) struct Vaes256(());
@@ -37,6 +41,18 @@ pub(super) struct Vaes512(());
 
 impl From<&cpu::AesNi> for Aesni {
     fn from(_: &cpu::AesNi) -> Self {
+        Self(())
+    }
+}
+
+impl From<&cpu::AesNiAvx> for Aesni {
+    fn from(_: &cpu::AesNiAvx) -> Self {
+        Self(())
+    }
+}
+
+impl From<&cpu::AesNiAvx> for AesniAvx {
+    fn from(_: &cpu::AesNiAvx) -> Self {
         Self(())
     }
 }
@@ -72,8 +88,10 @@ impl From<&cpu::Vaes512> for Vaes512 {
     }
 }
 
-/// The cipher's round keys and the Equivalent Inverse Cipher's.
+/// The cipher's round keys and the Equivalent Inverse Cipher's. Aligned so
+/// that the kernels' round-key loads never split a cache line.
 #[derive(Clone)]
+#[repr(align(16))]
 pub(super) struct RoundKeys {
     enc: [Block; MAX_ROUNDS + 1],
     dec: [Block; MAX_ROUNDS + 1],
@@ -95,11 +113,12 @@ impl Drop for RoundKeys {
     }
 }
 
-pub(super) fn sub_word(_: Aesni, word: u32) -> u32 {
+/// [`super::expand`] with `SubWord` inlined.
+pub(super) fn expand(_: Aesni, key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
     #[allow(unsafe_code, reason = "calls an AES-NI function")]
-    // SAFETY: `Aesni` proves AES-NI is available.
+    // SAFETY: `Aesni` proves AES-NI and SSSE3 are available.
     unsafe {
-        sub_word_ni(word)
+        expand_ni(key)
     }
 }
 
@@ -116,6 +135,22 @@ pub(super) fn decrypt(_: Aesni, keys: &RoundKeys, rounds: usize, blocks: &mut [B
     // SAFETY: `Aesni` proves AES-NI is available.
     unsafe {
         decrypt128(&keys.dec, rounds, blocks);
+    }
+}
+
+pub(super) fn encrypt_avx(_: AesniAvx, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
+    // SAFETY: `AesniAvx` proves AES-NI and AVX are available.
+    unsafe {
+        encrypt128v(&keys.enc, rounds, blocks);
+    }
+}
+
+pub(super) fn decrypt_avx(_: AesniAvx, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
+    // SAFETY: `AesniAvx` proves AES-NI and AVX are available.
+    unsafe {
+        decrypt128v(&keys.dec, rounds, blocks);
     }
 }
 
@@ -169,6 +204,13 @@ pub(super) fn ctr(
                 kernels::ctr128(keys, rounds, counter, kind, blocks)
             }
         }
+        Width::W128Avx(_) => {
+            #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
+            // SAFETY: `AesniAvx` proves AES-NI, SSSE3 and AVX.
+            unsafe {
+                kernels::ctr128v(keys, rounds, counter, kind, blocks)
+            }
+        }
         Width::W256(_) => {
             #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
             // SAFETY: `Vaes256` proves AES-NI, AVX2 and VAES.
@@ -207,6 +249,13 @@ pub(super) fn xex(
                 kernels::xex128(keys, rounds, direction, tweak, blocks)
             }
         }
+        Width::W128Avx(_) => {
+            #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
+            // SAFETY: `AesniAvx` proves AES-NI, SSSE3 and AVX.
+            unsafe {
+                kernels::xex128v(keys, rounds, direction, tweak, blocks)
+            }
+        }
         Width::W256(_) => {
             #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
             // SAFETY: `Vaes256` proves AES-NI, AVX2 and VAES.
@@ -239,6 +288,19 @@ pub(super) fn gctr_ghash(
     let keys = &keys.enc;
     let first8 = |p: &[u128]| *p.first_chunk::<8>().unwrap_or(&[0; 8]);
     match (width, ghash) {
+        (Width::W128Avx(_), ghash) => {
+            let p = match ghash {
+                Wide::W128(p, _) => p,
+                Wide::W256(p, _) => p.first_chunk().unwrap_or(&[0; 8]),
+                Wide::W512(p, _) => p.first_chunk().unwrap_or(&[0; 8]),
+            };
+            #[allow(unsafe_code, reason = "calls an AES-NI, AVX and PCLMULQDQ function")]
+            // SAFETY: `AesniAvx` proves AES-NI, SSSE3 and AVX; every `Wide`
+            // proves PCLMULQDQ.
+            unsafe {
+                kernels::gcm128v(keys, rounds, p, acc, counter, blocks, direction)
+            }
+        }
         (Width::W512(_), Wide::W512(p, _)) => {
             #[allow(unsafe_code, reason = "calls a VAES and VPCLMULQDQ function")]
             // SAFETY: `Vaes512` and `Vpclmul512` prove AES-NI, AVX-512 F/BW,
@@ -297,6 +359,7 @@ pub(super) fn gctr_ghash(
 #[derive(Clone, Copy)]
 pub(super) enum Width {
     W128(Aesni),
+    W128Avx(AesniAvx),
     W256(Vaes256),
     W512(Vaes512),
 }
@@ -321,24 +384,87 @@ fn decrypt_v512(dec: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Bloc
     decrypt128(dec, rounds, decrypt512(dec, rounds, blocks));
 }
 
-/// `AESKEYGENASSIST` with `imm8 = 0` sets `DEST[31:0] = SubWord(SRC[63:32])`.
+/// `KeyExpansion` (FIPS 197 §5.2) four words at a time for AES-128 and
+/// AES-256, as OpenSSL's AES-NI key setup does; AES-192 word by word.
+/// Each step XORs a group's prefix sums `w0, w0^w1, ...` (two shifts) with
+/// the running word in every column, from one `AESENCLAST` on equal
+/// columns (see [`sub_word_ni`]) with `Rcon` as its round key.
+#[target_feature(enable = "aes,ssse3")]
+fn expand_ni(key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
+    const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+    let prefix = |k: __m128i| {
+        let k = _mm_xor_si128(k, _mm_slli_si128::<4>(k));
+        _mm_xor_si128(k, _mm_slli_si128::<8>(k))
+    };
+    // `RotWord(w3)` in every column.
+    let rot_word = _mm_set_epi8(
+        12, 15, 14, 13, 12, 15, 14, 13, 12, 15, 14, 13, 12, 15, 14, 13,
+    );
+    let next = |previous: __m128i, last: __m128i, rcon: u8| {
+        let running = _mm_aesenclast_si128(
+            _mm_shuffle_epi8(last, rot_word),
+            _mm_set1_epi32(i32::from(rcon)),
+        );
+        _mm_xor_si128(prefix(previous), running)
+    };
+
+    let mut out = [[0; 16]; MAX_ROUNDS + 1];
+    match key.len() {
+        16 => {
+            let mut k = load128(key.first_chunk().unwrap_or(&[0; 16]));
+            let (first, rest) = out.split_at_mut(1);
+            first.fill(store128(k));
+            for (slot, &rcon) in rest.iter_mut().zip(&RCON) {
+                k = next(k, k, rcon);
+                *slot = store128(k);
+            }
+        }
+        32 => {
+            let (a, b) = key.split_at(16);
+            let mut k0 = load128(a.first_chunk().unwrap_or(&[0; 16]));
+            let mut k1 = load128(b.first_chunk().unwrap_or(&[0; 16]));
+            let (head, rest) = out.split_at_mut(2);
+            head.copy_from_slice(&[store128(k0), store128(k1)]);
+            for (pair, &rcon) in rest.chunks_mut(2).zip(&RCON) {
+                k0 = next(k0, k1, rcon);
+                // The halfway `SubWord(w3)`, with no rotation or `Rcon`.
+                let running =
+                    _mm_aesenclast_si128(_mm_shuffle_epi32::<0xff>(k0), _mm_setzero_si128());
+                k1 = _mm_xor_si128(prefix(k1), running);
+                for (slot, k) in pair.iter_mut().zip([k0, k1]) {
+                    *slot = store128(k);
+                }
+            }
+        }
+        _ => out = super::expand(key, |word| sub_word_ni(word)),
+    }
+    out
+}
+
+/// `AESENCLAST` with a zero round key on `word` in every column: `ShiftRows`
+/// moves equal columns onto each other, leaving `SubBytes`. Shorter latency
+/// than `AESKEYGENASSIST` on Intel cores.
 #[target_feature(enable = "aes")]
 fn sub_word_ni(word: u32) -> u32 {
-    let x = _mm_set_epi32(0, 0, word.cast_signed(), 0);
-    _mm_cvtsi128_si32(_mm_aeskeygenassist_si128::<0>(x)).cast_unsigned()
+    let x = _mm_set1_epi32(word.cast_signed());
+    _mm_cvtsi128_si32(_mm_aesenclast_si128(x, _mm_setzero_si128())).cast_unsigned()
 }
 
 /// `dw[0] = w[Nr]`, `dw[i] = InvMixColumns(w[Nr - i])`, `dw[Nr] = w[0]`.
 #[target_feature(enable = "aes")]
 fn inverse_keys(enc: &[Block; MAX_ROUNDS + 1], rounds: usize) -> [Block; MAX_ROUNDS + 1] {
     let mut dec = [[0; 16]; MAX_ROUNDS + 1];
-    let used = enc.get(..=rounds).unwrap_or_default();
-    for (i, (d, e)) in dec.iter_mut().zip(used.iter().rev()).enumerate() {
-        *d = if i == 0 || i == rounds {
-            *e
-        } else {
-            store128(_mm_aesimc_si128(load128(e)))
-        };
+    let ([first], [last]) = (&enc[..1], enc.get(rounds..=rounds).unwrap_or_default()) else {
+        return dec;
+    };
+    let inner = enc.get(1..rounds).unwrap_or_default();
+    let (head, rest) = dec.split_at_mut(1);
+    head.fill(*last);
+    for (d, e) in rest.iter_mut().zip(inner.iter().rev()) {
+        *d = store128(_mm_aesimc_si128(load128(e)));
+    }
+    if let Some(d) = dec.get_mut(rounds) {
+        *d = *first;
     }
     dec
 }
@@ -369,15 +495,16 @@ macro_rules! bulk {
         $(#[$doc])*
         #[target_feature(enable = $features)]
         fn $name<'a>(keys: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &'a mut [Block]) -> &'a mut [Block] {
-            let mut keys = keys.map(|key| $broadcast(load128(&key)));
             let [first, ..] = keys;
             let middle = keys.get(1..rounds).unwrap_or_default();
-            let last = keys.get(rounds).copied().unwrap_or(first);
+            let last = $broadcast(load128(keys.get(rounds).unwrap_or(first)));
+            let first = $broadcast(load128(first));
             let cipher = |state: &mut [$vec]| {
                 for s in state.iter_mut() {
                     *s = $xor(*s, first);
                 }
-                for &key in middle {
+                for key in middle {
+ let key = $broadcast(load128(key));
                     for s in state.iter_mut() {
                         *s = $round(*s, key);
                     }
@@ -401,7 +528,6 @@ macro_rules! bulk {
                 let [s] = state;
                 *group = $store(s);
             }
-            overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
             rest
         }
     };
@@ -423,6 +549,32 @@ bulk!(
 bulk!(
     decrypt128,
     "aes",
+    __m128i,
+    1,
+    load1,
+    store1,
+    _mm_setzero_si128,
+    identity,
+    _mm_xor_si128,
+    _mm_aesdec_si128,
+    _mm_aesdeclast_si128
+);
+bulk!(
+    encrypt128v,
+    "aes,avx",
+    __m128i,
+    1,
+    load1,
+    store1,
+    _mm_setzero_si128,
+    identity,
+    _mm_xor_si128,
+    _mm_aesenc_si128,
+    _mm_aesenclast_si128
+);
+bulk!(
+    decrypt128v,
+    "aes,avx",
     __m128i,
     1,
     load1,
