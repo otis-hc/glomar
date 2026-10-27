@@ -267,6 +267,38 @@ The gates need Valgrind, GNU binutils (`objdump`, `readelf`), `rg`,
 PowerPC (`gcc-<arch>-linux-gnu`, `libc6-dev-<arch>-cross`), and the Rust
 targets `scripts/check.sh` names.
 
+## Benchmarks
+
+Criterion benches, one per algorithm family as in `fuzz/`:
+
+```sh
+cargo bench --bench aes                 # ours only
+BENCH_TARGET=all cargo bench            # every provider, every bench
+BENCH_TARGET=tachyon,ring cargo bench --bench p256
+```
+
+`BENCH_TARGET` takes a comma-separated list: `tachyon` (default), `ring`,
+`aws-lc`, `rustcrypto`, `dalek` (`x25519-dalek`, `ed25519-dalek`), or
+`all`. A provider runs only where it has the algorithm, and aws-lc-rs only
+on x86-64 and AArch64:
+
+| Bench | ring | aws-lc-rs | RustCrypto / dalek |
+| :--- | :---: | :---: | :---: |
+| `aes` (GCM, GCM-SIV) | GCM | ✅ | ✅ |
+| `chacha` (ChaCha20-Poly1305) | ✅ | ✅ | ✅ |
+| `hashing` (SHA-256, SHA-512, SHA3-256) | SHA-2 | ✅ | ✅ |
+| `hmac`, `hkdf` (SHA-256, SHA-512) | ✅ | ✅ | ✅ |
+| `curve25519` (X25519, Ed25519) | ✅ | ✅ | dalek |
+| `p256`, `p384` | ✅ | ✅ | ✅ |
+| `p521` | ❌ | ✅ | ✅ |
+| `secp256k1` | ❌ | ECDSA | ✅ |
+| `rsa` (PKCS#1 v1.5, 2048 and 3072 bits) | ✅ | ✅ | ❌ |
+| `mlkem`, `mldsa` | ❌ | ✅ | ❌ |
+| `curve448`, `slhdsa` | ❌ | ❌ | ❌ |
+
+RustCrypto's `rsa` (open Marvin advisory), `ml-kem`, `ml-dsa`, `slh-dsa`,
+`x448` and `ed448-goldilocks` are left out as unaudited or pre-release.
+
 ## License
 
 Licensed under the [0BSD license](LICENSE).

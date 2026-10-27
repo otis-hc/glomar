@@ -53,9 +53,80 @@ sha2 = "0.11"
 sha3 = "0.12"
 shake = "0.1"
 x25519-dalek = "3" # dalek-cryptography
+# Benchmarks only (benches/).
+criterion = "0.8"
+k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+
+# AWS-LC's C and assembly build only for these; elsewhere its benches compile out.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
+aws-lc-rs = "1" # aws/aws-lc-rs
 
 [lints]
 workspace = true
+
+# One bench per algorithm family, as in fuzz/; `BENCH_TARGET` picks providers.
+[[bench]]
+name = "aes"
+harness = false
+
+[[bench]]
+name = "chacha"
+harness = false
+
+[[bench]]
+name = "hashing"
+harness = false
+
+[[bench]]
+name = "hmac"
+harness = false
+
+[[bench]]
+name = "hkdf"
+harness = false
+
+[[bench]]
+name = "curve25519"
+harness = false
+
+[[bench]]
+name = "curve448"
+harness = false
+
+[[bench]]
+name = "p256"
+harness = false
+
+[[bench]]
+name = "p384"
+harness = false
+
+[[bench]]
+name = "p521"
+harness = false
+
+[[bench]]
+name = "secp256k1"
+harness = false
+
+[[bench]]
+name = "rsa"
+harness = false
+
+[[bench]]
+name = "mlkem"
+harness = false
+
+[[bench]]
+name = "mldsa"
+harness = false
+
+[[bench]]
+name = "slhdsa"
+harness = false
 
 [workspace]
 resolver = "3"
