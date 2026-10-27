@@ -796,17 +796,16 @@ fn op_ml_kem(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     for set in [MlKem512, MlKem768, MlKem1024] {
         let mut dk = [0; mlkem::MAX_DK_LEN];
         let dk = dk.get_mut(..set.dk_len()).unwrap_or_default();
-        set.keygen(&d, &z, dk);
+        let ek = set.keygen(&d, &z, dk);
         let mut c = [0; mlkem::MAX_CT_LEN];
         let c = c.get_mut(..set.ct_len()).unwrap_or_default();
-        let ek = set.ek_and_hash(dk).map_or(&[][..], |(ek, _)| ek);
-        fold(&mut out, &set.encaps(ek, &m, c));
+        fold(&mut out, &set.encaps(&ek, &m, c));
         declassify(c);
-        fold(&mut out, &set.decaps(dk, c));
+        fold(&mut out, &set.decaps(dk, &ek, c));
         if let Some(first) = c.first_mut() {
             *first ^= public[0] | 1;
         }
-        fold(&mut out, &set.decaps(dk, c));
+        fold(&mut out, &set.decaps(dk, &ek, c));
     }
     out
 }

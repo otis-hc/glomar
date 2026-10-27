@@ -6,6 +6,11 @@ use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, Throughput};
 use rand::RngExt as _;
 
+// Tachyon draws from the OS CSPRNG, as the other providers do. Clippy
+// builds the benches without running them.
+#[cfg(not(any(tachyon_rng = "os", clippy)))]
+compile_error!("run benches with scripts/bench.sh");
+
 pub(crate) type Group<'a> = BenchmarkGroup<'a, WallTime>;
 
 /// Message lengths for bulk primitives: a small packet, a full MTU, a TLS

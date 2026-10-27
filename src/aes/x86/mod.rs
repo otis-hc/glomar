@@ -423,17 +423,20 @@ fn expand_ni(key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
             let (a, b) = key.split_at(16);
             let mut k0 = load128(a.first_chunk().unwrap_or(&[0; 16]));
             let mut k1 = load128(b.first_chunk().unwrap_or(&[0; 16]));
-            let (head, rest) = out.split_at_mut(2);
+            let (head, mut rest) = out.split_at_mut(2);
             head.copy_from_slice(&[store128(k0), store128(k1)]);
-            for (pair, &rcon) in rest.chunks_mut(2).zip(&RCON) {
+            // Two round keys at a time, the last alone; not `chunks_mut(2)`,
+            // whose length stays a `div` at opt-level z.
+            for &rcon in &RCON {
                 k0 = next(k0, k1, rcon);
                 // The halfway `SubWord(w3)`, with no rotation or `Rcon`.
                 let running =
                     _mm_aesenclast_si128(_mm_shuffle_epi32::<0xff>(k0), _mm_setzero_si128());
                 k1 = _mm_xor_si128(prefix(k1), running);
-                for (slot, k) in pair.iter_mut().zip([k0, k1]) {
+                for (slot, k) in rest.iter_mut().zip([k0, k1]) {
                     *slot = store128(k);
                 }
+                rest = core::mem::take(&mut rest).get_mut(2..).unwrap_or_default();
             }
         }
         _ => out = super::expand(key, |word| sub_word_ni(word)),

@@ -272,10 +272,14 @@ targets `scripts/check.sh` names.
 Criterion benches, one per algorithm family as in `fuzz/`:
 
 ```sh
-cargo bench --bench aes                 # ours only
-BENCH_TARGET=all cargo bench            # every provider, every bench
-BENCH_TARGET=tachyon,ring cargo bench --bench p256
+scripts/bench.sh --bench aes                 # ours only
+BENCH_TARGET=all scripts/bench.sh            # every provider, every bench
+BENCH_TARGET=tachyon,ring scripts/bench.sh --bench p256
 ```
+
+The script builds with `--cfg tachyon_rng="os"`, so tachyon draws its
+randomness from the OS CSPRNG as the other providers do, not from the
+per-request reseeding `Drbg`; a plain `cargo bench` refuses to run.
 
 `BENCH_TARGET` takes a comma-separated list: `tachyon` (default), `ring`,
 `aws-lc`, `rustcrypto`, `dalek` (`x25519-dalek`, `ed25519-dalek`), or

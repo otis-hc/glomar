@@ -4,7 +4,7 @@
 # VPCLMULQDQ on 512- and 256-bit registers (including the fused CTR, XEX and
 # GCM kernels), AES-NI, PCLMULQDQ, SHA-NI (SHA-1 and SHA-256), the SHA512 extension (through
 # tachyon's transcriptions of Intel's pseudocode), Keccak on AVX2 and
-# AVX-512, and ChaCha20 on SSSE3, AVX2 and AVX-512. Then the AArch64 ones:
+# AVX-512, ChaCha20 on SSSE3, AVX2 and AVX-512, and ML-KEM's AVX2 kernels. Then the AArch64 ones:
 # the AES, SHA-1, SHA-512 and SHA-3 instructions through tachyon's
 # transcriptions of Arm's pseudocode, PMULL, SHA-256 and Advanced SIMD as
 # Miri runs them. Each is checked for undefined behaviour and against
@@ -17,6 +17,7 @@ tests=(
     aes::tests polyval:: aead::tests::matches_rustcrypto cipher::tests::matches_rustcrypto
     cmac::tests::matches key_wrap::tests::matches digest::tests::matches_rustcrypto_incrementally
     keccak:: digest::parallel:: sha1::tests::tiers_agree sha2::tests::tiers_agree chacha:: poly1305::
+    mlkem::tests::avx2_matches_portable
 )
 configs=(
     "+aes,+pclmulqdq,+ssse3,+sse4.1,+avx2,+vaes,+vpclmulqdq,+avx512f,+avx512bw,+sha,+sha512,+bmi1"

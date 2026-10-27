@@ -29,7 +29,9 @@
 pub use crate::encoding::{DecapsulationKeyBytes, EncapsulationKeyBytes};
 
 use crate::error::{KeyRejected, Unspecified};
-use crate::mlkem::{MAX_CT_LEN, MAX_DK_LEN, MAX_EK_LEN, ParameterSet, SHARED_SECRET_LEN};
+use crate::mlkem::{
+    MAX_CT_LEN, MAX_DK_LEN, MAX_EK_LEN, ParameterSet, PublicKey, SHARED_SECRET_LEN,
+};
 use crate::platform::hex::Hex;
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
@@ -105,6 +107,8 @@ where
 {
     algorithm: &'static Algorithm<Id>,
     dk: [u8; MAX_DK_LEN],
+    /// The `ek` inside `dk`, expanded.
+    public: PublicKey,
 }
 
 impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
@@ -122,7 +126,13 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         }
         let mut dk = [0; MAX_DK_LEN];
         dk.iter_mut().zip(bytes).for_each(|(d, &b)| *d = b);
-        Ok(Self { algorithm: alg, dk })
+        let ek = alg.set.ek_and_hash(bytes).map_or(&[][..], |(ek, _)| ek);
+        let public = alg.set.public_key(ek);
+        Ok(Self {
+            algorithm: alg,
+            dk,
+            public,
+        })
     }
 
     /// Generates a key from the system random number generator.
@@ -144,12 +154,15 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// `ML-KEM.KeyGen_internal(d, z)` (FIPS 203 Algorithm 16).
     pub(crate) fn from_seeds(alg: &'static Algorithm<Id>, d: &[u8; 32], z: &[u8; 32]) -> Self {
         let _dit = crate::platform::dit::enable();
-        let mut key = Self {
+        let mut dk = [0; MAX_DK_LEN];
+        let public = alg
+            .set
+            .keygen(d, z, dk.get_mut(..alg.set.dk_len()).unwrap_or_default());
+        Self {
             algorithm: alg,
-            dk: [0; MAX_DK_LEN],
-        };
-        alg.set.keygen(d, z, key.dk_mut());
-        key
+            dk,
+            public,
+        }
     }
 
     /// The algorithm of this key.
@@ -184,6 +197,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         Ok(EncapsulationKey {
             algorithm: self.algorithm,
             ek: bytes,
+            public: self.public.clone(),
         })
     }
 
@@ -204,18 +218,16 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
             return Err(Unspecified);
         }
         let _dit = crate::platform::dit::enable();
-        Ok(SharedSecret(self.algorithm.set.decaps(self.dk(), c)))
+        Ok(SharedSecret(self.algorithm.set.decaps(
+            self.dk(),
+            &self.public,
+            c,
+        )))
     }
 
     fn dk(&self) -> &[u8] {
         self.dk
             .get(..self.algorithm.set.dk_len())
-            .unwrap_or_default()
-    }
-
-    fn dk_mut(&mut self) -> &mut [u8] {
-        self.dk
-            .get_mut(..self.algorithm.set.dk_len())
             .unwrap_or_default()
     }
 }
@@ -241,6 +253,8 @@ where
 {
     algorithm: &'static Algorithm<Id>,
     ek: [u8; MAX_EK_LEN],
+    /// `ek` expanded.
+    public: PublicKey,
 }
 
 impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
@@ -271,7 +285,7 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
         let secret =
             self.algorithm
                 .set
-                .encaps(self.ek(), m, bytes.get_mut(..len).unwrap_or_default());
+                .encaps(&self.public, m, bytes.get_mut(..len).unwrap_or_default());
         (
             Ciphertext {
                 borrowed: None,
@@ -304,7 +318,11 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
         }
         let mut ek = [0; MAX_EK_LEN];
         ek.iter_mut().zip(bytes).for_each(|(o, &b)| *o = b);
-        Ok(Self { algorithm: alg, ek })
+        Ok(Self {
+            algorithm: alg,
+            ek,
+            public: alg.set.public_key(bytes),
+        })
     }
 
     fn ek(&self) -> &[u8] {

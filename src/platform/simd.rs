@@ -113,3 +113,23 @@ pub(crate) fn store_u64x8(v: __m512i) -> [u64; 8] {
     }
     out
 }
+
+#[target_feature(enable = "avx")]
+pub(crate) fn load_i16x16(lanes: &[i16; 16]) -> __m256i {
+    #[allow(unsafe_code, reason = "unaligned AVX load")]
+    // SAFETY: reads the 32 bytes of `lanes`.
+    unsafe {
+        _mm256_loadu_si256(lanes.as_ptr().cast())
+    }
+}
+
+#[target_feature(enable = "avx")]
+pub(crate) fn store_i16x16(v: __m256i) -> [i16; 16] {
+    let mut out = [0; 16];
+    #[allow(unsafe_code, reason = "unaligned AVX store")]
+    // SAFETY: writes the 32 bytes of `out`.
+    unsafe {
+        _mm256_storeu_si256(out.as_mut_ptr().cast(), v);
+    }
+    out
+}

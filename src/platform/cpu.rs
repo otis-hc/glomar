@@ -270,6 +270,18 @@ family!(
 );
 
 family!(
+    /// ML-KEM's polynomial arithmetic, a row of sixteen 16-bit coefficients
+    /// a register.
+    MlKemTier [x86] {
+        /// A row per 256-bit register.
+        MlKemAvx2: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2"),
+            detect(bits::AVX2);
+        // Portable rows, which LLVM vectorises.
+        _ => SoftMlKem;
+    }
+);
+
+family!(
     /// `ChaCha20` keystream, several blocks at once, a block per 32-bit lane.
     ChaChaTier [x86, arm] {
         /// Sixteen blocks in 512-bit registers.
@@ -418,7 +430,10 @@ mod runtime {
     }
 
     /// CPU flags and OS register state, per the Intel SDM (Vol. 2A, CPUID;
-    /// Vol. 1, §13.3 and §15.2 on XCR0).
+    /// Vol. 1, §13.3 and §15.2 on XCR0). Never inlined: CPUID stays in this
+    /// module, where tools/asm-audit.py allows its XCHG.
+    #[cold]
+    #[inline(never)]
     fn detect() -> u32 {
         use crate::platform::simd::arch::{__cpuid, __cpuid_count, CpuidResult};
 

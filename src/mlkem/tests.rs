@@ -20,18 +20,76 @@ fn keygen_vec(set: ParameterSet, d: &[u8], z: &[u8]) -> Vec<u8> {
 
 fn encaps_vec(set: ParameterSet, ek: &[u8], m: &[u8]) -> (Vec<u8>, [u8; 32]) {
     let mut c = std::vec![0; set.ct_len()];
-    let k = set.encaps(ek, m.try_into().unwrap(), &mut c);
+    let k = set.encaps(&set.public_key(ek), m.try_into().unwrap(), &mut c);
     (c, k)
 }
 
-/// FIPS 203 Appendix A's tables, from their definitions.
+fn decaps(set: ParameterSet, dk: &[u8], c: &[u8]) -> [u8; 32] {
+    let ek = set.public_key(set.ek_and_hash(dk).unwrap().0);
+    set.decaps(dk, &ek, c)
+}
+
+/// FIPS 203 Appendix A's tables, from their definitions, times `R = 2^16`
+/// and centred, and in the rows the transposed NTT takes them.
 #[test]
 fn tables_match_fips203() {
-    let pow = |e: u32| (0..e).fold(1u32, |acc, _| (acc * 17).rem_euclid(Q));
-    let bitrev7 = |i: u32| i.reverse_bits() >> 25;
-    for (i, (&zeta, &gamma)) in (0..).zip(poly::ZETAS.iter().zip(&poly::GAMMAS)) {
-        assert_eq!(zeta, pow(bitrev7(i)), "zeta {i}");
-        assert_eq!(gamma, pow(2 * bitrev7(i) + 1), "gamma {i}");
+    let q = i64::from(Q);
+    let pow = |e: u32| (0..e).fold(1i64, |acc, _| (acc * 17).rem_euclid(q));
+    let montgomery = |x: i64| {
+        let x = (x << 16).rem_euclid(q);
+        if x > q >> 1 { x - q } else { x }
+    };
+    let bitrev7 = |i: usize| u32::try_from(i).unwrap().reverse_bits() >> 25;
+    let zeta = |i: usize| montgomery(pow(bitrev7(i)));
+    for (i, &z) in poly::ZETAS.iter().enumerate() {
+        assert_eq!(i64::from(z), zeta(i), "zeta {i}");
+    }
+    let rows =
+        |table: &[poly::Row], blocks: &[usize], index: &dyn Fn(usize, usize, usize) -> i64| {
+            let mut rows = table.iter();
+            for &blocks in blocks {
+                for b in 0..blocks {
+                    let row = rows.next().unwrap();
+                    for (r, &z) in row.iter().enumerate() {
+                        assert_eq!(
+                            i64::from(z),
+                            index(blocks, r, b),
+                            "{blocks} blocks, row {b}, lane {r}"
+                        );
+                    }
+                }
+            }
+        };
+    rows(&poly::NTT_LANE_ZETAS, &[1, 2, 4], &|blocks, r, b| {
+        zeta(16 * blocks + r * blocks + b)
+    });
+    rows(&poly::INVERSE_LANE_ZETAS, &[4, 2, 1], &|blocks, r, b| {
+        zeta(32 * blocks - 1 - r * blocks - b)
+    });
+    rows(&poly::GAMMA_ROWS, &[8], &|_, r, j| {
+        montgomery(pow(2 * bitrev7(8 * r + j) + 1))
+    });
+}
+
+/// Barrett reduction on every 16-bit input, and Montgomery reduction on
+/// random inputs within its bound, `|a| < q 2^15`.
+#[test]
+fn reductions_are_exact() {
+    let q = i32::from(Q);
+    for a in i16::MIN..=i16::MAX {
+        let r = i32::from(poly::barrett_reduce(a));
+        assert_eq!((i32::from(a) - r).rem_euclid(q), 0, "a {a}");
+        assert!(r.abs() <= q >> 1, "a {a}");
+    }
+    for _ in 0..1 << 16 {
+        let a = rand::random_range(-(q << 15) + 1..q << 15);
+        let r = i64::from(poly::montgomery_reduce(a));
+        assert_eq!(
+            ((r << 16) - i64::from(a)).rem_euclid(i64::from(q)),
+            0,
+            "a {a}"
+        );
+        assert!(r.abs() < i64::from(q), "a {a}");
     }
 }
 
@@ -39,9 +97,10 @@ fn tables_match_fips203() {
 /// input: its division-free form is exact only on a bounded range.
 #[test]
 fn compress_is_exact() {
+    let q = u32::from(Q.cast_unsigned());
     for d in [1, 4, 5, 10, 11] {
-        for x in 0..Q {
-            let expected = (2 * (x << d) + Q).div_euclid(2 * Q) & ((1 << d) - 1);
+        for x in 0..q {
+            let expected = (2 * (x << d) + q).div_euclid(2 * q) & ((1 << d) - 1);
             assert_eq!(poly::compress(x, d), expected, "x {x}, d {d}");
         }
     }
@@ -95,7 +154,7 @@ fn acvp_encap_decap() {
                 );
             }
             "decapsulation" => {
-                let k = set.decaps(&field("dk"), &field("c"));
+                let k = decaps(set, &field("dk"), &field("c"));
                 assert_eq!(
                     k.as_slice(),
                     hex(expected["k"].as_str().unwrap()),
@@ -131,7 +190,7 @@ fn wycheproof_mlkem() {
                 assert_eq!(valid, t["result"] == "valid", "{file} tcId {}", t["tcId"]);
                 if valid {
                     let dk = keygen_vec(set, &seed[..32], &seed[32..]);
-                    let k = set.decaps(&dk, &c);
+                    let k = decaps(set, &dk, &c);
                     assert_eq!(
                         k.as_slice(),
                         hex(t["K"].as_str().unwrap()),
@@ -169,5 +228,42 @@ fn wycheproof_mlkem() {
                 }
             }
         }
+    }
+}
+
+/// The AVX2 kernels agree with the portable ones on random inputs within
+/// their bounds.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn avx2_matches_portable() {
+    use super::poly::Poly;
+    use super::{soft, x86};
+    use crate::platform::cpu::MlKemAvx2;
+    type Portable = fn(&mut Poly);
+    type Avx2 = fn(MlKemAvx2, &mut Poly);
+    let Some(token) = MlKemAvx2::get() else {
+        return;
+    };
+    let poly =
+        |low: i16, high: i16| -> Poly { core::array::from_fn(|_| rand::random_range(low..high)) };
+    for _ in 0..64 {
+        let f = poly(-Q + 1, Q);
+        let kernels: [(Portable, Avx2); 3] = [
+            (soft::ntt, x86::ntt),
+            (soft::inverse_ntt, x86::inverse_ntt),
+            (soft::transpose, x86::transpose),
+        ];
+        for (portable, avx2) in kernels {
+            let (mut a, mut b) = (f, f);
+            portable(&mut a);
+            avx2(token, &mut b);
+            assert_eq!(a, b);
+        }
+        let a: [Poly; 4] = core::array::from_fn(|_| poly(0, Q));
+        let b: [Poly; 4] = core::array::from_fn(|_| poly(-(Q >> 1), (Q >> 1) + 1));
+        assert_eq!(
+            soft::inner_product(&a, &b),
+            x86::inner_product(token, &a, &b)
+        );
     }
 }

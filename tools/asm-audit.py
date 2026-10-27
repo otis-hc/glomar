@@ -52,7 +52,7 @@ DOIT = re.compile(
       | v?pack(ss|us)(wb|dw) | v?(pand|pandn|por|pxor|pmovmskb|palignr|ptest)
       | v?p(add|sub)[bwdq] | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
       | v?ps(ll|rl|ra)[wdq] | v?ps(ll|rl)dq | v?pcmp(eq|gt)[bwdq]
-      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
+      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pmaddwd | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
       | vperm(q|d|2i128) | vinserti128 | vextracti128 | vbroadcasti128
       | vpbroadcast[bwdq] | vzeroupper
       | v?aes(enc|enclast|dec|declast|imc|keygenassist) | v?pclmulqdq
@@ -82,6 +82,9 @@ REVIEWED = {
     "andps": "bitwise AND in the float domain, as PAND (Table 1)",
     "vandps": "bitwise AND in the float domain, as VPAND (Table 1)",
     "andpd": "bitwise AND in the double domain, as PAND (Table 1)",
+    "orps": "bitwise OR in the float domain, as POR (Table 1)",
+    "vorps": "VEX form of ORPS, as VPOR (Table 1)",
+    "cwde": "sign-extends AX into EAX, as MOVSX (Table 1)",
     "vandpd": "bitwise AND in the double domain, as VPAND (Table 1)",
     "movbe": "MOV fused with BSWAP, both in Table 1",
     "bzhi": "LLVM's lowering of a constant mask (count 51) on BMI2 targets",

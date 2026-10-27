@@ -3,10 +3,14 @@
 //! [`ParameterSet::check_ek`] and [`ParameterSet::check_dk`].
 
 mod poly;
+mod soft;
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
 
-use crate::keccak::sponge::{sha3_256, sha3_512, shake128, shake256_into};
+use crate::keccak::parallel::Sponge;
+use crate::keccak::sponge::{SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
 use crate::platform::buffer::{blocks, blocks_mut};
 use crate::platform::ct::{bytes_equal, declassify};
 use crate::platform::zeroize::{Zeroize, overwrite};
@@ -91,21 +95,26 @@ impl ParameterSet {
     }
 
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16), writing `dk`, which
-    /// is `dk_len` bytes and contains `ek`.
-    pub(crate) fn keygen(self, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) {
-        dispatch!(self, keygen(d, z, dk));
+    /// is `dk_len` bytes and contains `ek`; and `ek` expanded.
+    pub(crate) fn keygen(self, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) -> PublicKey {
+        dispatch!(self, keygen(d, z, dk))
+    }
+
+    /// `ek`, which must have passed [`Self::check_ek`], expanded.
+    pub(crate) fn public_key(self, ek: &[u8]) -> PublicKey {
+        dispatch!(self, public_key(ek))
     }
 
     /// `ML-KEM.Encaps_internal(ek, m)` (Algorithm 17), writing `c`, which is
-    /// `ct_len` bytes. `ek` must have passed [`Self::check_ek`].
-    pub(crate) fn encaps(self, ek: &[u8], m: &[u8; 32], c: &mut [u8]) -> [u8; 32] {
+    /// `ct_len` bytes.
+    pub(crate) fn encaps(self, ek: &PublicKey, m: &[u8; 32], c: &mut [u8]) -> [u8; 32] {
         dispatch!(self, encaps(ek, m, c))
     }
 
     /// `ML-KEM.Decaps_internal(dk, c)` (Algorithm 18). `dk` must have passed
-    /// [`Self::check_dk`], and `c` be `ct_len` bytes.
-    pub(crate) fn decaps(self, dk: &[u8], c: &[u8]) -> [u8; 32] {
-        dispatch!(self, decaps(dk, c))
+    /// [`Self::check_dk`], `ek` be its own, and `c` be `ct_len` bytes.
+    pub(crate) fn decaps(self, dk: &[u8], ek: &PublicKey, c: &[u8]) -> [u8; 32] {
+        dispatch!(self, decaps(dk, ek, c))
     }
 
     /// §7.2's encapsulation key checks: the length, and the modulus check.
@@ -131,63 +140,145 @@ impl ParameterSet {
     }
 }
 
-/// `Â[i][j] = SampleNTT(ρ || j || i)`, or its transpose.
-fn matrix<const K: usize>(rho: &[u8], transpose: bool) -> [[Poly; K]; K] {
-    core::array::from_fn(|i| {
+/// What encryption needs from `ek`, decoded once, as `BoringSSL` keeps it:
+/// `Â^T` (row-major), `t̂` and `H(ek)`, sized for the largest rank `K`.
+/// All public.
+#[derive(Clone)]
+pub(crate) struct PublicKey {
+    a_t: [Poly; 16],
+    t: [Poly; 4],
+    h: [u8; 32],
+}
+
+impl PublicKey {
+    const fn new() -> Self {
+        Self {
+            a_t: [[0; N]; 16],
+            t: [[0; N]; 4],
+            h: [0; 32],
+        }
+    }
+
+    /// `Â^T`'s first `K x K` entries and `t̂`'s first `K`.
+    fn parts<const K: usize>(&mut self) -> (&mut [Poly], &mut [Poly]) {
+        let a_t = self.a_t.get_mut(..K.wrapping_mul(K)).unwrap_or_default();
+        (a_t, self.t.get_mut(..K).unwrap_or_default())
+    }
+}
+
+/// `Â[i][j] = SampleNTT(ρ || j || i)`, or its transpose, into `a`
+/// row-major, four entries at a time.
+fn matrix<const K: usize>(rho: &[u8], transpose: bool, a: &mut [Poly]) {
+    let seeds: [[[u8; 34]; K]; K] = core::array::from_fn(|i| {
         core::array::from_fn(|j| {
             let (i, j) = (byte(i), byte(j));
             let index = if transpose { [i, j] } else { [j, i] };
-            poly::sample_ntt(&mut shake128(&[rho, &index]))
+            let mut seed = [0; 34];
+            seed.iter_mut()
+                .zip(rho.iter().chain(&index))
+                .for_each(|(s, &b)| *s = b);
+            seed
         })
-    })
+    });
+    // Groups of four, by splitting: `chunks` divides at opt-level z.
+    let (mut seeds, mut rest) = (seeds.as_flattened(), a);
+    while let (Some((group, more_seeds)), Some((f, more))) = (
+        seeds.split_at_checked(seeds.len().min(4)),
+        core::mem::take(&mut rest).split_at_mut_checked(seeds.len().min(4)),
+    ) {
+        if group.is_empty() {
+            break;
+        }
+        sample_ntt_x4(group, f);
+        (seeds, rest) = (more_seeds, more);
+    }
 }
 
-/// `SamplePolyCBD_η(PRF_η(seed, nonce))`.
-fn sample_noise(seed: &[u8], nonce: u8, eta: usize) -> Poly {
-    let mut bytes = [0; 64 * 3];
-    let bytes = bytes.get_mut(..eta.wrapping_mul(64)).unwrap_or_default();
-    shake256_into(&[seed, &[nonce]], bytes);
-    let f = poly::sample_cbd(bytes, eta);
-    bytes.zeroize();
-    f
+/// `SampleNTT` (Algorithm 7) of up to four seeds into `f`, one SHAKE128
+/// lane each, a block at a time. Spare lanes repeat the first seed and are
+/// not sampled.
+fn sample_ntt_x4(seeds: &[[u8; 34]], f: &mut [Poly]) {
+    const RATE: usize = 168;
+    let first = seeds.first().map_or(&[][..], <[u8; 34]>::as_slice);
+    let mut xof = Sponge::<4, RATE>::new();
+    xof.update(core::array::from_fn(|lane| {
+        seeds.get(lane).map_or(first, <[u8; 34]>::as_slice)
+    }));
+    let mut xof = xof.finish(SHAKE_SUFFIX);
+    let mut blocks = [[0; RATE]; 4];
+    let mut filled = [0; 4];
+    while filled.iter().zip(&*f).any(|(&n, _)| n < N) {
+        xof.squeeze(blocks.each_mut().map(<[u8; RATE]>::as_mut_slice));
+        for ((f, filled), bytes) in f.iter_mut().zip(&mut filled).zip(&blocks) {
+            *filled = poly::sample_ntt(f, *filled, bytes);
+        }
+    }
+    f.iter_mut().for_each(poly::transpose);
 }
 
-/// `K` noise polynomials, from consecutive nonces starting at `*nonce`.
-fn sample_noise_vector<const K: usize>(seed: &[u8], nonce: &mut u8, eta: usize) -> [Poly; K] {
-    core::array::from_fn(|_| {
-        let f = sample_noise(seed, *nonce, eta);
-        *nonce = nonce.wrapping_add(1);
-        f
-    })
+/// `f[i] = SamplePolyCBD_η(PRF_η(seed, i))`, `η = eta(i)`, four PRF calls at
+/// a time.
+fn sample_noise(seed: &[u8], f: &mut [Poly], eta: impl Fn(usize) -> usize) {
+    for (first, f) in (0usize..).step_by(4).zip(f.chunks_mut(4)) {
+        let nonce = |lane: usize| first.wrapping_add(lane);
+        let mut inputs = [[0; 33]; 4];
+        for (lane, input) in inputs.iter_mut().enumerate() {
+            input
+                .iter_mut()
+                .zip(seed.iter().chain(&[byte(nonce(lane))]))
+                .for_each(|(i, &b)| *i = b);
+        }
+        let eta_max = (0..f.len()).map(|lane| eta(nonce(lane))).max();
+        let len = eta_max.unwrap_or(0).wrapping_mul(64);
+        let mut prf = Sponge::<4, 136>::new();
+        prf.update(inputs.each_ref().map(<[u8; 33]>::as_slice));
+        let mut bytes = [[0; 64 * 3]; 4];
+        prf.finish(SHAKE_SUFFIX).squeeze(
+            bytes
+                .each_mut()
+                .map(|b| b.get_mut(..len).unwrap_or_default()),
+        );
+        for ((lane, f), bytes) in f.iter_mut().enumerate().zip(&bytes) {
+            *f = poly::sample_cbd(bytes, eta(nonce(lane)));
+        }
+        inputs.as_flattened_mut().zeroize();
+        bytes.as_flattened_mut().zeroize();
+    }
 }
 
-/// `Σ_j a[j] ∘ b[j]`, in the NTT domain.
-fn inner_product<const K: usize>(a: &[Poly; K], b: &[Poly; K]) -> Poly {
-    let mut acc = [0; N];
-    a.iter()
-        .zip(b)
-        .for_each(|(a, b)| poly::multiply_add(&mut acc, a, b));
-    acc
-}
-
-/// `K-PKE.KeyGen(d)` (Algorithm 13), writing `ek` and `dk_PKE`.
+/// `K-PKE.KeyGen(d)` (Algorithm 13), writing `ek` and `dk_PKE`, and `Â^T`
+/// and `t̂` into `pk`.
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
-fn pke_keygen<const K: usize>(p: &Params, d: &[u8; 32], ek: &mut [u8], dk_pke: &mut [u8]) {
+fn pke_keygen<const K: usize>(
+    p: &Params,
+    d: &[u8; 32],
+    ek: &mut [u8],
+    dk_pke: &mut [u8],
+    pk: &mut PublicKey,
+) {
     let mut g = sha3_512(&[d, &[byte(K)]]);
     let (rho, sigma) = g.split_at_mut(32);
     // Public: `ek` carries it.
     declassify(rho);
     let rho = &*rho;
-    let a = matrix::<K>(rho, false);
-    let mut nonce = 0;
-    let mut s = sample_noise_vector::<K>(sigma, &mut nonce, p.eta1);
-    let mut e = sample_noise_vector::<K>(sigma, &mut nonce, p.eta1);
-    s.iter_mut().chain(&mut e).for_each(poly::ntt);
+    let (a_t, t) = pk.parts::<K>();
+    matrix::<K>(rho, true, a_t);
+    let mut noise = [[[0; N]; K]; 2];
+    sample_noise(sigma, noise.as_flattened_mut(), |_| p.eta1);
+    noise.as_flattened_mut().iter_mut().for_each(poly::ntt);
+    let [s, e] = &noise;
     // `blocks`, not `as_chunks`: dividing by 384 stays a `div` at opt-level z.
-    for ((row, e), out) in a.iter().zip(&e).zip(blocks_mut(ek, POLY_BYTES)) {
-        let mut t = inner_product(row, &s);
-        poly::add_assign(&mut t, e);
-        poly::encode12(&t, out);
+    for (i, ((e, out), t)) in e.iter().zip(blocks_mut(ek, POLY_BYTES)).zip(t).enumerate() {
+        // Row `i` of `Â` is column `i` of `Â^T`.
+        let row: [Poly; K] = core::array::from_fn(|j| {
+            let k = j.wrapping_mul(K).wrapping_add(i);
+            a_t.get(k).copied().unwrap_or([0; N])
+        });
+        let mut t_hat = poly::inner_product(&row, s);
+        poly::to_montgomery(&mut t_hat);
+        poly::add_assign(&mut t_hat, e);
+        poly::encode12(&t_hat, out);
+        *t = poly::decode12(out);
     }
     for (s, out) in s.iter().zip(blocks_mut(dk_pke, POLY_BYTES)) {
         poly::encode12(s, out);
@@ -195,42 +286,44 @@ fn pke_keygen<const K: usize>(p: &Params, d: &[u8; 32], ek: &mut [u8], dk_pke: &
     if let Some(out) = ek.get_mut(K.wrapping_mul(POLY_BYTES)..) {
         out.iter_mut().zip(rho).for_each(|(o, &r)| *o = r);
     }
-    overwrite(&mut s, [[0; N]; K]);
-    overwrite(&mut e, [[0; N]; K]);
+    overwrite(&mut noise, [[[0; N]; K]; 2]);
     g.zeroize();
 }
 
 /// `K-PKE.Encrypt(ek, m, r)` (Algorithm 14), writing `c`.
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
-fn pke_encrypt<const K: usize>(p: &Params, ek: &[u8], m: &[u8; 32], r: &[u8], c: &mut [u8]) {
-    let (t_bytes, rho) = ek.split_at(K.wrapping_mul(POLY_BYTES).min(ek.len()));
-    let mut t_bytes = blocks(t_bytes, POLY_BYTES);
-    let t: [Poly; K] = core::array::from_fn(|_| poly::decode12(t_bytes.next().unwrap_or_default()));
-    let a_t = matrix::<K>(rho, true);
-    let mut nonce = 0;
-    let mut y = sample_noise_vector::<K>(r, &mut nonce, p.eta1);
-    let mut e1 = sample_noise_vector::<K>(r, &mut nonce, p.eta2);
-    let mut e2 = sample_noise(r, nonce, p.eta2);
+fn pke_encrypt<const K: usize>(p: &Params, ek: &PublicKey, m: &[u8; 32], r: &[u8], c: &mut [u8]) {
+    let a_t = ek.a_t.get(..K.wrapping_mul(K)).unwrap_or_default();
+    let t = ek.t.get(..K).unwrap_or_default();
+    // `y`, `e1`, and `e2` first in the last row.
+    let mut noise = [[[0; N]; K]; 3];
+    let used = noise
+        .as_flattened_mut()
+        .get_mut(..K.wrapping_mul(2).wrapping_add(1));
+    sample_noise(r, used.unwrap_or_default(), |i| {
+        if i < K { p.eta1 } else { p.eta2 }
+    });
+    let [y, e1, e2] = &mut noise;
     y.iter_mut().for_each(poly::ntt);
+    let e2 = e2.first().unwrap_or(&[0; N]);
 
     let (c1, c2) = c.split_at_mut(K.wrapping_mul(poly_len(p.du)).min(c.len()));
     let u_len = poly_len(p.du);
-    for ((row, e1), out) in a_t.iter().zip(&e1).zip(blocks_mut(c1, u_len)) {
-        let mut u = inner_product(row, &y);
+    let rows = blocks(a_t, K).zip(e1.iter()).zip(blocks_mut(c1, u_len));
+    for ((row, e1), out) in rows {
+        let mut u = poly::inner_product(row, y);
         poly::inverse_ntt(&mut u);
         poly::add_assign(&mut u, e1);
         poly::compress_encode(&u, p.du, out);
     }
-    let mut v = inner_product(&t, &y);
+    let mut v = poly::inner_product(t, y);
     poly::inverse_ntt(&mut v);
-    poly::add_assign(&mut v, &e2);
+    poly::add_assign(&mut v, e2);
     let mut mu = poly::from_message(m);
     poly::add_assign(&mut v, &mu);
     poly::compress_encode(&v, p.dv, c2);
 
-    overwrite(&mut y, [[0; N]; K]);
-    overwrite(&mut e1, [[0; N]; K]);
-    overwrite(&mut e2, [0; N]);
+    overwrite(&mut noise, [[[0; N]; K]; 3]);
     overwrite(&mut mu, [0; N]);
     overwrite(&mut v, [0; N]);
 }
@@ -249,7 +342,7 @@ fn pke_decrypt<const K: usize>(p: &Params, dk_pke: &[u8], c: &[u8]) -> [u8; 32] 
     let mut s: [Poly; K] =
         core::array::from_fn(|_| poly::decode12(s_bytes.next().unwrap_or_default()));
     let mut w = poly::decode_decompress(c2, p.dv);
-    let mut su = inner_product(&s, &u);
+    let mut su = poly::inner_product(&s, &u);
     poly::inverse_ntt(&mut su);
     poly::sub_assign(&mut w, &su);
     let mut m = [0; 32];
@@ -260,20 +353,34 @@ fn pke_decrypt<const K: usize>(p: &Params, dk_pke: &[u8], c: &[u8]) -> [u8; 32] 
     m
 }
 
-fn keygen<const K: usize>(p: &Params, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) {
+fn keygen<const K: usize>(p: &Params, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) -> PublicKey {
     let pke_len = K.wrapping_mul(POLY_BYTES);
     let (dk_pke, rest) = dk.split_at_mut(pke_len.min(dk.len()));
     let (ek, rest) = rest.split_at_mut(pke_len.wrapping_add(32).min(rest.len()));
-    pke_keygen::<K>(p, d, ek, dk_pke);
-    let h = sha3_256(&[ek]);
+    let mut pk = PublicKey::new();
+    pke_keygen::<K>(p, d, ek, dk_pke, &mut pk);
+    pk.h = sha3_256(&[ek]);
     rest.iter_mut()
-        .zip(h.iter().chain(z))
+        .zip(pk.h.iter().chain(z))
         .for_each(|(o, &b)| *o = b);
+    pk
+}
+
+fn public_key<const K: usize>(_: &Params, ek: &[u8]) -> PublicKey {
+    let (t_bytes, rho) = ek.split_at(K.wrapping_mul(POLY_BYTES).min(ek.len()));
+    let mut pk = PublicKey::new();
+    let (a_t, t) = pk.parts::<K>();
+    matrix::<K>(rho, true, a_t);
+    for (t, bytes) in t.iter_mut().zip(blocks(t_bytes, POLY_BYTES)) {
+        *t = poly::decode12(bytes);
+    }
+    pk.h = sha3_256(&[ek]);
+    pk
 }
 
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
-fn encaps<const K: usize>(p: &Params, ek: &[u8], m: &[u8; 32], c: &mut [u8]) -> [u8; 32] {
-    let mut g = sha3_512(&[m, &sha3_256(&[ek])]);
+fn encaps<const K: usize>(p: &Params, ek: &PublicKey, m: &[u8; 32], c: &mut [u8]) -> [u8; 32] {
+    let mut g = sha3_512(&[m, &ek.h]);
     let (shared, r) = g.split_at(32);
     pke_encrypt::<K>(p, ek, m, r, c);
     let shared = shared.first_chunk().copied().unwrap_or_default();
@@ -282,10 +389,10 @@ fn encaps<const K: usize>(p: &Params, ek: &[u8], m: &[u8; 32], c: &mut [u8]) -> 
 }
 
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
-fn decaps<const K: usize>(p: &Params, dk: &[u8], c: &[u8]) -> [u8; 32] {
+fn decaps<const K: usize>(p: &Params, dk: &[u8], ek: &PublicKey, c: &[u8]) -> [u8; 32] {
     let pke_len = K.wrapping_mul(POLY_BYTES);
     let (dk_pke, rest) = dk.split_at(pke_len.min(dk.len()));
-    let (ek, rest) = rest.split_at(pke_len.wrapping_add(32).min(rest.len()));
+    let rest = rest.get(pke_len.wrapping_add(32)..).unwrap_or_default();
     let (h, z) = rest.split_at(32.min(rest.len()));
 
     let mut m = pke_decrypt::<K>(p, dk_pke, c);
