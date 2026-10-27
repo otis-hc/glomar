@@ -65,6 +65,17 @@ impl KeyRejected {
     pub(crate) const fn private_modulus_len_not_multiple_of_512_bits() -> Self {
         Self("PrivateModulusLenNotMultipleOf512Bits")
     }
+
+    /// As `aws-lc-rs`: `TooSmall` or `TooLarge` unless `len == expected`.
+    pub(crate) const fn check_len(len: usize, expected: usize) -> Result<(), Self> {
+        if len < expected {
+            Err(Self::too_small())
+        } else if len > expected {
+            Err(Self::too_large())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl fmt::Display for KeyRejected {

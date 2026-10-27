@@ -268,3 +268,121 @@ fn eddsa_spki_wycheproof() {
         }
     }
 }
+
+/// Every serialization of a generated key pair restores it, and its
+/// signatures verify from the raw key and the SPKI. SLH-DSA's small (`s`)
+/// sets are left to the ACVP tests: seconds a key in debug builds.
+#[test]
+fn pqdsa_round_trips() {
+    use crate::encoding::{AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw};
+    for (alg, verification) in [
+        (&ML_DSA_44_SIGNING, &ML_DSA_44),
+        (&ML_DSA_65_SIGNING, &ML_DSA_65),
+        (&ML_DSA_87_SIGNING, &ML_DSA_87),
+        (&SLH_DSA_SHA2_128F_SIGNING, &SLH_DSA_SHA2_128F),
+        (&SLH_DSA_SHA2_192F_SIGNING, &SLH_DSA_SHA2_192F),
+        (&SLH_DSA_SHAKE_256F_SIGNING, &SLH_DSA_SHAKE_256F),
+    ] {
+        let key = PqdsaKeyPair::generate(alg).unwrap();
+        let public = key.public_key().as_ref().to_vec();
+        assert_eq!(public.len(), alg.public_key_len());
+
+        let pkcs8 = key.to_pkcs8v1().unwrap();
+        let der: Pkcs8V1Der<'_> = key.private_key().as_der().unwrap();
+        assert_eq!(der.as_ref(), pkcs8.as_ref());
+        let raw: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+        for restored in [
+            PqdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).unwrap(),
+            PqdsaKeyPair::from_raw_private_key(alg, raw.as_ref()).unwrap(),
+        ] {
+            assert_eq!(restored.public_key().as_ref(), public, "{alg:?}");
+        }
+
+        let msg: [u8; 32] = rand::random();
+        let mut sig = std::vec![0; alg.signature_len()];
+        assert!(key.sign(&msg, &mut sig[1..]).is_err());
+        assert_eq!(key.sign(&msg, &mut sig).unwrap(), alg.signature_len());
+        let spki = key.public_key().as_der().unwrap();
+        for encoded in [&public[..], spki.as_ref()] {
+            let peer = UnparsedPublicKey::new(verification, encoded);
+            peer.verify(&msg, &sig).unwrap();
+            peer.parse().unwrap().verify_sig(&msg, &sig).unwrap();
+            assert!(peer.verify(&msg[1..], &sig).is_err(), "{alg:?}");
+        }
+    }
+}
+
+/// RFC 9881 §6's three private key forms, and its Appendix C.1.1.1 seed
+/// document.
+#[test]
+fn ml_dsa_pkcs8_forms() {
+    use crate::encoding::{AsRawBytes, PqdsaPrivateKeyRaw};
+    let alg = &ML_DSA_44_SIGNING;
+    let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let key = PqdsaKeyPair::from_seed(alg, &seed).unwrap();
+    let mut seed_doc = hex("3034020100300b06096086480165030403110422 8020"
+        .replace(' ', "")
+        .as_str());
+    seed_doc.extend(seed);
+    assert_eq!(key.to_pkcs8v1().unwrap().as_ref(), seed_doc);
+
+    let expanded: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+    let expanded: &[u8] = expanded.as_ref();
+    // A v1 document around `private_key`, with two-byte DER lengths.
+    let tlv = |tag: u8, value: &[u8]| {
+        let len = u16::try_from(value.len()).unwrap().to_be_bytes();
+        [&[tag, 0x82][..], &len, value].concat()
+    };
+    let document = |private_key: &[u8]| {
+        let algorithm = hex("020100300b0609608648016503040311");
+        tlv(0x30, &[&algorithm[..], &tlv(0x04, private_key)].concat())
+    };
+    let both = |expanded: &[u8]| {
+        tlv(
+            0x30,
+            &[&[0x04, 0x20][..], &seed, &tlv(0x04, expanded)].concat(),
+        )
+    };
+    for form in [tlv(0x04, expanded), both(expanded)] {
+        let restored = PqdsaKeyPair::from_pkcs8(alg, &document(&form)).unwrap();
+        assert_eq!(restored.public_key().as_ref(), key.public_key().as_ref());
+    }
+    let mut tampered = expanded.to_vec();
+    tampered[100] ^= 1;
+    assert!(PqdsaKeyPair::from_pkcs8(alg, &document(&both(&tampered))).is_err());
+    assert!(PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &seed_doc).is_err());
+    // An expanded key carries no seed to serialize, as in `aws-lc-rs`.
+    let from_raw = PqdsaKeyPair::from_raw_private_key(alg, expanded).unwrap();
+    assert!(from_raw.to_pkcs8v1().is_err());
+}
+
+/// Wycheproof's ML-DSA keys parse from SPKI as from raw bytes, and their
+/// empty-context cases verify through [`ParsedPublicKey`] as the vectors
+/// say.
+#[test]
+fn ml_dsa_spki_wycheproof() {
+    for (file, algorithm) in [
+        ("mldsa_44_verify_test", &ML_DSA_44),
+        ("mldsa_65_verify_test", &ML_DSA_65),
+        ("mldsa_87_verify_test", &ML_DSA_87),
+    ] {
+        for group in wycheproof(file)["testGroups"].as_array().unwrap() {
+            let raw = hex(group["publicKey"].as_str().unwrap());
+            let spki = checked_spki(algorithm, &raw, group);
+            let Ok(parsed) = ParsedPublicKey::new(algorithm, spki) else {
+                continue;
+            };
+            for t in group["tests"].as_array().unwrap() {
+                if t["ctx"].as_str().is_some_and(|ctx| !ctx.is_empty()) {
+                    continue;
+                }
+                let (msg, sig) = (
+                    hex(t["msg"].as_str().unwrap()),
+                    hex(t["sig"].as_str().unwrap()),
+                );
+                let ok = parsed.verify_sig(&msg, &sig).is_ok();
+                assert_eq!(ok, t["result"] == "valid", "{file} tcId {}", t["tcId"]);
+            }
+        }
+    }
+}

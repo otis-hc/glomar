@@ -38,7 +38,7 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   Wycheproof and RFC vectors, byte-for-byte agreement with `ring`,
   x25519-dalek, ed25519-dalek and RustCrypto (`sha1`, `sha2`, `sha3`, `shake`,
   `hmac`, `hkdf`, `aes` and its modes; `p256`, `p384`, `p521` and `k256` in
-  fuzzing), and differential fuzzing.
+  fuzzing; `aws-lc-rs` for ML-KEM and ML-DSA), and differential fuzzing.
 - **One runtime dependency:** `getrandom` (and wasm-bindgen under the opt-in
   `wasm-js` feature, on `wasm32-unknown-unknown` only).
 - **Drop-in for `ring` and for `aws-lc-rs`.** Module paths, types and
@@ -207,6 +207,14 @@ Node.js), or register a
   jitter, machine identifiers and the caller's own bytes
   (`Drbg::with_personalization`).
 - `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once.
+- `kem`: ML-KEM-512, ML-KEM-768 and ML-KEM-1024 (FIPS 203), in
+  `aws-lc-rs`'s API (`DecapsulationKey`, `EncapsulationKey`, `Ciphertext`),
+  with FIPS 203 §7's input checks on every key.
+- `signature`: ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) in
+  `aws-lc-rs`'s API (`PqdsaKeyPair`, `ML_DSA_44`, `ML_DSA_44_SIGNING`, ...),
+  with seed, expanded and `both` PKCS#8 keys (RFC 9881); and all twelve
+  SLH-DSA sets (FIPS 205; `SLH_DSA_SHA2_128S`, ..., `SLH_DSA_SHAKE_256F`,
+  RFC 9909 keys) through the same types, which `aws-lc-rs` lacks.
 
 ## Design decisions
 
@@ -233,6 +241,13 @@ These are deliberate, not findings:
   derived from the key and ciphertext, byte for byte OpenSSL's, so there
   is no Bleichenbacher oracle to observe. The protocol notices only when
   the message fails to authenticate. Prefer OAEP for new designs.
+- **ML-DSA and SLH-DSA are pure, with an empty context**, as in
+  `aws-lc-rs`: no HashML-DSA, HashSLH-DSA or external `μ`. Signing is
+  hedged (FIPS 204 §3.4) or randomized (FIPS 205 §9.2), falling back to
+  the deterministic variant if the RNG fails.
+- **ML-KEM keys are checked where `aws-lc-rs` checks lengths only**:
+  `DecapsulationKey::new` rejects a key failing FIPS 203's hash check, and
+  `encapsulation_key()` also works on restored keys, as `dk` contains `ek`.
 - **secp256k1 ECDSA accepts high `s`**, as FIPS 186-5 and SEC 1 define
   ECDSA; Bitcoin's low-`s` rule belongs to its protocol.
 

@@ -20,7 +20,9 @@ use crate::digest::{
     self, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
 };
 use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
-use crate::platform::ct::{Choice, Select};
+use crate::platform::ct::{Choice, Select, declassify};
+#[cfg(target_arch = "x86_64")]
+pub use crate::platform::valgrind::{poison, running_on_valgrind, unpoison};
 use crate::rand::hmac_drbg::HmacDrbg;
 use crate::rsa::crt::{Crt, N_LIMBS, PRIME_LIMBS};
 use crate::weierstrass::ecdsa::{candidate, sign_with_nonce};
@@ -31,11 +33,17 @@ use crate::weierstrass::point::Point as WPoint;
 use crate::weierstrass::secp256k1::Secp256k1;
 use crate::weierstrass::{Curve, shared_point};
 use crate::{aead, aes, chacha, cipher, cmac, gmac, hkdf, hmac, key_wrap, kmac, poly1305, polyval};
+use crate::{mldsa, mlkem, slhdsa};
+
+/// The bytes of [`run`]'s scratch buffer: SLH-DSA's largest signature here,
+/// too large for the stack.
+pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
 
 /// Runs every kernel and operation on `secret`, with `public` for the
 /// non-secret operands, and returns outputs that are meant to be revealed.
+/// `scratch` holds at least [`SCRATCH_LEN`] bytes.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 44] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 47] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -124,6 +132,9 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32]) -> [[u8; 32]; 44] {
         op_mac_kdf(secret, public),
         op_rsa(secret, public),
         op_rsa_padding(secret),
+        op_ml_kem(secret, public),
+        op_ml_dsa(secret, public),
+        op_slh_dsa(secret, public, scratch),
     ]
 }
 
@@ -770,6 +781,84 @@ fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
         &mut out,
         &[pkcs1_valid.bit(), oaep_valid.bit(), p0, p1, o0, o1],
     );
+    out
+}
+
+/// ML-KEM key generation from secret seeds, encapsulation of a secret
+/// message, and decapsulation of that ciphertext and of a forged one
+/// (implicit rejection), on every parameter set. Ciphertexts are public.
+#[inline(never)]
+fn op_ml_kem(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use mlkem::ParameterSet::{MlKem512, MlKem768, MlKem1024};
+    let [d, z] = halves(secret);
+    let m = cycled::<32>(&secret[5..]);
+    let mut out = [0; 32];
+    for set in [MlKem512, MlKem768, MlKem1024] {
+        let mut dk = [0; mlkem::MAX_DK_LEN];
+        let dk = dk.get_mut(..set.dk_len()).unwrap_or_default();
+        set.keygen(&d, &z, dk);
+        let mut c = [0; mlkem::MAX_CT_LEN];
+        let c = c.get_mut(..set.ct_len()).unwrap_or_default();
+        let ek = set.ek_and_hash(dk).map_or(&[][..], |(ek, _)| ek);
+        fold(&mut out, &set.encaps(ek, &m, c));
+        declassify(c);
+        fold(&mut out, &set.decaps(dk, c));
+        if let Some(first) = c.first_mut() {
+            *first ^= public[0] | 1;
+        }
+        fold(&mut out, &set.decaps(dk, c));
+    }
+    out
+}
+
+/// ML-DSA key generation from a secret seed, hedged signing of a public
+/// message, and the private key's consistency check, on every parameter
+/// set.
+#[inline(never)]
+fn op_ml_dsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use mldsa::ParameterSet::{MlDsa44, MlDsa65, MlDsa87};
+    let [xi, rnd] = halves(secret);
+    let mut out = [0; 32];
+    for set in [MlDsa44, MlDsa65, MlDsa87] {
+        let (mut pk, mut sk) = ([0; mldsa::MAX_PK_LEN], [0; mldsa::MAX_SK_LEN]);
+        let pk = pk.get_mut(..set.pk_len()).unwrap_or_default();
+        let sk = sk.get_mut(..set.sk_len()).unwrap_or_default();
+        set.keygen(&xi, pk, sk);
+        let mu = mldsa::message_representative(mldsa::secret_key_hash(sk), &[], public);
+        let mut sig = [0; MlDsa87.sig_len()];
+        let sig = sig.get_mut(..set.sig_len()).unwrap_or_default();
+        let signed = set.sign(sk, &mu.unwrap_or([0; 64]), &rnd, sig);
+        fold(&mut out, sig);
+        fold(
+            &mut out,
+            &[u8::from(signed), u8::from(set.public_key(sk, pk))],
+        );
+    }
+    out
+}
+
+/// SLH-DSA key generation from secret `SK.seed` and `SK.prf` (`PK.seed` is
+/// public), and randomized signing of a public message: SHA-256, SHA-512
+/// and SHAKE256 instances, on the fast sets, as Valgrind is slow. Signs
+/// into `sig`.
+#[inline(never)]
+fn op_slh_dsa(secret: &[u8; 64], public: &[u8; 32], sig: &mut [u8]) -> [u8; 32] {
+    use slhdsa::ParameterSet::{Sha2_128f, Sha2_192f, Shake128f};
+    let mut out = [0; 32];
+    for set in [Sha2_128f, Sha2_192f, Shake128f] {
+        let n = set.n();
+        let mut seed = cycled::<{ slhdsa::MAX_SEED_LEN }>(secret);
+        if let Some(pk_seed) = seed.get_mut(n.wrapping_mul(2)..) {
+            pk_seed.iter_mut().zip(public).for_each(|(s, &p)| *s = p);
+        }
+        let mut sk = [0; 128];
+        let sk = sk.get_mut(..set.sk_len()).unwrap_or_default();
+        set.keygen(seed.get(..set.seed_len()).unwrap_or_default(), sk);
+        let sig = sig.get_mut(..set.sig_len()).unwrap_or_default();
+        let addrnd = secret.get(32..32usize.wrapping_add(n)).unwrap_or_default();
+        set.sign(sk, &[&[0, 0], public], addrnd, sig);
+        fold(&mut out, sig);
+    }
     out
 }
 

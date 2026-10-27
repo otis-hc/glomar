@@ -23,6 +23,16 @@ pub trait AsDer<T>: sealed::Sealed {
     fn as_der(&self) -> Result<T, Unspecified>;
 }
 
+/// Serializes a key as the raw bytes `T`. Sealed.
+pub trait AsRawBytes<T>: sealed::Sealed {
+    /// The raw encoding.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the key has no such encoding.
+    fn as_raw_bytes(&self) -> Result<T, Unspecified>;
+}
+
 /// Serializes a key as the big-endian bytes `T`. Sealed.
 pub trait AsBigEndian<T>: sealed::Sealed {
     /// The big-endian encoding.
@@ -35,8 +45,8 @@ pub trait AsBigEndian<T>: sealed::Sealed {
 
 /// The longest PKCS#8 document: an 8192-bit RSA key with a 33-bit `e`.
 pub(crate) const MAX_PKCS8_LEN: usize = 4704;
-/// The longest `SubjectPublicKeyInfo`: an 8192-bit RSA key.
-pub(crate) const MAX_SPKI_LEN: usize = 1064;
+/// The longest `SubjectPublicKeyInfo`: an ML-DSA-87 key.
+pub(crate) const MAX_SPKI_LEN: usize = 2614;
 
 macro_rules! encodings {
     ($($(#[$doc:meta])* $name:ident: $max:expr, $secrecy:ident;)+) => {$(
@@ -113,6 +123,13 @@ encodings! {
     EcPublicKeyCompressedBin: 1 + field::MAX_LEN, public;
     /// An EC public key in SEC 1 §2.3.3 uncompressed form, `04 || X || Y`.
     EcPublicKeyUncompressedBin: MAX_POINT_LEN, public;
+    /// An expanded ML-DSA private key (FIPS 204 `skEncode`), or an SLH-DSA
+    /// one (FIPS 205 `SK`).
+    PqdsaPrivateKeyRaw: crate::mldsa::MAX_SK_LEN, secret;
+    /// An ML-KEM encapsulation key (FIPS 203 `ek`).
+    EncapsulationKeyBytes: crate::mlkem::MAX_EK_LEN, public;
+    /// An ML-KEM decapsulation key (FIPS 203 `dk`).
+    DecapsulationKeyBytes: crate::mlkem::MAX_DK_LEN, secret;
 }
 
 pub(crate) mod sealed {

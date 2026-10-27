@@ -62,13 +62,12 @@ resolver = "3"
 members = [
     ".",
     "tools/ct-audit",
-    "tools/ctgrind",
     "tools/jitter-dump",
     "tools/panic-audit",
 ]
 # panic-audit builds only with `--profile audit` (no_std needs panic = "abort"),
 # ct-audit and jitter-dump only with `--cfg tachyon_audit`.
-default-members = [".", "tools/ctgrind"]
+default-members = ["."]
 # Separate workspace: cargo-fuzz needs nightly and its own lockfile.
 exclude = ["fuzz"]
 

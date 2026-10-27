@@ -124,3 +124,24 @@ path = "fuzz_targets/chacha.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mlkem"
+path = "fuzz_targets/mlkem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mldsa"
+path = "fuzz_targets/mldsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slhdsa"
+path = "fuzz_targets/slhdsa.rs"
+test = false
+doc = false
+bench = false

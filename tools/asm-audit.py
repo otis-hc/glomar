@@ -56,7 +56,7 @@ DOIT = re.compile(
       | vperm(q|d|2i128) | vinserti128 | vextracti128 | vbroadcasti128
       | vpbroadcast[bwdq] | vzeroupper
       | v?aes(enc|enclast|dec|declast|imc|keygenassist) | v?pclmulqdq
-      | v?pclmul[lh]q[lh]qdq | v?pm(ax|in)ub
+      | v?pclmul[lh]q[lh]qdq | v?pm(ax|in)u[bd] | v?psadbw
       | sha1(rnds4|nexte|msg1|msg2) | sha256(rnds2|msg1|msg2) | v?pshuflw | v?punpckhqdq
       | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vprol[dq] | vmovdq[au](8|16|32|64)
       | vbroadcasti(32x4|64x2) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
@@ -123,7 +123,10 @@ REVIEWED = {
 # start with one of the given prefixes.
 S2N_P521 = ("tachyon_bignum_", "tachyon_p521_", "Lp521_")
 SCOPED = {
-    "xchg": (("tachyon_crypto::platform::cpu::",), "saves rbx, which LLVM reserves, around CPUID"),
+    "xchg": (
+        ("tachyon_crypto::platform::cpu::", "tachyon_crypto::platform::valgrind::"),
+        "saves rbx, which LLVM reserves, around CPUID; `xchg rbx, rbx` marks a Valgrind client request",
+    ),
     "cmpxchg": (
         ("<tachyon_crypto::aead::limits::", "tachyon_crypto::aead::limits::"),
         "an AEAD key's usage counters, charged from public lengths only",
@@ -307,6 +310,9 @@ def code_pointers(function, functions, slots, table):
         state = dict(state)
         destination, _, source = operands.partition(",")
         written, read = location(destination), location(source)
+        # `xchg rbx, rbx`, a Valgrind client request's marker, is a no-op.
+        if mnemonic == "xchg" and written == read:
+            return state
         if written and SLOT.match(written):
             if mnemonic == "mov" and read in state:
                 stored[written] |= state[read]

@@ -12,7 +12,7 @@ use core::hint::black_box;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    if !ctgrind::running_on_valgrind() {
+    if !tachyon_crypto::audit::running_on_valgrind() {
         return ExitCode::FAILURE;
     }
     let (mut secret, mut public) = ([0u8; 64], [0u8; 32]);
@@ -21,9 +21,10 @@ fn main() -> ExitCode {
     {
         return ExitCode::FAILURE;
     }
-    ctgrind::poison(&secret);
-    let outputs = tachyon_crypto::audit::run(&secret, &public);
-    ctgrind::unpoison(&outputs);
+    tachyon_crypto::audit::poison(&mut secret);
+    let mut scratch = vec![0; tachyon_crypto::audit::SCRATCH_LEN];
+    let mut outputs = tachyon_crypto::audit::run(&secret, &public, &mut scratch);
+    tachyon_crypto::audit::unpoison(&mut outputs);
     black_box(outputs);
 
     #[cfg(feature = "probe")]
@@ -37,10 +38,10 @@ mod probe {
 
     pub(crate) fn run(secret: &[u8; 64]) -> u64 {
         let [first, second, ..] = *secret;
-        let out = kernel_probe_branch(first)
+        let mut out = kernel_probe_branch(first)
             ^ op_probe_division(u64::from(second))
             ^ op_probe_indirect(u64::from(first), black_box(u64::reverse_bits));
-        ctgrind::unpoison(&out);
+        tachyon_crypto::audit::unpoison(&mut out);
         out
     }
 

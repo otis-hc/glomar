@@ -140,6 +140,27 @@ flow, memory addresses, or operands of variable-latency instructions.
   into the runtime-dispatch builds, so asm-audit checks their instructions,
   and `scripts/miri.sh` checks them for correctness and undefined behaviour.
 
+- **What the post-quantum algorithms reveal.** ML-KEM, ML-DSA and SLH-DSA
+  are among `scripts/ct.sh`'s operations. Values that the algorithm makes
+  public mid-operation are declassified inside the library
+  (`platform::ct::declassify`, a Valgrind request in audit builds only, a
+  no-op otherwise): `ρ`, the public key, SLH-DSA's `R` and each signature
+  part (from which its tree indices and chain lengths follow), and these
+  verdicts:
+  - how many ML-DSA signing attempts were rejected, as one verdict per
+    attempt, not which bound failed. The rejected attempts' challenges
+    stay secret: `SampleInBall` is constant time in `c̃`, as leaking them
+    is enough for key recovery;
+  - which SHAKE256 nibbles ML-DSA's `RejBoundedPoly` discarded, which are
+    independent of the kept ones, as in the reference implementation;
+  - whether `SampleInBall` needed a second SHAKE256 block (probability
+    below `2^-87`).
+
+  Arithmetic is Barrett (ML-KEM) or Montgomery (ML-DSA) reduction by
+  multiplication, never division (KyberSlash); decapsulation compares the
+  re-encrypted ciphertext and selects the implicit-rejection secret on
+  masks, and message bits pass an optimiser barrier (Clangover).
+
 **Functional correctness.**
 - Proven: field and scalar arithmetic is fiat-crypto's output, machine-checked
   in Coq, used within its stated preconditions (`Scalar` can only hold
@@ -177,9 +198,11 @@ flow, memory addresses, or operands of variable-latency instructions.
   extension, a Cortex-A53 without SHA-3 and SHA-512, and software only),
   and under Miri through line-by-line transcriptions of Arm's pseudocode for
   the instructions Miri lacks;
-  and differential fuzzing of X25519, Ed25519, every hash, the AES modes
-  and RSA (key parsing, signing and verification, against `ring`) against
-  independent implementations.
+  and differential fuzzing of X25519, Ed25519, every hash, the AES modes,
+  RSA (key parsing, signing and verification, against `ring`), ML-KEM and
+  ML-DSA (against `aws-lc-rs`, including implicit rejection and key checks)
+  against independent implementations; SLH-DSA, which has no audited
+  independent implementation, is fuzzed by its algebra.
 
 **Misuse resistance, at least as strong as `ring`.**
 - X25519 and X448 ephemeral keys are consumed by agreement and wiped;
@@ -280,6 +303,13 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
   overflow-checks = false
   ```
 
+- **Stack for the post-quantum algorithms.** Their keys, matrices and
+  signatures live on the stack, with no allocator. Measured peaks
+  (x86-64, release): ML-DSA-87 signing about 320 KiB and key generation
+  about 240 KiB, ML-KEM-1024 about 120 KiB, SLH-DSA about 40 KiB. Rust's
+  spawned threads get 2 MiB by default; size embedded and green-thread
+  stacks accordingly.
+
 ### Best effort
 
 - **Zeroization.** Keys, shared secrets, hash and sponge states (which hold
@@ -318,4 +348,5 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
 
 Physical side channels, fault injection beyond the nonce hedging
 above, speculative execution, frequency side channels (Hertzbleed), a
-compromised OS or kernel CSPRNG, and quantum adversaries.
+compromised OS or kernel CSPRNG, and quantum adversaries against the
+classical algorithms (ML-KEM, ML-DSA and SLH-DSA are designed against them).

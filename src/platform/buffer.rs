@@ -95,3 +95,25 @@ impl<const B: usize> Drop for BlockBuffer<B> {
         overwrite(&mut self.bytes, [0; B]);
     }
 }
+
+/// `chunks_exact(n)` without its panic on `n == 0`, which yields nothing
+/// here: the form that stays panic-free when `n` is not a constant.
+pub(crate) fn blocks<T>(mut rest: &[T], n: usize) -> impl Iterator<Item = &[T]> {
+    core::iter::from_fn(move || {
+        let (block, tail) = rest.split_at_checked(n).filter(|_| n > 0)?;
+        rest = tail;
+        Some(block)
+    })
+}
+
+/// [`blocks`], mutably.
+pub(crate) fn blocks_mut<T>(mut rest: &mut [T], n: usize) -> impl Iterator<Item = &mut [T]> {
+    core::iter::from_fn(move || {
+        if n == 0 {
+            return None;
+        }
+        let (block, tail) = core::mem::take(&mut rest).split_at_mut_checked(n)?;
+        rest = tail;
+        Some(block)
+    })
+}

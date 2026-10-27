@@ -19,7 +19,6 @@ bench = false
 probe = []
 
 [dependencies]
-ctgrind = { path = "../ctgrind" }
 tachyon-crypto = { path = "../.." }
 
 [lints]

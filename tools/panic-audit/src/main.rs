@@ -65,6 +65,8 @@ extern "C" fn main() -> i32 {
     exercise_parallel_xof();
     exercise_bound_keys();
     exercise_accessors();
+    exercise_kem();
+    exercise_pqdsa();
     #[cfg(feature = "probe")]
     probe();
     0
@@ -924,4 +926,125 @@ fn exercise_accessors() {
     let nonce = Nonce::assume_unique_for_key(black_box([0; aead::NONCE_LEN]));
     let _ = black_box(Nonce::try_assume_unique_for_key(opaque_slice(&data)).is_ok());
     black_box(nonce);
+}
+
+fn exercise_kem() {
+    use tachyon_crypto::kem::{
+        Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024,
+    };
+    let junk = [0x5au8; 3200];
+    for alg in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024] {
+        let alg = black_box(alg);
+        black_box(alg.id());
+        let _ = black_box(EncapsulationKey::new(alg, black_box(&junk[..])).is_ok());
+        let _ = black_box(DecapsulationKey::new(alg, black_box(&junk[..])).is_ok());
+        let Ok(dk) = DecapsulationKey::generate(alg) else {
+            return;
+        };
+        black_box(dk.algorithm());
+        let _ = black_box(dk.key_bytes().map(|b| b.as_ref().len()));
+        let Ok(ek) = dk.encapsulation_key() else {
+            return;
+        };
+        black_box(ek.algorithm());
+        let _ = black_box(ek.key_bytes().map(|b| b.as_ref().len()));
+        if let Ok((ct, secret)) = ek.encapsulate() {
+            black_box(secret.as_ref());
+            let ct = Ciphertext::from(black_box(ct.as_ref()));
+            let _ = black_box(dk.decapsulate(ct).map(|s| s.as_ref().len()));
+        }
+        let junk_ct = Ciphertext::from(black_box(&junk[..]));
+        let _ = black_box(dk.decapsulate(junk_ct).is_ok());
+    }
+}
+
+fn exercise_pqdsa() {
+    use tachyon_crypto::encoding::{AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw};
+    use tachyon_crypto::signature::PqdsaKeyPair;
+    let junk = [0x5au8; 5000];
+    let mut sig = [0u8; 7856];
+    // Every set runs the same code: signing those that fit in `sig` covers it.
+    for (alg, verification) in [
+        (&signature::ML_DSA_44_SIGNING, &signature::ML_DSA_44),
+        (&signature::ML_DSA_65_SIGNING, &signature::ML_DSA_65),
+        (&signature::ML_DSA_87_SIGNING, &signature::ML_DSA_87),
+        (
+            &signature::SLH_DSA_SHA2_128S_SIGNING,
+            &signature::SLH_DSA_SHA2_128S,
+        ),
+        (
+            &signature::SLH_DSA_SHA2_128F_SIGNING,
+            &signature::SLH_DSA_SHA2_128F,
+        ),
+        (
+            &signature::SLH_DSA_SHA2_192S_SIGNING,
+            &signature::SLH_DSA_SHA2_192S,
+        ),
+        (
+            &signature::SLH_DSA_SHA2_192F_SIGNING,
+            &signature::SLH_DSA_SHA2_192F,
+        ),
+        (
+            &signature::SLH_DSA_SHA2_256S_SIGNING,
+            &signature::SLH_DSA_SHA2_256S,
+        ),
+        (
+            &signature::SLH_DSA_SHA2_256F_SIGNING,
+            &signature::SLH_DSA_SHA2_256F,
+        ),
+        (
+            &signature::SLH_DSA_SHAKE_128S_SIGNING,
+            &signature::SLH_DSA_SHAKE_128S,
+        ),
+        (
+            &signature::SLH_DSA_SHAKE_128F_SIGNING,
+            &signature::SLH_DSA_SHAKE_128F,
+        ),
+        (
+            &signature::SLH_DSA_SHAKE_192S_SIGNING,
+            &signature::SLH_DSA_SHAKE_192S,
+        ),
+        (
+            &signature::SLH_DSA_SHAKE_192F_SIGNING,
+            &signature::SLH_DSA_SHAKE_192F,
+        ),
+        (
+            &signature::SLH_DSA_SHAKE_256S_SIGNING,
+            &signature::SLH_DSA_SHAKE_256S,
+        ),
+        (
+            &signature::SLH_DSA_SHAKE_256F_SIGNING,
+            &signature::SLH_DSA_SHAKE_256F,
+        ),
+    ] {
+        let (alg, verification) = (black_box(alg), black_box(verification));
+        black_box((alg.signature_len(), alg.public_key_len(), alg.seed_len()));
+        let _ = black_box(PqdsaKeyPair::from_pkcs8(alg, black_box(&junk[..])).is_ok());
+        let _ = black_box(PqdsaKeyPair::from_raw_private_key(alg, black_box(&junk[..])).is_ok());
+        let _ = black_box(PqdsaKeyPair::from_seed(alg, black_box(&junk[..])).is_ok());
+        let bad = signature::UnparsedPublicKey::new(verification, black_box(&junk[..]));
+        let _ = black_box(bad.verify(black_box(b"msg"), black_box(&junk[..])).is_ok());
+        if alg.signature_len() > sig.len() {
+            continue;
+        }
+        let Ok(key_pair) = PqdsaKeyPair::generate(alg) else {
+            return;
+        };
+        black_box(key_pair.algorithm());
+        let _ = black_box(key_pair.to_pkcs8v1().map(|d| d.as_ref().len()));
+        let private = key_pair.private_key();
+        let der: Result<Pkcs8V1Der<'_>, _> = private.as_der();
+        let _ = black_box(der.map(|d| d.as_ref().len()));
+        let raw: Result<PqdsaPrivateKeyRaw<'_>, _> = private.as_raw_bytes();
+        let _ = black_box(raw.map(|r| r.as_ref().len()));
+        let _ = black_box(key_pair.public_key().as_der().map(|d| d.as_ref().len()));
+        let Ok(len) = key_pair.sign(black_box(b"msg"), black_box(&mut sig[..])) else {
+            return;
+        };
+        let peer = signature::UnparsedPublicKey::new(verification, key_pair.public_key().as_ref());
+        let _ = black_box(
+            peer.verify(b"msg", sig.get(..len).unwrap_or_default())
+                .is_ok(),
+        );
+    }
 }

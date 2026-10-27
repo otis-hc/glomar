@@ -1,0 +1,61 @@
+//! Little-endian packing of `d`-bit integers: FIPS 203's `ByteEncode_d` and
+//! `ByteDecode_d` (Algorithms 5, 6), and FIPS 204's `SimpleBitPack` and
+//! `SimpleBitUnpack` (Algorithms 16, 18), which share one bit order. The
+//! control flow depends only on `bits` and the lengths, never on the values.
+
+/// Writes the low `bits` (1 to 24) bits of each value into `out`, least
+/// significant bit first. Bits past the end of `out` are dropped.
+pub(crate) fn pack(values: impl IntoIterator<Item = u32>, bits: u32, out: &mut [u8]) {
+    let mask = mask(bits);
+    let mut out = out.iter_mut();
+    let (mut acc, mut filled) = (0u64, 0u32);
+    for value in values {
+        acc |= u64::from(value & mask).wrapping_shl(filled);
+        filled = filled.wrapping_add(bits);
+        while filled >= 8 {
+            let [low, ..] = acc.to_le_bytes();
+            if let Some(o) = out.next() {
+                *o = low;
+            }
+            acc >>= 8;
+            filled = filled.wrapping_sub(8);
+        }
+    }
+}
+
+/// The `bits`-bit (1 to 24) values packed in `input`, as [`pack`] wrote
+/// them, until `input` runs out.
+pub(crate) fn unpack(input: &[u8], bits: u32) -> impl Iterator<Item = u32> + '_ {
+    let mask = mask(bits);
+    let mut bytes = input.iter();
+    let (mut acc, mut filled) = (0u64, 0u32);
+    core::iter::from_fn(move || {
+        while filled < bits {
+            acc |= u64::from(*bytes.next()?).wrapping_shl(filled);
+            filled = filled.wrapping_add(8);
+        }
+        let [a, b, c, d, ..] = acc.to_le_bytes();
+        acc = acc.wrapping_shr(bits);
+        filled = filled.wrapping_sub(bits);
+        Some(u32::from_le_bytes([a, b, c, d]) & mask)
+    })
+}
+
+const fn mask(bits: u32) -> u32 {
+    u32::MAX.wrapping_shr(32u32.wrapping_sub(bits))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unpack_inverts_pack() {
+        for bits in 1..=24u32 {
+            let values: [u32; 256] =
+                core::array::from_fn(|_| rand::random::<u32>() & super::mask(bits));
+            let mut packed = [0u8; 256 * 3];
+            let packed = &mut packed[..32 * usize::try_from(bits).unwrap()];
+            super::pack(values, bits, packed);
+            assert!(super::unpack(packed, bits).eq(values), "{bits} bits");
+        }
+    }
+}

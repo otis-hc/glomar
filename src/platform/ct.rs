@@ -43,7 +43,30 @@ impl Choice {
     pub(crate) const fn mask(self) -> u8 {
         0u8.wrapping_sub(self.0)
     }
+
+    /// The bit as a `bool`, for a verdict the algorithm reveals anyway
+    /// (see [`declassify`]).
+    #[inline]
+    pub(crate) fn declassify(self) -> bool {
+        let mut bit = self.0;
+        declassify(&mut bit);
+        barrier::value(u64::from(bit)) == 1
+    }
 }
+
+/// Marks a secret-derived value that the algorithm reveals (a signature
+/// byte, a rejection verdict) as public for `tools/ct-audit`'s Valgrind run.
+/// `&mut`, so LLVM reloads `value` afterwards.
+#[cfg(all(tachyon_audit, target_arch = "x86_64"))]
+#[inline]
+pub(crate) fn declassify<T: ?Sized>(value: &mut T) {
+    super::valgrind::unpoison(value);
+}
+
+/// A no-op outside `tools/ct-audit`'s builds.
+#[cfg(not(all(tachyon_audit, target_arch = "x86_64")))]
+#[inline]
+pub(crate) const fn declassify<T: ?Sized>(_: &mut T) {}
 
 /// 1 if `a == b`. The lengths are public; unequal lengths give 0.
 pub(crate) fn bytes_equal(a: &[u8], b: &[u8]) -> Choice {

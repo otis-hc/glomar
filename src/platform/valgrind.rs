@@ -1,15 +1,12 @@
-//! Constant-time testing with Valgrind memcheck (the "ctgrind" technique).
+//! Valgrind memcheck client requests for constant-time testing (the
+//! "ctgrind" technique), in `--cfg tachyon_audit` builds on x86-64 only.
 //!
 //! [`poison`] marks secret bytes as undefined. Memcheck then reports every
-//! branch, memory address or syscall argument computed from them. Run the
-//! harness with `valgrind --error-exitcode=1`; zero errors means no
-//! secret-dependent control flow or memory access on the executed path.
+//! branch, memory address or syscall argument computed from them;
+//! [`unpoison`] marks a value public again, e.g. one the algorithm reveals.
 //! Outside Valgrind every request is a no-op.
 //!
 //! Request encoding follows `valgrind.h` and `memcheck.h` for amd64.
-
-#![no_std]
-#![cfg(target_arch = "x86_64")]
 
 const RUNNING_ON_VALGRIND: usize = 0x1001;
 /// `VG_USERREQ_TOOL_BASE('M', 'C')`.
@@ -18,12 +15,12 @@ const MAKE_MEM_UNDEFINED: usize = MEMCHECK_BASE | 1;
 const MAKE_MEM_DEFINED: usize = MEMCHECK_BASE | 2;
 
 /// Marks `value` as secret: memcheck reports any use that leaks it.
-pub fn poison<T: ?Sized>(value: &T) {
+pub fn poison<T: ?Sized>(value: &mut T) {
     client_request(MAKE_MEM_UNDEFINED, value);
 }
 
-/// Marks `value` as public again, e.g. a result that is meant to be revealed.
-pub fn unpoison<T: ?Sized>(value: &T) {
+/// Marks `value` as public again.
+pub fn unpoison<T: ?Sized>(value: &mut T) {
     client_request(MAKE_MEM_DEFINED, value);
 }
 
@@ -33,9 +30,13 @@ pub fn running_on_valgrind() -> bool {
     request([RUNNING_ON_VALGRIND, 0, 0, 0, 0, 0]) != 0
 }
 
-fn client_request<T: ?Sized>(code: usize, value: &T) {
-    let addr = core::ptr::from_ref(value).addr();
-    request([code, addr, size_of_val(value), 0, 0, 0]);
+/// `value` is a `&mut` with its provenance exposed, so LLVM assumes the
+/// asm may rewrite it and reloads it afterwards, instead of reusing a
+/// register copy that Valgrind still sees as tainted.
+fn client_request<T: ?Sized>(code: usize, value: &mut T) {
+    let len = size_of_val(value);
+    let addr = core::ptr::from_mut(value).expose_provenance();
+    request([code, addr, len, 0, 0, 0]);
 }
 
 fn request(args: [usize; 6]) -> usize {

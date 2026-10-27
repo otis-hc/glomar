@@ -2,6 +2,9 @@
 //! Ed25519 and Ed448 (RFC 8410), EC private keys (RFC 5915, SEC 1 §C.4) for
 //! ECDSA, and (read only) RSA private keys (RFC 8017 §A.1.2).
 //!
+//! ML-DSA (RFC 9881) and SLH-DSA (RFC 9909) keys are written as
+//! `aws-lc-rs` writes them, and read in every form the RFCs allow.
+//!
 //! `EdDSA` documents are matched against two fixed byte layouts each, not
 //! parsed as general DER. EC documents are parsed as DER, accepting only
 //! `ring`'s structure: version 1, the named curve, and the public key.
@@ -27,7 +30,7 @@ pub struct Document {
 }
 
 impl Document {
-    fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Result<Self, Unspecified> {
+    pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Result<Self, Unspecified> {
         let mut bytes = [0; MAX_DOCUMENT_LEN];
         let mut w = Writer::new(&mut bytes);
         write(&mut w);
@@ -186,6 +189,61 @@ pub(crate) fn unwrap_v1<'a>(input: &'a [u8], algorithm: &[u8]) -> Result<&'a [u8
         info.read(der::CONTEXT_0).ok_or_else(bad)?;
     }
     if info.is_empty() { Ok(key) } else { Err(bad()) }
+}
+
+/// A v1 `PrivateKeyInfo` for `algorithm`, an encoded `OBJECT IDENTIFIER`
+/// without parameters, whose `privateKey` holds `private_key`.
+pub(crate) fn pq_document(algorithm: &[u8], private_key: &[u8]) -> Result<Document, Unspecified> {
+    let algorithm_len = der::tlv_len(algorithm.len());
+    let key_len = der::tlv_len(private_key.len());
+    Document::from_writer(|w| {
+        w.header(
+            der::SEQUENCE,
+            3usize.saturating_add(algorithm_len).saturating_add(key_len),
+        );
+        w.bytes(&[der::INTEGER, 1, 0]);
+        w.header(der::SEQUENCE, algorithm.len());
+        w.bytes(algorithm);
+        w.header(der::OCTET_STRING, private_key.len());
+        w.bytes(private_key);
+    })
+}
+
+/// The `privateKey` of a v1 or v2 document whose `AlgorithmIdentifier` is
+/// exactly `algorithm`, and the v2 public key if present. Attributes are
+/// ignored.
+pub(crate) fn unwrap_pq<'a>(
+    input: &'a [u8],
+    algorithm: &[u8],
+) -> Result<(&'a [u8], Option<&'a [u8]>), KeyRejected> {
+    let bad = KeyRejected::invalid_encoding;
+    let mut outer = Reader::new(input);
+    let mut info = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
+    let v2 = match info.read(der::INTEGER) {
+        Some([0]) => false,
+        Some([1]) => true,
+        Some([v]) if v & 0x80 == 0 => return Err(KeyRejected::version_not_supported()),
+        _ => return Err(bad()),
+    };
+    if info.read(der::SEQUENCE).ok_or_else(bad)? != algorithm {
+        return Err(KeyRejected::wrong_algorithm());
+    }
+    let key = info.read(der::OCTET_STRING).ok_or_else(bad)?;
+    if info.peek(der::CONTEXT_0) {
+        info.read(der::CONTEXT_0).ok_or_else(bad)?;
+    }
+    // `[1] IMPLICIT BIT STRING`, primitive.
+    let public_key = if v2 && info.peek(0x81) {
+        let bits = info.read(0x81).ok_or_else(bad)?;
+        Some(bits.strip_prefix(&[0]).ok_or_else(bad)?)
+    } else {
+        None
+    };
+    if info.is_empty() && outer.is_empty() {
+        Ok((key, public_key))
+    } else {
+        Err(bad())
+    }
 }
 
 /// `id-ecPublicKey` (RFC 5480 §2.1.1), as an encoded `OBJECT IDENTIFIER`.

@@ -92,6 +92,9 @@ WYCHEPROOF_FILES=(
     rsa_oaep_2048_sha1_mgf1sha1_test rsa_oaep_2048_sha256_mgf1sha256_test
     rsa_oaep_2048_sha384_mgf1sha384_test rsa_oaep_3072_sha512_mgf1sha512_test
     rsa_oaep_4096_sha256_mgf1sha256_test rsa_pkcs1_2048_test rsa_pkcs1_4096_test
+    mlkem_512_test mlkem_768_test mlkem_1024_test
+    mlkem_512_encaps_test mlkem_768_encaps_test mlkem_1024_encaps_test
+    mldsa_44_verify_test mldsa_65_verify_test mldsa_87_verify_test
 )
 ACVP_DIRS=(
     SHA2-224-1.0 SHA2-256-1.0 SHA2-384-1.0 SHA2-512-1.0 SHA2-512-224-1.0 SHA2-512-256-1.0
@@ -107,6 +110,9 @@ ACVP_DIRS=(
     HMAC-SHA3-224-2.0 HMAC-SHA3-256-2.0 HMAC-SHA3-384-2.0 HMAC-SHA3-512-2.0
     KDA-HKDF-Sp800-56Cr2 hmacDRBG-1.0
     ECDSA-KeyGen-FIPS186-5 ECDSA-KeyVer-FIPS186-5 ECDSA-SigGen-FIPS186-5 ECDSA-SigVer-FIPS186-5
+    ML-KEM-keyGen-FIPS203 ML-KEM-encapDecap-FIPS203
+    ML-DSA-keyGen-FIPS204 ML-DSA-sigGen-FIPS204 ML-DSA-sigVer-FIPS204
+    SLH-DSA-keyGen-FIPS205 SLH-DSA-sigGen-FIPS205 SLH-DSA-sigVer-FIPS205
 )
 
 work="$(mktemp -d)"

@@ -35,6 +35,7 @@
 
 mod ecdsa;
 mod eddsa;
+mod pqdsa;
 
 pub use crate::rsa::{
     PublicKey as RsaSubjectPublicKey, PublicKeyComponents as RsaPublicKeyComponents,
@@ -55,6 +56,17 @@ pub use ecdsa::{
     EcdsaKeyPair, EcdsaPrivateKey, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm,
 };
 pub use eddsa::{ED448, ED25519, Ed448KeyPair, Ed25519KeyPair, EdDSAParameters};
+pub use pqdsa::{
+    ML_DSA_44, ML_DSA_44_SIGNING, ML_DSA_65, ML_DSA_65_SIGNING, ML_DSA_87, ML_DSA_87_SIGNING,
+    PqdsaKeyPair, PqdsaPrivateKey, PqdsaPublicKey, PqdsaSigningAlgorithm,
+    PqdsaVerificationAlgorithm, SLH_DSA_SHA2_128F, SLH_DSA_SHA2_128F_SIGNING, SLH_DSA_SHA2_128S,
+    SLH_DSA_SHA2_128S_SIGNING, SLH_DSA_SHA2_192F, SLH_DSA_SHA2_192F_SIGNING, SLH_DSA_SHA2_192S,
+    SLH_DSA_SHA2_192S_SIGNING, SLH_DSA_SHA2_256F, SLH_DSA_SHA2_256F_SIGNING, SLH_DSA_SHA2_256S,
+    SLH_DSA_SHA2_256S_SIGNING, SLH_DSA_SHAKE_128F, SLH_DSA_SHAKE_128F_SIGNING, SLH_DSA_SHAKE_128S,
+    SLH_DSA_SHAKE_128S_SIGNING, SLH_DSA_SHAKE_192F, SLH_DSA_SHAKE_192F_SIGNING, SLH_DSA_SHAKE_192S,
+    SLH_DSA_SHAKE_192S_SIGNING, SLH_DSA_SHAKE_256F, SLH_DSA_SHAKE_256F_SIGNING, SLH_DSA_SHAKE_256S,
+    SLH_DSA_SHAKE_256S_SIGNING,
+};
 
 /// An RSA key pair, for signing.
 pub type RsaKeyPair = crate::rsa::KeyPair;

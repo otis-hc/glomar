@@ -111,3 +111,35 @@ pub fn ed448_sign_deterministic(seed: &[u8; 57], msg: &[u8]) -> [u8; 114] {
     let secret = crate::curve448::ed448::ExpandedSecret::from_seed(seed);
     secret.sign(&secret.public_key(), msg)
 }
+
+/// Deterministic ML-KEM key generation, `ML-KEM.KeyGen_internal(d, z)`.
+#[must_use]
+pub fn ml_kem_keygen(
+    alg: &'static crate::kem::Algorithm,
+    d: &[u8; 32],
+    z: &[u8; 32],
+) -> crate::kem::DecapsulationKey {
+    crate::kem::DecapsulationKey::from_seeds(alg, d, z)
+}
+
+/// Deterministic ML-KEM encapsulation, `ML-KEM.Encaps_internal(ek, m)`.
+#[must_use]
+pub fn ml_kem_encapsulate(
+    ek: &crate::kem::EncapsulationKey,
+    m: &[u8; 32],
+) -> (crate::kem::Ciphertext<'static>, crate::kem::SharedSecret) {
+    ek.encapsulate_with(m)
+}
+
+/// ML-DSA or SLH-DSA signing with the given randomness (ML-DSA's 32-byte
+/// `rnd`, SLH-DSA's `n`-byte `addrnd`), which the public API draws itself.
+/// `signature` must be exactly `signature_len` bytes.
+#[must_use]
+pub fn pqdsa_sign(
+    key_pair: &crate::signature::PqdsaKeyPair,
+    msg: &[u8],
+    rnd: &[u8],
+    signature: &mut [u8],
+) -> bool {
+    key_pair.sign_with(msg, rnd, signature)
+}

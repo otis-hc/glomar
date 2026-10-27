@@ -109,3 +109,44 @@ fn absorb<const RATE: usize>(state: &mut [u64; 25], block: &[u8; RATE]) {
     }
     keccak_f1600(state);
 }
+
+/// SHAKE128 of the concatenated `parts`, ready to squeeze.
+pub(crate) fn shake128(parts: &[&[u8]]) -> Squeeze<168> {
+    absorb_all::<168>(parts).finish(SHAKE_SUFFIX)
+}
+
+/// SHAKE256 of the concatenated `parts`, ready to squeeze.
+pub(crate) fn shake256(parts: &[&[u8]]) -> Squeeze<136> {
+    absorb_all::<136>(parts).finish(SHAKE_SUFFIX)
+}
+
+/// SHAKE256 of the concatenated `parts`, filling `out`.
+pub(crate) fn shake256_into(parts: &[&[u8]], out: &mut [u8]) {
+    shake256(parts).squeeze(out);
+}
+
+/// SHA3-256 of the concatenated `parts`.
+pub(crate) fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut out = [0; 32];
+    absorb_all::<136>(parts)
+        .finish(SHA3_SUFFIX)
+        .squeeze(&mut out);
+    out
+}
+
+/// SHA3-512 of the concatenated `parts`.
+pub(crate) fn sha3_512(parts: &[&[u8]]) -> [u8; 64] {
+    let mut out = [0; 64];
+    absorb_all::<72>(parts)
+        .finish(SHA3_SUFFIX)
+        .squeeze(&mut out);
+    out
+}
+
+fn absorb_all<const RATE: usize>(parts: &[&[u8]]) -> Sponge<RATE> {
+    let mut sponge = Sponge::new();
+    for part in parts {
+        sponge.update(part);
+    }
+    sponge
+}
