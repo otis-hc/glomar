@@ -397,11 +397,7 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
         let secret = self
             .key
             .encapsulate(seed, owned.get_mut(..len).unwrap_or_default())?;
-        let ciphertext = Ciphertext {
-            borrowed: None,
-            owned,
-            len,
-        };
+        let ciphertext = Ciphertext(Storage::Owned { bytes: owned, len });
         Ok((ciphertext, SharedSecret(secret)))
     }
 }
@@ -416,26 +412,29 @@ impl<Id: AlgorithmIdentifier> fmt::Debug for EncapsulationKey<Id> {
 
 /// A ciphertext: made by [`EncapsulationKey::encapsulate`], or borrowed
 /// from received bytes for [`DecapsulationKey::decapsulate`].
-pub struct Ciphertext<'a> {
-    borrowed: Option<&'a [u8]>,
-    owned: [u8; MAX_CT_LEN],
-    len: usize,
+pub struct Ciphertext<'a>(Storage<'a>);
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc: an encapsulated ciphertext is held inline"
+)]
+enum Storage<'a> {
+    Borrowed(&'a [u8]),
+    Owned { bytes: [u8; MAX_CT_LEN], len: usize },
 }
 
 impl AsRef<[u8]> for Ciphertext<'_> {
     fn as_ref(&self) -> &[u8] {
-        self.borrowed
-            .unwrap_or_else(|| self.owned.get(..self.len).unwrap_or_default())
+        match &self.0 {
+            Storage::Borrowed(bytes) => bytes,
+            Storage::Owned { bytes, len } => bytes.get(..*len).unwrap_or_default(),
+        }
     }
 }
 
 impl<'a> From<&'a [u8]> for Ciphertext<'a> {
     fn from(value: &'a [u8]) -> Self {
-        Self {
-            borrowed: Some(value),
-            owned: [0; MAX_CT_LEN],
-            len: 0,
-        }
+        Self(Storage::Borrowed(value))
     }
 }
 

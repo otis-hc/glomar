@@ -512,20 +512,24 @@ def main(args):
     loops = "--loops" in args
     binary, *sources = [a for a in args if a != "--loops"]
     audit = Audit(binary)
-    by_name = {f.name.rsplit("::", 1)[-1]: f for f in audit.functions.values()}
+    # Every function of a root's name is checked: two modules, or two
+    # monomorphizations, may share it.
+    by_name = collections.defaultdict(list)
+    for f in audit.functions.values():
+        by_name[f.name.rsplit("::", 1)[-1]].append(f)
     failed = False
     for name in roots_in(sources):
-        root = by_name.get(name)
-        if root is None:
+        if name not in by_name:
             print(f"asm-audit: FAIL {name}: not in the binary (keep it #[inline(never)])")
             failed = True
             continue
         straight_line = name.startswith("kernel_") and not loops
-        violations, reached = audit.check(root, straight_line)
-        print(f"asm-audit: {'FAIL' if violations else 'ok'} {name} ({reached} functions)")
-        for where, message in sorted(set(violations)):
-            print(f"    {message}\n        in {where}")
-        failed |= bool(violations)
+        for root in by_name[name]:
+            violations, reached = audit.check(root, straight_line)
+            print(f"asm-audit: {'FAIL' if violations else 'ok'} {root.name} ({reached} functions)")
+            for where, message in sorted(set(violations)):
+                print(f"    {message}\n        in {where}")
+            failed |= bool(violations)
     for mnemonic, count in sorted(audit.reviewed.items()):
         print(f"asm-audit: reviewed {mnemonic} x{count}: {REVIEWED[mnemonic]}")
     for mnemonic, count in sorted(audit.scoped.items()):

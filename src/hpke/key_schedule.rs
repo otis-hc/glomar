@@ -33,20 +33,6 @@ struct Xof {
 }
 
 impl Kdf {
-    /// The IANA HPKE KDF identifier.
-    #[must_use]
-    pub const fn id(self) -> u16 {
-        match self {
-            Self::HkdfSha256 => 0x0001,
-            Self::HkdfSha384 => 0x0002,
-            Self::HkdfSha512 => 0x0003,
-            Self::Shake128 => 0x0010,
-            Self::Shake256 => 0x0011,
-            Self::TurboShake128 => 0x0012,
-            Self::TurboShake256 => 0x0013,
-        }
-    }
-
     const fn stages(self) -> Stages {
         let (algorithm, turbo, nh) = match self {
             Self::HkdfSha256 => return Stages::Two(hkdf::HKDF_SHA256),

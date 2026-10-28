@@ -57,6 +57,25 @@ fn check_vectors(dir: &str) -> usize {
     checked
 }
 
+#[test]
+fn identifiers_are_unique() {
+    assert!(
+        Kem::ALL
+            .into_iter()
+            .all(|x| Kem::from_id(x.id()) == Some(x))
+    );
+    assert!(
+        Kdf::ALL
+            .into_iter()
+            .all(|x| Kdf::from_id(x.id()) == Some(x))
+    );
+    assert!(
+        Aead::ALL
+            .into_iter()
+            .all(|x| Aead::from_id(x.id()) == Some(x))
+    );
+}
+
 /// Every suite, both modes: each side seals and opens over several sequence
 /// numbers, a forged ciphertext fails without using one up, both sides
 /// export the same secret, and a wrong PSK fails to open.

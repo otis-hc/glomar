@@ -57,7 +57,7 @@ mod tls12;
 mod tls13;
 mod verify;
 
-pub use ticketer::{TicketAead, Ticketer, TicketerBuilder};
+pub use ticketer::{Ticketer, TicketerBuilder};
 pub use verify::{DEFAULT_SIG_ALGS, SUPPORTED_SIG_ALGS};
 
 /// Every cipher suite, by name.

@@ -66,23 +66,27 @@ const UNLIMITED: u64 = u64::MAX;
 
 /// §6.2: `q + s <= p^(1/2) 2^(129/2)`; IA's `v <= p 2^127 / (L + 1)` is
 /// past `2^64` for every allowed `L`.
-pub(super) const GCM: Limits = Limits {
-    seal: Charge::BlocksPlusOne,
-    failure_data: Charge::Nothing,
-    data: 1 << 36,
-    failure: Charge::Nothing,
-    forgeries: UNLIMITED,
-};
+pub(super) const fn gcm(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::BlocksPlusOne,
+        failure_data: Charge::Nothing,
+        data: 1 << 36,
+        failure: Charge::One,
+        forgeries: full_tag(tag_len, UNLIMITED),
+    }
+}
 
 /// §6.3: no confidentiality limit; `v (L' + 1) <= p 2^103`. `XChaCha20`'s
 /// per-nonce subkey only adds a PRF term.
-pub(super) const CHACHA20_POLY1305: Limits = Limits {
-    seal: Charge::Nothing,
-    failure_data: Charge::Nothing,
-    data: UNLIMITED,
-    failure: Charge::BlocksPlusTwo,
-    forgeries: 1 << 46,
-};
+pub(super) const fn chacha20_poly1305(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::Nothing,
+        failure_data: Charge::Nothing,
+        data: UNLIMITED,
+        failure: Charge::BlocksPlusTwo,
+        forgeries: full_tag(tag_len, 1 << 46),
+    }
+}
 
 /// §6.4, §6.5, each half of the bound at `p / 2`: `2L (v + q) <= 2^35`
 /// and `v <= p 2^(t - 1)`. A 4-byte tag cannot meet `p = 2^-57` (one guess
@@ -97,7 +101,8 @@ pub(super) const fn ccm(tag_len: usize) -> Limits {
         forgeries: match tag_len {
             4 => 1 << 11,
             8 => 1 << 6,
-            _ => UNLIMITED,
+            16 => UNLIMITED,
+            _ => 0,
         },
     }
 }
@@ -113,7 +118,8 @@ pub(super) const fn ocb(tag_len: usize) -> Limits {
         forgeries: match tag_len {
             8 => 1 << 7,
             12 => 1 << 39,
-            _ => UNLIMITED,
+            16 => UNLIMITED,
+            _ => 0,
         },
     }
 }
@@ -121,13 +127,21 @@ pub(super) const fn ocb(tag_len: usize) -> Limits {
 /// Not in the draft. RFC 8452 §9: `2^48` blocks for `2^-32`, a `σ²`
 /// bound, so `2^35` for `2^-57`. SIV (RFC 5297) has the same birthday
 /// bound on its CMAC and CTR.
-pub(super) const MISUSE_RESISTANT: Limits = Limits {
-    seal: Charge::BlocksPlusOne,
-    failure_data: Charge::BlocksPlusOne,
-    data: 1 << 35,
-    failure: Charge::Nothing,
-    forgeries: UNLIMITED,
-};
+pub(super) const fn misuse_resistant(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::BlocksPlusOne,
+        failure_data: Charge::BlocksPlusOne,
+        data: 1 << 35,
+        failure: Charge::One,
+        forgeries: full_tag(tag_len, UNLIMITED),
+    }
+}
+
+/// `budget` for the 16-byte tag the bound assumes. Every other length
+/// gets none, so a key with an underived tag length fails closed.
+const fn full_tag(tag_len: usize, budget: u64) -> u64 {
+    if tag_len == 16 { budget } else { 0 }
+}
 
 /// A key's spent budgets. They only grow, so an exhausted key stays so.
 pub(super) struct Usage {
@@ -259,6 +273,25 @@ mod tests {
     /// Seals are charged by length and refused, uncharged, past the
     /// budget; an open runs only if its failure would fit, and failed opens
     /// spend it too where the bound says so.
+    #[test]
+    fn underived_tag_lengths_fail_closed() {
+        type Bound = fn(usize) -> Limits;
+        let bounds: [(Bound, &[usize]); 5] = [
+            (gcm, &[16]),
+            (chacha20_poly1305, &[16]),
+            (ccm, &[4, 8, 16]),
+            (ocb, &[8, 12, 16]),
+            (misuse_resistant, &[16]),
+        ];
+        for (limits, derived) in bounds {
+            let tag_len = rand::random_range(1..=32);
+            let usage = Usage::new();
+            let usable =
+                usage.seal(&limits(tag_len), 0, 16) && usage.may_open(&limits(tag_len), 0, 16);
+            assert_eq!(usable, derived.contains(&tag_len), "tag {tag_len}");
+        }
+    }
+
     #[test]
     fn data_budget_is_charged_by_length() {
         let blocks = rand::random_range(1..100u64);

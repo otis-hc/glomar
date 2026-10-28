@@ -14,90 +14,19 @@ use zeroize::Zeroizing;
 /// change and RFC 8446 §4.6.1's 7-day ticket lifetime.
 const MAX_ROTATION_SECS: u64 = 302_400;
 
-/// The AEAD that seals session tickets. Every choice has a 16-byte tag:
-/// tickets come from the network, so tags are never shortened.
-///
-/// Nonces are random. With the 12-byte nonces of every choice but
-/// [`Self::XChaCha20Poly1305`], a key seals at most `2^32` tickets
-/// (SP 800-38D §8.3); past that, no ticket is issued until the key rotates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TicketAead {
-    /// [`Self::Aes256GcmSiv`] where AES and its authenticator run on
-    /// dedicated instructions ([`cpu::has_aes_gcm_hardware`]), else
-    /// [`Self::XChaCha20Poly1305`].
-    #[default]
-    Auto,
-    /// AES-128-GCM (SP 800-38D).
-    Aes128Gcm,
-    /// AES-192-GCM (SP 800-38D).
-    Aes192Gcm,
-    /// AES-256-GCM (SP 800-38D).
-    Aes256Gcm,
-    /// AES-128-GCM-SIV (RFC 8452): a repeated nonce reveals only whether
-    /// two tickets are equal.
-    Aes128GcmSiv,
-    /// AES-256-GCM-SIV (RFC 8452): a repeated nonce reveals only whether
-    /// two tickets are equal.
-    Aes256GcmSiv,
-    /// AES-128-CCM (SP 800-38C).
-    Aes128Ccm,
-    /// AES-192-CCM (SP 800-38C).
-    Aes192Ccm,
-    /// AES-256-CCM (SP 800-38C).
-    Aes256Ccm,
-    /// AES-128-OCB (RFC 7253).
-    Aes128Ocb,
-    /// AES-192-OCB (RFC 7253).
-    Aes192Ocb,
-    /// AES-256-OCB (RFC 7253).
-    Aes256Ocb,
-    /// AES-SIV with CMAC (RFC 5297), two AES-128 keys: like
-    /// [`Self::Aes256GcmSiv`], a repeated nonce reveals only equality.
-    AesSivCmac256,
-    /// AES-SIV with CMAC (RFC 5297), two AES-192 keys: like
-    /// [`Self::Aes256GcmSiv`], a repeated nonce reveals only equality.
-    AesSivCmac384,
-    /// AES-SIV with CMAC (RFC 5297), two AES-256 keys: like
-    /// [`Self::Aes256GcmSiv`], a repeated nonce reveals only equality.
-    AesSivCmac512,
-    /// ChaCha20-Poly1305 (RFC 8439).
-    ChaCha20Poly1305,
-    /// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03): 24-byte nonces,
-    /// safe to pick at random without a limit.
-    XChaCha20Poly1305,
-}
-
-impl TicketAead {
-    fn resolve(self) -> Self {
-        match self {
-            Self::Auto if cpu::has_aes_gcm_hardware() => Self::Aes256GcmSiv,
-            Self::Auto => Self::XChaCha20Poly1305,
-            chosen => chosen,
-        }
-    }
-
-    const fn algorithm(self) -> &'static aead::Algorithm {
-        match self {
-            Self::Aes128Gcm => &aead::AES_128_GCM,
-            Self::Aes192Gcm => &aead::AES_192_GCM,
-            Self::Aes256Gcm => &aead::AES_256_GCM,
-            Self::Aes128GcmSiv => &aead::AES_128_GCM_SIV,
-            Self::Auto | Self::Aes256GcmSiv => &aead::AES_256_GCM_SIV,
-            Self::Aes128Ccm => &aead::AES_128_CCM,
-            Self::Aes192Ccm => &aead::AES_192_CCM,
-            Self::Aes256Ccm => &aead::AES_256_CCM,
-            Self::Aes128Ocb => &aead::AES_128_OCB,
-            Self::Aes192Ocb => &aead::AES_192_OCB,
-            Self::Aes256Ocb => &aead::AES_256_OCB,
-            Self::AesSivCmac256 => &aead::AES_SIV_CMAC_256,
-            Self::AesSivCmac384 => &aead::AES_SIV_CMAC_384,
-            Self::AesSivCmac512 => &aead::AES_SIV_CMAC_512,
-            Self::ChaCha20Poly1305 => &aead::CHACHA20_POLY1305,
-            Self::XChaCha20Poly1305 => &aead::XCHACHA20_POLY1305,
-        }
+/// The AEAD without a choice: AES-256-GCM-SIV where AES and its
+/// authenticator run on dedicated instructions ([`cpu::has_aes_gcm_hardware`]),
+/// else XChaCha20-Poly1305.
+fn auto_aead() -> &'static aead::Algorithm {
+    if cpu::has_aes_gcm_hardware() {
+        &aead::AES_256_GCM_SIV
+    } else {
+        &aead::XCHACHA20_POLY1305
     }
 }
+
+/// Tickets come from the network, so tags are never shortened.
+const TAG_LEN: usize = 16;
 
 /// Session ticket encryption for a [`rustls::ServerConfig`]: tickets are
 /// sealed under a random key that is replaced every rotation period
@@ -150,28 +79,28 @@ impl Ticketer {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use tachyon_rustls::{TicketAead, Ticketer};
+    /// use tachyon_crypto::aead;
+    /// use tachyon_rustls::Ticketer;
     ///
     /// let ticketer = Ticketer::builder()
-    ///     .aead(TicketAead::XChaCha20Poly1305)
+    ///     .aead(&aead::XCHACHA20_POLY1305)
     ///     .rotation(Duration::from_secs(2 * 60 * 60))
     ///     .build()?;
-    /// assert_eq!(ticketer.aead(), TicketAead::XChaCha20Poly1305);
+    /// assert_eq!(ticketer.aead(), &aead::XCHACHA20_POLY1305);
     /// # Ok::<(), rustls::Error>(())
     /// ```
     #[must_use]
     pub const fn builder() -> TicketerBuilder {
         TicketerBuilder {
-            aead: TicketAead::Auto,
+            aead: None,
             rotation: Duration::from_secs(6 * 60 * 60),
             scheduled_erasure: true,
         }
     }
 
-    /// The AEAD in use: never [`TicketAead::Auto`], which is resolved when
-    /// the ticketer is built.
+    /// The AEAD in use, chosen when the ticketer is built.
     #[must_use]
-    pub fn aead(&self) -> TicketAead {
+    pub fn aead(&self) -> &'static aead::Algorithm {
         self.rotator.aead
     }
 }
@@ -210,20 +139,24 @@ impl std::fmt::Debug for Ticketer {
 
 /// Configures a [`Ticketer`]; made by [`Ticketer::builder`].
 ///
-/// Defaults: [`TicketAead::Auto`], rotation every 6 hours, scheduled
-/// erasure on.
+/// Defaults: AES-256-GCM-SIV where AES and its authenticator run on
+/// dedicated instructions ([`cpu::has_aes_gcm_hardware`]), else
+/// XChaCha20-Poly1305; rotation every 6 hours; scheduled erasure on.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketerBuilder {
-    aead: TicketAead,
+    aead: Option<&'static aead::Algorithm>,
     rotation: Duration,
     scheduled_erasure: bool,
 }
 
 impl TicketerBuilder {
-    /// The AEAD that seals tickets.
+    /// The AEAD that seals tickets: any of [`aead::ALL_ALGORITHMS`] with a
+    /// 16-byte tag. Nonces are random; under 16 bytes long, a key seals at
+    /// most `2^32` tickets (SP 800-38D §8.3), and past that none is issued
+    /// until the key rotates.
     #[must_use]
-    pub const fn aead(mut self, aead: TicketAead) -> Self {
-        self.aead = aead;
+    pub const fn aead(mut self, aead: &'static aead::Algorithm) -> Self {
+        self.aead = Some(aead);
         self
     }
 
@@ -250,14 +183,17 @@ impl TicketerBuilder {
     ///
     /// # Errors
     ///
-    /// If the rotation period is out of range, the system RNG fails, or the
-    /// eraser thread cannot start.
+    /// If the AEAD's tag is not 16 bytes, the rotation period is out of
+    /// range, the system RNG fails, or the eraser thread cannot start.
     pub fn build(self) -> Result<Ticketer, Error> {
         let rotation_secs = Some(self.rotation.as_secs())
             .filter(|secs| (1..=MAX_ROTATION_SECS).contains(secs))
             .and_then(|secs| u32::try_from(secs).ok())
             .ok_or_else(|| Error::General("ticket rotation must be 1 s to 3.5 days".into()))?;
-        let aead = self.aead.resolve();
+        let aead = self.aead.unwrap_or_else(auto_aead);
+        if aead.tag_len() != TAG_LEN {
+            return Err(Error::General("ticket AEAD must have a 16-byte tag".into()));
+        }
         let current = TicketKey::new(aead)?;
         let rotator = Arc::new(Rotator {
             aead,
@@ -280,7 +216,7 @@ impl TicketerBuilder {
 }
 
 struct Rotator {
-    aead: TicketAead,
+    aead: &'static aead::Algorithm,
     rotation_secs: u32,
     keys: RwLock<Keys>,
 }
@@ -367,8 +303,7 @@ struct TicketKey {
 }
 
 impl TicketKey {
-    fn new(aead: TicketAead) -> Result<Self, GetRandomFailed> {
-        let algorithm = aead.algorithm();
+    fn new(algorithm: &'static aead::Algorithm) -> Result<Self, GetRandomFailed> {
         let mut key = Zeroizing::new([0; 64]);
         let key = key.get_mut(..algorithm.key_len()).ok_or(GetRandomFailed)?;
         let mut key_name = [0; KEY_NAME_LEN];
@@ -444,7 +379,9 @@ mod tests {
 
     use rustls::server::ProducesTickets as _;
 
-    use super::{MAX_ROTATION_SECS, TicketAead, TicketKey, Ticketer};
+    use tachyon_crypto::aead;
+
+    use super::{MAX_ROTATION_SECS, TAG_LEN, TicketKey, Ticketer};
 
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -456,24 +393,10 @@ mod tests {
 
     #[test]
     fn rejects_any_changed_byte() -> Result {
-        for aead in [
-            TicketAead::Aes128Gcm,
-            TicketAead::Aes192Gcm,
-            TicketAead::Aes256Gcm,
-            TicketAead::Aes128GcmSiv,
-            TicketAead::Aes256GcmSiv,
-            TicketAead::Aes128Ccm,
-            TicketAead::Aes192Ccm,
-            TicketAead::Aes256Ccm,
-            TicketAead::Aes128Ocb,
-            TicketAead::Aes192Ocb,
-            TicketAead::Aes256Ocb,
-            TicketAead::AesSivCmac256,
-            TicketAead::AesSivCmac384,
-            TicketAead::AesSivCmac512,
-            TicketAead::ChaCha20Poly1305,
-            TicketAead::XChaCha20Poly1305,
-        ] {
+        for &aead in aead::ALL_ALGORITHMS
+            .iter()
+            .filter(|a| a.tag_len() == TAG_LEN)
+        {
             let key = TicketKey::new(aead).map_err(|_| "RNG failed")?;
             let message = random_message();
             let mut ticket = key.encrypt(&message).ok_or("encrypt failed")?;
@@ -544,6 +467,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         Err("keys outlived the ticketer".into())
+    }
+
+    #[test]
+    fn shortened_tags_are_rejected() -> Result {
+        let short: Vec<_> = aead::ALL_ALGORITHMS
+            .iter()
+            .copied()
+            .filter(|a| a.tag_len() != TAG_LEN)
+            .collect();
+        let aead = short
+            .get(rand::random_range(0..short.len()))
+            .copied()
+            .ok_or("no shortened tags")?;
+        assert!(Ticketer::builder().aead(aead).build().is_err(), "{aead:?}");
+        Ok(())
     }
 
     #[test]

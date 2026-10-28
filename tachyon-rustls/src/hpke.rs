@@ -134,7 +134,40 @@ fn setup_failed() -> Error {
     Error::General("HPKE setup failed".into())
 }
 
-const AEADS: [Aead; 3] = [Aead::Aes128Gcm, Aead::Aes256Gcm, Aead::ChaCha20Poly1305];
+/// Whether `aead` seals: every one but export-only, which rustls's HPKE
+/// cannot use.
+const fn seals(aead: Aead) -> bool {
+    !matches!(aead, Aead::ExportOnly)
+}
+
+const AEAD_COUNT: usize = {
+    let (mut count, mut rest): (usize, &[Aead]) = (0, &Aead::ALL);
+    while let [aead, more @ ..] = rest {
+        if seals(*aead) {
+            count = count.saturating_add(1);
+        }
+        rest = more;
+    }
+    count
+};
+
+/// Every [`Aead`] that [`seals`], in [`Aead::ALL`]'s order.
+const AEADS: [Aead; AEAD_COUNT] = {
+    let mut aeads = [Aead::Aes128Gcm; AEAD_COUNT];
+    let mut slots: &mut [Aead] = &mut aeads;
+    let mut rest: &[Aead] = &Aead::ALL;
+    while let [slot, more_slots @ ..] = slots {
+        while let [aead, more @ ..] = rest {
+            rest = more;
+            if seals(*aead) {
+                *slot = *aead;
+                break;
+            }
+        }
+        slots = more_slots;
+    }
+    aeads
+};
 
 const SUITE_COUNT: usize = Kem::ALL.len() * Kdf::ALL.len() * AEADS.len();
 

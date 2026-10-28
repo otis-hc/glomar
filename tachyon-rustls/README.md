@@ -77,7 +77,7 @@ or with a chosen AEAD and rotation period:
 ```rust
 config.ticketer = Arc::new(
     Ticketer::builder()
-        .aead(TicketAead::XChaCha20Poly1305)
+        .aead(&aead::XCHACHA20_POLY1305)
         .rotation(Duration::from_secs(2 * 60 * 60))
         .build()?,
 );
@@ -235,21 +235,16 @@ schedule, so an idle server does not keep expired keys (RFC 9325 §3.4).
 `Ticketer::builder()` sets the rotation period (1 second to 3.5 days, so a
 key lives at most a week), whether the eraser thread runs
 (`scheduled_erasure`, on by default; off, keys rotate only when a ticket is
-sealed or opened), and the AEAD, a `TicketAead`:
+sealed or opened), and the AEAD: any of tachyon's `aead::ALL_ALGORITHMS`
+with a 16-byte tag, as tickets come from the network and tags are never
+shortened. The default is AES-256-GCM-SIV with AES and CLMUL hardware, else
+XChaCha20-Poly1305.
 
-| `TicketAead` | Algorithm | Random nonces per key |
-|---|---|---|
-| `Auto` (default) | `Aes256GcmSiv` with AES and CLMUL hardware, else `XChaCha20Poly1305` | |
-| `Aes128Gcm`, `Aes192Gcm`, `Aes256Gcm` | AES-GCM (SP 800-38D) | `2^32` |
-| `Aes128GcmSiv`, `Aes256GcmSiv` | AES-GCM-SIV (RFC 8452), nonce-misuse resistant | `2^32` |
-| `Aes128Ccm`, `Aes192Ccm`, `Aes256Ccm` | AES-CCM (SP 800-38C) | `2^32` |
-| `Aes128Ocb`, `Aes192Ocb`, `Aes256Ocb` | AES-OCB (RFC 7253) | `2^32` |
-| `AesSivCmac256`, `AesSivCmac384`, `AesSivCmac512` | AES-SIV-CMAC (RFC 5297), nonce-misuse resistant | `2^32` |
-| `ChaCha20Poly1305` | ChaCha20-Poly1305 (RFC 8439) | `2^32` |
-| `XChaCha20Poly1305` | XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03) | unlimited |
-
-Once a key's nonces run out (SP 800-38D §8.3), no ticket is issued until it
-rotates. Every choice has a 16-byte tag; shortened tags are not offered.
+Nonces are random. A key with nonces under 16 bytes (every choice but
+XChaCha20-Poly1305) seals at most `2^32` tickets (SP 800-38D §8.3); past
+that, no ticket is issued until it rotates. The misuse-resistant choices
+(AES-GCM-SIV, AES-SIV-CMAC) reveal only whether two tickets are equal if a
+nonce ever repeats.
 
 A leaked ticket key matters most for TLS 1.2: its tickets carry the master
 secret, which decrypts the recorded session. rustls reissues a ticket with

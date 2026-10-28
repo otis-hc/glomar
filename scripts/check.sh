@@ -4,9 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
 
-# Vendored fiat-crypto code and test vectors are what tools/vendor.sh pinned.
-(cd vendor && sha256sum --quiet -c vendor.sha256)
-(cd vectors && sha256sum --quiet -c vectors.sha256)
+# Vendored fiat-crypto code and test vectors are what tools/vendor.sh pinned,
+# with no file the manifest does not list.
+for d in vendor vectors; do
+    (cd "$d" && sha256sum --quiet -c "$d.sha256" \
+        && diff <(find . -type f ! -name '*.sha256' | sort) <(awk '{print $2}' "$d.sha256"))
+done
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --exclude panic-audit --exclude ct-audit --exclude jitter-dump
@@ -23,13 +26,14 @@ cargo test --workspace --exclude panic-audit --exclude ct-audit --exclude jitter
 # Software only (the hardware paths compiled out), and 32-bit x86, which
 # shares the SIMD code. The CPU running this picks hardware where it can, so
 # the software AES, GHASH and POLYVAL, and s2n-bignum's `_alt` forms (no BMI2
-# or ADX), are tested separately.
+# or ADX), are tested separately: every module with a `family!` tier in
+# src/platform/cpu.rs, and those built on them.
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
     cargo clippy -p tachyon-crypto --all-targets
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
     cargo test -p tachyon-crypto --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap:: \
     curve25519:: curve448:: weierstrass:: signature:: agreement:: s2n_bignum:: keccak:: digest:: \
-    hmac:: hkdf:: sha1:: chacha:: poly1305::
+    hmac:: hkdf:: sha1:: sha2:: chacha:: poly1305:: mlkem:: kem::
 cargo clippy -p tachyon-crypto --lib --target i686-unknown-linux-gnu
 # `SystemRandom`'s other sources (src/rand.rs): without `std`, and each
 # `tachyon_rng` override with and without it.

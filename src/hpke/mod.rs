@@ -64,137 +64,109 @@ const MAX_NH: usize = digest::MAX_OUTPUT_LEN;
 const _: () = assert!(MAX_PUBLIC_KEY_LEN >= MAX_POINT_LEN && MAX_ENC_LEN >= MAX_POINT_LEN);
 const _: () = assert!(MAX_PRIVATE_KEY_LEN >= crate::kem::MAX_SEED_LEN);
 
-/// An HPKE KEM, by its IANA name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Kem {
-    /// `DHKEM(P-256, HKDF-SHA256)`, `0x0010` (RFC 9180).
-    DhKemP256,
-    /// `DHKEM(P-384, HKDF-SHA384)`, `0x0011` (RFC 9180).
-    DhKemP384,
-    /// `DHKEM(P-521, HKDF-SHA512)`, `0x0012` (RFC 9180).
-    DhKemP521,
-    /// `DHKEM(X25519, HKDF-SHA256)`, `0x0020` (RFC 9180).
-    DhKemX25519,
-    /// `DHKEM(X448, HKDF-SHA512)`, `0x0021` (RFC 9180).
-    DhKemX448,
-    /// `ML-KEM-512`, `0x0040` (draft-ietf-hpke-pq-05): prefer ML-KEM-768 or
-    /// a hybrid, as that draft advises.
-    MlKem512,
-    /// `ML-KEM-768`, `0x0041` (draft-ietf-hpke-pq-05).
-    MlKem768,
-    /// `ML-KEM-1024`, `0x0042` (draft-ietf-hpke-pq-05).
-    MlKem1024,
-    /// `MLKEM768-P256`, `0x0050` (draft-ietf-hpke-pq-05).
-    MlKem768P256,
-    /// `MLKEM1024-P384`, `0x0051` (draft-ietf-hpke-pq-05).
-    MlKem1024P384,
-    /// `MLKEM768-X25519`, X-Wing, `0x647a` (draft-ietf-hpke-pq-05).
-    MlKem768X25519,
+/// An IANA HPKE registry from one list: the enum, `ALL` in declaration
+/// order, and the identifiers both ways.
+macro_rules! registry {
+    ($(#[$doc:meta])* $name:ident, $what:literal {
+        $($(#[$variant_doc:meta])* $variant:ident = $id:literal,)+
+    }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum $name {
+            $(
+                $(#[$variant_doc])*
+                #[doc = ""]
+                #[doc = concat!("Identifier `", stringify!($id), "`.")]
+                $variant,
+            )+
+        }
+
+        impl $name {
+            #[doc = concat!("Every ", $what, ", in declaration order.")]
+            pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+
+            #[doc = concat!("The IANA HPKE ", $what, " identifier.")]
+            #[must_use]
+            pub const fn id(self) -> u16 {
+                match self {
+                    $(Self::$variant => $id,)+
+                }
+            }
+
+            #[doc = concat!("The ", $what, " with the IANA identifier `id`, if tachyon has it.")]
+            #[must_use]
+            pub fn from_id(id: u16) -> Option<Self> {
+                Self::ALL.into_iter().find(|x| x.id() == id)
+            }
+        }
+    };
 }
 
-/// An HPKE KDF, by its IANA name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Kdf {
-    /// `HKDF-SHA256`, `0x0001` (RFC 9180).
-    HkdfSha256,
-    /// `HKDF-SHA384`, `0x0002` (RFC 9180).
-    HkdfSha384,
-    /// `HKDF-SHA512`, `0x0003` (RFC 9180).
-    HkdfSha512,
-    /// `SHAKE128`, `0x0010` (draft-ietf-hpke-pq-05).
-    Shake128,
-    /// `SHAKE256`, `0x0011` (draft-ietf-hpke-pq-05).
-    Shake256,
-    /// `TurboSHAKE128`, `0x0012` (draft-ietf-hpke-pq-05, RFC 9861).
-    TurboShake128,
-    /// `TurboSHAKE256`, `0x0013` (draft-ietf-hpke-pq-05, RFC 9861).
-    TurboShake256,
-}
-
-/// An HPKE AEAD, by its IANA name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Aead {
-    /// `AES-128-GCM`, `0x0001` (RFC 9180).
-    Aes128Gcm,
-    /// `AES-256-GCM`, `0x0002` (RFC 9180).
-    Aes256Gcm,
-    /// `ChaCha20Poly1305`, `0x0003` (RFC 9180).
-    ChaCha20Poly1305,
-    /// `Export-only`, `0xffff` (RFC 9180): its contexts only export.
-    ExportOnly,
-}
-
-impl Kem {
-    /// Every KEM.
-    pub const ALL: [Self; 11] = [
-        Self::DhKemP256,
-        Self::DhKemP384,
-        Self::DhKemP521,
-        Self::DhKemX25519,
-        Self::DhKemX448,
-        Self::MlKem512,
-        Self::MlKem768,
-        Self::MlKem1024,
-        Self::MlKem768P256,
-        Self::MlKem1024P384,
-        Self::MlKem768X25519,
-    ];
-
-    /// The KEM with the IANA identifier `id`, if tachyon has it.
-    #[must_use]
-    pub fn from_id(id: u16) -> Option<Self> {
-        Self::ALL.into_iter().find(|kem| kem.id() == id)
+registry! {
+    /// An HPKE KEM, by its IANA name.
+    Kem, "KEM" {
+        /// `DHKEM(P-256, HKDF-SHA256)` (RFC 9180).
+        DhKemP256 = 0x0010,
+        /// `DHKEM(P-384, HKDF-SHA384)` (RFC 9180).
+        DhKemP384 = 0x0011,
+        /// `DHKEM(P-521, HKDF-SHA512)` (RFC 9180).
+        DhKemP521 = 0x0012,
+        /// `DHKEM(X25519, HKDF-SHA256)` (RFC 9180).
+        DhKemX25519 = 0x0020,
+        /// `DHKEM(X448, HKDF-SHA512)` (RFC 9180).
+        DhKemX448 = 0x0021,
+        /// `ML-KEM-512` (draft-ietf-hpke-pq-05): prefer ML-KEM-768 or a
+        /// hybrid, as that draft advises.
+        MlKem512 = 0x0040,
+        /// `ML-KEM-768` (draft-ietf-hpke-pq-05).
+        MlKem768 = 0x0041,
+        /// `ML-KEM-1024` (draft-ietf-hpke-pq-05).
+        MlKem1024 = 0x0042,
+        /// `MLKEM768-P256` (draft-ietf-hpke-pq-05).
+        MlKem768P256 = 0x0050,
+        /// `MLKEM1024-P384` (draft-ietf-hpke-pq-05).
+        MlKem1024P384 = 0x0051,
+        /// `MLKEM768-X25519`, X-Wing (draft-ietf-hpke-pq-05).
+        MlKem768X25519 = 0x647a,
     }
 }
 
-impl Kdf {
-    /// Every KDF.
-    pub const ALL: [Self; 7] = [
-        Self::HkdfSha256,
-        Self::HkdfSha384,
-        Self::HkdfSha512,
-        Self::Shake128,
-        Self::Shake256,
-        Self::TurboShake128,
-        Self::TurboShake256,
-    ];
+registry! {
+    /// An HPKE KDF, by its IANA name.
+    Kdf, "KDF" {
+        /// `HKDF-SHA256` (RFC 9180).
+        HkdfSha256 = 0x0001,
+        /// `HKDF-SHA384` (RFC 9180).
+        HkdfSha384 = 0x0002,
+        /// `HKDF-SHA512` (RFC 9180).
+        HkdfSha512 = 0x0003,
+        /// `SHAKE128` (draft-ietf-hpke-pq-05).
+        Shake128 = 0x0010,
+        /// `SHAKE256` (draft-ietf-hpke-pq-05).
+        Shake256 = 0x0011,
+        /// `TurboSHAKE128` (draft-ietf-hpke-pq-05, RFC 9861).
+        TurboShake128 = 0x0012,
+        /// `TurboSHAKE256` (draft-ietf-hpke-pq-05, RFC 9861).
+        TurboShake256 = 0x0013,
+    }
+}
 
-    /// The KDF with the IANA identifier `id`, if tachyon has it.
-    #[must_use]
-    pub fn from_id(id: u16) -> Option<Self> {
-        Self::ALL.into_iter().find(|kdf| kdf.id() == id)
+registry! {
+    /// An HPKE AEAD, by its IANA name.
+    Aead, "AEAD" {
+        /// `AES-128-GCM` (RFC 9180).
+        Aes128Gcm = 0x0001,
+        /// `AES-256-GCM` (RFC 9180).
+        Aes256Gcm = 0x0002,
+        /// `ChaCha20Poly1305` (RFC 9180).
+        ChaCha20Poly1305 = 0x0003,
+        /// `Export-only` (RFC 9180): its contexts only export.
+        ExportOnly = 0xffff,
     }
 }
 
 impl Aead {
-    /// Every AEAD, export-only last.
-    pub const ALL: [Self; 4] = [
-        Self::Aes128Gcm,
-        Self::Aes256Gcm,
-        Self::ChaCha20Poly1305,
-        Self::ExportOnly,
-    ];
-
-    /// The AEAD with the IANA identifier `id`, if tachyon has it.
-    #[must_use]
-    pub fn from_id(id: u16) -> Option<Self> {
-        Self::ALL.into_iter().find(|aead| aead.id() == id)
-    }
-
-    /// The IANA HPKE AEAD identifier.
-    #[must_use]
-    pub const fn id(self) -> u16 {
-        match self {
-            Self::Aes128Gcm => 0x0001,
-            Self::Aes256Gcm => 0x0002,
-            Self::ChaCha20Poly1305 => 0x0003,
-            Self::ExportOnly => 0xffff,
-        }
-    }
-
     const fn algorithm(self) -> Option<&'static aead::Algorithm> {
         match self {
             Self::Aes128Gcm => Some(&aead::AES_128_GCM),

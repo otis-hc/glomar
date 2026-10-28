@@ -21,24 +21,6 @@ enum Scheme {
 }
 
 impl Kem {
-    /// The IANA HPKE KEM identifier.
-    #[must_use]
-    pub const fn id(self) -> u16 {
-        match self {
-            Self::DhKemP256 => 0x0010,
-            Self::DhKemP384 => 0x0011,
-            Self::DhKemP521 => 0x0012,
-            Self::DhKemX25519 => 0x0020,
-            Self::DhKemX448 => 0x0021,
-            Self::MlKem512 => 0x0040,
-            Self::MlKem768 => 0x0041,
-            Self::MlKem1024 => 0x0042,
-            Self::MlKem768P256 => 0x0050,
-            Self::MlKem1024P384 => 0x0051,
-            Self::MlKem768X25519 => 0x647a,
-        }
-    }
-
     const fn scheme(self) -> Scheme {
         match self {
             Self::DhKemP256 => Scheme::Dh(&DHKEM_P256),
