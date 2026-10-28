@@ -75,6 +75,7 @@ extern "C" fn main() -> i32 {
     exercise_pqdsa();
     exercise_kdf();
     exercise_tls_records();
+    exercise_cpu();
     #[cfg(feature = "probe")]
     probe();
     0
@@ -201,6 +202,12 @@ fn exercise_digest() {
         let mut out = [0u8; 300];
         cshake.finish().squeeze(black_box(&mut out[..]));
         black_box(out);
+
+        if let Ok(mut turbo) = XofContext::new_turboshake(algorithm, black_box(0x1f)) {
+            turbo.update(opaque_slice(&data));
+            turbo.finish().squeeze(black_box(&mut out[..]));
+            black_box(out);
+        }
     }
 }
 
@@ -299,6 +306,9 @@ fn exercise_rsa() {
             e: opaque_slice(&junk),
         };
         let _ = black_box(components.verify(alg, opaque_slice(&junk), opaque_slice(&junk)));
+        if let Ok(parsed) = components.to_parsed_public_key(alg) {
+            let _ = black_box(parsed.verify_sig(opaque_slice(&junk), opaque_slice(&junk)));
+        }
         let _ = black_box((alg.min_modulus_len(), alg.max_modulus_len()));
     }
     let _ = black_box(signature::RsaParameters::public_modulus_len(opaque_slice(&junk)).is_ok());
@@ -404,11 +414,14 @@ fn exercise_rsa_encryption() {
 /// The API shared by the `EdDSA` key pairs.
 trait EdKeyPair: KeyPair {
     fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document>;
+    fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document>;
+    fn to_pkcs8(&self) -> Option<tachyon_crypto::pkcs8::Document>;
     fn from_pkcs8(pkcs8: &[u8]) -> Option<Self>;
     fn from_pkcs8_maybe_unchecked(pkcs8: &[u8]) -> Option<Self>;
     fn from_seed_unchecked(seed: &[u8]) -> Option<Self>;
     fn from_seed_and_public_key(seed: &[u8], public_key: &[u8]) -> Option<Self>;
     fn sign(&self, msg: &[u8]) -> signature::Signature;
+    fn try_sign(&self, msg: &[u8]) -> Option<signature::Signature>;
 }
 
 macro_rules! ed_key_pair {
@@ -416,6 +429,12 @@ macro_rules! ed_key_pair {
         impl EdKeyPair for $t {
             fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document> {
                 Self::generate_pkcs8(rng).ok()
+            }
+            fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document> {
+                Self::generate_pkcs8v1(rng).ok()
+            }
+            fn to_pkcs8(&self) -> Option<tachyon_crypto::pkcs8::Document> {
+                Self::to_pkcs8(self).ok()
             }
             fn from_pkcs8(pkcs8: &[u8]) -> Option<Self> {
                 Self::from_pkcs8(pkcs8).ok()
@@ -431,6 +450,9 @@ macro_rules! ed_key_pair {
             }
             fn sign(&self, msg: &[u8]) -> signature::Signature {
                 Self::sign(self, msg)
+            }
+            fn try_sign(&self, msg: &[u8]) -> Option<signature::Signature> {
+                Self::try_sign(self, msg).ok()
             }
         }
     )+};
@@ -455,6 +477,9 @@ fn eddsa<K: EdKeyPair<PublicKey = signature::PublicKey>>(
         return;
     };
     let sig = key_pair.sign(opaque_slice(&junk));
+    let _ = black_box(key_pair.try_sign(opaque_slice(&junk)).is_some());
+    let _ = black_box(key_pair.to_pkcs8().map(|doc| doc.as_ref().len()));
+    let _ = black_box(K::generate_pkcs8v1(&rng).is_some());
     if let Ok(spki) = key_pair.public_key().as_der() {
         parsed(algorithm, spki.as_ref(), &junk);
     }
@@ -610,9 +635,18 @@ fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], 
     for bytes in [black_box(key), opaque_slice(junk)] {
         if let Ok(parsed) = ParsedPublicKey::new(algorithm, bytes) {
             let _ = black_box(parsed.verify_sig(opaque_slice(junk), opaque_slice(junk)));
+            let _ = black_box(parsed.verify_digest_sig(&junk_digest(junk), opaque_slice(junk)));
             let _ = black_box(parsed.as_der().map(|der| der.as_ref().len()));
         }
     }
+    let unparsed = signature::UnparsedPublicKey::new(algorithm, black_box(key));
+    let _ = black_box(unparsed.verify_digest(&junk_digest(junk), opaque_slice(junk)));
+}
+
+/// A digest whose algorithm the optimiser cannot see.
+fn junk_digest(junk: &[u8; 300]) -> digest::Digest {
+    let algorithm = black_box(&digest::SHA256);
+    digest::digest(algorithm, opaque_slice(junk))
 }
 
 /// Opaque bytes of an opaque length up to 300.
@@ -1475,5 +1509,26 @@ fn exercise_tls_records() {
                 );
             }
         }
+    }
+}
+
+fn exercise_cpu() {
+    use tachyon_crypto::cpu;
+    let _ = black_box(cpu::has_aes_gcm_hardware());
+    for (_, backend) in cpu::backends() {
+        black_box((backend.name(), backend.accel()));
+    }
+    for backend in [
+        cpu::aes(),
+        cpu::ghash(),
+        cpu::chacha20(),
+        cpu::sha1(),
+        cpu::sha256(),
+        cpu::sha512(),
+        cpu::sha3(),
+        cpu::ml_kem(),
+        cpu::curves(),
+    ] {
+        black_box(backend);
     }
 }
