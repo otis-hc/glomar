@@ -94,14 +94,26 @@ pub(crate) static ED448: EdTemplate = EdTemplate {
 };
 
 impl EdTemplate {
-    /// A v2 document. `seed` and `public_key` are `key_len` bytes.
-    pub(crate) fn document(&self, seed: &[u8], public_key: &[u8]) -> Result<Document, Unspecified> {
-        Document::from_writer(|w| {
+    /// A v2 document with `public_key`, or else a v1 document. `seed` and
+    /// `public_key` are `key_len` bytes.
+    pub(crate) fn write(&self, w: &mut Writer<'_>, seed: &[u8], public_key: Option<&[u8]>) {
+        if let Some(public_key) = public_key {
             w.bytes(self.v2_prefix);
             w.bytes(seed);
             w.bytes(&self.public_key_tag);
             w.bytes(public_key);
-        })
+        } else {
+            w.bytes(self.v1_prefix);
+            w.bytes(seed);
+        }
+    }
+
+    pub(crate) fn document(
+        &self,
+        seed: &[u8],
+        public_key: Option<&[u8]>,
+    ) -> Result<Document, Unspecified> {
+        Document::from_writer(|w| self.write(w, seed, public_key))
     }
 
     /// Parses a v2 document, or also a v1 document when `allow_v1` is set.
@@ -461,12 +473,16 @@ mod tests {
                 (0..len).map(|_| rand::random()).collect(),
                 (0..len).map(|_| rand::random()).collect(),
             );
-            let doc = template.document(&seed, &public_key).unwrap();
+            let doc = template.document(&seed, Some(&public_key)).unwrap();
             let parsed = template.parse(doc.as_ref(), false).unwrap();
             assert_eq!(
                 (parsed.seed(), parsed.public_key()),
                 (&seed[..], Some(&public_key[..]))
             );
+            let v1 = template.document(&seed, None).unwrap();
+            assert!(template.parse(v1.as_ref(), false).is_err());
+            let parsed = template.parse(v1.as_ref(), true).unwrap();
+            assert_eq!((parsed.seed(), parsed.public_key()), (&seed[..], None));
             for cut in 0..doc.as_ref().len() {
                 assert!(
                     template.parse(&doc.as_ref()[..cut], true).is_err(),

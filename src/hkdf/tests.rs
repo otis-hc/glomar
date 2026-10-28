@@ -46,8 +46,7 @@ fn wycheproof_vectors() {
 /// secret), and `info` the fixed info `uPartyInfo || vPartyInfo || L`, each
 /// party's ID then its ephemeral data, if any, and `L` in bits as 32 bits.
 /// AFT cases give the DKM; VAL cases a DKM, matched exactly when valid.
-/// SHA-224, SHA-512/224 and SHA-512/256 are skipped, as are multi-expansion
-/// groups.
+/// Multi-expansion groups are skipped.
 #[test]
 fn acvp() {
     let set = Acvp::load("KDA-HKDF-Sp800-56Cr2");
@@ -55,9 +54,12 @@ fn acvp() {
     for case in set.cases() {
         let (g, t) = (case.group, case.test);
         let Some(algorithm) = (match g["kdfConfiguration"]["hmacAlg"].as_str() {
+            Some("SHA2-224") => Some(HKDF_SHA224),
             Some("SHA2-256") => Some(HKDF_SHA256),
             Some("SHA2-384") => Some(HKDF_SHA384),
             Some("SHA2-512") => Some(HKDF_SHA512),
+            Some("SHA2-512/224") => Some(HKDF_SHA512_224),
+            Some("SHA2-512/256") => Some(HKDF_SHA512_256),
             Some("SHA3-224") => Some(HKDF_SHA3_224),
             Some("SHA3-256") => Some(HKDF_SHA3_256),
             Some("SHA3-384") => Some(HKDF_SHA3_384),
@@ -142,8 +144,11 @@ where
 fn matches_rustcrypto() {
     type Oracle = fn(&[u8], &[u8], &[&[u8]], &mut [u8]);
     let random = |len| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
-    let algorithms: [(Algorithm, Oracle); 8] = [
+    let algorithms: [(Algorithm, Oracle); 11] = [
         (HKDF_SHA1_FOR_LEGACY_USE_ONLY, rustcrypto::<::sha1::Sha1>),
+        (HKDF_SHA224, rustcrypto::<::sha2::Sha224>),
+        (HKDF_SHA512_224, rustcrypto::<::sha2::Sha512_224>),
+        (HKDF_SHA512_256, rustcrypto::<::sha2::Sha512_256>),
         (HKDF_SHA256, rustcrypto::<::sha2::Sha256>),
         (HKDF_SHA384, rustcrypto::<::sha2::Sha384>),
         (HKDF_SHA512, rustcrypto::<::sha2::Sha512>),

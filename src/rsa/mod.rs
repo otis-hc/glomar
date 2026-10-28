@@ -60,7 +60,7 @@ use crate::encoding::{AsDer, PublicKeyX509Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
 use crate::platform::hex::Hex;
-use crate::signature::{VerificationAlgorithm, sealed};
+use crate::signature::{ParsedPublicKey, VerificationAlgorithm, sealed};
 use core::fmt;
 use crt::N_LIMBS;
 
@@ -127,6 +127,14 @@ parameters! {
 
 impl VerificationAlgorithm for RsaParameters {}
 
+impl PartialEq for RsaParameters {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self, other)
+    }
+}
+
+impl Eq for RsaParameters {}
+
 impl sealed::Sealed for RsaParameters {
     /// A DER `RSAPublicKey` (RFC 8017 §A.1.1), bare or in an SPKI.
     fn parse<'a>(&self, public_key: &'a [u8]) -> Result<&'a [u8], KeyRejected> {
@@ -147,15 +155,56 @@ impl sealed::Sealed for RsaParameters {
 
     /// `public_key` is a DER `RSAPublicKey` (RFC 8017 §A.1.1).
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
+        self.verify_digest(public_key, &self.hash(msg), signature)
+    }
+
+    fn verify_digest(&self, public_key: &[u8], digest: &digest::Digest, signature: &[u8]) -> bool {
         parse_public_key(public_key)
-            .is_some_and(|(n, e)| self.verify_components(n, e, msg, signature))
+            .is_some_and(|(n, e)| self.verify_components(n, e, digest, signature))
     }
 }
 
 impl RsaParameters {
-    /// RSASSA-PKCS1-v1_5-VERIFY (§8.2.2) or RSASSA-PSS-VERIFY (§8.1.2).
-    /// Variable time: every input is public.
-    fn verify_components(&self, n: &[u8], e: &[u8], msg: &[u8], signature: &[u8]) -> bool {
+    /// The bit length of the modulus of `public_key`, a DER `RSAPublicKey`
+    /// (RFC 8017 §A.1.1).
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `public_key` is malformed.
+    pub fn public_modulus_len(public_key: &[u8]) -> Result<u32, Unspecified> {
+        let (n, _) = parse_public_key(public_key).ok_or(Unspecified)?;
+        let first = n.first().filter(|&&b| b != 0).ok_or(Unspecified)?;
+        Ok(u32::try_from(bit_len(n.len(), *first))?)
+    }
+
+    /// The shortest modulus accepted, in bits.
+    #[must_use]
+    pub fn min_modulus_len(&self) -> u32 {
+        u32::try_from(self.min_bits).unwrap_or(u32::MAX)
+    }
+
+    /// The longest modulus accepted, in bits.
+    #[must_use]
+    pub fn max_modulus_len(&self) -> u32 {
+        u32::try_from(MAX_LEN * 8).unwrap_or(u32::MAX)
+    }
+
+    fn hash(&self, msg: &[u8]) -> digest::Digest {
+        digest::digest(self.encoding.digest(), msg)
+    }
+
+    /// RSASSA-PKCS1-v1_5-VERIFY (§8.2.2) or RSASSA-PSS-VERIFY (§8.1.2) for
+    /// the message hash `digest`. Variable time: every input is public.
+    fn verify_components(
+        &self,
+        n: &[u8],
+        e: &[u8],
+        digest: &digest::Digest,
+        signature: &[u8],
+    ) -> bool {
+        if digest.algorithm() != self.encoding.digest() {
+            return false;
+        }
         let (Ok((n, bits)), Ok(e)) = (
             parse_modulus::<MAX_LIMBS>(n, self.min_bits, MAX_LEN * 8),
             parse_exponent(e, 3),
@@ -167,9 +216,25 @@ impl RsaParameters {
         let Some(em) = em.get_mut(..byte_len(bits)) else {
             return false;
         };
-        let hash = digest::digest(self.encoding.digest(), msg);
-        rsavp1(&n, e, signature, em) && self.encoding.verify(hash.as_ref(), em, bits)
+        rsavp1(&n, e, signature, em) && self.encoding.verify(digest.as_ref(), em, bits)
     }
+}
+
+/// The DER `RSAPublicKey` (§A.1.1) of `n` and `e` into `out`; its length.
+fn encode_public_key(
+    n: &[u8],
+    e: &[u8],
+    out: &mut [u8; MAX_PUBLIC_KEY_LEN],
+) -> Result<usize, KeyRejected> {
+    let mut body = [0; MAX_PUBLIC_KEY_LEN];
+    let mut w = Writer::new(&mut body);
+    w.unsigned(n);
+    w.unsigned(e);
+    let body_len = w.finish().ok_or_else(KeyRejected::too_large)?;
+    let mut w = Writer::new(out);
+    w.header(der::SEQUENCE, body_len);
+    w.bytes(body.get(..body_len).unwrap_or_default());
+    w.finish().ok_or_else(KeyRejected::too_large)
 }
 
 /// RSAVP1 (§5.2.2): `s^e mod n` into `out`, as long as `n`, for the
@@ -273,18 +338,9 @@ impl PublicKey {
     fn new(n: &[u8], e: &[u8], min_e: u64) -> Result<Self, KeyRejected> {
         let (limbs, bits) = parse_modulus::<N_LIMBS>(n, 2048, 8192)?;
         let exponent = parse_exponent(e, min_e)?;
-        let mut body = [0; MAX_PUBLIC_KEY_LEN];
-        let mut w = Writer::new(&mut body);
-        w.unsigned(n);
-        w.unsigned(e);
-        let body_len = w.finish().ok_or_else(KeyRejected::too_large)?;
-        let body = body.get(..body_len).unwrap_or_default();
         let mut der = [0; MAX_PUBLIC_KEY_LEN];
-        let mut w = Writer::new(&mut der);
-        w.header(der::SEQUENCE, body.len());
-        w.bytes(body);
         Ok(Self {
-            der_len: w.finish().ok_or_else(KeyRejected::too_large)?,
+            der_len: encode_public_key(n, e, &mut der)?,
             der,
             n: Modulus::new(&limbs, bits),
             bits,
@@ -296,6 +352,37 @@ impl PublicKey {
     #[must_use]
     pub const fn modulus_len(&self) -> usize {
         byte_len(self.bits)
+    }
+
+    /// A key from a DER `RSAPublicKey` (RFC 8017 §A.1.1) or an X.509
+    /// `SubjectPublicKeyInfo` wrapping one: a modulus of 2048 to 8192 bits
+    /// and an odd exponent from 3 to `2^33 - 1`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `input` is malformed or out of those ranges.
+    pub fn from_der(input: &[u8]) -> Result<Self, KeyRejected> {
+        match parse_public_key(input) {
+            Some((n, e)) => Self::new(n, e, 3),
+            None => Self::from_spki(input, 3),
+        }
+    }
+
+    /// The modulus `n`.
+    #[must_use]
+    pub fn modulus(&self) -> crate::io::Positive<'_> {
+        crate::io::Positive::new_non_empty_without_leading_zeros(self.components().0)
+    }
+
+    /// The public exponent `e`.
+    #[must_use]
+    pub fn exponent(&self) -> crate::io::Positive<'_> {
+        crate::io::Positive::new_non_empty_without_leading_zeros(self.components().1)
+    }
+
+    /// `n` and `e`; `new` checked them.
+    fn components(&self) -> (&[u8], &[u8]) {
+        parse_public_key(self.as_ref()).unwrap_or_default()
     }
 
     /// From a DER `SubjectPublicKeyInfo` for `rsaEncryption` (RFC 8017
@@ -354,17 +441,55 @@ impl<B: AsRef<[u8]>> PublicKeyComponents<B> {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), Unspecified> {
-        if params.verify_components(self.n.as_ref(), self.e.as_ref(), message, signature) {
+        let (n, e) = (self.n.as_ref(), self.e.as_ref());
+        if params.verify_components(n, e, &params.hash(message), signature) {
             Ok(())
         } else {
             Err(Unspecified)
         }
     }
+
+    /// The key as a [`ParsedPublicKey`] for `params`, validated once for
+    /// any number of verifications. As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `n` or `e` is malformed or out of `params`'s
+    /// range.
+    pub fn to_parsed_public_key(
+        &self,
+        params: &'static RsaParameters,
+    ) -> Result<ParsedPublicKey, KeyRejected> {
+        let mut der = [0; MAX_PUBLIC_KEY_LEN];
+        let len = encode_public_key(self.n.as_ref(), self.e.as_ref(), &mut der)?;
+        ParsedPublicKey::new(params, der.get(..len).unwrap_or_default())
+    }
+}
+
+impl<B: AsRef<[u8]>> PublicKeyComponents<B> {
+    /// The key, validated as [`PublicKey::from_der`] does.
+    fn public_key(&self) -> Result<PublicKey, KeyRejected> {
+        PublicKey::new(self.n.as_ref(), self.e.as_ref(), 3)
+    }
+}
+
+impl<B> crate::encoding::sealed::Sealed for PublicKeyComponents<B> {}
+
+impl<B: AsRef<[u8]>> AsDer<PublicKeyX509Der<'static>> for PublicKeyComponents<B> {
+    /// An X.509 `SubjectPublicKeyInfo` for `rsaEncryption`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] unless the components pass [`PublicKey::from_der`]'s
+    /// checks.
+    fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
+        self.public_key()?.as_der()
+    }
 }
 
 impl<B: FromIterator<u8>> From<&PublicKey> for PublicKeyComponents<B> {
     fn from(key: &PublicKey) -> Self {
-        let (n, e) = parse_public_key(key.as_ref()).unwrap_or_default();
+        let (n, e) = key.components();
         Self {
             n: n.iter().copied().collect(),
             e: e.iter().copied().collect(),

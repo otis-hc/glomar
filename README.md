@@ -55,8 +55,6 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
 
 ## Hardware acceleration
 
-| Family | Implementations, best first |
-|---|---|
 | Family | x86 / x86-64 | AArch64 | Floor |
 |---|---|---|---|
 | AES | VAES 512-bit, VAES 256-bit, AES-NI | AESE/AESD/AESMC/AESIMC | bitsliced software |
@@ -139,7 +137,11 @@ Node.js), or register a
 ## Available now
 
 - `agreement`: X25519, X448, and ECDH on P-256, P-384, P-521 and secp256k1
-  (`ECDH_P256`, ..., `ECDH_P256K1`), with uncompressed SEC 1 public keys.
+  (`ECDH_P256`, ..., `ECDH_P256K1`): `ring`'s `agree_ephemeral` with
+  uncompressed SEC 1 public keys, and `aws-lc-rs`'s reusable `PrivateKey`
+  and `agree`, whose `ParsedPublicKey` also reads compressed and hybrid
+  points and X.509 `SubjectPublicKeyInfo`. Keys import and export through
+  `encoding`, as in `aws-lc-rs`.
 - `signature`: Ed25519 and Ed448 (`Ed25519KeyPair`, `Ed448KeyPair`), and
   ECDSA on P-256, P-384, P-521 and secp256k1 (`EcdsaKeyPair`;
   `ECDSA_P256_SHA256_ASN1`, `ECDSA_P521_SHA512_FIXED`,
@@ -151,11 +153,15 @@ Node.js), or register a
   signatures.
   - Key import and export in `aws-lc-rs`'s API: `EcdsaKeyPair::generate`,
     `from_private_key_der` (RFC 5915, bare or in PKCS#8), `to_pkcs8v1` and
-    `private_key()` (`EcPrivateKeyBin`, `EcPrivateKeyRfc5915Der`); public
-    keys as X.509 `SubjectPublicKeyInfo` and, for ECDSA, compressed or
-    uncompressed SEC 1 points (`encoding::AsDer`, `encoding::AsBigEndian`).
+    `private_key()` (`EcPrivateKeyBin`, `EcPrivateKeyRfc5915Der`);
+    `Ed25519KeyPair::generate`, `to_pkcs8` and `to_pkcs8v1` (also as
+    `Pkcs8V2Der` and `Pkcs8V1Der`) and `seed()`; public keys as X.509
+    `SubjectPublicKeyInfo` and, for ECDSA, compressed or uncompressed SEC 1
+    points (`encoding::AsDer`, `encoding::AsBigEndian`).
   - `ParsedPublicKey`: a key validated once, from its raw encoding or an
     X.509 `SubjectPublicKeyInfo`, as in `aws-lc-rs`.
+  - Precomputed digests, as in `aws-lc-rs`: `EcdsaKeyPair::sign_digest`,
+    and `verify_digest` / `verify_digest_sig` for ECDSA and RSA.
 - `rsa` and `signature`: RSA (RFC 8017) in pure Rust, on constant-time
   Montgomery arithmetic.
   - Signatures, PKCS#1 v1.5 and PSS: verification with 1024- to 8192-bit
@@ -171,8 +177,18 @@ Node.js), or register a
     of 2048, 3072, 4096 and 8192 bits with `e = 65537`, FIPS 186-5 §A.1.3,
     as in `aws-lc-rs`; `encoding::AsDer` serializes keys to PKCS#8 and
     X.509 `SubjectPublicKeyInfo`.
-- `hmac`: HMAC over SHA-1 (legacy), SHA-224/256/384/512 and
-  SHA3-224/256/384/512; `hkdf`: HKDF over the same, bar SHA-224.
+- `hmac`: HMAC over SHA-1 (legacy), SHA-224/256/384/512, SHA-512/224,
+  SHA-512/256 and SHA3-224/256/384/512; `hkdf`: HKDF over the same.
+- `pbkdf2`: PBKDF2 (RFC 8018) over HMAC with the same hashes, as in `ring`.
+  Neither crate has the SHA-512/t or SHA-3 ones, nor SHA-224 for HKDF and
+  PBKDF2.
+- `kdf`: KBKDF in counter mode with HMAC (SP 800-108r1) and the one-step
+  KDF over a hash or HMAC (SP 800-56C r2), in `aws-lc-rs`'s API, over
+  SHA-224/256/384/512 and, beyond it, SHA-512/224, SHA-512/256 and
+  SHA3-224/256/384/512.
+- `tls_prf`: the TLS 1.2 PRF (RFC 5246 §5) over SHA-256/384/512, in
+  `aws-lc-rs`'s API, with secrets and outputs up to 1024 bytes held
+  inline.
 - `aead`: AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB and AES-SIV with
   AES-128/192/256 (GCM-SIV: 128/256), in `ring`'s API, with per-algorithm
   nonce and tag lengths (e.g. `AES_128_CCM_13_8`, `AES_256_OCB_TAGLEN96`) and
@@ -181,19 +197,27 @@ Node.js), or register a
   - Every key enforces usage limits (draft-irtf-cfrg-aead-limits): once the
     data it sealed or the forgeries it rejected could give an attacker more
     than `2^-57` advantage, it refuses to seal or open (see the `aead` docs).
+  - `TlsRecordSealingKey` and `TlsRecordOpeningKey`, as in `aws-lc-rs`:
+    AES-GCM for TLS 1.2 and 1.3 records, refusing to seal under a sequence
+    number that does not increase, so nonces cannot repeat.
   - `RandomizedNonceKey`, as in `aws-lc-rs`: the key draws every nonce
     itself, at most `2^32` per key under 128 bits (SP 800-38D §8.3).
   - ChaCha20-Poly1305 (`CHACHA20_POLY1305`, RFC 8439), as in `ring`, and
     XChaCha20-Poly1305 (`XCHACHA20_POLY1305`, draft-irtf-cfrg-xchacha-03),
     whose 24-byte nonces can be random; neither `ring` nor `aws-lc-rs` has
     the latter.
+  - QUIC header protection (`aead::quic`, RFC 9001 §5.4) with AES-128,
+    AES-256 and ChaCha20, as in `ring`.
+  - `chacha20-poly1305@openssh.com` (`aead::chacha20_poly1305_openssh`), as
+    in `ring`.
 - `chacha`: raw ChaCha20 and XChaCha20 from any block counter, failing
   rather than wrapping past block `2^32 - 1`; `poly1305`: the one-time
   authenticator, on fiat-crypto's verified arithmetic, with single-use keys.
   Neither crate exposes these.
 - `constant_time::verify_slices_are_equal`.
 - `cipher`: AES CTR, CFB128, CBC, ECB, CBC/ECB with PKCS#7, and XTS-AES-128/256,
-  in `aws-lc-rs`'s API.
+  in `aws-lc-rs`'s API, including its streaming keys
+  (`StreamingEncryptingKey`, `StreamingDecryptingKey`).
 - `cmac`: AES-CMAC; `key_wrap`: AES-KW and AES-KWP (RFC 5649). All in
   `aws-lc-rs`'s API.
 - `gmac`: AES-GMAC (SP 800-38D), with 96-bit nonces; `kmac`: KMAC128 and
@@ -228,9 +252,28 @@ These are deliberate, not findings:
   and SP 800-186 define the same curves), so they have no separate API.
 - **`EcdsaKeyPair` follows `ring` 0.17**, whose `from_pkcs8` and
   `from_private_key_and_public_key` take an RNG; `aws-lc-rs`'s take none.
-  Code written for `aws-lc-rs` needs that one argument added.
+  Code written for `aws-lc-rs` needs that one argument added. So does
+  `LessSafeKey::open_in_place_separate_tag`: it takes `ring`'s `Tag` and
+  ciphertext range, where `aws-lc-rs` takes a tag slice and no range.
+- **Left out of the `aws-lc-rs` API on purpose:** 3DES (withdrawn, and not
+  constant-time without bitslicing), anything taking `untrusted` types, and
+  AWS-LC and FIPS introspection (`awslc_version`, `fips_version`, NIDs),
+  which tachyon could only answer falsely. `try_fips_mode` is kept and
+  always fails, and `init` does nothing. `LessSafeKey` is not `Clone`, as
+  a clone would carry its own copy of the key's usage limits, and `Nonce`
+  has no `AsRef<[u8; 12]>`, as it holds 1 to 128 bytes. `tools/api-compat.allow` lists
+  every such difference.
+- **Scatter seals take `extra_in` for GCM and (X)ChaCha20-Poly1305 only**;
+  for the other modes a non-empty `extra_in` returns `Err`, as `aws-lc-rs`
+  does for AES-GCM-SIV.
+- **Infallible APIs zero their output where `ring` panics**:
+  `pbkdf2::derive` past RFC 8018's `(2^32 - 1) * HashLen` bytes (80 GiB and
+  up), and the OpenSSH `SealingKey::seal_in_place` on a packet shorter
+  than its length field, which zeroes the tag too. The matching `verify`
+  and `open_in_place` return `Err`.
 - **ECDSA and ECDH public keys are read as uncompressed points only**, as
-  in `ring`; ECDSA keys can be exported compressed.
+  in `ring`, except through `agreement::ParsedPublicKey`, which reads every
+  SEC 1 form as `aws-lc-rs` does. Keys can be exported compressed.
 - **RSA keys follow `ring`'s rules**, extended to `aws-lc-rs`'s 8192 bits:
   private keys are two-prime, 2048 to 8192 bits (`ring`: 4096), with primes
   of a multiple of 512 bits and `65537 <= e < 2^33`; verification takes
@@ -258,6 +301,7 @@ tools/vendor.sh                     # fetch vendor/ and vectors/ from pinned ups
 tools/vendor.sh --check             # ... and diff against what is checked in
 scripts/check.sh                    # hashes, fmt, clippy, tests (x86, AArch64, s390x, PowerPC under QEMU), every-target builds, panic audit
 scripts/ct.sh                       # constant-time matrix: machine code + Valgrind
+scripts/api-compat.sh               # drop-in API check against ring and aws-lc-rs (nightly rustdoc JSON)
 scripts/miri.sh                     # x86 and AArch64 hardware paths under Miri (nightly)
 scripts/fuzz.sh [secs] [target...]  # differential fuzzing (nightly + cargo-fuzz)
 ```

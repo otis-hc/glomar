@@ -2,7 +2,7 @@
 //! are hashed into `J0`, which weakens the collision bounds of random IVs
 //! (SP 800-38D §8.3), so they fail closed.
 
-use super::{Aead, bits, tag_matches};
+use super::{Aead, bits, split_blocks, tag_matches};
 use crate::aead::NONCE_LEN;
 use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction};
 use crate::platform::ct::{self, Choice};
@@ -24,8 +24,18 @@ impl<C: BlockCipher> Aead for Key<C> {
     }
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
+        self.seal_split(nonce, aad, in_out, &mut [])
+    }
+
+    fn seal_split(
+        &self,
+        nonce: &[u8],
+        aad: &[u8],
+        in_out: &mut [u8],
+        extra: &mut [u8],
+    ) -> Option<Block> {
         let iv = <&[u8; NONCE_LEN]>::try_from(nonce).ok()?;
-        Some(self.crypt(iv, aad, in_out, Direction::Encrypt))
+        Some(self.crypt(iv, aad, in_out, extra, Direction::Encrypt))
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
@@ -33,7 +43,10 @@ impl<C: BlockCipher> Aead for Key<C> {
             in_out.fill(0);
             return Choice::from_bit(0);
         };
-        let ok = tag_matches(self.crypt(iv, aad, in_out, Direction::Decrypt), tag);
+        let ok = tag_matches(
+            self.crypt(iv, aad, in_out, &mut [], Direction::Decrypt),
+            tag,
+        );
         ct::keep_or_wipe(in_out, ok);
         ok
     }
@@ -42,17 +55,18 @@ impl<C: BlockCipher> Aead for Key<C> {
 impl<C: BlockCipher> Key<C> {
     /// GMAC (§3): the tag over `aad` with no payload.
     pub(crate) fn gmac(&self, iv: &[u8; NONCE_LEN], aad: &[u8]) -> Block {
-        self.crypt(iv, aad, &mut [], Direction::Encrypt)
+        self.crypt(iv, aad, &mut [], &mut [], Direction::Encrypt)
     }
 
-    /// §7.1 steps 2-6 (§7.2 for decryption): the payload under counters from
-    /// `inc32(J0)`, and the tag `E(J0) ^ GHASH(A || 0^v || C || 0^u ||
-    /// [len(A)]_64 || [len(C)]_64)`.
+    /// §7.1 steps 2-6 (§7.2 for decryption): the payload `in_out || extra`
+    /// under counters from `inc32(J0)`, and the tag `E(J0) ^ GHASH(A || 0^v
+    /// || C || 0^u || [len(A)]_64 || [len(C)]_64)`.
     fn crypt(
         &self,
         iv: &[u8; NONCE_LEN],
         aad: &[u8],
         in_out: &mut [u8],
+        extra: &mut [u8],
         direction: Direction,
     ) -> Block {
         // §7.1 step 2 for a 96-bit IV: `J0 = IV || 0^31 || 1`.
@@ -65,11 +79,14 @@ impl<C: BlockCipher> Key<C> {
         ghash.update_padded(aad);
         let mut counter = j0;
         Counter::Be32.advance(&mut counter, 1);
-        self.cipher
-            .gctr_ghash(&mut counter, in_out, &mut ghash, direction);
+        let len = in_out.len().saturating_add(extra.len());
+        split_blocks::<BLOCK_LEN>(in_out, extra, |piece| {
+            self.cipher
+                .gctr_ghash(&mut counter, piece, &mut ghash, direction);
+        });
         let mut lengths = [0; BLOCK_LEN];
         lengths[..8].copy_from_slice(&bits(aad.len()).to_be_bytes());
-        lengths[8..].copy_from_slice(&bits(in_out.len()).to_be_bytes());
+        lengths[8..].copy_from_slice(&bits(len).to_be_bytes());
         ghash.update(&[lengths]);
         (mask ^ u128::from_ne_bytes(ghash.finish())).to_ne_bytes()
     }

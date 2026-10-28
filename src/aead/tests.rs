@@ -334,45 +334,46 @@ fn matches_rustcrypto() {
     }
 }
 
-/// Nonces from a counter that fails after `limit` of them, and keeps failing.
-struct Counter {
-    next: u64,
-    limit: u64,
-}
-
-impl NonceSequence for Counter {
-    fn advance(&mut self) -> Result<Nonce, Unspecified> {
-        if self.next >= self.limit {
-            return Err(Unspecified);
-        }
-        self.next += 1;
-        let mut nonce = [0; NONCE_LEN];
-        nonce[4..].copy_from_slice(&self.next.to_be_bytes());
-        Ok(Nonce::assume_unique_for_key(nonce))
-    }
-}
-
-/// `SealingKey` and `OpeningKey` take the nonces of their sequences in
-/// step, agree with `LessSafeKey` under the same nonce, and fail once the
-/// sequence is exhausted, without touching the buffer.
+/// `SealingKey` and `OpeningKey` take the nonces of their `Counter32`
+/// sequences (identifier, then a wrapping counter) in step, directly or
+/// through `prepare_nonce`, agree with `LessSafeKey` under the same nonce,
+/// and fail once the limit is reached, without touching the buffer.
 #[test]
 fn bound_keys_follow_their_nonce_sequences() {
+    use nonce_sequence::Counter32Builder;
     let key_bytes: [u8; 32] = rand::random();
     let unbound = || UnboundKey::new(&CHACHA20_POLY1305, &key_bytes).unwrap();
+    let (identifier, start): ([u8; 8], u32) = (rand::random(), u32::MAX - rand::random_range(0..4));
     let limit = rand::random_range(1..8);
-    let mut sealing = SealingKey::new(unbound(), Counter { next: 0, limit });
-    let mut opening = OpeningKey::new(unbound(), Counter { next: 0, limit });
+    let counter = || {
+        Counter32Builder::new()
+            .identifier(identifier)
+            .counter(start)
+            .limit(limit)
+            .build()
+    };
+    let mut sealing = SealingKey::new(unbound(), counter());
+    let mut opening = OpeningKey::new(unbound(), counter());
     let less_safe = LessSafeKey::new(unbound());
-    for i in 1..=limit {
+    for i in 0..limit {
         let msg: Vec<u8> = (0..rand::random_range(0..100))
             .map(|_| rand::random())
             .collect();
-        let mut sealed = msg.clone();
-        sealing
-            .seal_in_place_append_tag(Aad::empty(), &mut sealed)
-            .unwrap();
         let mut nonce = [0; NONCE_LEN];
-        nonce[4..].copy_from_slice(&i.to_be_bytes());
+        nonce[..8].copy_from_slice(&identifier);
+        nonce[8..].copy_from_slice(&start.wrapping_add(i).to_be_bytes());
+        let prepared = rand::random();
+        let mut sealed = msg.clone();
+        if prepared {
+            let seal = sealing.prepare_nonce().unwrap();
+            assert_eq!(seal.nonce().as_ref(), nonce);
+            seal.seal_in_place_append_tag(Aad::empty(), &mut sealed)
+                .unwrap();
+        } else {
+            sealing
+                .seal_in_place_append_tag(Aad::empty(), &mut sealed)
+                .unwrap();
+        }
         let mut expected = msg.clone();
         less_safe
             .seal_in_place_append_tag(
@@ -382,10 +383,14 @@ fn bound_keys_follow_their_nonce_sequences() {
             )
             .unwrap();
         assert_eq!(sealed, expected);
-        assert_eq!(
-            opening.open_in_place(Aad::empty(), &mut sealed).unwrap(),
-            msg
-        );
+        let opened = if prepared {
+            let open = opening.prepare_nonce().unwrap();
+            assert_eq!(open.nonce().as_ref(), nonce);
+            open.open_in_place(Aad::empty(), &mut sealed)
+        } else {
+            opening.open_in_place(Aad::empty(), &mut sealed)
+        };
+        assert_eq!(opened.unwrap(), msg);
     }
     let mut buffer = std::vec![7; 40];
     assert!(
@@ -395,6 +400,70 @@ fn bound_keys_follow_their_nonce_sequences() {
     );
     assert!(opening.open_within(Aad::empty(), &mut buffer, 0..).is_err());
     assert_eq!(buffer, [7; 40]);
+}
+
+/// Scatter seals equal sealing `in_out || extra_in` contiguously, for any
+/// split, where the mode can split; GCM-SIV refuses `extra_in`, and
+/// mislengthed buffers fail. Gather opens it, and zeroes a forgery.
+#[test]
+fn scatter_and_gather() {
+    let random = |len| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    for algorithm in [
+        &AES_256_GCM,
+        &CHACHA20_POLY1305,
+        &XCHACHA20_POLY1305,
+        &AES_256_GCM_SIV,
+    ] {
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &random(32)).unwrap());
+        let nonce_bytes = random(algorithm.nonce_len());
+        let nonce = || Nonce::try_assume_unique_for_key(&nonce_bytes).unwrap();
+        let aad = random(rand::random_range(0..40));
+        let aad = || Aad::from(aad.as_slice());
+        let msg = random(rand::random_range(0..200));
+        let extra = random(rand::random_range(1..100));
+
+        let mut expected = [msg.as_slice(), &extra].concat();
+        let tag = key
+            .seal_in_place_separate_tag(nonce(), aad(), &mut expected)
+            .unwrap();
+        let mut in_place = msg.clone();
+        let mut extra_out = std::vec![0; extra.len() + 16];
+        let sealed =
+            key.seal_in_place_scatter(nonce(), aad(), &mut in_place, &extra, &mut extra_out);
+        if algorithm == &AES_256_GCM_SIV {
+            assert!(sealed.is_err() && extra_out.iter().all(|&b| b == 0));
+            continue;
+        }
+        sealed.unwrap();
+        let mut out = std::vec![0; msg.len()];
+        let mut out_extra = std::vec![0; extra.len() + 16];
+        key.seal_out_of_place_scatter(nonce(), aad(), &msg, &mut out, &extra, &mut out_extra)
+            .unwrap();
+        let joined = [in_place.as_slice(), &extra_out].concat();
+        let out_joined = [out.as_slice(), &out_extra].concat();
+        let expected_joined = [expected.as_slice(), tag.as_ref()].concat();
+        assert_eq!(
+            (&joined, &out_joined),
+            (&expected_joined, &expected_joined),
+            "{algorithm:?}"
+        );
+        assert!(
+            key.seal_in_place_scatter(nonce(), aad(), &mut in_place, &extra, &mut extra_out[1..])
+                .is_err()
+        );
+
+        let mut plaintext = std::vec![0; expected.len()];
+        key.open_separate_gather(nonce(), aad(), &expected, tag.as_ref(), &mut plaintext)
+            .unwrap();
+        assert_eq!(plaintext, [msg.as_slice(), &extra].concat());
+        let mut forged = tag.as_ref().to_vec();
+        forged[0] ^= 1;
+        assert!(
+            key.open_separate_gather(nonce(), aad(), &expected, &forged, &mut plaintext)
+                .is_err()
+        );
+        assert!(plaintext.iter().all(|&b| b == 0));
+    }
 }
 
 /// `open_within` refuses a range that starts past the end or leaves no
@@ -413,6 +482,57 @@ fn open_within_rejects_impossible_ranges() {
         );
         assert_eq!(in_out, std::vec![9; len], "start {start}");
     }
+}
+
+/// `open_in_place_separate_tag` leaves the buffer as `ring`'s does: the
+/// ciphertext at `in_out[prefix..]` opens to the start of `in_out`. A
+/// tampered one fails, with the plaintext area wiped.
+#[test]
+fn open_in_place_separate_tag_matches_ring() {
+    use ring::aead as theirs;
+    let raw: [u8; 32] = rand::random();
+    let nonce: [u8; 12] = rand::random();
+    let msg: Vec<u8> = (0..rand::random_range(1..100))
+        .map(|_| rand::random())
+        .collect();
+    let ring_key =
+        theirs::LessSafeKey::new(theirs::UnboundKey::new(&theirs::AES_256_GCM, &raw).unwrap());
+    let ring_nonce = || theirs::Nonce::assume_unique_for_key(nonce);
+    let mut sealed = msg.clone();
+    let tag = ring_key
+        .seal_in_place_separate_tag(ring_nonce(), theirs::Aad::empty(), &mut sealed)
+        .unwrap();
+    let prefix = rand::random_range(0..20);
+    let original: Vec<u8> = (0..prefix).map(|_| rand::random()).chain(sealed).collect();
+    let (mut in_out, mut ring_in_out) = (original.clone(), original.clone());
+
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &raw).unwrap());
+    let open = |in_out: &mut [u8]| {
+        key.open_in_place_separate_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::empty(),
+            Tag::try_from(tag.as_ref()).unwrap(),
+            in_out,
+            prefix..,
+        )
+        .map(|plaintext| plaintext.to_vec())
+    };
+    assert_eq!(open(&mut in_out).unwrap(), msg);
+    ring_key
+        .open_in_place_separate_tag(
+            ring_nonce(),
+            theirs::Aad::empty(),
+            tag,
+            &mut ring_in_out,
+            prefix..,
+        )
+        .unwrap();
+    assert_eq!(in_out, ring_in_out);
+
+    let mut tampered = original;
+    tampered[rand::random_range(prefix..prefix + msg.len())] ^= 1 << rand::random_range(0..8);
+    assert!(open(&mut tampered).is_err());
+    assert!(tampered[..msg.len()].iter().all(|&b| b == 0));
 }
 
 /// AES-GCM takes 96-bit nonces only: any other length fails to seal, and
@@ -507,4 +627,85 @@ fn ccm_8_key_dies_after_its_forgery_budget() {
         key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut more)
             .is_err()
     );
+}
+
+/// TLS record keys seal as `aws-lc-rs`'s do and refuse the same nonces:
+/// sequence numbers rising with gaps, then a repeat and a step back, under
+/// TLS 1.2's explicit nonces and TLS 1.3's masked IV. Only AES-GCM is
+/// accepted.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn tls_record_keys_match_aws_lc_rs() {
+    use aws_lc_rs::aead as theirs;
+    for (protocol, aws_protocol) in [
+        (TlsProtocolId::TLS12, theirs::TlsProtocolId::TLS12),
+        (TlsProtocolId::TLS13, theirs::TlsProtocolId::TLS13),
+    ] {
+        for (algorithm, aws_algorithm) in [
+            (&AES_128_GCM, &theirs::AES_128_GCM),
+            (&AES_256_GCM, &theirs::AES_256_GCM),
+        ] {
+            let key: Vec<u8> = (0..algorithm.key_len()).map(|_| rand::random()).collect();
+            let iv: [u8; NONCE_LEN] = rand::random();
+            let mut ours = TlsRecordSealingKey::new(algorithm, protocol, &key).unwrap();
+            let mut aws =
+                theirs::TlsRecordSealingKey::new(aws_algorithm, aws_protocol, &key).unwrap();
+            let opening = TlsRecordOpeningKey::new(algorithm, protocol, &key).unwrap();
+            assert_eq!(
+                (ours.algorithm(), ours.tls_protocol_id()),
+                (algorithm, protocol)
+            );
+            let nonce = |sequence: u64| {
+                let mut nonce = iv;
+                let low: &mut [u8; 8] = nonce.last_chunk_mut().unwrap();
+                *low = match protocol {
+                    TlsProtocolId::TLS12 => sequence,
+                    _ => u64::from_be_bytes(*low) ^ sequence,
+                }
+                .to_be_bytes();
+                nonce
+            };
+            let (a, b) = (rand::random_range(1..50), rand::random_range(50..100));
+            for (sequence, accepted) in [
+                (0, true),
+                (a, true),
+                (b, true),
+                (b, false),
+                (a, false),
+                (b + 1, true),
+            ] {
+                let msg: Vec<u8> = (0..rand::random_range(0..80))
+                    .map(|_| rand::random())
+                    .collect();
+                let (mut sealed, mut aws_sealed) = (msg.clone(), msg.clone());
+                let n = nonce(sequence);
+                let result = ours.seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(n),
+                    Aad::empty(),
+                    &mut sealed,
+                );
+                let aws_result = aws.seal_in_place_append_tag(
+                    theirs::Nonce::assume_unique_for_key(n),
+                    theirs::Aad::empty(),
+                    &mut aws_sealed,
+                );
+                assert_eq!(
+                    (result.is_ok(), aws_result.is_ok()),
+                    (accepted, accepted),
+                    "{protocol:?} {sequence}"
+                );
+                if accepted {
+                    assert_eq!(sealed, aws_sealed);
+                    let opened = opening.open_in_place(
+                        Nonce::assume_unique_for_key(n),
+                        Aad::empty(),
+                        &mut sealed,
+                    );
+                    assert_eq!(opened.unwrap(), msg);
+                }
+            }
+        }
+    }
+    assert!(TlsRecordSealingKey::new(&AES_256_GCM_SIV, TlsProtocolId::TLS13, &[0; 32]).is_err());
+    assert!(TlsRecordOpeningKey::new(&CHACHA20_POLY1305, TlsProtocolId::TLS12, &[0; 32]).is_err());
 }

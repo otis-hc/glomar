@@ -1,0 +1,56 @@
+# Deliberate API differences, read by tools/api-compat.py:
+#   <crate as rustdoc names it> <public path> <reason>
+
+# README "Deliberate differences": EcdsaKeyPair follows ring 0.17 and takes an RNG.
+aws_lc_rs signature::EcdsaKeyPair::from_pkcs8 follows ring
+aws_lc_rs signature::EcdsaKeyPair::from_private_key_and_public_key follows ring
+
+# ring and aws-lc-rs disagree; no crate can match both.
+aws_lc_rs agreement::agree_ephemeral follows ring: (key, &UnparsedPublicKey, kdf) -> Result<R, Unspecified>
+aws_lc_rs aead::LessSafeKey::open_in_place_separate_tag follows ring: (nonce, aad, Tag, in_out, ciphertext: RangeFrom) -> Result<&mut [u8], Unspecified>
+ring signature::VerificationAlgorithm follows aws-lc-rs: an extra `Any` supertrait; sealed, so no ring caller implements it
+
+# Legacy or withdrawn: not implemented.
+# TDEA was withdrawn at the end of 2023 (SP 800-131A r2), and DES S-boxes are
+# not constant-time without bitslicing.
+aws_lc_rs cmac::DES_EDE3_FOR_LEGACY_USE_ONLY 3DES is withdrawn
+aws_lc_rs cmac::TDES_FOR_LEGACY_USE_ONLY 3DES is withdrawn
+# Deprecated test harness macro that needs std file I/O.
+ring test_file deprecated test harness
+aws_lc_rs test_file deprecated test harness
+
+# Would need the `untrusted` crate. `UnparsedPublicKey::verify`, and
+# `ParsedPublicKey::verify_sig` with `&[u8]`, do the same without it.
+ring signature::VerificationAlgorithm::verify takes untrusted::Input
+aws_lc_rs signature::VerificationAlgorithm::verify takes untrusted::Input
+ring error::Unspecified From<untrusted::EndOfInput>
+aws_lc_rs error::Unspecified From<untrusted::EndOfInput>
+
+# AWS-LC internals and FIPS validation: any answer from tachyon would be untrue.
+# (`try_fips_mode` and `init` are kept, truthfully: always Err, and a no-op.)
+aws_lc_rs awslc_version no AWS-LC inside
+aws_lc_rs fips_version no AWS-LC inside
+aws_lc_rs try_fips_cpu_jitter_entropy no FIPS module
+aws_lc_rs kem::AlgorithmIdentifier::nid AWS-LC NIDs
+
+# Sealed, so methods can be added later without a breaking change; nothing
+# implements these outside the crate.
+aws_lc_rs encoding::AsDer sealed
+aws_lc_rs encoding::AsBigEndian sealed
+aws_lc_rs encoding::AsRawBytes sealed
+
+# No alloc: `From<&PublicKey> for PublicKeyComponents<B: FromIterator<u8>>`
+# covers `Vec<u8>` for callers that have it.
+aws_lc_rs rsa::PublicKey From<&PublicKey> for PublicKeyComponents<Vec<u8>> is generic
+aws_lc_rs signature::RsaSubjectPublicKey From<&PublicKey> for PublicKeyComponents<Vec<u8>> is generic
+aws_lc_rs rsa::PublicKeyComponents From<&PublicKey> for PublicKeyComponents<Vec<u8>> is generic
+aws_lc_rs signature::RsaPublicKeyComponents From<&PublicKey> for PublicKeyComponents<Vec<u8>> is generic
+
+# A clone would carry its own copy of the key's usage-limit counters
+# (draft-irtf-cfrg-aead-limits), so clones together could exceed them.
+ring aead::LessSafeKey Clone would multiply the usage limits
+# Nonces are 1 to 128 bytes (XChaCha20, OCB, SIV), so a fixed 12-byte view
+# would be wrong for some. `AsRef<[u8]>` gives the bytes. The `From` impls
+# for aws-lc-rs's endian wrappers take types callers cannot name.
+ring aead::Nonce AsRef<[u8; 12]> does not fit variable-length nonces
+aws_lc_rs aead::Nonce AsRef<[u8; 12]> does not fit variable-length nonces

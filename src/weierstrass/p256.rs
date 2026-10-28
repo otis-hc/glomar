@@ -1,7 +1,7 @@
 //! NIST P-256 (SP 800-186 §3.2.1.3), also SEC 2's secp256r1.
 
 use super::{Affine, Curve};
-use crate::field::{hex, montgomery};
+use crate::field::{hex, montgomery, sqrt_exponent};
 
 mod fe {
     use super::montgomery;
@@ -54,4 +54,6 @@ impl Curve for P256 {
         )),
     };
     const N_BITS: u32 = 256;
+    const OID: &'static [u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
 }

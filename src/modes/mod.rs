@@ -34,6 +34,62 @@ pub(crate) trait Aead: Sized {
     /// Decrypts `in_out` in place if `tag` (already of the algorithm's
     /// length) is valid; otherwise zeroes it. The verdict stays secret.
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice;
+
+    /// Seals `in_out || extra` as one message, each part in place. `None`
+    /// for a non-empty `extra` unless the mode can split its input.
+    fn seal_split(
+        &self,
+        nonce: &[u8],
+        aad: &[u8],
+        in_out: &mut [u8],
+        extra: &mut [u8],
+    ) -> Option<Block> {
+        if extra.is_empty() {
+            self.seal(nonce, aad, in_out)
+        } else {
+            None
+        }
+    }
+}
+
+/// Runs `f` over `first || second` as one message: in pieces of whole
+/// `B`-byte blocks but the last, so a mode can carry its state across them.
+/// The block straddling the two goes through a wiped scratch buffer. `B` is
+/// a power of two.
+fn split_blocks<const B: usize>(first: &mut [u8], second: &mut [u8], mut f: impl FnMut(&mut [u8])) {
+    if second.is_empty() {
+        f(first);
+        return;
+    }
+    let (head, rest) = first.split_at_mut(first.len() & !B.wrapping_sub(1));
+    if !head.is_empty() {
+        f(head);
+    }
+    if rest.is_empty() {
+        f(second);
+        return;
+    }
+    let take = B.saturating_sub(rest.len()).min(second.len());
+    let (joined, tail) = second.split_at_mut(take);
+    let mut scratch = [0u8; B];
+    let used = scratch
+        .get_mut(..rest.len().saturating_add(take))
+        .unwrap_or_default();
+    let (a, b) = used.split_at_mut(rest.len().min(used.len()));
+    copy(a, rest);
+    copy(b, joined);
+    f(used);
+    let (a, b) = used.split_at(rest.len().min(used.len()));
+    copy(rest, a);
+    copy(joined, b);
+    crate::platform::zeroize::overwrite(&mut scratch, [0; B]);
+    if !tail.is_empty() {
+        f(tail);
+    }
+}
+
+fn copy(out: &mut [u8], src: &[u8]) {
+    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 /// The computed tag, cut to the given tag's length, compared in constant

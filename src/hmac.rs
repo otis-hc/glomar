@@ -34,6 +34,12 @@ impl Algorithm {
     pub const fn digest_algorithm(&self) -> &'static digest::Algorithm {
         self.0
     }
+
+    /// The tag length in bytes: the hash's output length.
+    #[must_use]
+    pub const fn tag_len(&self) -> usize {
+        self.0.output_len()
+    }
 }
 
 impl fmt::Debug for Algorithm {
@@ -53,6 +59,10 @@ pub static HMAC_SHA256: Algorithm = Algorithm(&digest::SHA256);
 pub static HMAC_SHA384: Algorithm = Algorithm(&digest::SHA384);
 /// HMAC-SHA-512.
 pub static HMAC_SHA512: Algorithm = Algorithm(&digest::SHA512);
+/// HMAC-SHA-512/224 (FIPS 198-1). Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SHA512_224: Algorithm = Algorithm(&digest::SHA512_224);
+/// HMAC-SHA-512/256 (FIPS 198-1). Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SHA512_256: Algorithm = Algorithm(&digest::SHA512_256);
 /// HMAC-SHA3-224, with the hash's rate as its block (FIPS 202 §7, SP
 /// 800-107). Not in `ring` or `aws-lc-rs`.
 pub static HMAC_SHA3_224: Algorithm = Algorithm(&digest::SHA3_224);
@@ -62,6 +72,19 @@ pub static HMAC_SHA3_256: Algorithm = Algorithm(&digest::SHA3_256);
 pub static HMAC_SHA3_384: Algorithm = Algorithm(&digest::SHA3_384);
 /// HMAC-SHA3-512. Not in `ring` or `aws-lc-rs`.
 pub static HMAC_SHA3_512: Algorithm = Algorithm(&digest::SHA3_512);
+
+/// Renamed to [`Tag`].
+#[deprecated = "renamed to `Tag`"]
+pub type Signature = Tag;
+/// Renamed to [`Context`].
+#[deprecated = "renamed to `Context`"]
+pub type SigningContext = Context;
+/// Renamed to [`Key`].
+#[deprecated = "renamed to `Key`"]
+pub type SigningKey = Key;
+/// Merged into [`Key`].
+#[deprecated = "merged into `Key`"]
+pub type VerificationKey = Key;
 
 /// An HMAC tag. Its `Debug` omits the value, which callers may use as a
 /// key (a PRF output).
@@ -228,6 +251,26 @@ pub fn sign(key: &Key, data: &[u8]) -> Tag {
     let mut ctx = Context::with_key(key);
     ctx.update(data);
     ctx.sign()
+}
+
+/// Writes the tag of `data` under `key` to the start of `output`, returning
+/// that prefix.
+///
+/// # Errors
+///
+/// [`Unspecified`] if `output` is shorter than the tag.
+pub fn sign_to_buffer<'out>(
+    key: &Key,
+    data: &[u8],
+    output: &'out mut [u8],
+) -> Result<&'out mut [u8], Unspecified> {
+    let out = output
+        .get_mut(..key.algorithm().tag_len())
+        .ok_or(Unspecified)?;
+    let mut tag = sign(key, data);
+    out.iter_mut().zip(tag.as_ref()).for_each(|(o, &t)| *o = t);
+    tag.zeroize();
+    Ok(out)
 }
 
 /// Checks `tag` against the tag of `data` under `key`, in constant time.

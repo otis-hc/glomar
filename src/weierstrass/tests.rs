@@ -33,11 +33,11 @@ fn affine<C: Curve>(p: &Point<C>) -> Option<Vec<u8>> {
 }
 
 /// `G` is on the curve with order `n`; doubling, adding and both scalar
-/// multiplications agree; and `C::mul` (s2n-bignum's where linked) matches
-/// the Rust ladder.
+/// multiplications agree; `C::mul` (s2n-bignum's where linked) matches
+/// the Rust ladder; and every SEC 1 form of a point decodes to it.
 fn group_laws<C: Curve>() {
     let g = Point::from_affine(&C::G);
-    assert!(C::G.is_on_curve());
+    assert!(Affine::<C>::decode(&encoded(&C::G)).is_some());
     let minus_one = C::Scalar::ZERO.sub(&C::Scalar::ONE);
     assert_eq!(affine(&g.mul(&minus_one)), affine(&g.negate()));
     assert_eq!(affine(&g.mul(&C::Scalar::ZERO)), None);
@@ -64,6 +64,22 @@ fn group_laws<C: Curve>() {
         Some(encoded(&ours)),
         affine(&Point::from_affine(&pa).mul(&b))
     );
+    sec1_forms::<C>(&encoded(&pa));
+}
+
+fn sec1_forms<C: Curve>(uncompressed: &[u8]) {
+    let decode = |bytes: &[u8]| Affine::<C>::decode_sec1(bytes).map(|p| encoded(&p));
+    let xy = &uncompressed[1..];
+    let parity = xy[xy.len() - 1] & 1;
+    let compressed = [&[2 | parity], &xy[..C::Fe::LEN]].concat();
+    let hybrid = [&[6 | parity], xy].concat();
+    for form in [uncompressed, &compressed, &hybrid] {
+        assert_eq!(decode(form).as_deref(), Some(uncompressed));
+    }
+    let flipped = |form: &[u8]| [&[form[0] ^ 1], &form[1..]].concat();
+    assert_ne!(decode(&flipped(&compressed)).as_deref(), Some(uncompressed));
+    assert_eq!(decode(&flipped(&hybrid)), None);
+    assert_eq!(Affine::<C>::decode(&compressed).map(|p| encoded(&p)), None);
 }
 
 fn encoded<C: Curve>(p: &Affine<C>) -> Vec<u8> {
@@ -213,7 +229,7 @@ fn acvp_ecdsa<C: Curve>(curve: &str) -> usize {
             let msg = hex(case.test["message"].as_str().unwrap());
             let valid = case.expected["testPassed"].as_bool().unwrap_or(true);
             assert_eq!(
-                ecdsa::verify::<C>(&q, digest, &msg, &r, &s),
+                ecdsa::verify::<C>(&q, &crate::digest::digest(digest, &msg), &r, &s),
                 valid,
                 "{dir} tcId {}",
                 case.test["tcId"]

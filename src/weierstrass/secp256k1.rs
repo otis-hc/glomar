@@ -1,7 +1,7 @@
 //! secp256k1 (SEC 2 §2.4.1): `y^2 = x^3 + 7`.
 
 use super::{Affine, Curve};
-use crate::field::{hex, montgomery};
+use crate::field::{hex, montgomery, sqrt_exponent};
 
 mod fe {
     use super::montgomery;
@@ -61,4 +61,6 @@ impl Curve for Secp256k1 {
         )),
     };
     const N_BITS: u32 = 256;
+    const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
+    const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
 }

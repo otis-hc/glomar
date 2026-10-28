@@ -67,15 +67,19 @@ pub mod error;
 pub mod gmac;
 pub mod hkdf;
 pub mod hmac;
+pub mod io;
 pub mod iv;
+pub mod kdf;
 pub mod kem;
 pub mod key_wrap;
 pub mod kmac;
+pub mod pbkdf2;
 pub mod pkcs8;
 pub mod poly1305;
 pub mod rand;
 pub mod rsa;
 pub mod signature;
+pub mod tls_prf;
 
 // The primitives behind them.
 mod aes;
@@ -103,6 +107,19 @@ mod sha1;
 mod sha2;
 mod slhdsa;
 mod weierstrass;
+
+/// Does nothing: tachyon needs no initialization. As in `aws-lc-rs`.
+pub const fn init() {}
+
+/// Whether tachyon runs as a FIPS-validated module: it never does. As in
+/// `aws-lc-rs`.
+///
+/// # Errors
+///
+/// Always, as tachyon has no FIPS validation.
+pub const fn try_fips_mode() -> Result<(), &'static str> {
+    Err("FIPS mode not enabled!")
+}
 
 #[cfg(tachyon_audit)]
 pub mod audit;

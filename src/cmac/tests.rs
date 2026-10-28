@@ -101,7 +101,7 @@ fn matches_rustcrypto() {
 }
 
 /// A `Context` fed the message in random pieces signs as the one-shot
-/// `sign`, and `verify` accepts exactly that tag.
+/// `sign` and `sign_to_buffer`, and `verify` accepts exactly that tag.
 #[test]
 fn incremental_matches_one_shot() {
     let key = Key::new(AES_128, &::rand::random::<[u8; 16]>()).unwrap();
@@ -117,6 +117,9 @@ fn incremental_matches_one_shot() {
     }
     let tag = sign(&key, &msg).unwrap();
     assert_eq!(ctx.clone().sign().unwrap().as_ref(), tag.as_ref());
+    let mut out = std::vec![0; TAG_LEN + ::rand::random_range(0..8)];
+    assert_eq!(sign_to_buffer(&key, &msg, &mut out).unwrap(), tag.as_ref());
+    assert!(sign_to_buffer(&key, &msg, &mut out[..TAG_LEN - 1]).is_err());
     assert!(ctx.verify(tag.as_ref()).is_ok());
     let mut forged = tag.as_ref().to_vec();
     let byte = ::rand::random_range(0..forged.len());

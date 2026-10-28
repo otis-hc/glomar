@@ -80,6 +80,14 @@ macro_rules! encodings {
             }
         }
 
+        impl core::ops::Deref for $name<'_> {
+            type Target = [u8];
+
+            fn deref(&self) -> &[u8] {
+                self.as_ref()
+            }
+        }
+
         secrecy!($secrecy $name);
     )+};
 }
@@ -112,8 +120,12 @@ macro_rules! secrecy {
 encodings! {
     /// A PKCS#8 v1 `PrivateKeyInfo` (RFC 5208).
     Pkcs8V1Der: MAX_PKCS8_LEN, secret;
+    /// A PKCS#8 v2 `OneAsymmetricKey` (RFC 5958), with its public key.
+    Pkcs8V2Der: MAX_PKCS8_LEN, secret;
     /// An X.509 `SubjectPublicKeyInfo` (RFC 5280 §4.1.2.7).
     PublicKeyX509Der: MAX_SPKI_LEN, public;
+    /// An Ed25519 seed (RFC 8032 §5.1.5), or an X25519 private key.
+    Curve25519SeedBin: 32, secret;
     /// An EC private key as a fixed-length big-endian integer (SEC 1
     /// §2.3.7).
     EcPrivateKeyBin: field::MAX_LEN, secret;
@@ -126,6 +138,9 @@ encodings! {
     /// An expanded ML-DSA private key (FIPS 204 `skEncode`), or an SLH-DSA
     /// one (FIPS 205 `SK`).
     PqdsaPrivateKeyRaw: crate::mldsa::MAX_SK_LEN, secret;
+    /// The seed a post-quantum key pair was generated from: ML-DSA's `ξ`
+    /// (FIPS 204 §6.1), or SLH-DSA's `SK.seed || SK.prf || PK.seed`.
+    PqdsaSeedRaw: crate::slhdsa::MAX_SEED_LEN, secret;
     /// An ML-KEM encapsulation key (FIPS 203 `ek`).
     EncapsulationKeyBytes: crate::mlkem::MAX_EK_LEN, public;
     /// An ML-KEM decapsulation key (FIPS 203 `dk`).

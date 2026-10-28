@@ -8,7 +8,7 @@
 
 use super::eme;
 use super::keygen::KeySize;
-use super::{KeyPair, PublicKey};
+use super::{KeyPair, PublicKey, PublicKeyComponents};
 use crate::bignum::{MAX_LIMBS, Secret};
 use crate::digest::{self, Algorithm};
 use crate::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
@@ -200,6 +200,15 @@ impl PublicEncryptingKey {
         // is constant time in it.
         words_to_be(&self.0.n.pow_vartime(&m.0, self.0.e), out);
         Ok(out)
+    }
+}
+
+impl<B: AsRef<[u8]>> TryFrom<PublicKeyComponents<B>> for PublicEncryptingKey {
+    type Error = Unspecified;
+
+    /// The key, validated as [`Self::from_der`] does.
+    fn try_from(components: PublicKeyComponents<B>) -> Result<Self, Unspecified> {
+        Ok(Self(components.public_key()?))
     }
 }
 

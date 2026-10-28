@@ -9,7 +9,10 @@ use crate::rand::SecureRandom;
 use core::fmt;
 
 /// An RSA signature encoding: a padding scheme and its digest. Sealed.
-pub trait RsaEncoding: 'static + Sync + fmt::Debug + sealed::Sealed {}
+pub trait RsaEncoding: 'static + Sync + fmt::Debug + sealed::Sealed {
+    /// The encoding itself, as in `aws-lc-rs`.
+    fn encoding(&'static self) -> &'static RsaSignatureEncoding;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scheme {
@@ -31,13 +34,13 @@ impl fmt::Debug for RsaSignatureEncoding {
     }
 }
 
-impl RsaEncoding for RsaSignatureEncoding {}
-
-impl sealed::Sealed for RsaSignatureEncoding {
-    fn encoding(&self) -> &RsaSignatureEncoding {
+impl RsaEncoding for RsaSignatureEncoding {
+    fn encoding(&'static self) -> &'static RsaSignatureEncoding {
         self
     }
 }
+
+impl sealed::Sealed for RsaSignatureEncoding {}
 
 macro_rules! encodings {
     ($($(#[$doc:meta])* $vis:vis $name:ident: $digest:ident, $scheme:expr;)+) => {$(
@@ -255,7 +258,5 @@ pub(super) fn mgf1(algorithm: &'static Algorithm, seed: &[u8], out: &mut [u8]) {
 }
 
 pub(super) mod sealed {
-    pub trait Sealed {
-        fn encoding(&self) -> &super::RsaSignatureEncoding;
-    }
+    pub trait Sealed {}
 }

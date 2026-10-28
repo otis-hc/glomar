@@ -83,7 +83,15 @@ pub fn ecdsa_sign_deterministic(
     ) -> bool {
         use crate::field::Field as _;
         let valid = C::Scalar::from_be(d).is_some_and(|d| d.is_zero().bit() == 0);
-        valid && crate::weierstrass::ecdsa::sign::<C>(d, digest, msg, None, r, s).is_some()
+        valid
+            && crate::weierstrass::ecdsa::sign::<C>(
+                d,
+                &crate::digest::digest(digest, msg),
+                None,
+                r,
+                s,
+            )
+            .is_some()
     }
     let digest = match curve {
         Curve::P256 | Curve::Secp256k1 => &crate::digest::SHA256,

@@ -49,6 +49,15 @@ impl<const L: usize> TryFrom<&[u8]> for FixedLength<L> {
     }
 }
 
+impl<const L: usize> TryFrom<FixedLength<L>> for [u8; L] {
+    type Error = Unspecified;
+
+    /// Never fails; the `Result` matches `aws-lc-rs`.
+    fn try_from(value: FixedLength<L>) -> Result<Self, Unspecified> {
+        Ok(value.0)
+    }
+}
+
 impl<const L: usize> AsRef<[u8; L]> for FixedLength<L> {
     fn as_ref(&self) -> &[u8; L] {
         &self.0

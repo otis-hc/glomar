@@ -8,24 +8,28 @@
 #![no_main]
 
 use core::hint::black_box;
-use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use tachyon_crypto::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
+use core::num::NonZeroU32;
+use tachyon_crypto::aead::{
+    self, Aad, LessSafeKey, Nonce, UnboundKey, chacha20_poly1305_openssh as openssh, quic,
+};
+use tachyon_crypto::agreement::{self, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey};
 use tachyon_crypto::cipher::{
     self, DecryptingKey, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
-    PaddedBlockEncryptingKey, UnboundCipherKey,
+    PaddedBlockEncryptingKey, StreamingDecryptingKey, StreamingEncryptingKey, UnboundCipherKey,
 };
 use tachyon_crypto::digest::{self, Context, ParallelXofContext, XofContext};
 use tachyon_crypto::encoding::{
-    AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915Der, EcPublicKeyCompressedBin,
-    EcPublicKeyUncompressedBin,
+    AsBigEndian, AsDer, Curve25519SeedBin, EcPrivateKeyBin, EcPrivateKeyRfc5915Der,
+    EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, Pkcs8V1Der, PublicKeyX509Der,
 };
+use tachyon_crypto::error::Unspecified;
 use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
 use tachyon_crypto::rand::{self, Drbg, SecureRandom, SystemRandom};
 use tachyon_crypto::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
 };
 use tachyon_crypto::{chacha, cmac, constant_time, gmac, iv, kmac, poly1305, rsa};
-use tachyon_crypto::{hkdf, hmac};
+use tachyon_crypto::{hkdf, hmac, pbkdf2};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
 unsafe extern "C" {
@@ -62,11 +66,14 @@ extern "C" fn main() -> i32 {
     exercise_cipher();
     exercise_mac_and_wrap();
     exercise_hmac_hkdf();
+    exercise_pbkdf2_openssh_quic();
     exercise_parallel_xof();
     exercise_bound_keys();
     exercise_accessors();
     exercise_kem();
     exercise_pqdsa();
+    exercise_kdf();
+    exercise_tls_records();
     #[cfg(feature = "probe")]
     probe();
     0
@@ -111,7 +118,37 @@ fn exercise_agreement() {
         let _ = black_box(agreement::agree_ephemeral(key, &peer, |secret| {
             black_box(secret.first().copied())
         }));
+        reusable_agreement(algorithm, &peer_bytes);
     }
+}
+
+fn reusable_agreement(algorithm: &'static agreement::Algorithm, junk: &[u8; 140]) {
+    let opaque = |len| black_box(junk).get(..black_box(len)).unwrap_or_default();
+    let _ = black_box(PrivateKey::from_private_key(algorithm, opaque(32)).is_ok());
+    let _ = black_box(PrivateKey::from_private_key_der(algorithm, opaque(121)).is_ok());
+    let Ok(key) = PrivateKey::generate(black_box(algorithm)) else {
+        return;
+    };
+    let _ = black_box(key.algorithm());
+    let rfc5915: Result<EcPrivateKeyRfc5915Der<'_>, _> = key.as_der();
+    let pkcs8: Result<Pkcs8V1Der<'_>, _> = key.as_der();
+    let be: Result<EcPrivateKeyBin<'_>, _> = key.as_be_bytes();
+    let seed: Result<Curve25519SeedBin<'_>, _> = key.as_be_bytes();
+    let _ = black_box((rfc5915.is_ok(), pkcs8.is_ok(), be.is_ok(), seed.is_ok()));
+    let Ok(public) = key.compute_public_key() else {
+        return;
+    };
+    let spki: Result<PublicKeyX509Der<'_>, _> = public.as_der();
+    let compressed: Result<EcPublicKeyCompressedBin<'_>, _> = public.as_be_bytes();
+    let uncompressed: Result<EcPublicKeyUncompressedBin<'_>, _> = public.as_be_bytes();
+    let _ = black_box((spki.is_ok(), compressed.is_ok(), uncompressed.is_ok()));
+    // Every point form and SPKI, and junk of any length, through the parser.
+    let peer = UnparsedPublicKey::new(algorithm, opaque(33));
+    if let Ok(parsed) = agreement::ParsedPublicKey::try_from(&peer) {
+        let _ = black_box((parsed.format(), parsed.alg(), parsed.as_ref().len()));
+        let _ = black_box(agreement::agree(&key, parsed, (), |s| Ok(s.len())));
+    }
+    let _ = black_box(agreement::agree(&key, peer, (), |s| Ok(s.len())));
 }
 
 /// Opaque bytes of opaque length, so no length is known at compile time.
@@ -141,6 +178,9 @@ fn exercise_digest() {
         ctx.update(opaque_slice(&data));
         ctx.update(opaque_slice(&data));
         let _ = black_box(ctx.finish().as_ref().len());
+        let _ = black_box(algorithm.chaining_len());
+        let _ =
+            black_box(digest::Digest::import_less_safe(opaque_len(&data, 32), algorithm).is_ok());
     }
     for algorithm in [&digest::SHAKE128, &digest::SHAKE256] {
         let mut xof = XofContext::new(black_box(algorithm));
@@ -258,6 +298,11 @@ fn exercise_rsa() {
             e: opaque_slice(&junk),
         };
         let _ = black_box(components.verify(alg, opaque_slice(&junk), opaque_slice(&junk)));
+        let _ = black_box((alg.min_modulus_len(), alg.max_modulus_len()));
+    }
+    let _ = black_box(signature::RsaParameters::public_modulus_len(opaque_slice(&junk)).is_ok());
+    if let Ok(key) = rsa::PublicKey::from_der(opaque_slice(&junk)) {
+        rsa_public_key(&key);
     }
     let _ = black_box(RsaKeyPair::from_der(opaque_slice(&junk)).is_ok());
     let components = rsa::KeyPairComponents {
@@ -293,6 +338,20 @@ fn exercise_rsa() {
         let _ = black_box(key_pair.sign_digest(black_box(encoding), &digest, out));
     }
     let _ = black_box(key_pair.public().modulus_len());
+    rsa_public_key(key_pair.public());
+}
+
+fn rsa_public_key(key: &rsa::PublicKey) {
+    for value in [key.modulus(), key.exponent()] {
+        let _ = black_box((value.first_byte(), value.big_endian_without_leading_zero()));
+    }
+    let components = rsa::PublicKeyComponents {
+        n: key.modulus().big_endian_without_leading_zero(),
+        e: key.exponent().big_endian_without_leading_zero(),
+    };
+    let _ = black_box(components.as_der().map(|d| d.as_ref().len()));
+    let encrypting: Result<rsa::PublicEncryptingKey, _> = components.try_into();
+    let _ = black_box(encrypting.map(|k| k.key_size_bytes()));
 }
 
 fn exercise_rsa_encryption() {
@@ -438,7 +497,15 @@ fn exercise_hmac_hkdf() {
         ctx.update(opaque_slice(&data));
         let _ = black_box(ctx.sign());
         let _ = black_box(hmac::Key::generate(mac, &rng).is_ok());
+        let mut out = [0u8; 300];
+        let out = black_box(&mut out)
+            .get_mut(..black_box(40))
+            .unwrap_or_default();
+        let _ = black_box(hmac::sign_to_buffer(&key, opaque_slice(&data), out).is_ok());
 
+        drop(black_box(
+            hkdf::Salt::none(kdf).extract(opaque_slice(&data)),
+        ));
         let prk = hkdf::Salt::new(kdf, opaque_slice(&data)).extract(opaque_slice(&data));
         let info = [opaque_slice(&data)];
         let mut out = [0u8; 300];
@@ -464,6 +531,9 @@ fn exercise_hmac_hkdf() {
         if let Ok(okm) = prk.expand(&info, black_box(&aead::AES_SIV_CMAC_512)) {
             drop(black_box(UnboundKey::from(okm)));
         }
+        if let Ok(okm) = prk.expand(&info, black_box(&cipher::AES_256_XTS)) {
+            drop(black_box(UnboundCipherKey::from(okm)));
+        }
         drop(black_box(hkdf::Prk::new_less_safe(
             kdf,
             opaque_slice(&data),
@@ -473,6 +543,65 @@ fn exercise_hmac_hkdf() {
         opaque_slice(&data),
         opaque_len(&data, 299),
     ));
+}
+
+fn exercise_pbkdf2_openssh_quic() {
+    let data = [0x5au8; 300];
+    let iterations = black_box(NonZeroU32::MIN);
+    for algorithm in [
+        pbkdf2::PBKDF2_HMAC_SHA1,
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        pbkdf2::PBKDF2_HMAC_SHA384,
+        pbkdf2::PBKDF2_HMAC_SHA512,
+        pbkdf2::PBKDF2_HMAC_SHA3_224,
+        pbkdf2::PBKDF2_HMAC_SHA3_256,
+        pbkdf2::PBKDF2_HMAC_SHA3_384,
+        pbkdf2::PBKDF2_HMAC_SHA3_512,
+    ] {
+        let algorithm = black_box(algorithm);
+        let mut out = [0u8; 300];
+        pbkdf2::derive(
+            algorithm,
+            iterations,
+            opaque_slice(&data),
+            opaque_slice(&data),
+            black_box(&mut out)
+                .get_mut(..black_box(200))
+                .unwrap_or_default(),
+        );
+        let _ = black_box(pbkdf2::verify(
+            algorithm,
+            iterations,
+            opaque_slice(&data),
+            opaque_slice(&data),
+            opaque_slice(&out),
+        ));
+    }
+    let key = black_box([0x5au8; openssh::KEY_LEN]);
+    let sequence_number = black_box(7);
+    let mut packet = [0u8; 300];
+    let packet = black_box(&mut packet)
+        .get_mut(..black_box(3))
+        .unwrap_or_default();
+    let mut tag = black_box([0u8; openssh::TAG_LEN]);
+    openssh::SealingKey::new(&key).seal_in_place(sequence_number, packet, &mut tag);
+    let opening = openssh::OpeningKey::new(&key);
+    let _ = black_box(opening.decrypt_packet_length(sequence_number, black_box([0; 4])));
+    let _ = black_box(opening.open_in_place(sequence_number, packet, &tag).is_ok());
+
+    let prk = hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, opaque_slice(&data));
+    for algorithm in [&quic::AES_128, &quic::AES_256, &quic::CHACHA20] {
+        let algorithm = black_box(algorithm);
+        let _ = black_box((algorithm.key_len(), algorithm.sample_len()));
+        if let Ok(key) = quic::HeaderProtectionKey::new(algorithm, opaque_len(&data, 32)) {
+            let _ = black_box(key.new_mask(opaque_slice(&data)));
+            let _ = black_box(key.algorithm());
+        }
+        if let Ok(okm) = prk.expand(&[opaque_slice(&data)], algorithm) {
+            let key = quic::HeaderProtectionKey::from(okm);
+            let _ = black_box(key.new_mask(opaque_len(&data, 16)));
+        }
+    }
 }
 
 /// [`ParsedPublicKey`] from `key` and from junk, and their encodings.
@@ -585,8 +714,48 @@ fn exercise_aead() {
                 Aad::empty(),
                 tag,
                 black_box(&mut in_out[..]),
+                black_box(7usize)..,
             ));
         }
+        aead_scatter_gather(&key, &data);
+    }
+}
+
+fn aead_scatter_gather(key: &LessSafeKey, data: &[u8; 300]) {
+    let mut in_out = *data;
+    let mut out = [0u8; 300];
+    let out = black_box(&mut out[..]);
+    if let Ok(n) = Nonce::try_assume_unique_for_key(opaque_len(data, 12)) {
+        let _ = black_box(key.open_separate_gather(
+            n,
+            Aad::empty(),
+            opaque_slice(data),
+            opaque_len(data, 16),
+            out.get_mut(..black_box(137)).unwrap_or_default(),
+        ));
+    }
+    let (mut extra_out, extra_in) = ([0u8; 32], opaque_len(data, 1));
+    let extra_out = black_box(&mut extra_out[..])
+        .get_mut(..black_box(17))
+        .unwrap_or_default();
+    if let Ok(n) = Nonce::try_assume_unique_for_key(opaque_len(data, 12)) {
+        let _ = black_box(key.seal_in_place_scatter(
+            n,
+            Aad::empty(),
+            black_box(&mut in_out[..]),
+            extra_in,
+            extra_out,
+        ));
+    }
+    if let Ok(n) = Nonce::try_assume_unique_for_key(opaque_len(data, 12)) {
+        let _ = black_box(key.seal_out_of_place_scatter(
+            n,
+            Aad::empty(),
+            opaque_slice(data),
+            out.get_mut(..black_box(137)).unwrap_or_default(),
+            extra_in,
+            extra_out,
+        ));
     }
 }
 
@@ -648,8 +817,8 @@ fn exercise_chacha_poly1305() {
 
 /// Matching encrypting and decrypting constructors for one mode.
 type Pair = (
-    fn(UnboundCipherKey) -> Result<EncryptingKey, tachyon_crypto::error::Unspecified>,
-    fn(UnboundCipherKey) -> Result<DecryptingKey, tachyon_crypto::error::Unspecified>,
+    fn(UnboundCipherKey) -> Result<EncryptingKey, Unspecified>,
+    fn(UnboundCipherKey) -> Result<DecryptingKey, Unspecified>,
 );
 
 fn exercise_cipher() {
@@ -702,12 +871,73 @@ fn exercise_cipher() {
         for padded in [
             PaddedBlockDecryptingKey::cbc_pkcs7,
             PaddedBlockDecryptingKey::ecb_pkcs7,
+            PaddedBlockDecryptingKey::cbc_iso10126,
         ] {
             if let Ok(Ok(k)) = key().map(padded) {
                 let mut in_out = data;
                 let _ = black_box(k.decrypt(black_box(&mut in_out[..]), context().into()));
             }
         }
+        streaming_cipher(&key, &context, &data);
+    }
+}
+
+/// Every streaming mode, with pieces and output buffers of opaque lengths.
+fn streaming_cipher(
+    key: &dyn Fn() -> Result<UnboundCipherKey, Unspecified>,
+    context: &dyn Fn() -> EncryptionContext,
+    data: &[u8; 300],
+) {
+    type LessSafe =
+        fn(UnboundCipherKey, EncryptionContext) -> Result<StreamingEncryptingKey, Unspecified>;
+    type Decrypting = fn(
+        UnboundCipherKey,
+        cipher::DecryptionContext,
+    ) -> Result<StreamingDecryptingKey, Unspecified>;
+    let random = [
+        StreamingEncryptingKey::ctr,
+        StreamingEncryptingKey::cfb128,
+        StreamingEncryptingKey::cbc_pkcs7,
+        StreamingEncryptingKey::ecb_pkcs7,
+    ];
+    let less_safe: [LessSafe; 3] = [
+        StreamingEncryptingKey::less_safe_ctr,
+        StreamingEncryptingKey::less_safe_cfb128,
+        StreamingEncryptingKey::less_safe_cbc_pkcs7,
+    ];
+    let decrypting: [Decrypting; 4] = [
+        StreamingDecryptingKey::ctr,
+        StreamingDecryptingKey::cfb128,
+        StreamingDecryptingKey::cbc_pkcs7,
+        StreamingDecryptingKey::ecb_pkcs7,
+    ];
+    let piece = opaque_len(data, 37);
+    let mut out = [0u8; 400];
+    let out = black_box(&mut out[..])
+        .get_mut(..black_box(41))
+        .unwrap_or_default();
+    let encrypting = random
+        .map(|new| key().and_then(new))
+        .into_iter()
+        .chain(less_safe.map(|new| key().and_then(|k| new(k, context()))));
+    for k in encrypting {
+        let Ok(mut k) = k else { continue };
+        let _ = black_box((k.mode(), k.algorithm()));
+        if let Ok(mut update) = k.update(piece, out) {
+            let _ = black_box((update.written().len(), update.remainder().len()));
+            let _ = black_box(update.remainder_mut().len());
+        }
+        let _ = black_box(k.less_safe_update(piece, out).is_ok());
+        let _ = black_box(k.finish(out).map(|(_, u)| u.written().len()));
+    }
+    for new in decrypting {
+        let Ok(mut k) = key().and_then(|k| new(k, context().into())) else {
+            continue;
+        };
+        let _ = black_box((k.mode(), k.algorithm()));
+        let _ = black_box(k.update(piece, out).map(|u| u.written().len()));
+        let _ = black_box(k.less_safe_update(piece, out).map(|u| u.written().len()));
+        let _ = black_box(k.finish(out).map(|u| u.written().len()));
     }
 }
 
@@ -719,6 +949,11 @@ fn exercise_mac_and_wrap() {
             let _ = black_box(ctx.update(opaque_slice(&data)));
             let _ = black_box(ctx.clone().sign());
             let _ = black_box(ctx.verify(opaque_len(&data, 16)));
+            let mut out = [0u8; 300];
+            let out = black_box(&mut out)
+                .get_mut(..black_box(15))
+                .unwrap_or_default();
+            let _ = black_box(cmac::sign_to_buffer(&key, opaque_slice(&data), out).is_ok());
             let _ = black_box(cmac::verify(
                 &key,
                 opaque_slice(&data),
@@ -851,23 +1086,9 @@ fn probe() {
     black_box(dst);
 }
 
-/// Nonces from a counter that runs out after `u8::MAX` uses.
-struct Counter(u8);
-
-impl aead::NonceSequence for Counter {
-    fn advance(&mut self) -> Result<Nonce, tachyon_crypto::error::Unspecified> {
-        self.0 = self
-            .0
-            .checked_add(1)
-            .ok_or(tachyon_crypto::error::Unspecified)?;
-        let mut nonce = [0; aead::NONCE_LEN];
-        nonce[0] = self.0;
-        Ok(Nonce::assume_unique_for_key(nonce))
-    }
-}
-
 /// [`aead::SealingKey`] and [`aead::OpeningKey`] with a [`aead::NonceSequence`].
 fn exercise_bound_keys() {
+    use aead::nonce_sequence::{Counter32Builder, Counter64Builder};
     use aead::{BoundKey, OpeningKey, SealingKey};
     let data = [0x5au8; 300];
     let algorithm = black_box(&aead::AES_256_GCM);
@@ -877,14 +1098,31 @@ fn exercise_bound_keys() {
     ) else {
         return;
     };
-    let mut sealing = SealingKey::new(sealing, Counter(black_box(0)));
-    let mut opening = OpeningKey::new(opening, Counter(black_box(0)));
+    let counter32 = Counter32Builder::new()
+        .identifier(black_box([7u8; 8]))
+        .counter(black_box(u32::MAX))
+        .limit(black_box(3))
+        .build();
+    let counter64 = Counter64Builder::default()
+        .identifier(black_box([7u8; 4]))
+        .counter(black_box(u64::MAX))
+        .build();
+    let _ = black_box((
+        counter32.identifier(),
+        counter32.counter(),
+        counter32.limit(),
+    ));
+    let _ = black_box((counter64.generated(), counter64.limit()));
+    let mut sealing = SealingKey::new(sealing, counter32);
+    let mut opening = OpeningKey::new(opening, counter64);
     let _ = black_box((sealing.algorithm(), opening.algorithm()));
     let mut buffer = Buffer {
         bytes: [0x5a; 400],
         len: black_box(137),
     };
     let _ = black_box(sealing.seal_in_place_append_tag(Aad::empty(), &mut buffer));
+    #[allow(deprecated, reason = "the deprecated alias is public API too")]
+    let _ = black_box(sealing.seal_in_place(Aad::empty(), &mut buffer));
     let mut in_out = data;
     let _ = black_box(sealing.seal_in_place_separate_tag(Aad::empty(), &mut in_out[..]));
     let _ = black_box(
@@ -898,6 +1136,24 @@ fn exercise_bound_keys() {
             .open_within(Aad::empty(), &mut in_out[..], range)
             .is_ok(),
     );
+    if let Ok(seal) = sealing.prepare_nonce() {
+        let _ = black_box(seal.nonce().as_ref().len());
+        let _ = black_box(seal.seal_in_place_separate_tag(Aad::empty(), &mut in_out[..]));
+    }
+    if let Ok(seal) = sealing.prepare_nonce() {
+        let _ = black_box(seal.seal_in_place_append_tag(Aad::empty(), &mut buffer));
+    }
+    if let Ok(open) = opening.prepare_nonce() {
+        let _ = black_box(open.nonce().as_ref().len());
+        let _ = black_box(open.open_in_place(Aad::empty(), &mut in_out[..]).is_ok());
+    }
+    if let Ok(open) = opening.prepare_nonce() {
+        let range = black_box(19usize)..;
+        let _ = black_box(
+            open.open_within(Aad::empty(), &mut in_out[..], range)
+                .is_ok(),
+        );
+    }
 }
 
 /// Lengths, identifiers and other accessors.
@@ -916,6 +1172,9 @@ fn exercise_accessors() {
     let cmac = black_box(cmac::AES_192);
     let _ = black_box((cmac.key_len(), cmac.tag_len()));
     let _ = black_box(black_box(hmac::HMAC_SHA384).digest_algorithm());
+    let _ = black_box(black_box(hmac::HMAC_SHA384).tag_len());
+    tachyon_crypto::init();
+    let _ = black_box(tachyon_crypto::try_fips_mode());
     let _ = black_box(black_box(hkdf::HKDF_SHA512).hmac_algorithm());
     let size = black_box(rsa::KeySize::Rsa4096);
     let _ = black_box((size.len(), size.is_empty()));
@@ -926,6 +1185,8 @@ fn exercise_accessors() {
     let nonce = Nonce::assume_unique_for_key(black_box([0; aead::NONCE_LEN]));
     let _ = black_box(Nonce::try_assume_unique_for_key(opaque_slice(&data)).is_ok());
     black_box(nonce);
+    black_box(Nonce::from(black_box(&[0x5au8; 16])));
+    black_box(Nonce::from(black_box(&[7u32; 3])));
 }
 
 fn exercise_kem() {
@@ -959,7 +1220,7 @@ fn exercise_kem() {
 }
 
 fn exercise_pqdsa() {
-    use tachyon_crypto::encoding::{AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw};
+    use tachyon_crypto::encoding::{AsRawBytes, PqdsaPrivateKeyRaw, PqdsaSeedRaw};
     use tachyon_crypto::signature::PqdsaKeyPair;
     let junk = [0x5au8; 5000];
     let mut sig = [0u8; 7856];
@@ -1037,6 +1298,8 @@ fn exercise_pqdsa() {
         let _ = black_box(der.map(|d| d.as_ref().len()));
         let raw: Result<PqdsaPrivateKeyRaw<'_>, _> = private.as_raw_bytes();
         let _ = black_box(raw.map(|r| r.as_ref().len()));
+        let seed: Result<PqdsaSeedRaw<'_>, _> = private.as_raw_bytes();
+        let _ = black_box(seed.map(|r| r.as_ref().len()));
         let _ = black_box(key_pair.public_key().as_der().map(|d| d.as_ref().len()));
         let Ok(len) = key_pair.sign(black_box(b"msg"), black_box(&mut sig[..])) else {
             return;
@@ -1046,5 +1309,133 @@ fn exercise_pqdsa() {
             peer.verify(b"msg", sig.get(..len).unwrap_or_default())
                 .is_ok(),
         );
+    }
+}
+
+fn exercise_kdf() {
+    use tachyon_crypto::kdf::{
+        self, KbkdfCtrHmacAlgorithmId as Kb, SskdfDigestAlgorithmId as Sd,
+        SskdfHmacAlgorithmId as Sh,
+    };
+    use tachyon_crypto::tls_prf;
+    let data = [0x5au8; 300];
+    let mut out = [0u8; 300];
+    let out = black_box(&mut out[..])
+        .get_mut(..black_box(137))
+        .unwrap_or_default();
+    for (kb, sd, sh) in [
+        (Kb::Sha224, Sd::Sha224, Sh::Sha224),
+        (Kb::Sha256, Sd::Sha256, Sh::Sha256),
+        (Kb::Sha384, Sd::Sha384, Sh::Sha384),
+        (Kb::Sha512, Sd::Sha512, Sh::Sha512),
+        (Kb::Sha512_224, Sd::Sha512_224, Sh::Sha512_224),
+        (Kb::Sha512_256, Sd::Sha512_256, Sh::Sha512_256),
+        (Kb::Sha3_224, Sd::Sha3_224, Sh::Sha3_224),
+        (Kb::Sha3_256, Sd::Sha3_256, Sh::Sha3_256),
+        (Kb::Sha3_384, Sd::Sha3_384, Sh::Sha3_384),
+        (Kb::Sha3_512, Sd::Sha3_512, Sh::Sha3_512),
+    ] {
+        if let Some(alg) = kdf::get_kbkdf_ctr_hmac_algorithm(black_box(kb)) {
+            let _ = black_box(alg.id());
+            let _ = black_box(kdf::kbkdf_ctr_hmac(
+                alg,
+                opaque_slice(&data),
+                opaque_slice(&data),
+                out,
+            ));
+        }
+        if let Some(alg) = kdf::get_sskdf_digest_algorithm(black_box(sd)) {
+            let _ = black_box(alg.id());
+            let _ = black_box(kdf::sskdf_digest(
+                alg,
+                opaque_slice(&data),
+                opaque_slice(&data),
+                out,
+            ));
+        }
+        if let Some(alg) = kdf::get_sskdf_hmac_algorithm(black_box(sh)) {
+            let _ = black_box(alg.id());
+            let _ = black_box(kdf::sskdf_hmac(
+                alg,
+                opaque_slice(&data),
+                opaque_slice(&data),
+                opaque_slice(&data),
+                out,
+            ));
+        }
+    }
+    for alg in [&tls_prf::P_SHA256, &tls_prf::P_SHA384, &tls_prf::P_SHA512] {
+        let secret = || tls_prf::Secret::new(black_box(alg), opaque_slice(&data));
+        if let Ok(s) = secret() {
+            let derived = s.derive(opaque_len(&data, 13), opaque_slice(&data), black_box(48));
+            let _ = black_box(derived.map(<[u8; 48]>::try_from));
+        }
+        if let Ok(s) = secret() {
+            let _ = black_box(
+                s.derive_with_seed_concatination(
+                    opaque_len(&data, 13),
+                    opaque_len(&data, 32),
+                    opaque_len(&data, 32),
+                    black_box(137),
+                )
+                .map(|d| d.as_ref().len()),
+            );
+        }
+    }
+}
+
+fn exercise_tls_records() {
+    use aead::{TlsProtocolId, TlsRecordOpeningKey, TlsRecordSealingKey};
+    let data = [0x5au8; 300];
+    let mut out = [0u8; 300];
+    let out = black_box(&mut out[..])
+        .get_mut(..black_box(137))
+        .unwrap_or_default();
+    for protocol in [TlsProtocolId::TLS12, TlsProtocolId::TLS13] {
+        let algorithm = black_box(&aead::AES_256_GCM);
+        let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
+        if let Ok(mut key) = TlsRecordSealingKey::new(algorithm, protocol, opaque_len(&data, 32)) {
+            let _ = black_box((key.algorithm(), key.tls_protocol_id()));
+            let mut buffer = Buffer {
+                bytes: [0x5a; 400],
+                len: black_box(137),
+            };
+            if let Ok(n) = nonce() {
+                let _ = black_box(key.seal_in_place_append_tag(n, Aad::empty(), &mut buffer));
+            }
+            let mut in_out = data;
+            if let Ok(n) = nonce() {
+                let _ = black_box(key.seal_in_place_separate_tag(n, Aad::empty(), &mut in_out[..]));
+            }
+            let mut extra_out = [0u8; 32];
+            if let Ok(n) = nonce() {
+                let _ = black_box(
+                    key.seal_out_of_place_scatter(
+                        n,
+                        Aad::empty(),
+                        opaque_slice(&data),
+                        out,
+                        opaque_len(&data, 1),
+                        black_box(&mut extra_out[..])
+                            .get_mut(..black_box(17))
+                            .unwrap_or_default(),
+                    ),
+                );
+            }
+        }
+        if let Ok(key) = TlsRecordOpeningKey::new(algorithm, protocol, opaque_len(&data, 32)) {
+            let _ = black_box((key.algorithm(), key.tls_protocol_id()));
+            let mut in_out = data;
+            if let Ok(n) = nonce() {
+                let _ = black_box(key.open_in_place(n, Aad::empty(), &mut in_out[..]).is_ok());
+            }
+            if let Ok(n) = nonce() {
+                let range = black_box(19usize)..;
+                let _ = black_box(
+                    key.open_within(n, Aad::empty(), &mut in_out[..], range)
+                        .is_ok(),
+                );
+            }
+        }
     }
 }

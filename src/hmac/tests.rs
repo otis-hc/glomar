@@ -89,8 +89,10 @@ where
 type Oracle = fn(&[u8], &[u8]) -> Vec<u8>;
 
 /// Every algorithm, with `RustCrypto`'s HMAC over the same hash.
-const ALGORITHMS: [(Algorithm, Oracle); 9] = [
+const ALGORITHMS: [(Algorithm, Oracle); 11] = [
     (HMAC_SHA1_FOR_LEGACY_USE_ONLY, rustcrypto::<::sha1::Sha1>),
+    (HMAC_SHA512_224, rustcrypto::<::sha2::Sha512_224>),
+    (HMAC_SHA512_256, rustcrypto::<::sha2::Sha512_256>),
     (HMAC_SHA224, rustcrypto::<::sha2::Sha224>),
     (HMAC_SHA256, rustcrypto::<::sha2::Sha256>),
     (HMAC_SHA384, rustcrypto::<::sha2::Sha384>),
@@ -111,10 +113,15 @@ fn matches_rustcrypto_incrementally() {
             let key = random(rand::random_range(0..300));
             let msg = random(rand::random_range(0..300));
             let cut = rand::random_range(0..=msg.len());
-            let mut ctx = Context::with_key(&Key::new(ours, &key));
+            let key_value = Key::new(ours, &key);
+            let mut ctx = Context::with_key(&key_value);
             ctx.update(&msg[..cut]);
             ctx.update(&msg[cut..]);
             assert_eq!(ctx.sign().as_ref(), theirs(&key, &msg), "{ours:?}");
+            let mut out = random(ours.tag_len() + rand::random_range(0..8));
+            let tag = sign_to_buffer(&key_value, &msg, &mut out).unwrap();
+            assert_eq!(tag, theirs(&key, &msg), "{ours:?}");
+            assert!(sign_to_buffer(&key_value, &msg, &mut out[..ours.tag_len() - 1]).is_err());
         }
     }
 }

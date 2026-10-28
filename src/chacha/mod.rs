@@ -285,14 +285,13 @@ fn apply_keystream_with(tier: ChaChaTier, state: &mut [u32; 16], in_out: &mut [u
 
 /// XORs `N` keystream blocks at a time from `blocks` into `in_out` while
 /// more than `min` bytes remain, and returns the rest. The last group may be
-/// partial.
+/// partial; the counter advances by the blocks it used.
 fn xor_blocks<'a, const N: usize>(
     state: &mut [u32; 16],
     mut in_out: &'a mut [u8],
     min: usize,
     blocks: impl Fn(&[u32; 16]) -> [[u8; BLOCK_LEN]; N],
 ) -> &'a mut [u8] {
-    let step = u32::try_from(N).unwrap_or_default();
     while in_out.len() > min {
         let mut keystream = blocks(state);
         let len = in_out.len().min(size_of::<[[u8; BLOCK_LEN]; N]>());
@@ -301,7 +300,9 @@ fn xor_blocks<'a, const N: usize>(
             *b ^= k;
         }
         overwrite(&mut keystream, [[0; BLOCK_LEN]; N]);
-        state[12] = state[12].wrapping_add(step);
+        // The blocks used, not `N`: a later call continues the keystream.
+        let used = u32::try_from(len.div_ceil(BLOCK_LEN)).unwrap_or_default();
+        state[12] = state[12].wrapping_add(used);
         in_out = rest;
     }
     in_out

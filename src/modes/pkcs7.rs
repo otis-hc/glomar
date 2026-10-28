@@ -1,4 +1,5 @@
-//! PKCS#7 padding (RFC 5652 §6.3) for 16-byte blocks.
+//! PKCS#7 padding (RFC 5652 §6.3) for 16-byte blocks, and ISO/IEC 10126-2
+//! unpadding.
 
 use crate::block::{BLOCK_LEN, Block};
 use crate::platform::ct::Choice;
@@ -40,6 +41,17 @@ pub(crate) fn unpad(data: &[u8]) -> (Choice, usize) {
         bad |= u32::from(Choice::from_bit(inside).mask() & (byte ^ n));
     }
     let valid = Choice::is_zero(u64::from(bad));
+    let len = data.len().wrapping_sub(usize::from(n & valid.mask()));
+    (valid, len)
+}
+
+/// As [`unpad`] for ISO/IEC 10126-2 padding, whose bytes before the length
+/// are random: only the length byte is checked.
+pub(crate) fn unpad_iso10126(data: &[u8]) -> (Choice, usize) {
+    let Some((_, &[.., n])) = data.split_last_chunk::<BLOCK_LEN>() else {
+        return (Choice::from_bit(0), 0);
+    };
+    let valid = Choice::is_zero(u64::from(u32::from(n).wrapping_sub(1) >> 4));
     let len = data.len().wrapping_sub(usize::from(n & valid.mask()));
     (valid, len)
 }

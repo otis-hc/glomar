@@ -141,6 +141,26 @@ fn matches_ring() {
         let public_key = ours.public_key().as_ref();
         assert_eq!(public_key, ring_key.public().as_ref());
         let components = PublicKeyComponents::<Vec<u8>>::from(ours.public_key());
+        let spki = ours.public_key().as_der().unwrap();
+        assert_eq!(components.as_der().unwrap().as_ref(), spki.as_ref());
+        let encrypting: PublicEncryptingKey = components.clone().try_into().unwrap();
+        assert_eq!(encrypting.as_der().unwrap().as_ref(), spki.as_ref());
+        for der in [public_key, spki.as_ref()] {
+            let parsed = PublicKey::from_der(der).unwrap();
+            assert_eq!(parsed.as_ref(), public_key);
+            assert_eq!(
+                parsed.modulus().big_endian_without_leading_zero(),
+                components.n
+            );
+            assert_eq!(
+                parsed.exponent().big_endian_without_leading_zero(),
+                components.e
+            );
+        }
+        let n_bits =
+            components.n.len() * 8 - usize::try_from(components.n[0].leading_zeros()).unwrap();
+        let reported = RsaParameters::public_modulus_len(public_key).unwrap();
+        assert_eq!(usize::try_from(reported).unwrap(), n_bits);
         let cases: [(_, &'static dyn theirs::RsaEncoding, _, _); 4] = [
             (
                 &RSA_PKCS1_SHA256,
@@ -189,6 +209,11 @@ fn matches_ring() {
                 .verify(&msg, &ring_sig)
                 .unwrap();
             components.verify(verify, &msg, &ring_sig).unwrap();
+            components
+                .to_parsed_public_key(verify)
+                .unwrap()
+                .verify_digest_sig(&digest::digest(verify.encoding.digest(), &msg), &ring_sig)
+                .unwrap();
         }
     }
 }

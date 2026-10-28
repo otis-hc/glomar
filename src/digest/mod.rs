@@ -36,6 +36,30 @@ pub const MAX_OUTPUT_LEN: usize = 64;
 /// The longest block of any [`Algorithm`] (the SHA3-224 rate), in bytes.
 pub const MAX_BLOCK_LEN: usize = 144;
 
+/// The longest [`Algorithm::chaining_len`], in bytes.
+pub const MAX_CHAINING_LEN: usize = MAX_OUTPUT_LEN;
+
+/// The output length of [`SHA1_FOR_LEGACY_USE_ONLY`], in bytes.
+pub const SHA1_OUTPUT_LEN: usize = 20;
+/// The output length of [`SHA224`], in bytes.
+pub const SHA224_OUTPUT_LEN: usize = 28;
+/// The output length of [`SHA256`], in bytes.
+pub const SHA256_OUTPUT_LEN: usize = 32;
+/// The output length of [`SHA384`], in bytes.
+pub const SHA384_OUTPUT_LEN: usize = 48;
+/// The output length of [`SHA512`], in bytes.
+pub const SHA512_OUTPUT_LEN: usize = 64;
+/// The output length of [`SHA512_256`], in bytes.
+pub const SHA512_256_OUTPUT_LEN: usize = 32;
+/// The output length of [`SHA3_224`], in bytes.
+pub const SHA3_224_OUTPUT_LEN: usize = 28;
+/// The output length of [`SHA3_256`], in bytes.
+pub const SHA3_256_OUTPUT_LEN: usize = 32;
+/// The output length of [`SHA3_384`], in bytes.
+pub const SHA3_384_OUTPUT_LEN: usize = 48;
+/// The output length of [`SHA3_512`], in bytes.
+pub const SHA3_512_OUTPUT_LEN: usize = 64;
+
 /// A hash algorithm.
 pub struct Algorithm {
     id: Id,
@@ -71,6 +95,17 @@ impl Algorithm {
     pub const fn block_len(&self) -> usize {
         self.block_len
     }
+
+    /// The length of the SHA-1/SHA-2 chaining value in bytes, as in `ring`.
+    /// SHA-3 reports its output length, as `aws-lc-rs` does.
+    #[must_use]
+    pub const fn chaining_len(&self) -> usize {
+        match self.id {
+            Id::Sha224 | Id::Sha256 => SHA256_OUTPUT_LEN,
+            Id::Sha384 | Id::Sha512 | Id::Sha512_224 | Id::Sha512_256 => SHA512_OUTPUT_LEN,
+            _ => self.output_len,
+        }
+    }
 }
 
 impl PartialEq for Algorithm {
@@ -88,7 +123,7 @@ impl fmt::Debug for Algorithm {
 }
 
 macro_rules! algorithm {
-    ($(#[$doc:meta])* $name:ident, $id:ident, $output:literal, $block:literal) => {
+    ($(#[$doc:meta])* $name:ident, $id:ident, $output:expr, $block:literal) => {
         $(#[$doc])*
         pub static $name: Algorithm = Algorithm {
             id: Id::$id,
@@ -101,27 +136,27 @@ macro_rules! algorithm {
 
 algorithm!(/// SHA-1 (FIPS 180-4), broken for collision resistance: only for
     /// legacy protocols that require it, such as HMAC-SHA-1.
-    SHA1_FOR_LEGACY_USE_ONLY, Sha1, 20, 64);
+    SHA1_FOR_LEGACY_USE_ONLY, Sha1, SHA1_OUTPUT_LEN, 64);
 algorithm!(/// SHA-224 (FIPS 180-4).
-    SHA224, Sha224, 28, 64);
+    SHA224, Sha224, SHA224_OUTPUT_LEN, 64);
 algorithm!(/// SHA-256 (FIPS 180-4).
-    SHA256, Sha256, 32, 64);
+    SHA256, Sha256, SHA256_OUTPUT_LEN, 64);
 algorithm!(/// SHA-384 (FIPS 180-4).
-    SHA384, Sha384, 48, 128);
+    SHA384, Sha384, SHA384_OUTPUT_LEN, 128);
 algorithm!(/// SHA-512 (FIPS 180-4).
-    SHA512, Sha512, 64, 128);
+    SHA512, Sha512, SHA512_OUTPUT_LEN, 128);
 algorithm!(/// SHA-512/224 (FIPS 180-4).
     SHA512_224, Sha512_224, 28, 128);
 algorithm!(/// SHA-512/256 (FIPS 180-4).
-    SHA512_256, Sha512_256, 32, 128);
+    SHA512_256, Sha512_256, SHA512_256_OUTPUT_LEN, 128);
 algorithm!(/// SHA3-224 (FIPS 202).
-    SHA3_224, Sha3_224, 28, 144);
+    SHA3_224, Sha3_224, SHA3_224_OUTPUT_LEN, 144);
 algorithm!(/// SHA3-256 (FIPS 202).
-    SHA3_256, Sha3_256, 32, 136);
+    SHA3_256, Sha3_256, SHA3_256_OUTPUT_LEN, 136);
 algorithm!(/// SHA3-384 (FIPS 202).
-    SHA3_384, Sha3_384, 48, 104);
+    SHA3_384, Sha3_384, SHA3_384_OUTPUT_LEN, 104);
 algorithm!(/// SHA3-512 (FIPS 202).
-    SHA3_512, Sha3_512, 64, 72);
+    SHA3_512, Sha3_512, SHA3_512_OUTPUT_LEN, 72);
 
 #[derive(Clone)]
 enum State {
@@ -228,6 +263,25 @@ pub struct Digest {
 }
 
 impl Digest {
+    /// A digest from `digest`, a value computed elsewhere with `algorithm`.
+    /// Nothing checks that it is one.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`](crate::error::Unspecified) if `digest` is not
+    /// `algorithm.output_len()` bytes.
+    pub fn import_less_safe(
+        digest: &[u8],
+        algorithm: &'static Algorithm,
+    ) -> Result<Self, crate::error::Unspecified> {
+        if digest.len() != algorithm.output_len {
+            return Err(crate::error::Unspecified);
+        }
+        let mut value = [0; MAX_OUTPUT_LEN];
+        copy_prefix(&mut value, digest);
+        Ok(Self { value, algorithm })
+    }
+
     /// The algorithm that produced this digest.
     #[must_use]
     pub const fn algorithm(&self) -> &'static Algorithm {

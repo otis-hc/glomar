@@ -62,10 +62,19 @@ use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
 use limits::{Limits, Usage};
 
+mod bound;
+pub mod chacha20_poly1305_openssh;
 mod limits;
+pub mod nonce_sequence;
+pub mod quic;
 mod randomized;
+mod tls;
 
+pub use bound::{
+    BoundKey, OpeningKey, OpeningKeyPreparedNonce, SealingKey, SealingKeyPreparedNonce,
+};
 pub use randomized::RandomizedNonceKey;
+pub use tls::{TlsProtocolId, TlsRecordOpeningKey, TlsRecordSealingKey};
 
 /// The recommended nonce length in bytes, as in `ring`.
 pub const NONCE_LEN: usize = 12;
@@ -121,9 +130,15 @@ macro_rules! modes {
                 }
             }
 
-            fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
+            fn seal(
+                &self,
+                nonce: &[u8],
+                aad: &[u8],
+                in_out: &mut [u8],
+                extra: &mut [u8],
+            ) -> Option<Block> {
                 match self {
-                    $(Self::$id(k) => k.seal(nonce, aad, in_out),)+
+                    $(Self::$id(k) => k.seal_split(nonce, aad, in_out, extra),)+
                     Self::Unusable => None,
                 }
             }
@@ -149,6 +164,17 @@ modes! {
     Siv => siv::Key<Aes>,
     ChaCha20Poly1305 => chacha20_poly1305::Key<12>,
     XChaCha20Poly1305 => chacha20_poly1305::Key<24>,
+}
+
+impl Id {
+    /// Whether the mode seals a message split across two buffers, as
+    /// `LessSafeKey`'s scatter seals need for a non-empty `extra_in`.
+    const fn splits(self) -> bool {
+        matches!(
+            self,
+            Self::Gcm | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305
+        )
+    }
 }
 
 impl Algorithm {
@@ -332,6 +358,34 @@ impl Nonce {
     }
 }
 
+impl From<&[u8; NONCE_LEN]> for Nonce {
+    fn from(bytes: &[u8; NONCE_LEN]) -> Self {
+        Self::assume_unique_for_key(*bytes)
+    }
+}
+
+/// The first [`NONCE_LEN`] bytes of a 16-byte IV, as in `aws-lc-rs`.
+impl From<&[u8; 16]> for Nonce {
+    fn from(iv: &[u8; 16]) -> Self {
+        let mut bytes = [0; NONCE_LEN];
+        bytes.iter_mut().zip(iv).for_each(|(b, v)| *b = *v);
+        Self::assume_unique_for_key(bytes)
+    }
+}
+
+/// Little-endian words, as in `aws-lc-rs`.
+impl From<&[u32; 3]> for Nonce {
+    fn from(words: &[u32; 3]) -> Self {
+        let mut bytes = [0; NONCE_LEN];
+        let (chunks, _) = bytes.as_chunks_mut::<4>();
+        chunks
+            .iter_mut()
+            .zip(words)
+            .for_each(|(b, w)| *b = w.to_le_bytes());
+        Self::assume_unique_for_key(bytes)
+    }
+}
+
 impl AsRef<[u8]> for Nonce {
     fn as_ref(&self) -> &[u8] {
         self.bytes.get(..self.len).unwrap_or_default()
@@ -357,7 +411,7 @@ pub trait NonceSequence {
 }
 
 /// Associated data: authenticated, not encrypted.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Aad<A>(A);
 
 impl<A: AsRef<[u8]>> Aad<A> {
@@ -384,14 +438,6 @@ impl<A> Aad<A> {
 impl<A: AsRef<[u8]>> AsRef<[u8]> for Aad<A> {
     fn as_ref(&self) -> &[u8] {
         self.0.as_ref()
-    }
-}
-
-impl<A: AsRef<[u8]>> fmt::Debug for Aad<A> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Aad")
-            .field(&crate::platform::hex::Hex(self.as_ref()))
-            .finish()
     }
 }
 
@@ -486,14 +532,14 @@ impl UnboundKey {
         self.algorithm
     }
 
-    /// Whether the nonce, associated data and plaintext lengths suit the
-    /// algorithm.
-    fn check(&self, nonce: &[u8], aad: &[u8], in_out: &[u8]) -> Result<(), Unspecified> {
+    /// Whether the nonce, associated data and `input_len` bytes of plaintext
+    /// suit the algorithm.
+    fn check(&self, nonce: &[u8], aad: &[u8], input_len: usize) -> Result<(), Unspecified> {
         let a = &self.algorithm;
-        let len = |x: &[u8]| u64::try_from(x.len()).map_err(|_| Unspecified);
+        let len = |x: usize| u64::try_from(x).map_err(|_| Unspecified);
         if a.nonce_lens.contains(&nonce.len())
-            && len(aad)? <= a.max_aad_len
-            && len(in_out)? <= a.max_input_len
+            && len(aad.len())? <= a.max_aad_len
+            && len(input_len)? <= a.max_input_len
         {
             Ok(())
         } else {
@@ -507,18 +553,89 @@ impl UnboundKey {
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Unspecified> {
+        self.seal_split(nonce, aad, in_out, &mut [])
+    }
+
+    /// Seals `in_out || extra` as one message, each part in place.
+    fn seal_split(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+        extra: &mut [u8],
+    ) -> Result<Tag, Unspecified> {
         let _dit = crate::platform::dit::enable();
         let (bytes, len) = nonce.into_parts();
         let nonce = bytes.get(..len).unwrap_or_default();
-        self.check(nonce, aad, in_out)?;
-        if !self
-            .usage
-            .seal(&self.algorithm.limits, aad.len(), in_out.len())
+        let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
+        self.check(nonce, aad, total)?;
+        if !(extra.is_empty() || self.algorithm.id.splits())
+            || !self.usage.seal(&self.algorithm.limits, aad.len(), total)
         {
             return Err(Unspecified);
         }
-        let full = self.inner.seal(nonce, aad, in_out).ok_or(Unspecified)?;
+        let full = self
+            .inner
+            .seal(nonce, aad, in_out, extra)
+            .ok_or(Unspecified)?;
         Ok(Tag::truncate(full, self.algorithm.tag_len))
+    }
+
+    /// Seals `in_out || extra_in` as one message: `in_out` in place, and
+    /// `extra_in`'s ciphertext and then the tag into `extra_out_and_tag`.
+    pub(crate) fn seal_scatter(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_out: &mut [u8],
+        extra_in: &[u8],
+        extra_out_and_tag: &mut [u8],
+    ) -> Result<(), Unspecified> {
+        let expected = extra_in
+            .len()
+            .checked_add(self.algorithm.tag_len)
+            .ok_or(Unspecified)?;
+        if extra_out_and_tag.len() != expected {
+            return Err(Unspecified);
+        }
+        let (extra_out, tag_out) = extra_out_and_tag.split_at_mut(extra_in.len());
+        copy(extra_out, extra_in);
+        let tag = self
+            .seal_split(nonce, aad, in_out, extra_out)
+            .inspect_err(|_| extra_out.fill(0))?;
+        copy(tag_out, tag.as_ref());
+        Ok(())
+    }
+
+    /// Whether scatter buffers fit: `out` as long as `input`, and
+    /// `extra_out_and_tag` as long as `extra_in` and the tag.
+    fn scatter_fits(&self, input: usize, out: usize, extra_in: usize, extra_out: usize) -> bool {
+        input == out && extra_in.checked_add(self.algorithm.tag_len) == Some(extra_out)
+    }
+
+    /// [`Self::seal_scatter`] from `in_plaintext` into `out_ciphertext`. A
+    /// length mismatch leaves both outputs untouched; a failed seal zeroes
+    /// them.
+    pub(crate) fn seal_out_of_place_scatter(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        in_plaintext: &[u8],
+        out_ciphertext: &mut [u8],
+        extra_in: &[u8],
+        extra_out_and_tag: &mut [u8],
+    ) -> Result<(), Unspecified> {
+        if !self.scatter_fits(
+            in_plaintext.len(),
+            out_ciphertext.len(),
+            extra_in.len(),
+            extra_out_and_tag.len(),
+        ) {
+            return Err(Unspecified);
+        }
+        copy(out_ciphertext, in_plaintext);
+        self.seal_scatter(nonce, aad, out_ciphertext, extra_in, extra_out_and_tag)
+            .inspect_err(|_| out_ciphertext.fill(0))
     }
 
     /// Decrypts `in_out` in place if `tag` is valid; otherwise zeroes it.
@@ -553,7 +670,7 @@ impl UnboundKey {
         let nonce = bytes.get(..len).unwrap_or_default();
         let tag = tag.as_ref();
         let limits = &self.algorithm.limits;
-        if self.check(nonce, aad, in_out).is_err()
+        if self.check(nonce, aad, in_out.len()).is_err()
             || tag.len() != self.algorithm.tag_len
             || !self.usage.may_open(limits, aad.len(), in_out.len())
         {
@@ -593,20 +710,30 @@ impl UnboundKey {
         in_out: &'in_out mut [u8],
         ciphertext_and_tag: RangeFrom<usize>,
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        let tag_len = self.algorithm.tag_len;
-        let start = ciphertext_and_tag.start;
-        let len = in_out
+        let tag_start = in_out
             .len()
-            .checked_sub(start)
-            .and_then(|n| n.checked_sub(tag_len))
+            .checked_sub(self.algorithm.tag_len)
             .ok_or(Unspecified)?;
-        let (rest, tag) = in_out
-            .split_at_mut_checked(start.wrapping_add(len))
-            .ok_or(Unspecified)?;
+        let (rest, tag) = in_out.split_at_mut_checked(tag_start).ok_or(Unspecified)?;
         let tag = Tag::try_from(&*tag)?;
-        rest.copy_within(start.., 0);
+        self.open_separate_within(nonce, aad, &tag, rest, ciphertext_and_tag)
+    }
+
+    /// Authenticates and decrypts `in_out[ciphertext]`, writing the
+    /// plaintext to the start of `in_out`.
+    fn open_separate_within<'in_out>(
+        &self,
+        nonce: Nonce,
+        aad: &[u8],
+        tag: &Tag,
+        in_out: &'in_out mut [u8],
+        ciphertext: RangeFrom<usize>,
+    ) -> Result<&'in_out mut [u8], Unspecified> {
+        let start = ciphertext.start;
+        let len = in_out.len().checked_sub(start).ok_or(Unspecified)?;
+        in_out.copy_within(start.., 0);
         let plaintext = in_out.get_mut(..len).ok_or(Unspecified)?;
-        self.open(nonce, aad, plaintext, &tag)?;
+        self.open(nonce, aad, plaintext, tag)?;
         Ok(plaintext)
     }
 }
@@ -681,6 +808,25 @@ impl LessSafeKey {
             .seal_append(nonce, aad.into_inner().as_ref(), in_out)
     }
 
+    /// Renamed to [`Self::seal_in_place_append_tag`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::seal_in_place_append_tag`].
+    #[deprecated = "renamed to `seal_in_place_append_tag`"]
+    pub fn seal_in_place<A, InOut>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &mut InOut,
+    ) -> Result<(), Unspecified>
+    where
+        A: AsRef<[u8]>,
+        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+    {
+        self.seal_in_place_append_tag(nonce, aad, in_out)
+    }
+
     /// Encrypts `in_out` in place and returns the tag.
     ///
     /// # Errors
@@ -711,21 +857,24 @@ impl LessSafeKey {
             .open_in_place(nonce, aad.into_inner().as_ref(), in_out)
     }
 
-    /// As [`Self::open_in_place`], with the tag passed separately.
+    /// As [`Self::open_within`], with the tag passed separately:
+    /// authenticates and decrypts `in_out[ciphertext]`, writing the
+    /// plaintext to the start of `in_out`. Same signature as `ring`.
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails; `in_out` is then zeroed.
+    /// [`Unspecified`] if authentication fails or the range is out of
+    /// bounds; the plaintext area is then zeroed.
     pub fn open_in_place_separate_tag<'in_out, A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,
         aad: Aad<A>,
         tag: Tag,
         in_out: &'in_out mut [u8],
+        ciphertext: RangeFrom<usize>,
     ) -> Result<&'in_out mut [u8], Unspecified> {
         self.key
-            .open(nonce, aad.into_inner().as_ref(), in_out, &tag)?;
-        Ok(in_out)
+            .open_separate_within(nonce, aad.into_inner().as_ref(), &tag, in_out, ciphertext)
     }
 
     /// Authenticates and decrypts `in_out[ciphertext_and_tag]`, writing the
@@ -745,6 +894,86 @@ impl LessSafeKey {
         self.key
             .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
     }
+
+    /// Authenticates and decrypts `in_ciphertext` into `out_plaintext`, of
+    /// the same length, with the tag passed separately. As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the lengths differ or authentication fails;
+    /// `out_plaintext` is then zeroed.
+    pub fn open_separate_gather<A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_ciphertext: &[u8],
+        in_tag: &[u8],
+        out_plaintext: &mut [u8],
+    ) -> Result<(), Unspecified> {
+        if in_ciphertext.len() != out_plaintext.len() {
+            return Err(Unspecified);
+        }
+        let tag = Tag::try_from(in_tag)?;
+        copy(out_plaintext, in_ciphertext);
+        self.key
+            .open(nonce, aad.into_inner().as_ref(), out_plaintext, &tag)
+    }
+
+    /// Seals `in_out || extra_in` as one message, as in `aws-lc-rs`: `in_out`
+    /// in place, and `extra_in`'s ciphertext and then the tag into
+    /// `extra_out_and_tag`. `extra_in` is extra plaintext such as TLS 1.3's
+    /// inner content type; it must be empty except for GCM and
+    /// (X)ChaCha20-Poly1305, as in `aws-lc-rs` for GCM-SIV.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `extra_out_and_tag` is not `extra_in.len()` plus
+    /// the tag's length, `extra_in` is not empty for another algorithm, or
+    /// as [`Self::seal_in_place_separate_tag`]. `extra_out_and_tag` is then
+    /// zeroed.
+    pub fn seal_in_place_scatter<A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_out: &mut [u8],
+        extra_in: &[u8],
+        extra_out_and_tag: &mut [u8],
+    ) -> Result<(), Unspecified> {
+        self.key.seal_scatter(
+            nonce,
+            aad.into_inner().as_ref(),
+            in_out,
+            extra_in,
+            extra_out_and_tag,
+        )
+    }
+
+    /// As [`Self::seal_in_place_scatter`], encrypting `in_plaintext` into
+    /// `out_ciphertext`, of the same length.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::seal_in_place_scatter`], or if the lengths differ; a
+    /// length mismatch leaves both outputs untouched, and a failed seal
+    /// leaves `out_ciphertext` zeroed.
+    pub fn seal_out_of_place_scatter<A: AsRef<[u8]>>(
+        &self,
+        nonce: Nonce,
+        aad: Aad<A>,
+        in_plaintext: &[u8],
+        out_ciphertext: &mut [u8],
+        extra_in: &[u8],
+        extra_out_and_tag: &mut [u8],
+    ) -> Result<(), Unspecified> {
+        self.key.seal_out_of_place_scatter(
+            nonce,
+            aad.into_inner().as_ref(),
+            in_plaintext,
+            out_ciphertext,
+            extra_in,
+            extra_out_and_tag,
+        )
+    }
 }
 
 impl fmt::Debug for LessSafeKey {
@@ -755,135 +984,8 @@ impl fmt::Debug for LessSafeKey {
     }
 }
 
-/// A key bound to a [`NonceSequence`].
-pub trait BoundKey<N: NonceSequence>: fmt::Debug {
-    /// Binds `key` to `nonce_sequence`.
-    fn new(key: UnboundKey, nonce_sequence: N) -> Self;
-
-    /// The algorithm of this key.
-    fn algorithm(&self) -> &'static Algorithm;
-}
-
-/// A key for sealing, with nonces from a [`NonceSequence`].
-pub struct SealingKey<N: NonceSequence> {
-    key: UnboundKey,
-    nonce_sequence: N,
-}
-
-impl<N: NonceSequence> BoundKey<N> for SealingKey<N> {
-    fn new(key: UnboundKey, nonce_sequence: N) -> Self {
-        Self {
-            key,
-            nonce_sequence,
-        }
-    }
-
-    fn algorithm(&self) -> &'static Algorithm {
-        self.key.algorithm
-    }
-}
-
-impl<N: NonceSequence> SealingKey<N> {
-    /// Encrypts `in_out` in place and appends the tag.
-    ///
-    /// # Errors
-    ///
-    /// [`Unspecified`] if the nonce sequence fails or `in_out` is too long.
-    pub fn seal_in_place_append_tag<A, InOut>(
-        &mut self,
-        aad: Aad<A>,
-        in_out: &mut InOut,
-    ) -> Result<(), Unspecified>
-    where
-        A: AsRef<[u8]>,
-        InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
-    {
-        let nonce = self.nonce_sequence.advance()?;
-        self.key
-            .seal_append(nonce, aad.into_inner().as_ref(), in_out)
-    }
-
-    /// Encrypts `in_out` in place and returns the tag.
-    ///
-    /// # Errors
-    ///
-    /// [`Unspecified`] if the nonce sequence fails or `in_out` is too long.
-    pub fn seal_in_place_separate_tag<A: AsRef<[u8]>>(
-        &mut self,
-        aad: Aad<A>,
-        in_out: &mut [u8],
-    ) -> Result<Tag, Unspecified> {
-        let nonce = self.nonce_sequence.advance()?;
-        self.key.seal(nonce, aad.into_inner().as_ref(), in_out)
-    }
-}
-
-impl<N: NonceSequence> fmt::Debug for SealingKey<N> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SealingKey")
-            .field("algorithm", self.key.algorithm)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A key for opening, with nonces from a [`NonceSequence`].
-pub struct OpeningKey<N: NonceSequence> {
-    key: UnboundKey,
-    nonce_sequence: N,
-}
-
-impl<N: NonceSequence> BoundKey<N> for OpeningKey<N> {
-    fn new(key: UnboundKey, nonce_sequence: N) -> Self {
-        Self {
-            key,
-            nonce_sequence,
-        }
-    }
-
-    fn algorithm(&self) -> &'static Algorithm {
-        self.key.algorithm
-    }
-}
-
-impl<N: NonceSequence> OpeningKey<N> {
-    /// Authenticates and decrypts `in_out` (ciphertext then tag) in place.
-    ///
-    /// # Errors
-    ///
-    /// [`Unspecified`] if the nonce sequence or authentication fails.
-    pub fn open_in_place<'in_out, A: AsRef<[u8]>>(
-        &mut self,
-        aad: Aad<A>,
-        in_out: &'in_out mut [u8],
-    ) -> Result<&'in_out mut [u8], Unspecified> {
-        let nonce = self.nonce_sequence.advance()?;
-        self.key
-            .open_in_place(nonce, aad.into_inner().as_ref(), in_out)
-    }
-
-    /// As [`LessSafeKey::open_within`].
-    ///
-    /// # Errors
-    ///
-    /// [`Unspecified`] if the nonce sequence or authentication fails.
-    pub fn open_within<'in_out, A: AsRef<[u8]>>(
-        &mut self,
-        aad: Aad<A>,
-        in_out: &'in_out mut [u8],
-        ciphertext_and_tag: RangeFrom<usize>,
-    ) -> Result<&'in_out mut [u8], Unspecified> {
-        let nonce = self.nonce_sequence.advance()?;
-        self.key
-            .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
-    }
-}
-
-impl<N: NonceSequence> fmt::Debug for OpeningKey<N> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpeningKey")
-            .field("algorithm", self.key.algorithm)
-            .finish_non_exhaustive()
-    }
+fn copy(out: &mut [u8], src: &[u8]) {
+    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 #[cfg(test)]

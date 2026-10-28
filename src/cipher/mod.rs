@@ -25,10 +25,16 @@
 use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, BlockCipher};
 use crate::error::Unspecified;
+use crate::hkdf;
 use crate::iv::{FixedLength, IV_LEN_128_BIT};
 use crate::modes::sp800_38a as modes;
 use crate::modes::{pkcs7, xts};
+use crate::platform::zeroize::Zeroize;
 use core::fmt;
+
+mod streaming;
+
+pub use streaming::{BufferUpdate, StreamingDecryptingKey, StreamingEncryptingKey};
 
 /// AES-128 key length in bytes.
 pub const AES_128_KEY_LEN: usize = 16;
@@ -200,6 +206,9 @@ pub const AES_256_XTS: Algorithm = Algorithm {
 enum Key {
     Aes(Aes),
     Xts(xts::Key<Aes>),
+    /// Binds to no mode. Only for the infallible HKDF conversion, which
+    /// builds it from an XTS key with equal halves.
+    Unusable,
 }
 
 /// A key not yet bound to a mode. Wiped on drop (best effort).
@@ -220,11 +229,7 @@ impl UnboundCipherKey {
         if key_bytes.len() != algorithm.key_len {
             return Err(Unspecified);
         }
-        let key = if algorithm.is_xts() {
-            Key::Xts(xts::Key::new(key_bytes).ok_or(Unspecified)?)
-        } else {
-            Key::Aes(Aes::new(key_bytes).ok_or(Unspecified)?)
-        };
+        let key = Self::key(algorithm, key_bytes).ok_or(Unspecified)?;
         Ok(Self { algorithm, key })
     }
 
@@ -232,6 +237,14 @@ impl UnboundCipherKey {
     #[must_use]
     pub const fn algorithm(&self) -> &'static Algorithm {
         self.algorithm
+    }
+
+    fn key(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Option<Key> {
+        if algorithm.is_xts() {
+            xts::Key::new(key_bytes).map(Key::Xts)
+        } else {
+            Aes::new(key_bytes).map(Key::Aes)
+        }
     }
 
     /// The key, if `mode` suits its algorithm.
@@ -247,6 +260,26 @@ impl UnboundCipherKey {
             ) => Ok(Bound { key: self, mode }),
             _ => Err(Unspecified),
         }
+    }
+}
+
+/// Derives a key for the algorithm with HKDF.
+impl hkdf::KeyType for &'static Algorithm {
+    fn len(&self) -> usize {
+        self.key_len
+    }
+}
+
+impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundCipherKey {
+    fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
+        let _dit = crate::platform::dit::enable();
+        let algorithm = *okm.len();
+        let mut bytes = [0; AES_256_XTS.key_len];
+        let key_bytes = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
+        okm.fill_exact(key_bytes);
+        let key = Self::key(algorithm, key_bytes).unwrap_or(Key::Unusable);
+        bytes.zeroize();
+        Self { algorithm, key }
     }
 }
 
@@ -317,7 +350,7 @@ impl Bound {
 }
 
 macro_rules! constructors {
-    ($($(#[$doc:meta])* $name:ident => $mode:ident,)+) => {
+    ($($(#[$doc:meta])* $name:ident => $mode:ident $({ $($field:ident: $value:expr),+ })?,)+) => {
         $(
             $(#[$doc])*
             ///
@@ -325,7 +358,8 @@ macro_rules! constructors {
             ///
             /// [`Unspecified`] if the key's algorithm does not suit the mode.
             pub fn $name(key: UnboundCipherKey) -> Result<Self, Unspecified> {
-                key.bind(OperatingMode::$mode).map(|inner| Self { inner })
+                key.bind(OperatingMode::$mode)
+                    .map(|inner| Self { inner $($(, $field: $value)+)? })
             }
         )+
     };
@@ -519,17 +553,23 @@ impl fmt::Debug for PaddedBlockEncryptingKey {
     }
 }
 
-/// A key for CBC or ECB decryption with PKCS#7 padding.
+/// A key for CBC or ECB decryption with PKCS#7 padding, or CBC with
+/// ISO/IEC 10126-2 padding.
 pub struct PaddedBlockDecryptingKey {
     inner: Bound,
+    unpad: fn(&[u8]) -> (crate::platform::ct::Choice, usize),
 }
 
 impl PaddedBlockDecryptingKey {
     constructors! {
         /// CBC with PKCS#7 padding.
-        cbc_pkcs7 => CBC,
+        cbc_pkcs7 => CBC { unpad: pkcs7::unpad },
         /// ECB with PKCS#7 padding.
-        ecb_pkcs7 => ECB,
+        ecb_pkcs7 => ECB { unpad: pkcs7::unpad },
+        /// CBC with ISO/IEC 10126-2 padding (withdrawn), for legacy data
+        /// only. Its padding bytes are random, so only the length byte is
+        /// checked; it accepts PKCS#7 padding too.
+        cbc_iso10126 => CBC { unpad: pkcs7::unpad_iso10126 },
     }
 
     /// The key's algorithm.
@@ -558,7 +598,7 @@ impl PaddedBlockDecryptingKey {
     ) -> Result<&'in_out mut [u8], Unspecified> {
         let _dit = crate::platform::dit::enable();
         let plaintext = self.inner.decrypt(in_out, context)?;
-        let (valid, len) = pkcs7::unpad(plaintext);
+        let (valid, len) = (self.unpad)(plaintext);
         crate::platform::ct::keep_or_wipe(plaintext, valid);
         if valid.bit() == 1 {
             plaintext.get_mut(..len).ok_or(Unspecified)

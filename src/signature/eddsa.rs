@@ -2,21 +2,26 @@
 
 use super::{KeyPair, PublicKey, Signature, VerificationAlgorithm, sealed};
 use crate::der;
+use crate::encoding::{AsBigEndian, AsDer, Curve25519SeedBin, Pkcs8V1Der, Pkcs8V2Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::zeroize::Zeroize;
-use crate::rand::SecureRandom;
+use crate::rand::{SecureRandom, SystemRandom};
 use crate::{curve448, curve25519, pkcs8};
 use core::fmt;
+use core::marker::PhantomData;
 
 /// Parameters for `EdDSA` verification.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct EdDSAParameters(Curve);
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum Curve {
     Ed25519,
     Ed448,
 }
+
+/// The length of an Ed25519 public key, in bytes.
+pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
 
 /// Ed25519 verification (RFC 8032), with `ring`'s cofactorless check.
 pub static ED25519: EdDSAParameters = EdDSAParameters(Curve::Ed25519);
@@ -82,23 +87,59 @@ macro_rules! key_pair {
     ) => {
         $(#[$doc])*
         pub struct $name {
+            seed: [u8; $len],
             secret: $secret,
             public_key: PublicKey,
         }
 
         impl $name {
+            /// Generates a key pair with the system random number generator.
+            /// As in `aws-lc-rs`.
+            ///
+            /// # Errors
+            ///
+            /// [`Unspecified`] if the random number generator fails.
+            pub fn generate() -> Result<Self, Unspecified> {
+                Self::generate_with(&SystemRandom::new())
+            }
+
             /// Generates a key pair and returns it as a PKCS#8 v2 document.
             ///
             /// # Errors
             ///
             /// [`Unspecified`] if `rng` fails.
             pub fn generate_pkcs8(rng: &dyn SecureRandom) -> Result<pkcs8::Document, Unspecified> {
-                let mut seed = [0; $len];
-                rng.fill(&mut seed)?;
-                let key_pair = Self::from_seed(&seed);
-                let doc = $template.document(&seed, key_pair.public_key.as_ref());
-                seed.zeroize();
-                doc
+                Self::generate_with(rng)?.to_pkcs8()
+            }
+
+            /// Generates a key pair and returns it as a PKCS#8 v1 document,
+            /// without the public key, as OpenSSL writes. As in `aws-lc-rs`.
+            ///
+            /// # Errors
+            ///
+            /// [`Unspecified`] if `rng` fails.
+            pub fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Result<pkcs8::Document, Unspecified> {
+                Self::generate_with(rng)?.to_pkcs8v1()
+            }
+
+            /// Serializes the key pair as a PKCS#8 v2 document. As in
+            /// `aws-lc-rs`.
+            ///
+            /// # Errors
+            ///
+            /// Never fails in practice; the `Result` matches `aws-lc-rs`.
+            pub fn to_pkcs8(&self) -> Result<pkcs8::Document, Unspecified> {
+                $template.document(&self.seed, Some(self.public_key.as_ref()))
+            }
+
+            /// Serializes the key pair as a PKCS#8 v1 document, without the
+            /// public key. As in `aws-lc-rs`.
+            ///
+            /// # Errors
+            ///
+            /// Never fails in practice; the `Result` matches `aws-lc-rs`.
+            pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
+                $template.document(&self.seed, None)
             }
 
             /// Parses a PKCS#8 v2 document, checking that its public key
@@ -181,11 +222,31 @@ macro_rules! key_pair {
                 })
             }
 
+            /// [`Self::sign`], in `aws-lc-rs`'s fallible form.
+            ///
+            /// # Errors
+            ///
+            /// Never fails; the `Result` matches `aws-lc-rs`.
+            pub fn try_sign(&self, msg: &[u8]) -> Result<Signature, Unspecified> {
+                Ok(self.sign(msg))
+            }
+
+            fn generate_with(rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
+                let mut seed = [0; $len];
+                let key_pair = rng.fill(&mut seed).map(|()| Self::from_seed(&seed));
+                seed.zeroize();
+                key_pair
+            }
+
             fn from_seed(seed: &[u8; $len]) -> Self {
                 let _dit = crate::platform::dit::enable();
                 let secret = <$secret>::from_seed(seed);
                 let public_key = PublicKey::new($algorithm, &secret.public_key());
-                Self { secret, public_key }
+                Self {
+                    seed: *seed,
+                    secret,
+                    public_key,
+                }
             }
 
             fn from_parsed(parsed: &pkcs8::EdParsed) -> Result<Self, KeyRejected> {
@@ -201,6 +262,28 @@ macro_rules! key_pair {
 
             fn public_key(&self) -> &PublicKey {
                 &self.public_key
+            }
+        }
+
+        impl crate::encoding::sealed::Sealed for $name {}
+
+        impl AsDer<Pkcs8V1Der<'static>> for $name {
+            fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
+                Pkcs8V1Der::from_writer(|w| $template.write(w, &self.seed, None))
+            }
+        }
+
+        impl AsDer<Pkcs8V2Der<'static>> for $name {
+            fn as_der(&self) -> Result<Pkcs8V2Der<'static>, Unspecified> {
+                Pkcs8V2Der::from_writer(|w| {
+                    $template.write(w, &self.seed, Some(self.public_key.as_ref()));
+                })
+            }
+        }
+
+        impl Drop for $name {
+            fn drop(&mut self) {
+                self.seed.zeroize();
             }
         }
 
@@ -234,3 +317,46 @@ key_pair!(
     &ED448,
     57
 );
+
+impl Ed25519KeyPair {
+    /// The 32-byte seed, the RFC 8032 private key. As in `aws-lc-rs`;
+    /// prefer [`Self::to_pkcs8`] to store the key pair.
+    ///
+    /// # Errors
+    ///
+    /// Never fails; the `Result` matches `aws-lc-rs`.
+    pub const fn seed(&self) -> Result<Ed25519Seed<'static>, Unspecified> {
+        Ok(Ed25519Seed {
+            bytes: self.seed,
+            lifetime: PhantomData,
+        })
+    }
+}
+
+/// The seed of an [`Ed25519KeyPair`]; [`AsBigEndian`] exports it. Wiped
+/// from memory on drop (best effort). As in `aws-lc-rs`.
+#[derive(Clone)]
+pub struct Ed25519Seed<'a> {
+    bytes: [u8; 32],
+    lifetime: PhantomData<&'a [u8]>,
+}
+
+impl crate::encoding::sealed::Sealed for Ed25519Seed<'_> {}
+
+impl AsBigEndian<Curve25519SeedBin<'static>> for Ed25519Seed<'_> {
+    fn as_be_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
+        Curve25519SeedBin::from_writer(|w| w.bytes(&self.bytes))
+    }
+}
+
+impl fmt::Debug for Ed25519Seed<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ed25519Seed").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Ed25519Seed<'_> {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}

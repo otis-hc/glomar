@@ -131,6 +131,22 @@ pub(crate) const fn minus_two<const W: usize>(m: &[u64; W]) -> [u64; W] {
     out
 }
 
+/// `(m >> 2) + 1`: for a prime `m ≡ 3 (mod 4)`, `(m + 1) / 4`, the exponent
+/// of square roots.
+pub(crate) const fn sqrt_exponent<const W: usize>(m: &[u64; W]) -> [u64; W] {
+    let mut out = [0; W];
+    let mut carry: u64 = 1;
+    let (mut words, mut outs): (&[u64], &mut [u64]) = (m, &mut out);
+    while let ([word, rest @ ..], [o, outs_rest @ ..]) = (words, outs) {
+        let next = if let [next, ..] = rest { *next } else { 0 };
+        let (sum, overflow) = ((*word >> 2) | (next << 62)).overflowing_add(carry);
+        *o = sum;
+        carry = if overflow { 1 } else { 0 };
+        (words, outs) = (rest, outs_rest);
+    }
+    out
+}
+
 /// Big-endian bytes from hex, at compile time; a bad digit or length fails
 /// the build.
 pub(crate) const fn hex<const N: usize>(digits: &str) -> [u8; N] {
@@ -183,7 +199,7 @@ macro_rules! montgomery {
 
         impl $name {
             /// `m`, little-endian.
-            const MODULUS: [u64; $words] = {
+            pub(crate) const MODULUS: [u64; $words] = {
                 let mut m = [0; $words + 1];
                 msat(&mut m);
                 match m.first_chunk::<$words>() {

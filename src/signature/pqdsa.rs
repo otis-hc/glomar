@@ -3,7 +3,9 @@
 //! same types. Both are the pure variants, with an empty context string.
 
 use super::{KeyPair, VerificationAlgorithm, sealed};
-use crate::encoding::{AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw, PublicKeyX509Der};
+use crate::encoding::{
+    AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw, PublicKeyX509Der,
+};
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::hex::Hex;
 use crate::platform::zeroize::Zeroize;
@@ -586,6 +588,19 @@ impl AsRawBytes<PqdsaPrivateKeyRaw<'static>> for PqdsaPrivateKey<'_> {
     /// The expanded private key, for [`PqdsaKeyPair::from_raw_private_key`].
     fn as_raw_bytes(&self) -> Result<PqdsaPrivateKeyRaw<'static>, Unspecified> {
         PqdsaPrivateKeyRaw::from_writer(|w| w.bytes(self.0.secret()))
+    }
+}
+
+impl AsRawBytes<PqdsaSeedRaw<'static>> for PqdsaPrivateKey<'_> {
+    /// The seed, for [`PqdsaKeyPair::from_seed`].
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the key pair was not built from its seed.
+    fn as_raw_bytes(&self) -> Result<PqdsaSeedRaw<'static>, Unspecified> {
+        let seed = self.0.seed.as_ref().ok_or(Unspecified)?;
+        let seed = seed.get(..self.0.algorithm.seed_len()).unwrap_or_default();
+        PqdsaSeedRaw::from_writer(|w| w.bytes(seed))
     }
 }
 

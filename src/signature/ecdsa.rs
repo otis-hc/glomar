@@ -26,14 +26,12 @@ pub(super) enum CurveId {
 }
 
 impl CurveId {
-    /// The named curve's encoded `OBJECT IDENTIFIER` (RFC 5480 §2.1.1.1,
-    /// SEC 2 §A.2).
     pub(super) const fn oid(self) -> &'static [u8] {
         match self {
-            Self::P256 => &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
-            Self::P384 => &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22],
-            Self::P521 => &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23],
-            Self::P256K1 => &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a],
+            Self::P256 => P256::OID,
+            Self::P384 => P384::OID,
+            Self::P521 => P521::OID,
+            Self::P256K1 => Secp256k1::OID,
         }
     }
 
@@ -127,7 +125,62 @@ algorithms! {
     ECDSA_P256K1_SHA256_FIXED / ECDSA_P256K1_SHA256_FIXED_SIGNING: P256K1, SHA256, Fixed;
     /// ECDSA on secp256k1 with SHA-256, ASN.1 DER signatures. Not in `ring`.
     ECDSA_P256K1_SHA256_ASN1 / ECDSA_P256K1_SHA256_ASN1_SIGNING: P256K1, SHA256, Asn1;
+
+    // `aws-lc-rs`'s other pairings; none is in `ring`.
+    /// ECDSA on P-256 with SHA-1, ASN.1 DER signatures. Verification of
+    /// legacy signatures only.
+    ECDSA_P256_SHA1_ASN1: P256, SHA1_FOR_LEGACY_USE_ONLY, Asn1;
+    /// ECDSA on P-256 with SHA-512, ASN.1 DER signatures. Verification only.
+    ECDSA_P256_SHA512_ASN1: P256, SHA512, Asn1;
+    /// ECDSA on P-384 with SHA-512, ASN.1 DER signatures. Verification only.
+    ECDSA_P384_SHA512_ASN1: P384, SHA512, Asn1;
+    /// ECDSA on P-521 with SHA-1, ASN.1 DER signatures. Verification of
+    /// legacy signatures only.
+    ECDSA_P521_SHA1_ASN1: P521, SHA1_FOR_LEGACY_USE_ONLY, Asn1;
+    /// ECDSA on P-521 with SHA-1, fixed-length signatures. Verification of
+    /// legacy signatures only.
+    ECDSA_P521_SHA1_FIXED: P521, SHA1_FOR_LEGACY_USE_ONLY, Fixed;
+    /// ECDSA on P-521 with SHA-224, fixed-length signatures.
+    ECDSA_P521_SHA224_FIXED / ECDSA_P521_SHA224_FIXED_SIGNING: P521, SHA224, Fixed;
+    /// ECDSA on P-521 with SHA-224, ASN.1 DER signatures.
+    ECDSA_P521_SHA224_ASN1 / ECDSA_P521_SHA224_ASN1_SIGNING: P521, SHA224, Asn1;
+    /// ECDSA on P-521 with SHA-256, fixed-length signatures.
+    ECDSA_P521_SHA256_FIXED / ECDSA_P521_SHA256_FIXED_SIGNING: P521, SHA256, Fixed;
+    /// ECDSA on P-521 with SHA-256, ASN.1 DER signatures.
+    ECDSA_P521_SHA256_ASN1 / ECDSA_P521_SHA256_ASN1_SIGNING: P521, SHA256, Asn1;
+    /// ECDSA on P-521 with SHA-384, fixed-length signatures.
+    ECDSA_P521_SHA384_FIXED / ECDSA_P521_SHA384_FIXED_SIGNING: P521, SHA384, Fixed;
+    /// ECDSA on P-521 with SHA-384, ASN.1 DER signatures.
+    ECDSA_P521_SHA384_ASN1 / ECDSA_P521_SHA384_ASN1_SIGNING: P521, SHA384, Asn1;
+    /// ECDSA on P-384 with SHA3-384, fixed-length signatures.
+    ECDSA_P384_SHA3_384_FIXED / ECDSA_P384_SHA3_384_FIXED_SIGNING: P384, SHA3_384, Fixed;
+    /// ECDSA on P-384 with SHA3-384, ASN.1 DER signatures.
+    ECDSA_P384_SHA3_384_ASN1 / ECDSA_P384_SHA3_384_ASN1_SIGNING: P384, SHA3_384, Asn1;
+    /// ECDSA on P-521 with SHA3-512, fixed-length signatures.
+    ECDSA_P521_SHA3_512_FIXED / ECDSA_P521_SHA3_512_FIXED_SIGNING: P521, SHA3_512, Fixed;
+    /// ECDSA on P-521 with SHA3-512, ASN.1 DER signatures.
+    ECDSA_P521_SHA3_512_ASN1 / ECDSA_P521_SHA3_512_ASN1_SIGNING: P521, SHA3_512, Asn1;
+    /// ECDSA on secp256k1 with SHA3-256, fixed-length signatures.
+    ECDSA_P256K1_SHA3_256_FIXED / ECDSA_P256K1_SHA3_256_FIXED_SIGNING: P256K1, SHA3_256, Fixed;
+    /// ECDSA on secp256k1 with SHA3-256, ASN.1 DER signatures.
+    ECDSA_P256K1_SHA3_256_ASN1 / ECDSA_P256K1_SHA3_256_ASN1_SIGNING: P256K1, SHA3_256, Asn1;
 }
+
+impl PartialEq for EcdsaVerificationAlgorithm {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self, other)
+    }
+}
+
+impl Eq for EcdsaVerificationAlgorithm {}
+
+impl PartialEq for EcdsaSigningAlgorithm {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for EcdsaSigningAlgorithm {}
 
 impl VerificationAlgorithm for EcdsaVerificationAlgorithm {}
 
@@ -158,17 +211,29 @@ impl sealed::Sealed for EcdsaVerificationAlgorithm {
     }
 
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
+        self.verify_digest(public_key, &digest::digest(self.digest, msg), signature)
+    }
+
+    fn verify_digest(&self, public_key: &[u8], digest: &digest::Digest, signature: &[u8]) -> bool {
+        if digest.algorithm() != self.digest {
+            return false;
+        }
         match self.curve {
-            CurveId::P256 => self.verify_on::<P256>(public_key, msg, signature),
-            CurveId::P384 => self.verify_on::<P384>(public_key, msg, signature),
-            CurveId::P521 => self.verify_on::<P521>(public_key, msg, signature),
-            CurveId::P256K1 => self.verify_on::<Secp256k1>(public_key, msg, signature),
+            CurveId::P256 => self.verify_on::<P256>(public_key, digest, signature),
+            CurveId::P384 => self.verify_on::<P384>(public_key, digest, signature),
+            CurveId::P521 => self.verify_on::<P521>(public_key, digest, signature),
+            CurveId::P256K1 => self.verify_on::<Secp256k1>(public_key, digest, signature),
         }
     }
 }
 
 impl EcdsaVerificationAlgorithm {
-    fn verify_on<C: Curve>(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
+    fn verify_on<C: Curve>(
+        &self,
+        public_key: &[u8],
+        digest: &digest::Digest,
+        signature: &[u8],
+    ) -> bool {
         let len = C::Scalar::LEN;
         let Some(q) = Affine::<C>::decode(public_key) else {
             return false;
@@ -187,7 +252,7 @@ impl EcdsaVerificationAlgorithm {
             }),
             Format::Asn1 => parse_asn1(signature, r, s),
         };
-        parsed.is_some() && weierstrass::ecdsa::verify::<C>(&q, self.digest, msg, r, s)
+        parsed.is_some() && weierstrass::ecdsa::verify::<C>(&q, digest, r, s)
     }
 }
 
@@ -387,6 +452,27 @@ impl EcdsaKeyPair {
     ///
     /// Never fails in practice; the `Result` matches `ring`.
     pub fn sign(&self, rng: &dyn SecureRandom, message: &[u8]) -> Result<Signature, Unspecified> {
+        self.sign_hash(rng, &digest::digest(self.algorithm.digest, message))
+    }
+
+    /// Signs a precomputed `digest` of the message, as [`Self::sign`] with
+    /// the system random number generator. As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `digest` is not of the algorithm's hash.
+    pub fn sign_digest(&self, digest: &digest::Digest) -> Result<Signature, Unspecified> {
+        if digest.algorithm() != self.algorithm.digest {
+            return Err(Unspecified);
+        }
+        self.sign_hash(&SystemRandom::new(), digest)
+    }
+
+    fn sign_hash(
+        &self,
+        rng: &dyn SecureRandom,
+        digest: &digest::Digest,
+    ) -> Result<Signature, Unspecified> {
         let _dit = crate::platform::dit::enable();
         let len = self.algorithm.curve.len();
         let private_key = self.private_key.get(..len).ok_or(Unspecified)?;
@@ -398,28 +484,21 @@ impl EcdsaKeyPair {
             r.get_mut(..len).ok_or(Unspecified)?,
             s.get_mut(..len).ok_or(Unspecified)?,
         );
-        let digest = self.algorithm.digest;
         let signed = match self.algorithm.curve {
-            CurveId::P256 => {
-                weierstrass::ecdsa::sign::<P256>(private_key, digest, message, hedge, r, s)
-            }
-            CurveId::P384 => {
-                weierstrass::ecdsa::sign::<P384>(private_key, digest, message, hedge, r, s)
-            }
-            CurveId::P521 => {
-                weierstrass::ecdsa::sign::<P521>(private_key, digest, message, hedge, r, s)
-            }
+            CurveId::P256 => weierstrass::ecdsa::sign::<P256>(private_key, digest, hedge, r, s),
+            CurveId::P384 => weierstrass::ecdsa::sign::<P384>(private_key, digest, hedge, r, s),
+            CurveId::P521 => weierstrass::ecdsa::sign::<P521>(private_key, digest, hedge, r, s),
             CurveId::P256K1 => {
-                weierstrass::ecdsa::sign::<Secp256k1>(private_key, digest, message, hedge, r, s)
+                weierstrass::ecdsa::sign::<Secp256k1>(private_key, digest, hedge, r, s)
             }
         };
         noise.zeroize();
         signed.ok_or(Unspecified)?;
         Ok(match self.algorithm.format {
             Format::Fixed => Signature::new(|out| {
-                let (left, right) = out.split_at_mut(len);
-                left.copy_from_slice(r);
-                right.iter_mut().zip(&*s).for_each(|(o, &b)| *o = b);
+                out.iter_mut()
+                    .zip(r.iter().chain(&*s))
+                    .for_each(|(o, &b)| *o = b);
                 len.saturating_mul(2)
             }),
             Format::Asn1 => Signature::try_new(|out| {

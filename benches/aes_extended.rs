@@ -160,7 +160,7 @@ fn rustcrypto(group: &mut Group<'_>, keys: &Keys, buf: &mut [u8]) {
 }
 
 fn bench(c: &mut Criterion) {
-    let mut group = group(c, "AES extended");
+    let mut group = group(c, "AES-extended");
     let keys = Keys {
         aes: random(),
         xts: random(),

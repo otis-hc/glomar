@@ -9,11 +9,10 @@ use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::hmac_drbg::HmacDrbg;
 
-/// Signs `msg` with private key `d`, which must be a valid key, and hash
-/// `digest`, writing `r` and `s` into the first `LEN` bytes of each. `z`,
+/// Signs the hash `h1` with private key `d`, which must be a valid key,
+/// writing `r` and `s` into the first `LEN` bytes of each. `z`,
 /// `LEN` random bytes if present, hedges the nonce; without it the nonce is
-/// RFC 6979's deterministic one. `digest` must be a SHA-2 hash, whose blocks
-/// are 64 or 128 bytes.
+/// RFC 6979's deterministic one.
 ///
 /// Constant time in `d`, `z` and the nonce, except that it reveals whether
 /// a nonce candidate was out of range (FIPS 186-5 §A.3.2 rejection
@@ -24,15 +23,14 @@ use crate::rand::hmac_drbg::HmacDrbg;
 )]
 pub(crate) fn sign<C: Curve>(
     d: &[u8],
-    digest: &'static digest::Algorithm,
-    msg: &[u8],
+    h1: &digest::Digest,
     z: Option<&[u8]>,
     r_out: &mut [u8],
     s_out: &mut [u8],
 ) -> Option<()> {
     let len = C::Scalar::LEN;
     let (mut x, _) = C::Scalar::from_be_ct(d);
-    let h1 = digest::digest(digest, msg);
+    let digest = h1.algorithm();
     let e = hash_to_scalar::<C>(h1.as_ref());
     let mut h1_octets = [0; MAX_LEN];
     let h1_octets = h1_octets.get_mut(..len)?;
@@ -40,9 +38,8 @@ pub(crate) fn sign<C: Curve>(
 
     // RFC 6979 §3.2 steps b to g; `provided` is HMAC_DRBG's provided_data.
     let mut drbg = HmacDrbg::new(digest);
-    let zeros = [0; 128];
-    let block = digest.block_len();
-    let pad = |used: usize| zeros.get(..used.wrapping_neg() & block.wrapping_sub(1));
+    let zeros = [0; digest::MAX_BLOCK_LEN];
+    let pad = |used: usize| zeros.get(..pad_len(used, digest.block_len()));
     let d = d.get(..len)?;
     match z {
         None => drbg.update(&[d, h1_octets]),
@@ -76,6 +73,16 @@ pub(crate) fn sign<C: Curve>(
     Some(())
 }
 
+/// Zero bytes taking `used` to a multiple of `block` (not a power of two
+/// for SHA-3). Both are public.
+const fn pad_len(used: usize, block: usize) -> usize {
+    let mut padded = 0usize;
+    while padded < used {
+        padded = padded.wrapping_add(block);
+    }
+    padded.wrapping_sub(used)
+}
+
 /// FIPS 186-5 §6.4.1 steps 4 to 9 for nonce `k`: `(r, s)`, either of
 /// which may be zero. Constant time.
 #[allow(clippy::many_single_char_names, reason = "FIPS 186-5's names")]
@@ -90,21 +97,15 @@ pub(crate) fn sign_with_nonce<C: Curve>(
     (r, s)
 }
 
-/// FIPS 186-5 §6.4.2 for a public key `q`. Variable time: public inputs
+/// FIPS 186-5 §6.4.2 for a public key `q` and message hash `h`. Variable time: public inputs
 /// only.
 #[allow(clippy::many_single_char_names, reason = "FIPS 186-5's names")]
-pub(crate) fn verify<C: Curve>(
-    q: &Affine<C>,
-    digest: &'static digest::Algorithm,
-    msg: &[u8],
-    r: &[u8],
-    s: &[u8],
-) -> bool {
+pub(crate) fn verify<C: Curve>(q: &Affine<C>, h: &digest::Digest, r: &[u8], s: &[u8]) -> bool {
     let in_range = |bytes| C::Scalar::from_be(bytes).filter(|v| v.is_zero().bit() == 0);
     let (Some(r), Some(s)) = (in_range(r), in_range(s)) else {
         return false;
     };
-    let e = hash_to_scalar::<C>(digest::digest(digest, msg).as_ref());
+    let e = hash_to_scalar::<C>(h.as_ref());
     let w = s.invert();
     let sum = Point::vartime_mul_double_base(&e.mul(&w), &r.mul(&w), &Point::from_affine(q));
     let (point, identity) = sum.to_affine();

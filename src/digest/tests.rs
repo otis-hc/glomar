@@ -364,3 +364,34 @@ fn cshake_vectors() {
     shake.finish().squeeze(&mut expected);
     assert_eq!(cshake(&SHAKE256, b"", b"", &msg, 40), expected);
 }
+
+/// The lengths agree with `ring`'s, and an imported digest is the computed
+/// one.
+#[test]
+fn lengths_match_ring_and_digests_import() {
+    use ring::digest as theirs;
+    assert_eq!(MAX_CHAINING_LEN, theirs::MAX_CHAINING_LEN);
+    for (ours, ring_alg, output_len) in [
+        (
+            &SHA1_FOR_LEGACY_USE_ONLY,
+            &theirs::SHA1_FOR_LEGACY_USE_ONLY,
+            SHA1_OUTPUT_LEN,
+        ),
+        (&SHA256, &theirs::SHA256, SHA256_OUTPUT_LEN),
+        (&SHA384, &theirs::SHA384, SHA384_OUTPUT_LEN),
+        (&SHA512, &theirs::SHA512, SHA512_OUTPUT_LEN),
+        (&SHA512_256, &theirs::SHA512_256, SHA512_256_OUTPUT_LEN),
+    ] {
+        assert_eq!(ours.output_len(), output_len);
+        assert_eq!(ours.output_len(), ring_alg.output_len());
+        assert_eq!(ours.chaining_len(), ring_alg.chaining_len());
+
+        let msg: Vec<u8> = (0..rand::random_range(0..200))
+            .map(|_| rand::random())
+            .collect();
+        let computed = digest(ours, &msg);
+        let imported = Digest::import_less_safe(computed.as_ref(), ours).unwrap();
+        assert_eq!(imported.as_ref(), computed.as_ref());
+        assert!(Digest::import_less_safe(&computed.as_ref()[1..], ours).is_err());
+    }
+}

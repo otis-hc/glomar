@@ -189,6 +189,9 @@ impl Curve for P521 {
         )),
     };
     const N_BITS: u32 = 521;
+    const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
+    /// `(p + 1) / 4 = 2^519`.
+    const SQRT_EXP: &'static [u64] = &[0, 0, 0, 0, 0, 0, 0, 0, 0x80];
 
     /// s2n-bignum's result is unspecified for the identity, which no caller
     /// reaches: they multiply a point of prime order `n` by a scalar in

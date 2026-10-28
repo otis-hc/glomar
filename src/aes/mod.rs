@@ -96,22 +96,22 @@ impl Aes {
     /// [`EncryptOnly`]); the others need none stored.
     #[inline]
     fn expand(&mut self, key: &[u8], decrypts: bool) {
-        match &mut self.keys {
-            Keys::Soft(k, _) => {
+        match self.keys {
+            Keys::Soft(ref mut k, _) => {
                 let mut round_keys = expand(key, soft::sub_word);
                 *k = soft::RoundKeys::new(&round_keys);
                 round_keys.as_flattened_mut().zeroize();
             }
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Keys::Ni(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
+            Keys::Ni(ref mut k, t) => k.expand((&t).into(), key, self.rounds, decrypts),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Keys::NiAvx(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
+            Keys::NiAvx(ref mut k, t) => k.expand((&t).into(), key, self.rounds, decrypts),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Keys::Vaes256(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
+            Keys::Vaes256(ref mut k, t) => k.expand((&t).into(), key, self.rounds, decrypts),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Keys::Vaes512(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
+            Keys::Vaes512(ref mut k, t) => k.expand((&t).into(), key, self.rounds, decrypts),
             #[cfg(target_arch = "aarch64")]
-            Keys::Arm(k, t) => *k = aarch64::RoundKeys::new(*t, key),
+            Keys::Arm(ref mut k, t) => *k = aarch64::RoundKeys::new(t, key),
         }
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let _ = decrypts;

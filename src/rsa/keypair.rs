@@ -44,7 +44,10 @@ pub struct KeyPairComponents<Public, Private = Public> {
     pub qInv: Private,
 }
 
-impl<Public: fmt::Debug, Private> fmt::Debug for KeyPairComponents<Public, Private> {
+impl<Public, Private> fmt::Debug for KeyPairComponents<Public, Private>
+where
+    PublicKeyComponents<Public>: fmt::Debug,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyPairComponents")
             .field("public_key", &self.public_key)

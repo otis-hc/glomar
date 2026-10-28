@@ -118,6 +118,175 @@ fn matches_ring() {
     }
 }
 
+/// The curve and hash pairings only `aws-lc-rs` has: it verifies our
+/// signatures, and we verify its own where it signs. Verification-only
+/// pairings sign through an internal `EcdsaSigningAlgorithm`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn matches_aws_lc_rs() {
+    use aws_lc_rs::signature as theirs;
+    for (ours, aws) in [
+        (&ECDSA_P256_SHA1_ASN1, &theirs::ECDSA_P256_SHA1_ASN1),
+        (&ECDSA_P256_SHA512_ASN1, &theirs::ECDSA_P256_SHA512_ASN1),
+        (&ECDSA_P384_SHA512_ASN1, &theirs::ECDSA_P384_SHA512_ASN1),
+        (&ECDSA_P521_SHA1_ASN1, &theirs::ECDSA_P521_SHA1_ASN1),
+        (&ECDSA_P521_SHA1_FIXED, &theirs::ECDSA_P521_SHA1_FIXED),
+    ] {
+        let signing = std::boxed::Box::leak(std::boxed::Box::new(EcdsaSigningAlgorithm(ours)));
+        cross_check_aws_lc_rs(signing, aws, None);
+    }
+    for (ours, aws) in [
+        (
+            &ECDSA_P521_SHA224_FIXED_SIGNING,
+            &theirs::ECDSA_P521_SHA224_FIXED_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA224_ASN1_SIGNING,
+            &theirs::ECDSA_P521_SHA224_ASN1_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA256_FIXED_SIGNING,
+            &theirs::ECDSA_P521_SHA256_FIXED_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA256_ASN1_SIGNING,
+            &theirs::ECDSA_P521_SHA256_ASN1_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA384_FIXED_SIGNING,
+            &theirs::ECDSA_P521_SHA384_FIXED_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA384_ASN1_SIGNING,
+            &theirs::ECDSA_P521_SHA384_ASN1_SIGNING,
+        ),
+        (
+            &ECDSA_P384_SHA3_384_FIXED_SIGNING,
+            &theirs::ECDSA_P384_SHA3_384_FIXED_SIGNING,
+        ),
+        (
+            &ECDSA_P384_SHA3_384_ASN1_SIGNING,
+            &theirs::ECDSA_P384_SHA3_384_ASN1_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA3_512_FIXED_SIGNING,
+            &theirs::ECDSA_P521_SHA3_512_FIXED_SIGNING,
+        ),
+        (
+            &ECDSA_P521_SHA3_512_ASN1_SIGNING,
+            &theirs::ECDSA_P521_SHA3_512_ASN1_SIGNING,
+        ),
+        (
+            &ECDSA_P256K1_SHA3_256_FIXED_SIGNING,
+            &theirs::ECDSA_P256K1_SHA3_256_FIXED_SIGNING,
+        ),
+        (
+            &ECDSA_P256K1_SHA3_256_ASN1_SIGNING,
+            &theirs::ECDSA_P256K1_SHA3_256_ASN1_SIGNING,
+        ),
+    ] {
+        cross_check_aws_lc_rs(ours, aws, Some(aws));
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn cross_check_aws_lc_rs(
+    ours: &'static EcdsaSigningAlgorithm,
+    aws_verify: &'static aws_lc_rs::signature::EcdsaVerificationAlgorithm,
+    aws_signing: Option<&'static aws_lc_rs::signature::EcdsaSigningAlgorithm>,
+) {
+    use aws_lc_rs::signature::{self as theirs, KeyPair as _};
+    let rng = SystemRandom::new();
+    let msg: Vec<u8> = (0..rand::random_range(0..200))
+        .map(|_| rand::random())
+        .collect();
+    let doc = EcdsaKeyPair::generate_pkcs8(ours, &rng).unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(ours, doc.as_ref(), &rng).unwrap();
+    let sig = key.sign(&rng, &msg).unwrap();
+    let aws_peer = theirs::UnparsedPublicKey::new(aws_verify, key.public_key().as_ref());
+    aws_peer.verify(&msg, sig.as_ref()).unwrap();
+    assert!(aws_peer.verify(b"other", sig.as_ref()).is_err());
+
+    if let Some(aws_signing) = aws_signing {
+        let aws_key = theirs::EcdsaKeyPair::from_pkcs8(aws_signing, doc.as_ref()).unwrap();
+        let aws_sig = aws_key
+            .sign(&aws_lc_rs::rand::SystemRandom::new(), &msg)
+            .unwrap();
+        UnparsedPublicKey::new(ours.0, aws_key.public_key().as_ref())
+            .verify(&msg, aws_sig.as_ref())
+            .unwrap();
+    }
+}
+
+/// Signing and verifying a precomputed digest interoperates with
+/// `aws-lc-rs`, and a digest of another hash is refused.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn ecdsa_digest_matches_aws_lc_rs() {
+    use aws_lc_rs::signature::{self as theirs, KeyPair as _};
+    let rng = SystemRandom::new();
+    let msg: Vec<u8> = (0..rand::random_range(0..200))
+        .map(|_| rand::random())
+        .collect();
+    let alg = &ECDSA_P384_SHA384_ASN1_SIGNING;
+    let doc = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(alg, doc.as_ref(), &rng).unwrap();
+    let aws_key =
+        theirs::EcdsaKeyPair::from_pkcs8(&theirs::ECDSA_P384_SHA384_ASN1_SIGNING, doc.as_ref())
+            .unwrap();
+    let digest = crate::digest::digest(&crate::digest::SHA384, &msg);
+    let aws_digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, &msg);
+
+    let sig = key.sign_digest(&digest).unwrap();
+    theirs::UnparsedPublicKey::new(&theirs::ECDSA_P384_SHA384_ASN1, aws_key.public_key())
+        .verify_digest(&aws_digest, sig.as_ref())
+        .unwrap();
+    let aws_sig = aws_key.sign_digest(&aws_digest).unwrap();
+    let peer = UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, key.public_key().as_ref());
+    peer.verify_digest(&digest, aws_sig.as_ref()).unwrap();
+    peer.parse()
+        .unwrap()
+        .verify_digest_sig(&digest, aws_sig.as_ref())
+        .unwrap();
+
+    let sha256 = crate::digest::digest(&crate::digest::SHA256, &msg);
+    assert!(key.sign_digest(&sha256).is_err());
+    assert!(peer.verify_digest(&sha256, aws_sig.as_ref()).is_err());
+}
+
+/// Ed25519's seed and both PKCS#8 versions are `aws-lc-rs`'s bytes for the
+/// same key, and read back; digest verification is refused.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn ed25519_exports_match_aws_lc_rs() {
+    use crate::encoding::{Pkcs8V1Der, Pkcs8V2Der};
+    use aws_lc_rs::encoding::AsBigEndian as _;
+    let key = Ed25519KeyPair::generate().unwrap();
+    let seed = key.seed().unwrap().as_be_bytes().unwrap();
+    let aws = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    assert_eq!(
+        seed.as_ref(),
+        aws.seed().unwrap().as_be_bytes().unwrap().as_ref()
+    );
+
+    let (v1, v2) = (key.to_pkcs8v1().unwrap(), key.to_pkcs8().unwrap());
+    assert_eq!(v1.as_ref(), aws.to_pkcs8v1().unwrap().as_ref());
+    assert_eq!(v2.as_ref(), aws.to_pkcs8().unwrap().as_ref());
+    let as_v1: Pkcs8V1Der<'_> = key.as_der().unwrap();
+    let as_v2: Pkcs8V2Der<'_> = key.as_der().unwrap();
+    assert_eq!((&*as_v1, &*as_v2), (v1.as_ref(), v2.as_ref()));
+    for doc in [&v1, &v2] {
+        let back = Ed25519KeyPair::from_pkcs8_maybe_unchecked(doc.as_ref()).unwrap();
+        assert_eq!(back.public_key(), key.public_key());
+    }
+
+    let sig = key.try_sign(b"message").unwrap();
+    let peer = UnparsedPublicKey::new(&ED25519, key.public_key().as_ref());
+    peer.verify(b"message", sig.as_ref()).unwrap();
+    let digest = crate::digest::digest(&crate::digest::SHA512, b"message");
+    assert!(peer.verify_digest(&digest, sig.as_ref()).is_err());
+}
+
 /// Every signing algorithm, and Ed448, round-trips through PKCS#8, signs
 /// verifiably, and rejects another message, a mismatched public key and
 /// another curve's document.
@@ -274,7 +443,7 @@ fn eddsa_spki_wycheproof() {
 /// sets are left to the ACVP tests: seconds a key in debug builds.
 #[test]
 fn pqdsa_round_trips() {
-    use crate::encoding::{AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw};
+    use crate::encoding::{AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw};
     for (alg, verification) in [
         (&ML_DSA_44_SIGNING, &ML_DSA_44),
         (&ML_DSA_65_SIGNING, &ML_DSA_65),
@@ -291,12 +460,18 @@ fn pqdsa_round_trips() {
         let der: Pkcs8V1Der<'_> = key.private_key().as_der().unwrap();
         assert_eq!(der.as_ref(), pkcs8.as_ref());
         let raw: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+        let seed: PqdsaSeedRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+        assert_eq!(seed.len(), alg.seed_len());
+        let from_raw = PqdsaKeyPair::from_raw_private_key(alg, raw.as_ref()).unwrap();
         for restored in [
             PqdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).unwrap(),
-            PqdsaKeyPair::from_raw_private_key(alg, raw.as_ref()).unwrap(),
+            PqdsaKeyPair::from_seed(alg, &seed).unwrap(),
         ] {
             assert_eq!(restored.public_key().as_ref(), public, "{alg:?}");
         }
+        assert_eq!(from_raw.public_key().as_ref(), public, "{alg:?}");
+        let no_seed: Result<PqdsaSeedRaw<'_>, _> = from_raw.private_key().as_raw_bytes();
+        assert!(no_seed.is_err());
 
         let msg: [u8; 32] = rand::random();
         let mut sig = std::vec![0; alg.signature_len()];

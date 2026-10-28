@@ -215,6 +215,22 @@ pub fn sign(key: &Key, data: &[u8]) -> Result<Tag, Unspecified> {
     ctx.sign()
 }
 
+/// Writes the CMAC of `data` under `key` to the start of `output`,
+/// returning that prefix.
+///
+/// # Errors
+///
+/// [`Unspecified`] if `output` is shorter than the tag.
+pub fn sign_to_buffer<'out>(
+    key: &Key,
+    data: &[u8],
+    output: &'out mut [u8],
+) -> Result<&'out mut [u8], Unspecified> {
+    let out = output.get_mut(..TAG_LEN).ok_or(Unspecified)?;
+    out.copy_from_slice(sign(key, data)?.as_ref());
+    Ok(out)
+}
+
 /// Checks the CMAC of `data` under `key` in constant time.
 ///
 /// # Errors

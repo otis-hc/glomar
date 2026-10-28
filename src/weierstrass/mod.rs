@@ -31,6 +31,12 @@ pub(crate) trait Curve: Sized + 'static {
     const G: Affine<Self>;
     /// The bit length of `n`.
     const N_BITS: u32;
+    /// The named curve's encoded `OBJECT IDENTIFIER` (RFC 5480 §2.1.1.1,
+    /// SEC 2 §A.2).
+    const OID: &'static [u8];
+    /// `(p + 1) / 4`. Every curve here has `p ≡ 3 (mod 4)`, so `a^SQRT_EXP`
+    /// is a square root of `a` if `a` has one.
+    const SQRT_EXP: &'static [u64];
 
     /// `[k]P` for `P` on the curve, and whether it is the identity, in which
     /// case the point is `(0, 0)`. Constant time.
@@ -67,8 +73,26 @@ impl<C: Curve> Affine<C> {
     /// point is on the curve (SP 800-56A §5.6.2.3.3 full validation, since
     /// the cofactor is 1). Variable time: public keys only.
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        let (&tag, xy) = bytes.split_first()?;
-        if tag != 0x04 || xy.len() != C::Fe::LEN.saturating_mul(2) {
+        match bytes.split_first()? {
+            (0x04, xy) => Self::from_xy(xy),
+            _ => None,
+        }
+    }
+
+    /// SEC 1 §2.3.4 for every form `aws-lc-rs` accepts: uncompressed;
+    /// compressed, `0x02 | ỹ || X`; and hybrid, `0x06 | ỹ || X || Y`, whose
+    /// `ỹ` must be `Y`'s parity. Validated as [`Self::decode`]. Variable time.
+    pub(crate) fn decode_sec1(bytes: &[u8]) -> Option<Self> {
+        match bytes.split_first()? {
+            (0x04, xy) => Self::from_xy(xy),
+            (&tag @ (0x06 | 0x07), xy) => Self::from_xy(xy).filter(|p| p.y_parity() == tag & 1),
+            (&tag @ (0x02 | 0x03), x) => Self::decompress(x, tag & 1),
+            _ => None,
+        }
+    }
+
+    fn from_xy(xy: &[u8]) -> Option<Self> {
+        if xy.len() != C::Fe::LEN.saturating_mul(2) {
             return None;
         }
         let (x, y) = xy.split_at_checked(C::Fe::LEN)?;
@@ -76,7 +100,34 @@ impl<C: Curve> Affine<C> {
             x: C::Fe::from_be(x)?,
             y: C::Fe::from_be(y)?,
         };
-        point.is_on_curve().then_some(point)
+        point
+            .y
+            .square()
+            .vartime_eq(&rhs::<C>(&point.x))
+            .then_some(point)
+    }
+
+    /// The point with x-coordinate `x` and a `y` of parity `parity`. No
+    /// point has `y = 0`, which would have order 2 in a group of odd order.
+    fn decompress(x: &[u8], parity: u8) -> Option<Self> {
+        let x = C::Fe::from_be(x)?;
+        let y_squared = rhs::<C>(&x);
+        let y = crate::field::pow(&y_squared, C::SQRT_EXP);
+        if !y.square().vartime_eq(&y_squared) {
+            return None;
+        }
+        let point = Self { x, y };
+        Some(if point.y_parity() == parity {
+            point
+        } else {
+            Self { x, y: y.negate() }
+        })
+    }
+
+    fn y_parity(&self) -> u8 {
+        let mut y = [0; MAX_LEN];
+        self.y.write_be(&mut y);
+        y.get(C::Fe::LEN.saturating_sub(1)).map_or(0, |b| b & 1)
     }
 
     /// The SEC 1 §2.3.3 uncompressed encoding, into the first
@@ -90,14 +141,15 @@ impl<C: Curve> Affine<C> {
             self.y.write_be(y);
         }
     }
+}
 
-    fn is_on_curve(&self) -> bool {
-        let (x, y) = (self.x, self.y);
-        let mut rhs = x.square().mul(&x).add(&C::B);
-        if !C::A_IS_ZERO {
-            rhs = rhs.sub(&x.add(&x).add(&x));
-        }
-        y.square().vartime_eq(&rhs)
+/// `x^3 + ax + b`.
+fn rhs<C: Curve>(x: &C::Fe) -> C::Fe {
+    let rhs = x.square().mul(x).add(&C::B);
+    if C::A_IS_ZERO {
+        rhs
+    } else {
+        rhs.sub(&x.add(x).add(x))
     }
 }
 
@@ -216,4 +268,4 @@ fn s2n_mul<C: Curve, const W: usize>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

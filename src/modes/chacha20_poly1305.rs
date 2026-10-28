@@ -1,7 +1,7 @@
 //! `ChaCha20-Poly1305` (RFC 8439 §2.8) and `XChaCha20-Poly1305`
 //! (draft-irtf-cfrg-xchacha-03 §2), told apart by the nonce length `N`.
 
-use super::{Aead, tag_matches};
+use super::{Aead, split_blocks, tag_matches};
 use crate::block::Block;
 use crate::chacha::{self, KEY_LEN, NONCE_LEN, XNONCE_LEN};
 use crate::platform::ct::{self, Choice};
@@ -19,12 +19,26 @@ impl<const N: usize> Aead for Key<N> {
     }
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
+        self.seal_split(nonce, aad, in_out, &mut [])
+    }
+
+    fn seal_split(
+        &self,
+        nonce: &[u8],
+        aad: &[u8],
+        in_out: &mut [u8],
+        extra: &mut [u8],
+    ) -> Option<Block> {
         let mut state = self.state(nonce)?;
-        let mac = start(&state, aad);
+        let mut mac = start(&state, aad);
         state[12] = 1;
-        chacha::apply_keystream(&mut state, in_out);
+        let len = in_out.len().saturating_add(extra.len());
+        split_blocks::<{ chacha::BLOCK_LEN }>(in_out, extra, |piece| {
+            chacha::apply_keystream(&mut state, piece);
+            mac.update_padded(piece);
+        });
         overwrite(&mut state, [0; 16]);
-        Some(finish(mac, aad, in_out))
+        Some(finish(mac, aad.len(), len))
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
@@ -32,8 +46,9 @@ impl<const N: usize> Aead for Key<N> {
             in_out.fill(0);
             return Choice::from_bit(0);
         };
-        let mac = start(&state, aad);
-        let ok = tag_matches(finish(mac, aad, in_out), tag);
+        let mut mac = start(&state, aad);
+        mac.update_padded(in_out);
+        let ok = tag_matches(finish(mac, aad.len(), in_out.len()), tag);
         state[12] = 1;
         chacha::apply_keystream(&mut state, in_out);
         overwrite(&mut state, [0; 16]);
@@ -75,12 +90,11 @@ fn start(state: &[u32; 16], aad: &[u8]) -> Poly1305 {
     mac
 }
 
-/// The tag over the rest of §2.8's input: `ciphertext || pad16 ||
-/// le64(len(aad)) || le64(len(ciphertext))`.
-fn finish(mut mac: Poly1305, aad: &[u8], ciphertext: &[u8]) -> Block {
-    mac.update_padded(ciphertext);
-    let len = |x: &[u8]| u64::try_from(x.len()).unwrap_or(u64::MAX).to_le_bytes();
-    mac.update(&len(aad));
-    mac.update(&len(ciphertext));
+/// The tag over the end of §2.8's input, after `ciphertext || pad16`:
+/// `le64(len(aad)) || le64(len(ciphertext))`.
+fn finish(mut mac: Poly1305, aad_len: usize, ciphertext_len: usize) -> Block {
+    let le64 = |len: usize| u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes();
+    mac.update(&le64(aad_len));
+    mac.update(&le64(ciphertext_len));
     mac.finish()
 }

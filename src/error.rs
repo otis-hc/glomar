@@ -91,3 +91,44 @@ impl From<KeyRejected> for Unspecified {
         Self
     }
 }
+
+impl From<()> for Unspecified {
+    fn from((): ()) -> Self {
+        Self
+    }
+}
+
+impl From<Unspecified> for () {
+    fn from(_: Unspecified) -> Self {}
+}
+
+impl From<core::array::TryFromSliceError> for Unspecified {
+    fn from(_: core::array::TryFromSliceError) -> Self {
+        Self
+    }
+}
+
+impl From<core::num::TryFromIntError> for Unspecified {
+    fn from(_: core::num::TryFromIntError) -> Self {
+        Self
+    }
+}
+
+// Descriptions as in `aws-lc-rs`.
+impl From<Unspecified> for KeyRejected {
+    fn from(_: Unspecified) -> Self {
+        Self("Unspecified")
+    }
+}
+
+impl From<()> for KeyRejected {
+    fn from((): ()) -> Self {
+        Self("UnexpectedError")
+    }
+}
+
+impl From<core::num::TryFromIntError> for KeyRejected {
+    fn from(_: core::num::TryFromIntError) -> Self {
+        Self("UnexpectedError")
+    }
+}

@@ -47,12 +47,18 @@ impl Algorithm {
 /// HKDF-SHA-1, for legacy protocols only.
 pub static HKDF_SHA1_FOR_LEGACY_USE_ONLY: Algorithm =
     Algorithm::new(&digest::SHA1_FOR_LEGACY_USE_ONLY);
+/// HKDF-SHA-224. Not in `ring` or `aws-lc-rs`.
+pub static HKDF_SHA224: Algorithm = Algorithm::new(&digest::SHA224);
 /// HKDF-SHA-256.
 pub static HKDF_SHA256: Algorithm = Algorithm::new(&digest::SHA256);
 /// HKDF-SHA-384.
 pub static HKDF_SHA384: Algorithm = Algorithm::new(&digest::SHA384);
 /// HKDF-SHA-512.
 pub static HKDF_SHA512: Algorithm = Algorithm::new(&digest::SHA512);
+/// HKDF-SHA-512/224. Not in `ring` or `aws-lc-rs`.
+pub static HKDF_SHA512_224: Algorithm = Algorithm::new(&digest::SHA512_224);
+/// HKDF-SHA-512/256. Not in `ring` or `aws-lc-rs`.
+pub static HKDF_SHA512_256: Algorithm = Algorithm::new(&digest::SHA512_256);
 /// HKDF-SHA3-224. Not in `ring` or `aws-lc-rs`.
 pub static HKDF_SHA3_224: Algorithm = Algorithm::new(&digest::SHA3_224);
 /// HKDF-SHA3-256. Not in `ring` or `aws-lc-rs`.
@@ -88,6 +94,15 @@ impl Salt {
     #[must_use]
     pub fn new(algorithm: Algorithm, value: &[u8]) -> Self {
         Self(hmac::Key::new(algorithm.0, value))
+    }
+
+    /// RFC 5869's default salt, `HashLen` zero bytes: the same as an empty
+    /// salt for [`Self::new`]. As in `aws-lc-rs`.
+    ///
+    /// Prefer a random salt where there is one (RFC 5869 §3.1).
+    #[must_use]
+    pub fn none(algorithm: Algorithm) -> Self {
+        Self::new(algorithm, &[])
     }
 
     /// RFC 5869 §2.2: `PRK = HMAC-Hash(salt, secret)`.

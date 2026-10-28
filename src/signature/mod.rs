@@ -47,15 +47,28 @@ pub use crate::rsa::{
     RSA_PSS_SHA384, RSA_PSS_SHA512, RsaEncoding, RsaParameters, RsaSignatureEncoding,
 };
 pub use ecdsa::{
-    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED,
-    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P256_SHA384_ASN1, ECDSA_P256K1_SHA256_ASN1,
+    ECDSA_P256_SHA1_ASN1, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING,
+    ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P256_SHA384_ASN1,
+    ECDSA_P256_SHA512_ASN1, ECDSA_P256K1_SHA3_256_ASN1, ECDSA_P256K1_SHA3_256_ASN1_SIGNING,
+    ECDSA_P256K1_SHA3_256_FIXED, ECDSA_P256K1_SHA3_256_FIXED_SIGNING, ECDSA_P256K1_SHA256_ASN1,
     ECDSA_P256K1_SHA256_ASN1_SIGNING, ECDSA_P256K1_SHA256_FIXED, ECDSA_P256K1_SHA256_FIXED_SIGNING,
-    ECDSA_P384_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_ASN1_SIGNING,
-    ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING, ECDSA_P521_SHA512_ASN1,
-    ECDSA_P521_SHA512_ASN1_SIGNING, ECDSA_P521_SHA512_FIXED, ECDSA_P521_SHA512_FIXED_SIGNING,
-    EcdsaKeyPair, EcdsaPrivateKey, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm,
+    ECDSA_P384_SHA3_384_ASN1, ECDSA_P384_SHA3_384_ASN1_SIGNING, ECDSA_P384_SHA3_384_FIXED,
+    ECDSA_P384_SHA3_384_FIXED_SIGNING, ECDSA_P384_SHA256_ASN1, ECDSA_P384_SHA384_ASN1,
+    ECDSA_P384_SHA384_ASN1_SIGNING, ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING,
+    ECDSA_P384_SHA512_ASN1, ECDSA_P521_SHA1_ASN1, ECDSA_P521_SHA1_FIXED, ECDSA_P521_SHA3_512_ASN1,
+    ECDSA_P521_SHA3_512_ASN1_SIGNING, ECDSA_P521_SHA3_512_FIXED, ECDSA_P521_SHA3_512_FIXED_SIGNING,
+    ECDSA_P521_SHA224_ASN1, ECDSA_P521_SHA224_ASN1_SIGNING, ECDSA_P521_SHA224_FIXED,
+    ECDSA_P521_SHA224_FIXED_SIGNING, ECDSA_P521_SHA256_ASN1, ECDSA_P521_SHA256_ASN1_SIGNING,
+    ECDSA_P521_SHA256_FIXED, ECDSA_P521_SHA256_FIXED_SIGNING, ECDSA_P521_SHA384_ASN1,
+    ECDSA_P521_SHA384_ASN1_SIGNING, ECDSA_P521_SHA384_FIXED, ECDSA_P521_SHA384_FIXED_SIGNING,
+    ECDSA_P521_SHA512_ASN1, ECDSA_P521_SHA512_ASN1_SIGNING, ECDSA_P521_SHA512_FIXED,
+    ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, EcdsaPrivateKey, EcdsaSigningAlgorithm,
+    EcdsaVerificationAlgorithm,
 };
-pub use eddsa::{ED448, ED25519, Ed448KeyPair, Ed25519KeyPair, EdDSAParameters};
+pub use eddsa::{
+    ED448, ED25519, ED25519_PUBLIC_KEY_LEN, Ed448KeyPair, Ed25519KeyPair, Ed25519Seed,
+    EdDSAParameters,
+};
 pub use pqdsa::{
     ML_DSA_44, ML_DSA_44_SIGNING, ML_DSA_65, ML_DSA_65_SIGNING, ML_DSA_87, ML_DSA_87_SIGNING,
     PqdsaKeyPair, PqdsaPrivateKey, PqdsaPublicKey, PqdsaSigningAlgorithm,
@@ -74,6 +87,10 @@ pub type RsaKeyPair = crate::rsa::KeyPair;
 /// The public key of an [`EcdsaKeyPair`], as `aws-lc-rs` names it.
 pub type EcdsaPublicKey = PublicKey;
 
+/// The public key of an [`Ed25519KeyPair`], as `aws-lc-rs` names it.
+pub type Ed25519PublicKey = PublicKey;
+
+use crate::digest::Digest;
 use crate::encoding::{
     AsBigEndian, AsDer, EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, MAX_SPKI_LEN,
     PublicKeyX509Der,
@@ -93,7 +110,43 @@ pub trait KeyPair: fmt::Debug + Send + Sized + Sync {
 }
 
 /// A signature verification algorithm. Sealed.
-pub trait VerificationAlgorithm: fmt::Debug + Sync + sealed::Sealed {}
+pub trait VerificationAlgorithm: core::any::Any + fmt::Debug + Sync + sealed::Sealed {
+    /// Verifies `signature` over `msg` with `public_key`, in the encoding
+    /// [`UnparsedPublicKey`] takes. As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the key or signature is malformed or the signature
+    /// is invalid.
+    fn verify_sig(
+        &self,
+        public_key: &[u8],
+        msg: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        ok_or_unspecified(self.verify(public_key, msg, signature))
+    }
+
+    /// As [`Self::verify_sig`], for the precomputed hash of the message.
+    /// As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] also if `digest` is not of the algorithm's hash, and
+    /// always for `EdDSA`, ML-DSA and SLH-DSA, which sign the message itself.
+    fn verify_digest_sig(
+        &self,
+        public_key: &[u8],
+        digest: &Digest,
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        ok_or_unspecified(self.verify_digest(public_key, digest, signature))
+    }
+}
+
+fn ok_or_unspecified(ok: bool) -> Result<(), Unspecified> {
+    ok.then_some(()).ok_or(Unspecified)
+}
 
 /// The longest signature: ASN.1 ECDSA on P-521.
 const MAX_LEN: usize = 139;
@@ -230,6 +283,14 @@ pub struct UnparsedPublicKey<B> {
     bytes: B,
 }
 
+impl<B> UnparsedPublicKey<B> {
+    /// Wraps `bytes` as a public key for `algorithm`; it is validated during
+    /// verification.
+    pub const fn new(algorithm: &'static dyn VerificationAlgorithm, bytes: B) -> Self {
+        Self { algorithm, bytes }
+    }
+}
+
 impl<B: AsRef<[u8]>> UnparsedPublicKey<B> {
     /// Validates the key once, for [`ParsedPublicKey::verify_sig`]. As in
     /// `aws-lc-rs`.
@@ -239,12 +300,6 @@ impl<B: AsRef<[u8]>> UnparsedPublicKey<B> {
     /// [`KeyRejected`] as [`ParsedPublicKey::new`].
     pub fn parse(&self) -> Result<ParsedPublicKey, KeyRejected> {
         ParsedPublicKey::new(self.algorithm, self.bytes.as_ref())
-    }
-
-    /// Wraps `bytes` as a public key for `algorithm`; it is validated during
-    /// verification.
-    pub const fn new(algorithm: &'static dyn VerificationAlgorithm, bytes: B) -> Self {
-        Self { algorithm, bytes }
     }
 
     /// The algorithm this key is for.
@@ -259,11 +314,18 @@ impl<B: AsRef<[u8]>> UnparsedPublicKey<B> {
     /// [`Unspecified`] if the key or signature is malformed or the signature
     /// is invalid.
     pub fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), Unspecified> {
-        if self.algorithm.verify(self.bytes.as_ref(), msg, signature) {
-            Ok(())
-        } else {
-            Err(Unspecified)
-        }
+        self.algorithm
+            .verify_sig(self.bytes.as_ref(), msg, signature)
+    }
+
+    /// Verifies `signature` over a precomputed `digest`. As in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] as [`VerificationAlgorithm::verify_digest_sig`].
+    pub fn verify_digest(&self, digest: &Digest, signature: &[u8]) -> Result<(), Unspecified> {
+        self.algorithm
+            .verify_digest_sig(self.bytes.as_ref(), digest, signature)
     }
 }
 
@@ -348,12 +410,18 @@ impl ParsedPublicKey {
     ///
     /// [`Unspecified`] if the signature is malformed or invalid.
     pub fn verify_sig(&self, message: &[u8], signature: &[u8]) -> Result<(), Unspecified> {
-        let key = self.raw_key()?;
-        if self.algorithm.verify(key, message, signature) {
-            Ok(())
-        } else {
-            Err(Unspecified)
-        }
+        self.algorithm
+            .verify_sig(self.raw_key()?, message, signature)
+    }
+
+    /// Verifies `signature` over a precomputed `digest`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] as [`VerificationAlgorithm::verify_digest_sig`].
+    pub fn verify_digest_sig(&self, digest: &Digest, signature: &[u8]) -> Result<(), Unspecified> {
+        self.algorithm
+            .verify_digest_sig(self.raw_key()?, digest, signature)
     }
 
     /// The key in the algorithm's raw encoding; validated by `new`.
@@ -389,6 +457,7 @@ impl fmt::Debug for ParsedPublicKey {
 }
 
 pub(crate) mod sealed {
+    use crate::digest::Digest;
     use crate::error::KeyRejected;
 
     pub trait Sealed {
@@ -403,6 +472,12 @@ pub(crate) mod sealed {
         /// Whether `signature` over `msg` verifies under `public_key`, in
         /// the raw encoding. Variable time: every input is public.
         fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool;
+
+        /// As `verify`, for the hash of the message; false if `digest` is
+        /// not of the algorithm's hash, or the algorithm signs no hash.
+        fn verify_digest(&self, _public_key: &[u8], _digest: &Digest, _signature: &[u8]) -> bool {
+            false
+        }
     }
 }
 

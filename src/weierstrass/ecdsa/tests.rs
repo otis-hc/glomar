@@ -11,8 +11,9 @@ use crate::weierstrass::{Affine, point_len, public_key};
 fn rfc6979<C: Curve>(digest: &'static digest::Algorithm, key: &str, r_hex: &str, s_hex: &str) {
     let len = C::Scalar::LEN;
     let x = fixed(key, len);
+    let sample = digest::digest(digest, b"sample");
     let (mut r_out, mut s_out) = (std::vec![0; len], std::vec![0; len]);
-    sign::<C>(&x, digest, b"sample", None, &mut r_out, &mut s_out).unwrap();
+    sign::<C>(&x, &sample, None, &mut r_out, &mut s_out).unwrap();
     assert_eq!(
         (r_out.clone(), s_out.clone()),
         (fixed(r_hex, len), fixed(s_hex, len))
@@ -21,14 +22,19 @@ fn rfc6979<C: Curve>(digest: &'static digest::Algorithm, key: &str, r_hex: &str,
     let mut public = std::vec![0; point_len::<C>()];
     public_key::<C>(&x, &mut public).unwrap();
     let public = Affine::<C>::decode(&public).unwrap();
-    assert!(verify::<C>(&public, digest, b"sample", &r_out, &s_out));
-    assert!(!verify::<C>(&public, digest, b"samplf", &r_out, &s_out));
+    assert!(verify::<C>(&public, &sample, &r_out, &s_out));
+    assert!(!verify::<C>(
+        &public,
+        &digest::digest(digest, b"samplf"),
+        &r_out,
+        &s_out
+    ));
 
     let noise: std::vec::Vec<u8> = (0..len).map(|_| rand::random()).collect();
     let (mut r2, mut s2) = (std::vec![0; len], std::vec![0; len]);
-    sign::<C>(&x, digest, b"sample", Some(&noise), &mut r2, &mut s2).unwrap();
+    sign::<C>(&x, &sample, Some(&noise), &mut r2, &mut s2).unwrap();
     assert_ne!(r2, r_out);
-    assert!(verify::<C>(&public, digest, b"sample", &r2, &s2));
+    assert!(verify::<C>(&public, &sample, &r2, &s2));
 }
 
 #[test]

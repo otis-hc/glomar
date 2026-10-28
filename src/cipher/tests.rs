@@ -290,3 +290,196 @@ fn random_ivs_round_trip() {
         assert!(FixedLength::<16>::try_from(&bytes[..]).is_err());
     }
 }
+
+/// A key from HKDF output is the key built from the same bytes.
+#[test]
+fn hkdf_keys_match_their_bytes() {
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &rand::random::<[u8; 32]>()).extract(b"secret");
+    let info: [u8; 8] = rand::random();
+    for algorithm in [&AES_128, &AES_256, &AES_256_XTS] {
+        let mut bytes = std::vec![0; algorithm.key_len()];
+        prk.expand(&[&info], algorithm)
+            .unwrap()
+            .fill(&mut bytes)
+            .unwrap();
+        let derived = UnboundCipherKey::from(prk.expand(&[&info], algorithm).unwrap());
+        let (derived, built) = if algorithm.is_xts() {
+            (
+                EncryptingKey::xts(derived),
+                EncryptingKey::xts(key(algorithm, &bytes)),
+            )
+        } else {
+            (
+                EncryptingKey::ctr(derived),
+                EncryptingKey::ctr(key(algorithm, &bytes)),
+            )
+        };
+        let tweak: [u8; 16] = rand::random();
+        let (mut a, mut b) = ([7; 32], [7; 32]);
+        derived
+            .unwrap()
+            .less_safe_encrypt(&mut a, iv(&tweak))
+            .unwrap();
+        built
+            .unwrap()
+            .less_safe_encrypt(&mut b, iv(&tweak))
+            .unwrap();
+        assert_eq!(a, b);
+    }
+}
+
+/// `cbc_iso10126` agrees with `aws-lc-rs`'s: random padding is stripped
+/// by its length byte alone, and a length byte of 0 or above 16 is refused.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn cbc_iso10126_matches_aws_lc_rs() {
+    use aws_lc_rs::cipher as theirs;
+    let raw: [u8; 32] = rand::random();
+    let iv_bytes: [u8; 16] = rand::random();
+    let msg: Vec<u8> = (0..rand::random_range(0..80))
+        .map(|_| rand::random())
+        .collect();
+    let pad = 16 - (msg.len() & 15);
+    for last in [u8::try_from(pad).unwrap(), 0, rand::random_range(17..=255)] {
+        let mut data = msg.clone();
+        data.extend((1..pad).map(|_| rand::random::<u8>()));
+        data.push(last);
+        EncryptingKey::cbc(key(&AES_256, &raw))
+            .unwrap()
+            .less_safe_encrypt(&mut data, iv(&iv_bytes))
+            .unwrap();
+        let mut aws_data = data.clone();
+
+        let ours = PaddedBlockDecryptingKey::cbc_iso10126(key(&AES_256, &raw))
+            .unwrap()
+            .decrypt(&mut data, DecryptionContext::Iv128(iv_bytes.into()))
+            .map(|p| p.to_vec());
+        let aws_key = theirs::UnboundCipherKey::new(&theirs::AES_256, &raw).unwrap();
+        let aws = theirs::PaddedBlockDecryptingKey::cbc_iso10126(aws_key)
+            .unwrap()
+            .decrypt(
+                &mut aws_data,
+                theirs::DecryptionContext::Iv128(aws_lc_rs::iv::FixedLength::from(iv_bytes)),
+            )
+            .map(|p| p.to_vec());
+        let (ours, aws) = (ours.ok(), aws.ok());
+        assert_eq!(ours, aws, "length byte {last}");
+        assert_eq!(ours, (usize::from(last) == pad).then(|| msg.clone()));
+    }
+}
+
+/// Random pieces of `msg`, some empty.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn pieces(msg: &[u8]) -> Vec<&[u8]> {
+    let mut rest = msg;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let (piece, tail) = rest.split_at(rand::random_range(0..=rest.len().min(40)));
+        out.push(piece);
+        rest = tail;
+    }
+    out
+}
+
+/// Streaming in random pieces, in every mode, writes what `aws-lc-rs`
+/// writes at each step, and `less_safe_update` with its tightest buffers
+/// decrypts it back; a ragged CBC or ECB ciphertext fails at `finish`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn streaming_matches_aws_lc_rs() {
+    use aws_lc_rs::cipher as theirs;
+    for mode in [
+        OperatingMode::CTR,
+        OperatingMode::CFB128,
+        OperatingMode::CBC,
+        OperatingMode::ECB,
+    ] {
+        let raw: [u8; 32] = rand::random();
+        let iv_bytes: [u8; 16] = rand::random();
+        let msg: Vec<u8> = (0..rand::random_range(0..200))
+            .map(|_| rand::random())
+            .collect();
+        let msg_pieces = pieces(&msg);
+
+        let mut ours = match mode {
+            OperatingMode::CTR => {
+                StreamingEncryptingKey::less_safe_ctr(key(&AES_256, &raw), iv(&iv_bytes))
+            }
+            OperatingMode::CFB128 => {
+                StreamingEncryptingKey::less_safe_cfb128(key(&AES_256, &raw), iv(&iv_bytes))
+            }
+            OperatingMode::CBC => {
+                StreamingEncryptingKey::less_safe_cbc_pkcs7(key(&AES_256, &raw), iv(&iv_bytes))
+            }
+            _ => StreamingEncryptingKey::ecb_pkcs7(key(&AES_256, &raw)),
+        }
+        .unwrap();
+        let aws_key = theirs::UnboundCipherKey::new(&theirs::AES_256, &raw).unwrap();
+        let aws_iv =
+            || theirs::EncryptionContext::Iv128(aws_lc_rs::iv::FixedLength::from(iv_bytes));
+        let mut aws = match mode {
+            OperatingMode::CTR => theirs::StreamingEncryptingKey::less_safe_ctr(aws_key, aws_iv()),
+            OperatingMode::CFB128 => {
+                theirs::StreamingEncryptingKey::less_safe_cfb128(aws_key, aws_iv())
+            }
+            OperatingMode::CBC => {
+                theirs::StreamingEncryptingKey::less_safe_cbc_pkcs7(aws_key, aws_iv())
+            }
+            _ => theirs::StreamingEncryptingKey::ecb_pkcs7(aws_key),
+        }
+        .unwrap();
+
+        let mut ciphertext = Vec::new();
+        for piece in &msg_pieces {
+            let mut out = std::vec![0; piece.len() + 15];
+            let mut aws_out = out.clone();
+            assert!(ours.update(piece, &mut out[1..]).is_err());
+            let written = ours.update(piece, &mut out).unwrap().written().to_vec();
+            let aws_written = aws.update(piece, &mut aws_out).unwrap().written().to_vec();
+            assert_eq!(written, aws_written, "{mode:?}");
+            ciphertext.extend(written);
+        }
+        let (mut out, mut aws_out) = ([0; 16], [0; 16]);
+        let (context, last) = ours.finish(&mut out).unwrap();
+        let (_, aws_last) = aws.finish(&mut aws_out).unwrap();
+        assert_eq!(last.written(), aws_last.written(), "{mode:?}");
+        ciphertext.extend(last.written());
+
+        let decrypt = |ciphertext: &[u8], context| {
+            let key = key(&AES_256, &raw);
+            let mut key = match mode {
+                OperatingMode::CTR => StreamingDecryptingKey::ctr(key, context),
+                OperatingMode::CFB128 => StreamingDecryptingKey::cfb128(key, context),
+                OperatingMode::CBC => StreamingDecryptingKey::cbc_pkcs7(key, context),
+                _ => StreamingDecryptingKey::ecb_pkcs7(key, context),
+            }
+            .unwrap();
+            let (mut plaintext, mut generated) = (Vec::new(), 0usize);
+            for piece in pieces(ciphertext) {
+                let tight = piece.len() + ((generated + piece.len()).wrapping_neg() & 15);
+                let mut out = std::vec![0; tight];
+                let update = key.less_safe_update(piece, &mut out).unwrap();
+                generated += update.written().len();
+                plaintext.extend(update.written());
+            }
+            let mut out = [0; 16];
+            key.finish(&mut out)
+                .map(|last| [plaintext, last.written().to_vec()].concat())
+        };
+        let clone = |c: &DecryptionContext| match c {
+            DecryptionContext::Iv128(iv) => {
+                let bytes: &[u8; 16] = iv.as_ref();
+                DecryptionContext::Iv128(FixedLength::from(bytes))
+            }
+            DecryptionContext::None => DecryptionContext::None,
+        };
+        assert_eq!(
+            decrypt(&ciphertext, clone(&context)).unwrap(),
+            msg,
+            "{mode:?}"
+        );
+        if matches!(mode, OperatingMode::CBC | OperatingMode::ECB) {
+            assert!(decrypt(&ciphertext[1..], context).is_err());
+        }
+    }
+}
