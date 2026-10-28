@@ -1,6 +1,8 @@
-//! SHAKE extendable-output functions (FIPS 202 §6.2), and cSHAKE (SP
-//! 800-185 §3), SHAKE with a function name and customization string.
+//! SHAKE extendable-output functions (FIPS 202 §6.2), cSHAKE (SP 800-185
+//! §3), SHAKE with a function name and customization string, and
+//! `TurboSHAKE` (RFC 9861), SHAKE with 12 rounds and a domain byte.
 
+use crate::error::Unspecified;
 use crate::keccak::sp800_185::{self, CSHAKE_SUFFIX};
 use crate::keccak::sponge::{SHAKE_SUFFIX, Sponge, Squeeze};
 use core::fmt;
@@ -47,6 +49,8 @@ pub static SHAKE256: XofAlgorithm = XofAlgorithm {
 enum Absorb {
     Shake128(Sponge<168>),
     Shake256(Sponge<136>),
+    TurboShake128(Sponge<168, 12>),
+    TurboShake256(Sponge<136, 12>),
 }
 
 /// An in-progress SHAKE computation, absorbing input.
@@ -124,12 +128,51 @@ impl XofContext {
         )
     }
 
+    /// Starts `TurboSHAKE128` or `TurboSHAKE256` (RFC 9861), by `algorithm`'s
+    /// strength, with domain separation byte `domain`: `0x1F` unless the
+    /// protocol defines another. Not in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] unless `domain` is in `0x01..=0x7F` (RFC 9861 §2.1).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tachyon_crypto::digest::{SHAKE128, XofContext};
+    ///
+    /// let xof = XofContext::new_turboshake(&SHAKE128, 0x1f)?;
+    /// let mut out = [0; 32];
+    /// xof.finish().squeeze(&mut out);
+    /// assert_eq!(out[..4], [0x1e, 0x41, 0x5f, 0x1c]); // RFC 9861 §5
+    /// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+    /// ```
+    pub const fn new_turboshake(
+        algorithm: &'static XofAlgorithm,
+        domain: u8,
+    ) -> Result<Self, Unspecified> {
+        if !matches!(domain, 0x01..=0x7f) {
+            return Err(Unspecified);
+        }
+        let state = match algorithm.rate {
+            Rate::Shake128 => Absorb::TurboShake128(Sponge::new()),
+            Rate::Shake256 => Absorb::TurboShake256(Sponge::new()),
+        };
+        Ok(Self {
+            algorithm,
+            state,
+            suffix: domain,
+        })
+    }
+
     /// Appends `data` to the input.
     pub fn update(&mut self, data: &[u8]) {
         let _dit = crate::platform::dit::enable();
         match &mut self.state {
             Absorb::Shake128(s) => s.update(data),
             Absorb::Shake256(s) => s.update(data),
+            Absorb::TurboShake128(s) => s.update(data),
+            Absorb::TurboShake256(s) => s.update(data),
         }
     }
 
@@ -140,6 +183,8 @@ impl XofContext {
         let state = match self.state {
             Absorb::Shake128(s) => Output::Shake128(s.finish(self.suffix)),
             Absorb::Shake256(s) => Output::Shake256(s.finish(self.suffix)),
+            Absorb::TurboShake128(s) => Output::TurboShake128(s.finish(self.suffix)),
+            Absorb::TurboShake256(s) => Output::TurboShake256(s.finish(self.suffix)),
         };
         XofReader {
             algorithm: self.algorithm,
@@ -166,6 +211,8 @@ impl fmt::Debug for XofContext {
 enum Output {
     Shake128(Squeeze<168>),
     Shake256(Squeeze<136>),
+    TurboShake128(Squeeze<168, 12>),
+    TurboShake256(Squeeze<136, 12>),
 }
 
 /// The output stream of a finished [`XofContext`].
@@ -196,6 +243,8 @@ impl XofReader {
         match &mut self.state {
             Output::Shake128(s) => s.squeeze(out),
             Output::Shake256(s) => s.squeeze(out),
+            Output::TurboShake128(s) => s.squeeze(out),
+            Output::TurboShake256(s) => s.squeeze(out),
         }
     }
 

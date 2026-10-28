@@ -126,6 +126,9 @@ encodings! {
     PublicKeyX509Der: MAX_SPKI_LEN, public;
     /// An Ed25519 seed (RFC 8032 §5.1.5), or an X25519 private key.
     Curve25519SeedBin: 32, secret;
+    /// An Ed448 seed (RFC 8032 §5.2.5, 57 bytes), or an X448 private key
+    /// (56 bytes).
+    Curve448SeedBin: 57, secret;
     /// An EC private key as a fixed-length big-endian integer (SEC 1
     /// §2.3.7).
     EcPrivateKeyBin: field::MAX_LEN, secret;
@@ -141,10 +144,15 @@ encodings! {
     /// The seed a post-quantum key pair was generated from: ML-DSA's `ξ`
     /// (FIPS 204 §6.1), or SLH-DSA's `SK.seed || SK.prf || PK.seed`.
     PqdsaSeedRaw: crate::slhdsa::MAX_SEED_LEN, secret;
-    /// An ML-KEM encapsulation key (FIPS 203 `ek`).
-    EncapsulationKeyBytes: crate::mlkem::MAX_EK_LEN, public;
-    /// An ML-KEM decapsulation key (FIPS 203 `dk`).
-    DecapsulationKeyBytes: crate::mlkem::MAX_DK_LEN, secret;
+    /// An encapsulation key: ML-KEM's `ek` (FIPS 203), or a hybrid's
+    /// `ek_PQ || ek_T`.
+    EncapsulationKeyBytes: crate::kem::MAX_EK_LEN, public;
+    /// A decapsulation key: ML-KEM's `dk` (FIPS 203), or a hybrid's 32-byte
+    /// seed.
+    DecapsulationKeyBytes: crate::kem::MAX_DK_LEN, secret;
+    /// The seed a decapsulation key was generated from: ML-KEM's `d || z`
+    /// (FIPS 203 Algorithm 16), or a hybrid's 32 bytes.
+    DecapsulationKeySeedBytes: crate::kem::MAX_SEED_LEN, secret;
 }
 
 pub(crate) mod sealed {

@@ -1191,19 +1191,22 @@ fn exercise_accessors() {
 
 fn exercise_kem() {
     use tachyon_crypto::kem::{
-        Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024,
+        Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024, X_WING,
     };
     let junk = [0x5au8; 3200];
-    for alg in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024] {
+    for alg in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024, &X_WING] {
         let alg = black_box(alg);
         black_box(alg.id());
         let _ = black_box(EncapsulationKey::new(alg, black_box(&junk[..])).is_ok());
         let _ = black_box(DecapsulationKey::new(alg, black_box(&junk[..])).is_ok());
+        let seed = junk.get(..alg.seed_len()).unwrap_or_default();
+        let _ = black_box(DecapsulationKey::from_seed(alg, black_box(seed)).is_ok());
         let Ok(dk) = DecapsulationKey::generate(alg) else {
             return;
         };
         black_box(dk.algorithm());
         let _ = black_box(dk.key_bytes().map(|b| b.as_ref().len()));
+        let _ = black_box(dk.seed_bytes().map(|b| b.as_ref().len()));
         let Ok(ek) = dk.encapsulation_key() else {
             return;
         };

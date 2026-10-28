@@ -341,7 +341,7 @@ impl EcdsaKeyPair {
             CurveId::P521 => weierstrass::generate_scalar::<P521>(&rng, &mut d),
             CurveId::P256K1 => weierstrass::generate_scalar::<Secp256k1>(&rng, &mut d),
         }?;
-        let key = Self::from_private_key(alg, d.get(..alg.curve.len()).unwrap_or_default(), None)
+        let key = Self::from_private_key(alg, d.get(..alg.curve.len()).unwrap_or_default())
             .map_err(|_| Unspecified);
         d.zeroize();
         key
@@ -361,7 +361,7 @@ impl EcdsaKeyPair {
     ) -> Result<Self, KeyRejected> {
         let parsed = pkcs8::parse_ec_der(private_key, alg.curve.oid(), alg.curve.len())?;
         let public_key = Some(parsed.public_key()).filter(|key| !key.is_empty());
-        Self::from_private_key(alg, parsed.private_key(), public_key)
+        Self::from_keys(alg, parsed.private_key(), public_key)
     }
 
     /// Builds a key pair from a big-endian private key and an uncompressed
@@ -378,12 +378,27 @@ impl EcdsaKeyPair {
         public_key: &[u8],
         _rng: &dyn SecureRandom,
     ) -> Result<Self, KeyRejected> {
-        Self::from_private_key(alg, private_key, Some(public_key))
+        Self::from_keys(alg, private_key, Some(public_key))
+    }
+
+    /// Builds a key pair from its big-endian private key alone, as
+    /// [`EcdsaPrivateKey`] exports it with [`AsBigEndian`]: the scalar,
+    /// zero-padded to the curve's length (SEC 1 §2.3.7). Not in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] for the wrong length, or a private key not in
+    /// `[1, n - 1]`.
+    pub fn from_private_key(
+        alg: &'static EcdsaSigningAlgorithm,
+        private_key: &[u8],
+    ) -> Result<Self, KeyRejected> {
+        Self::from_keys(alg, private_key, None)
     }
 
     /// The key pair of `private_key`, checked against `public_key` if
     /// given.
-    fn from_private_key(
+    fn from_keys(
         alg: &'static EcdsaSigningAlgorithm,
         private_key: &[u8],
         public_key: Option<&[u8]>,

@@ -224,7 +224,8 @@ Node.js), or register a
   KMAC256 and their XOF form (SP 800-185). Neither crate has these.
 - `digest`: SHA-1 (`SHA1_FOR_LEGACY_USE_ONLY`), SHA-224/256/384/512,
   SHA-512/224, SHA-512/256, SHA3-224/256/384/512, SHAKE128/256
-  (`XofContext`), and cSHAKE128/256 (`XofContext::new_cshake`, SP 800-185).
+  (`XofContext`), cSHAKE128/256 (`XofContext::new_cshake`, SP 800-185), and
+  TurboSHAKE128/256 (`XofContext::new_turboshake`, RFC 9861).
 - `rand`: `SystemRandom`, `SecureRandom`, `generate`, and `Drbg`:
   `HMAC_DRBG` with SHA-512 (SP 800-90A) with prediction resistance,
   over-seeded from the OS and personalized with zero-credit CPU timing
@@ -233,7 +234,11 @@ Node.js), or register a
 - `digest::ParallelXofContext`: SHAKE128/256 on 4 or 8 inputs at once.
 - `kem`: ML-KEM-512, ML-KEM-768 and ML-KEM-1024 (FIPS 203), in
   `aws-lc-rs`'s API (`DecapsulationKey`, `EncapsulationKey`, `Ciphertext`),
-  with FIPS 203 §7's input checks on every key.
+  with FIPS 203 §7's input checks on every key; and, through the same
+  types, which `aws-lc-rs` lacks, the hybrids X-Wing (`X_WING`,
+  draft-connolly-cfrg-xwing-kem-11), ML-KEM-768 with X25519, and
+  MLKEM768-P256 and MLKEM1024-P384 (`ML_KEM_768_P256`, `ML_KEM_1024_P384`,
+  draft-irtf-cfrg-concrete-hybrid-kems-03).
 - `signature`: ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) in
   `aws-lc-rs`'s API (`PqdsaKeyPair`, `ML_DSA_44`, `ML_DSA_44_SIGNING`, ...),
   with seed, expanded and `both` PKCS#8 keys (RFC 9881); and all twelve
@@ -291,6 +296,18 @@ These are deliberate, not findings:
 - **ML-KEM keys are checked where `aws-lc-rs` checks lengths only**:
   `DecapsulationKey::new` rejects a key failing FIPS 203's hash check, and
   `encapsulation_key()` also works on restored keys, as `dk` contains `ek`.
+- **Key seeds are public inputs; per-operation randomness is not.** Every
+  private key can be built from, and exported as, the key material its
+  standard defines: ML-KEM's `d || z` and the hybrids' 32-byte seeds
+  (`DecapsulationKey::from_seed`, `seed_bytes`), ML-DSA's `ξ` and SLH-DSA's
+  seeds (`PqdsaKeyPair::from_seed`), EdDSA seeds (`from_seed_unchecked`,
+  `seed()` / `seed_bytes()`), and raw X25519, X448 and EC scalars
+  (`agreement::PrivateKey::from_private_key`,
+  `EcdsaKeyPair::from_private_key`). `generate()` is the same path with a
+  fresh random seed. ML-KEM's encapsulation `m`, ML-DSA's `rnd` and ECDSA's
+  nonce are never inputs, as reusing one leaks the shared secret or the
+  key, and `SecureRandom` stays sealed so callers cannot supply their own
+  "randomness". Known-answer tests for those stay inside the crate.
 - **secp256k1 ECDSA accepts high `s`**, as FIPS 186-5 and SEC 1 define
   ECDSA; Bitcoin's low-`s` rule belongs to its protocol.
 

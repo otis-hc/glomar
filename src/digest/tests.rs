@@ -367,6 +367,34 @@ fn cshake_vectors() {
 
 /// The lengths agree with `ring`'s, and an imported digest is the computed
 /// one.
+/// RFC 9861 §5: every `TurboSHAKE` vector, with messages of up to 17^6 bytes
+/// absorbed in random pieces, and every domain-byte example.
+#[test]
+fn turboshake_known_answers() {
+    let cases = crate::test_vectors::turboshake();
+    assert_eq!(cases.len(), 31);
+    for case in cases {
+        let algorithm = if case.strength == 128 {
+            &SHAKE128
+        } else {
+            &SHAKE256
+        };
+        let mut xof = XofContext::new_turboshake(algorithm, case.domain).unwrap();
+        let mut rest = &case.message[..];
+        while !rest.is_empty() {
+            let (piece, tail) = rest.split_at(rand::random_range(1..=rest.len()));
+            xof.update(piece);
+            rest = tail;
+        }
+        let mut out = std::vec![0; case.len];
+        xof.finish().squeeze(&mut out);
+        assert_eq!(out[case.len - case.expected.len()..], case.expected);
+    }
+    for domain in [0x00, 0x80, 0xff] {
+        assert!(XofContext::new_turboshake(&SHAKE128, domain).is_err());
+    }
+}
+
 #[test]
 fn lengths_match_ring_and_digests_import() {
     use ring::digest as theirs;

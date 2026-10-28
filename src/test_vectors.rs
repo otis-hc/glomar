@@ -202,3 +202,193 @@ fn decode_base64(text: &str) -> Vec<u8> {
     }
     out
 }
+
+/// One case of draft-connolly-cfrg-xwing-kem-11's Appendix C.
+#[derive(Default)]
+pub(crate) struct XWingCase {
+    pub(crate) seed: Vec<u8>,
+    pub(crate) sk: Vec<u8>,
+    pub(crate) pk: Vec<u8>,
+    pub(crate) eseed: Vec<u8>,
+    pub(crate) ct: Vec<u8>,
+    pub(crate) ss: Vec<u8>,
+}
+
+impl XWingCase {
+    fn field(&mut self, label: &str) -> &mut Vec<u8> {
+        match label {
+            "seed" => &mut self.seed,
+            "sk" => &mut self.sk,
+            "pk" => &mut self.pk,
+            "eseed" => &mut self.eseed,
+            "ct" => &mut self.ct,
+            "ss" => &mut self.ss,
+            _ => panic!("{label}"),
+        }
+    }
+}
+
+/// Appendix C of draft-connolly-cfrg-xwing-kem-11, parsed from the pinned
+/// text: a label starts each field, its hex runs on in indented lines, and
+/// page headers and footers in between are skipped.
+pub(crate) fn xwing() -> Vec<XWingCase> {
+    let path = String::from(env!("CARGO_MANIFEST_DIR"))
+        + "/vectors/xwing/draft-connolly-cfrg-xwing-kem-11-appendix-c.txt";
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (mut cases, mut label) = (Vec::<XWingCase>::new(), "");
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if line.starts_with(' ') {
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                cases.last_mut().unwrap().field(label).extend(hex(trimmed));
+            }
+            continue;
+        }
+        let (word, value) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
+        if word == "seed" {
+            cases.push(XWingCase::default());
+        }
+        if matches!(word, "seed" | "sk" | "pk" | "eseed" | "ct" | "ss") {
+            label = word;
+            cases
+                .last_mut()
+                .unwrap()
+                .field(label)
+                .extend(hex(value.trim()));
+        }
+    }
+    cases
+}
+
+/// One `TurboSHAKE` case of RFC 9861 §5: the output's last `expected.len()`
+/// bytes are `expected`.
+pub(crate) struct TurboShakeCase {
+    pub(crate) strength: u32,
+    pub(crate) message: Vec<u8>,
+    pub(crate) domain: u8,
+    pub(crate) len: usize,
+    pub(crate) expected: Vec<u8>,
+}
+
+/// RFC 9861 §5's `TurboSHAKE` vectors, parsed from the pinned text: a header
+/// ``TurboSHAKE<strength>(M=<message>, D=`<domain>`, <len>)``, then the output
+/// as spaced hex between backticks. Messages are `` `00`^0 ``, spaced hex,
+/// or `ptn(17**k bytes)`, the repeated `00 01 .. FA` pattern.
+pub(crate) fn turboshake() -> Vec<TurboShakeCase> {
+    let path =
+        String::from(env!("CARGO_MANIFEST_DIR")) + "/vectors/turboshake/rfc9861-section-5.txt";
+    let text = std::fs::read_to_string(&path).unwrap();
+    let spaced_hex = |s: &str| hex(&s.replace([' ', '`'], ""));
+    let mut cases = Vec::<TurboShakeCase>::new();
+    let mut lines = text.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let Some(header) = line.strip_prefix("TurboSHAKE") else {
+            continue;
+        };
+        let (strength, rest) = header.split_once("(M=").unwrap();
+        let (message, rest) = rest.split_once(", D=`").unwrap();
+        let (domain, rest) = rest.split_once("`, ").unwrap();
+        let (len, _) = rest.split_once(')').unwrap();
+        let message = match message.strip_prefix("ptn(17**") {
+            Some(power) => {
+                let power = power.strip_suffix(" bytes)").unwrap().parse().unwrap();
+                (0..=0xfa_u8).cycle().take(17_usize.pow(power)).collect()
+            }
+            None if message == "`00`^0" => Vec::new(),
+            None => spaced_hex(message),
+        };
+        let mut expected = Vec::new();
+        for line in lines.by_ref() {
+            expected.extend(spaced_hex(line));
+            if line.ends_with('`') {
+                break;
+            }
+        }
+        cases.push(TurboShakeCase {
+            strength: strength.parse().unwrap(),
+            message,
+            domain: spaced_hex(domain)[0],
+            len: len.parse().unwrap(),
+            expected,
+        });
+    }
+    cases
+}
+
+/// One case of draft-irtf-cfrg-concrete-hybrid-kems-03's Appendix A.
+#[derive(Default)]
+pub(crate) struct HybridKemCase {
+    pub(crate) kem: String,
+    pub(crate) seed: Vec<u8>,
+    pub(crate) randomness: Vec<u8>,
+    pub(crate) encapsulation_key: Vec<u8>,
+    pub(crate) decapsulation_key: Vec<u8>,
+    pub(crate) ciphertext: Vec<u8>,
+    pub(crate) shared_secret: Vec<u8>,
+}
+
+impl HybridKemCase {
+    /// The field `label` names, or `None` for the per-component keys,
+    /// which the whole-key fields already cover.
+    fn field(&mut self, label: &str) -> Option<&mut Vec<u8>> {
+        match label {
+            "seed" => Some(&mut self.seed),
+            "randomness" => Some(&mut self.randomness),
+            "encapsulation_key" => Some(&mut self.encapsulation_key),
+            "decapsulation_key" => Some(&mut self.decapsulation_key),
+            "ciphertext" => Some(&mut self.ciphertext),
+            "shared_secret" => Some(&mut self.shared_secret),
+            "decapsulation_key_pq" | "decapsulation_key_t" => None,
+            _ => panic!("{label}"),
+        }
+    }
+}
+
+/// Appendix A of draft-irtf-cfrg-concrete-hybrid-kems-03, parsed from the
+/// pinned text: `A.n.  <KEM>` heads each KEM's cases, `<label> = <hex>`
+/// starts a field, whose hex runs on in hex-only lines, split at any digit;
+/// page headers and footers in between are skipped.
+pub(crate) fn concrete_hybrid_kems() -> Vec<HybridKemCase> {
+    let path = String::from(env!("CARGO_MANIFEST_DIR"))
+        + "/vectors/concrete-hybrid-kems/draft-irtf-cfrg-concrete-hybrid-kems-03-appendix-a.txt";
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (mut cases, mut kem, mut label) = (Vec::<HybridKemCase>::new(), "", String::new());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some((section, name)) = line.split_once(".  ")
+            && section.starts_with("A.")
+        {
+            kem = name;
+        } else if let Some((field, value)) = trimmed.split_once(" = ") {
+            if field == "seed" {
+                cases.push(HybridKemCase {
+                    kem: kem.into(),
+                    ..HybridKemCase::default()
+                });
+            }
+            label = field.into();
+            if let Some(out) = cases.last_mut().unwrap().field(&label) {
+                out.extend(value.bytes());
+            }
+        } else if !trimmed.is_empty()
+            && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Some(out) = cases.last_mut().unwrap().field(&label)
+        {
+            out.extend(trimmed.bytes());
+        }
+    }
+    for case in &mut cases {
+        for label in [
+            "seed",
+            "randomness",
+            "encapsulation_key",
+            "decapsulation_key",
+            "ciphertext",
+            "shared_secret",
+        ] {
+            let field = case.field(label).unwrap();
+            *field = hex(core::str::from_utf8(field).unwrap());
+        }
+    }
+    cases
+}

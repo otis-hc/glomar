@@ -37,8 +37,9 @@ mod parsed;
 pub use parsed::{ParsedPublicKey, ParsedPublicKeyFormat};
 
 use crate::encoding::{
-    AsBigEndian, AsDer, Curve25519SeedBin, EcPrivateKeyBin, EcPrivateKeyRfc5915Der,
-    EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, Pkcs8V1Der, PublicKeyX509Der,
+    AsBigEndian, AsDer, Curve448SeedBin, Curve25519SeedBin, EcPrivateKeyBin,
+    EcPrivateKeyRfc5915Der, EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, Pkcs8V1Der,
+    PublicKeyX509Der,
 };
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
@@ -227,10 +228,10 @@ impl PrivateKey {
         }
         let valid = match alg.id {
             Id::X25519 | Id::X448 => true,
-            Id::P256 => in_range::<P256>(key_bytes),
-            Id::P384 => in_range::<P384>(key_bytes),
-            Id::P521 => in_range::<P521>(key_bytes),
-            Id::P256K1 => in_range::<Secp256k1>(key_bytes),
+            Id::P256 => weierstrass::in_range::<P256>(key_bytes),
+            Id::P384 => weierstrass::in_range::<P384>(key_bytes),
+            Id::P521 => weierstrass::in_range::<P521>(key_bytes),
+            Id::P256K1 => weierstrass::in_range::<Secp256k1>(key_bytes),
         };
         if !valid {
             return Err(KeyRejected::invalid_component());
@@ -400,6 +401,21 @@ impl AsBigEndian<Curve25519SeedBin<'static>> for PrivateKey {
     }
 }
 
+impl AsBigEndian<Curve448SeedBin<'static>> for PrivateKey {
+    /// The raw X448 private key, little-endian as RFC 7748 §5 encodes it
+    /// (the trait's name follows the X25519 impl). Not in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] unless the key is for X448.
+    fn as_be_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
+        if self.algorithm.id != Id::X448 {
+            return Err(Unspecified);
+        }
+        Curve448SeedBin::from_writer(|w| w.bytes(self.bytes()))
+    }
+}
+
 impl PrivateKey {
     fn ec_public_key(&self) -> Result<PublicKey, Unspecified> {
         if self.algorithm.id.is_ecdh() {
@@ -451,14 +467,6 @@ impl fmt::Debug for EphemeralPrivateKey {
 }
 
 /// Whether the big-endian `d` is in `[1, n - 1]`.
-fn in_range<C: Curve>(d: &[u8]) -> bool {
-    C::Scalar::from_be(d).is_some_and(|mut scalar| {
-        let zero = scalar.is_zero().bit() == 1;
-        scalar.zeroize();
-        !zero
-    })
-}
-
 fn ec_public<C: Curve>(d: &[u8; MAX_LEN], out: &mut [u8]) -> Result<(), Unspecified> {
     let d = d.get(..C::Scalar::LEN).unwrap_or_default();
     weierstrass::public_key::<C>(d, out)

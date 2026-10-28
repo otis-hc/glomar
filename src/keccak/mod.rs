@@ -46,15 +46,26 @@ pub(crate) const ROUND_CONSTANTS: [u64; 24] = [
     0x8000_0000_8000_8008,
 ];
 
-/// The 24 rounds of Keccak-f[1600] on `$state`, 25 lanes of any width, from
-/// the lane operations `$xor(a, b)`, `$andn(a, b) = !a & b`, `$rotl!(a, n)`
+/// The 24 rounds of Keccak-f[1600] on `$state`, 25 lanes of any width (or,
+/// given round constants, the last `n_r` of them: Keccak-p), from the
+/// lane operations `$xor(a, b)`, `$andn(a, b) = !a & b`, `$rotl!(a, n)`
 /// (rotate each 64-bit lane left by a literal `n`) and `$splat(rc)` (a
 /// round constant in every lane). θ is folded into ρ and π, which become one
 /// fixed assignment per lane: `B[y, 2x + 3y] = rot(A[x, y] ^ D[x], r[x, y])`.
 macro_rules! keccak_rounds {
-    ($state:expr, $xor:path, $andn:path, $rotl:ident, $splat:path) => {{
+    ($state:expr, $xor:path, $andn:path, $rotl:ident, $splat:path) => {
+        keccak_rounds!(
+            $state,
+            $crate::keccak::ROUND_CONSTANTS,
+            $xor,
+            $andn,
+            $rotl,
+            $splat
+        )
+    };
+    ($state:expr, $round_constants:expr, $xor:path, $andn:path, $rotl:ident, $splat:path) => {{
         let a = $state;
-        for rc in $crate::keccak::ROUND_CONSTANTS {
+        for rc in $round_constants {
             // θ: column parities C[x], then D[x] = C[x - 1] ^ rot(C[x + 1], 1).
             let c = [
                 $xor($xor($xor(a[0], a[5]), $xor(a[10], a[15])), a[20]),
@@ -150,6 +161,17 @@ pub(crate) fn keccak_f1600_with(tier: KeccakScalarTier, state: &mut [u64; 25]) {
         KeccakScalarTier::KeccakBmi1(t) => x86::permute_bmi1(t, state),
         KeccakScalarTier::SoftKeccakScalar(_) => keccak_rounds!(state, xor, andn, rotl, splat),
     }
+}
+
+/// Keccak-p[1600, 12] (RFC 9861 §2.2), `TurboSHAKE`'s permutation: the last
+/// 12 rounds of Keccak-f[1600]. Portable code only: `TurboSHAKE` serves
+/// HPKE's key schedule, not a hot path.
+pub(crate) fn keccak_p1600_12(state: &mut [u64; 25]) {
+    const LAST_12: [u64; 12] = match ROUND_CONSTANTS.last_chunk() {
+        Some(constants) => *constants,
+        None => [0; 12],
+    };
+    keccak_rounds!(state, LAST_12, xor, andn, rotl, splat);
 }
 
 const fn xor(a: u64, b: u64) -> u64 {

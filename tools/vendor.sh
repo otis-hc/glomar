@@ -35,10 +35,23 @@ WYCHEPROOF_COMMIT=d17cc89fa5c8f4f4d378b5385ebf75da5d0926c9
 ACVP_COMMIT=975de31eb83d87039ec88934fdc47d8c312b892d
 # RFC 9180's test vectors, from its draft's repository, for tachyon-rustls's HPKE.
 HPKE_COMMIT=b1f7cb0cdeab6906c61b3d6574e8bdfdbe1cd3fb
+# draft-ietf-hpke-pq-05's test vectors (post-quantum KEMs, SHA-3 KDFs), from
+# its repository, for tachyon-rustls's HPKE.
+HPKE_PQ_COMMIT=11b5b9541e9976fc9ce25902011d20dacc089066
 S2N_COMMIT=330672965f9ee29eaa27df14c484806d7b8ef0bc
 # PKCS#1 v1.5 implicit-rejection vectors: Appendix B of this draft.
 RSA_GUIDANCE=draft-irtf-cfrg-rsa-guidance-08
 RSA_GUIDANCE_SHA256=e449bac303df7beba4d5f132d1e4ee6458bb183f2c02f44f0cfd1ea083472ae7
+# X-Wing known-answer tests: Appendix C of this draft.
+XWING=draft-connolly-cfrg-xwing-kem-11
+XWING_SHA256=1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786
+# MLKEM768-P256, MLKEM768-X25519 and MLKEM1024-P384 known-answer tests:
+# Appendix A of this draft.
+CONCRETE_KEMS=draft-irtf-cfrg-concrete-hybrid-kems-03
+CONCRETE_KEMS_SHA256=2292aa51d2b0e3bfe5f46ae67d945855c6fe8df7792f1e9af3cc7477a7b098b5
+# TurboSHAKE known-answer tests: Section 5 of this RFC.
+TURBOSHAKE=rfc9861
+TURBOSHAKE_SHA256=ce6d2bc42c4f69e435fec1c3f237e100181c35c188fc672736c92d764e65899d
 
 FIAT_FILES=(
     curve25519_64 curve25519_scalar_64 p448_solinas_64
@@ -132,7 +145,7 @@ fetch() {
 }
 
 out="$work/out"
-mkdir -p "$out"/vendor/{fiat-crypto,s2n-bignum/x86_64,s2n-bignum/aarch64} "$out"/vectors/{wycheproof,acvp,cfrg-hpke}
+mkdir -p "$out"/vendor/{fiat-crypto,s2n-bignum/x86_64,s2n-bignum/aarch64} "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq}
 
 : "${FIAT_GENERATOR:?set it to standalone-sid.zip from https://github.com/mit-plv/fiat-crypto/actions/runs/$FIAT_RUN}"
 echo "$FIAT_GENERATOR_SHA256  $FIAT_GENERATOR" | sha256sum --quiet -c
@@ -252,6 +265,8 @@ cp "$work/src/wycheproof/LICENSE" "$out/vectors/wycheproof/"
 
 fetch cfrg/draft-irtf-cfrg-hpke "$HPKE_COMMIT" hpke /test-vectors.json /LICENSE.md /CONTRIBUTING.md
 cp "$work/src/hpke"/{test-vectors.json,LICENSE.md,CONTRIBUTING.md} "$out/vectors/cfrg-hpke/"
+fetch hpkewg/hpke-pq "$HPKE_PQ_COMMIT" hpke-pq /test-vectors.json /LICENSE.md /CONTRIBUTING.md
+cp "$work/src/hpke-pq"/{test-vectors.json,LICENSE.md,CONTRIBUTING.md} "$out/vectors/hpke-pq/"
 
 fetch usnistgov/ACVP-Server "$ACVP_COMMIT" acvp '/README.md' \
     $(for d in "${ACVP_DIRS[@]}"; do
@@ -273,6 +288,41 @@ sed -n '/^Appendix B\.  Test Vectors$/,/^Author.s Address$/p' "$guidance" | sed 
     sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$guidance" | sed '$d' \
         | rg -v '^(Kario  |Internet-Draft  )|\f' | cat -s
 } >"$out/vectors/rsa-guidance/NOTICE.md"
+xwing="$work/$XWING.txt"
+curl -sfL --proto '=https' -o "$xwing" "https://www.ietf.org/archive/id/$XWING.txt"
+echo "$XWING_SHA256  $xwing" | sha256sum --quiet -c
+mkdir -p "$out/vectors/xwing"
+sed -n '/^Appendix C\.  Test vectors/,/^Appendix D\./p' "$xwing" | sed '$d' \
+    >"$out/vectors/xwing/$XWING-appendix-c.txt"
+{
+    echo "From $XWING (https://www.ietf.org/archive/id/$XWING.txt):"
+    echo
+    sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$xwing" | sed '$d' \
+        | rg -v '^(Connolly, et al\.  |Internet-Draft  )|\f' | cat -s
+} >"$out/vectors/xwing/NOTICE.md"
+concrete="$work/$CONCRETE_KEMS.txt"
+curl -sfL --proto '=https' -o "$concrete" "https://www.ietf.org/archive/id/$CONCRETE_KEMS.txt"
+echo "$CONCRETE_KEMS_SHA256  $concrete" | sha256sum --quiet -c
+mkdir -p "$out/vectors/concrete-hybrid-kems"
+sed -n '/^Appendix A\.  Test Vectors$/,/^Acknowledgments$/p' "$concrete" | sed '$d' \
+    >"$out/vectors/concrete-hybrid-kems/$CONCRETE_KEMS-appendix-a.txt"
+{
+    echo "From $CONCRETE_KEMS (https://www.ietf.org/archive/id/$CONCRETE_KEMS.txt):"
+    echo
+    sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$concrete" | sed '$d' \
+        | rg -v '^(Connolly & Barnes  |Internet-Draft  )|\f' | cat -s
+} >"$out/vectors/concrete-hybrid-kems/NOTICE.md"
+turboshake="$work/$TURBOSHAKE.txt"
+curl -sfL --proto '=https' -o "$turboshake" "https://www.rfc-editor.org/rfc/$TURBOSHAKE.txt"
+echo "$TURBOSHAKE_SHA256  $turboshake" | sha256sum --quiet -c
+mkdir -p "$out/vectors/turboshake"
+sed -n '/^5\.  Test Vectors$/,/^6\.  IANA Considerations$/p' "$turboshake" | sed '$d' \
+    >"$out/vectors/turboshake/$TURBOSHAKE-section-5.txt"
+{
+    echo "From RFC 9861 (https://www.rfc-editor.org/rfc/$TURBOSHAKE.txt):"
+    echo
+    sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$turboshake" | sed '$d' | cat -s
+} >"$out/vectors/turboshake/NOTICE.md"
 
 # The NIST software notice asks to be kept intact with every copy.
 sed -n '/^## License/,/^## Contributions/p' "$work/src/acvp/README.md" | sed '$d' \

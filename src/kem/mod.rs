@@ -1,0 +1,474 @@
+//! Key-encapsulation mechanisms, API-compatible with `aws_lc_rs::kem`.
+//!
+//! ML-KEM-512, ML-KEM-768 and ML-KEM-1024 (FIPS 203), and three hybrids of
+//! ML-KEM with an elliptic curve: X-Wing (ML-KEM-768 and X25519,
+//! draft-connolly-cfrg-xwing-kem-11), MLKEM768-P256 and MLKEM1024-P384
+//! (draft-irtf-cfrg-concrete-hybrid-kems-03, whose MLKEM768-X25519 is
+//! X-Wing).
+//!
+//! Keys, ciphertexts and shared secrets live in fixed-size buffers, so no
+//! allocator is needed. Every key is checked as FIPS 203 §7 requires: an
+//! encapsulation key's coefficients must be reduced mod `q`, and a
+//! decapsulation key must carry `H(ek)` of its own `ek`; a NIST curve's
+//! point must be on the curve. ML-KEM decapsulation rejects implicitly: a
+//! forged ciphertext gives a pseudorandom secret, not an error.
+//!
+//! A decapsulation key can also be stored as the [`Algorithm::seed_len`]-byte
+//! seed it expands from ([`DecapsulationKey::seed_bytes`],
+//! [`DecapsulationKey::from_seed`]); [`DecapsulationKey::generate`] is
+//! `from_seed` of a fresh random seed. Encapsulation randomness is never an
+//! input: reusing it reveals the shared secret.
+//!
+//! # Example
+//!
+//! ```
+//! use tachyon_crypto::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768};
+//!
+//! // Alice generates a decapsulation key, and sends its encapsulation key.
+//! let decapsulation_key = DecapsulationKey::generate(&ML_KEM_768)?;
+//! let ek_bytes = decapsulation_key.encapsulation_key()?.key_bytes()?;
+//!
+//! // Bob encapsulates a secret to it, and sends the ciphertext back.
+//! let encapsulation_key = EncapsulationKey::new(&ML_KEM_768, ek_bytes.as_ref())?;
+//! let (ciphertext, bob_secret) = encapsulation_key.encapsulate()?;
+//!
+//! let alice_secret = decapsulation_key.decapsulate(Ciphertext::from(ciphertext.as_ref()))?;
+//! assert_eq!(alice_secret.as_ref(), bob_secret.as_ref());
+//! # Ok::<(), Box<dyn core::error::Error>>(())
+//! ```
+
+mod ml_kem;
+mod ml_kem_ecdh;
+mod scheme;
+#[cfg(test)]
+mod tests;
+mod x_wing;
+
+pub use crate::encoding::{
+    DecapsulationKeyBytes, DecapsulationKeySeedBytes, EncapsulationKeyBytes,
+};
+
+use crate::error::{KeyRejected, Unspecified};
+use crate::mlkem::{self, ParameterSet};
+use crate::platform::hex::Hex;
+use crate::platform::zeroize::Zeroize;
+use core::fmt;
+use ml_kem::MlKem;
+use ml_kem_ecdh::MlKemEcdh;
+use scheme::{AnyDecapsulationKey, AnyEncapsulationKey, Decapsulate, Encapsulate, Kem, Scheme};
+use x_wing::XWing;
+
+/// Buffer sizes across every scheme; `tests::buffers_fit_every_algorithm`
+/// checks them. MLKEM1024-P384's keys and ciphertexts are the longest, and
+/// MLKEM768-P256's encapsulation randomness (its four scalar candidates).
+pub(crate) const MAX_EK_LEN: usize = 1665;
+pub(crate) const MAX_DK_LEN: usize = mlkem::MAX_DK_LEN;
+pub(crate) const MAX_SEED_LEN: usize = ml_kem::SEED_LEN;
+const MAX_CT_LEN: usize = 1665;
+const MAX_ENCAPSULATION_SEED_LEN: usize = 160;
+
+/// ML-KEM-512 (FIPS 203): NIST security category 1.
+pub const ML_KEM_512: Algorithm<AlgorithmId> = Algorithm {
+    id: AlgorithmId::MlKem512,
+    scheme: Scheme::MlKem(MlKem(ParameterSet::MlKem512)),
+};
+
+/// ML-KEM-768 (FIPS 203): NIST security category 3.
+pub const ML_KEM_768: Algorithm<AlgorithmId> = Algorithm {
+    id: AlgorithmId::MlKem768,
+    scheme: Scheme::MlKem(MlKem(ParameterSet::MlKem768)),
+};
+
+/// ML-KEM-1024 (FIPS 203): NIST security category 5.
+pub const ML_KEM_1024: Algorithm<AlgorithmId> = Algorithm {
+    id: AlgorithmId::MlKem1024,
+    scheme: Scheme::MlKem(MlKem(ParameterSet::MlKem1024)),
+};
+
+/// X-Wing (draft-connolly-cfrg-xwing-kem-11): ML-KEM-768 and X25519,
+/// combined with SHA3-256, secure while either one holds.
+///
+/// Its decapsulation key is its 32-byte seed, its encapsulation key 1216
+/// bytes, its ciphertext 1120. Not in `aws-lc-rs`.
+pub const X_WING: Algorithm<AlgorithmId> = Algorithm {
+    id: AlgorithmId::XWing,
+    scheme: Scheme::XWing(XWing),
+};
+
+/// MLKEM768-P256 (draft-irtf-cfrg-concrete-hybrid-kems-03): ML-KEM-768 and
+/// P-256, combined with SHA3-256 as X-Wing combines ML-KEM-768 and X25519.
+///
+/// Its decapsulation key is its 32-byte seed, its encapsulation key 1249
+/// bytes, its ciphertext 1153. A ciphertext whose P-256 point is invalid
+/// fails to decapsulate (explicit rejection: the point is public). Not in
+/// `aws-lc-rs`.
+pub const ML_KEM_768_P256: Algorithm<AlgorithmId> = Algorithm {
+    id: AlgorithmId::MlKem768P256,
+    scheme: Scheme::MlKemEcdh(MlKemEcdh::MlKem768P256),
+};
+
+/// MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03): ML-KEM-1024
+/// and P-384, as [`ML_KEM_768_P256`].
+///
+/// Its decapsulation key is its 32-byte seed, its encapsulation key and
+/// ciphertext 1665 bytes. Not in `aws-lc-rs`.
+pub const ML_KEM_1024_P384: Algorithm<AlgorithmId> = Algorithm {
+    id: AlgorithmId::MlKem1024P384,
+    scheme: Scheme::MlKemEcdh(MlKemEcdh::MlKem1024P384),
+};
+
+/// An identifier for a KEM algorithm. Sealed.
+pub trait AlgorithmIdentifier:
+    Copy + Clone + fmt::Debug + PartialEq + sealed::Sealed + 'static
+{
+}
+
+/// Identifier for a KEM algorithm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlgorithmId {
+    /// ML-KEM-512 (FIPS 203).
+    MlKem512,
+    /// ML-KEM-768 (FIPS 203).
+    MlKem768,
+    /// ML-KEM-1024 (FIPS 203).
+    MlKem1024,
+    /// X-Wing (draft-connolly-cfrg-xwing-kem-11).
+    XWing,
+    /// MLKEM768-P256 (draft-irtf-cfrg-concrete-hybrid-kems-03).
+    MlKem768P256,
+    /// MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03).
+    MlKem1024P384,
+}
+
+impl AlgorithmIdentifier for AlgorithmId {}
+
+impl sealed::Sealed for AlgorithmId {}
+
+/// A KEM algorithm.
+#[derive(PartialEq, Eq)]
+pub struct Algorithm<Id = AlgorithmId>
+where
+    Id: AlgorithmIdentifier,
+{
+    id: Id,
+    scheme: Scheme,
+}
+
+impl<Id: AlgorithmIdentifier> Algorithm<Id> {
+    /// The identifier of this algorithm.
+    #[must_use]
+    pub const fn id(&self) -> Id {
+        self.id
+    }
+
+    /// The length of the seed [`DecapsulationKey::from_seed`] takes:
+    /// 64 bytes for ML-KEM's `d || z`, 32 for a hybrid's.
+    #[must_use]
+    pub fn seed_len(&self) -> usize {
+        self.scheme.seed_len()
+    }
+}
+
+impl<Id: AlgorithmIdentifier> fmt::Debug for Algorithm<Id> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.id, f)
+    }
+}
+
+/// A decapsulation (private) key. Wiped from memory on drop (best effort).
+pub struct DecapsulationKey<Id = AlgorithmId>
+where
+    Id: AlgorithmIdentifier,
+{
+    algorithm: &'static Algorithm<Id>,
+    key: AnyDecapsulationKey,
+}
+
+impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
+    /// Restores a key serialized with [`Self::key_bytes`]: ML-KEM's `dk`,
+    /// which also holds the encapsulation key, or a hybrid's seed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `bytes` has the wrong length, or fails FIPS 203
+    /// §7.3's hash check (`aws-lc-rs` checks the length only).
+    pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
+        let _dit = crate::platform::dit::enable();
+        Ok(Self {
+            algorithm: alg,
+            key: alg.scheme.decapsulation_key(bytes)?,
+        })
+    }
+
+    /// Generates a key from the system random number generator: as
+    /// [`Self::from_seed`], with a fresh seed.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the random number generator fails.
+    pub fn generate(alg: &'static Algorithm<Id>) -> Result<Self, Unspecified> {
+        let mut buffer = [0; MAX_SEED_LEN];
+        let seed = buffer.get_mut(..alg.seed_len()).ok_or(Unspecified)?;
+        let key = crate::rand::fill(seed).and_then(|()| Ok(Self::expand(alg, seed)?));
+        buffer.zeroize();
+        key
+    }
+
+    /// Builds a key deterministically from a [`seed_len`]-byte seed:
+    /// ML-KEM's `d || z`, for `ML-KEM.KeyGen_internal(d, z)` (FIPS 203
+    /// Algorithm 16), or a hybrid's, which it expands with SHAKE256. The
+    /// seed is the private key in its shortest form; [`Self::seed_bytes`]
+    /// returns it.
+    ///
+    /// [`seed_len`]: Algorithm::seed_len
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `seed` has the wrong length, or (with probability
+    /// below `2^-128`) a NIST-curve hybrid rejects every scalar candidate.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tachyon_crypto::kem::{DecapsulationKey, X_WING};
+    ///
+    /// let key = DecapsulationKey::generate(&X_WING)?;
+    /// let seed = key.seed_bytes()?;
+    /// assert_eq!(seed.len(), X_WING.seed_len());
+    ///
+    /// let restored = DecapsulationKey::from_seed(&X_WING, &seed)?;
+    /// assert_eq!(
+    ///     restored.encapsulation_key()?.key_bytes()?.as_ref(),
+    ///     key.encapsulation_key()?.key_bytes()?.as_ref(),
+    /// );
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn from_seed(alg: &'static Algorithm<Id>, seed: &[u8]) -> Result<Self, KeyRejected> {
+        KeyRejected::check_len(seed.len(), alg.seed_len())?;
+        Self::expand(alg, seed)
+    }
+
+    /// Key generation from a seed of the right length.
+    pub(crate) fn expand(alg: &'static Algorithm<Id>, seed: &[u8]) -> Result<Self, KeyRejected> {
+        let _dit = crate::platform::dit::enable();
+        Ok(Self {
+            algorithm: alg,
+            key: alg.scheme.keygen(seed)?,
+        })
+    }
+
+    /// The algorithm of this key.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm<Id> {
+        self.algorithm
+    }
+
+    /// The key as [`Self::new`] takes it: ML-KEM's `dk` (FIPS 203), or a
+    /// hybrid's seed.
+    ///
+    /// # Errors
+    ///
+    /// Never, in this implementation.
+    pub fn key_bytes(&self) -> Result<DecapsulationKeyBytes<'static>, Unspecified> {
+        DecapsulationKeyBytes::from_writer(|w| self.key.encode(w))
+    }
+
+    /// The seed, for [`Self::from_seed`]. Not in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] for an ML-KEM key restored from its `dk` with
+    /// [`Self::new`], which does not contain the seed.
+    pub fn seed_bytes(&self) -> Result<DecapsulationKeySeedBytes<'static>, Unspecified> {
+        let seed = self.key.seed().ok_or(Unspecified)?;
+        DecapsulationKeySeedBytes::from_writer(|w| w.bytes(seed))
+    }
+
+    /// The matching encapsulation key. Unlike in `aws-lc-rs`, this works for
+    /// keys restored with [`Self::new`] too, as `dk` contains it.
+    ///
+    /// # Errors
+    ///
+    /// Never, in this implementation.
+    pub fn encapsulation_key(&self) -> Result<EncapsulationKey<Id>, Unspecified> {
+        Ok(EncapsulationKey {
+            algorithm: self.algorithm,
+            key: self.key.encapsulation_key(),
+        })
+    }
+
+    /// Decapsulates `ciphertext`. ML-KEM rejects implicitly: a forged
+    /// ciphertext gives a pseudorandom secret, so the protocol's next step
+    /// fails instead.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if `ciphertext` has the wrong length, or its P-256 or
+    /// P-384 point is invalid (explicit rejection, as that point is public).
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "aws-lc-rs takes the ciphertext by value"
+    )]
+    pub fn decapsulate(&self, ciphertext: Ciphertext<'_>) -> Result<SharedSecret, Unspecified> {
+        let ct = ciphertext.as_ref();
+        if ct.len() != self.algorithm.scheme.ct_len() {
+            return Err(Unspecified);
+        }
+        let _dit = crate::platform::dit::enable();
+        self.key.decapsulate(ct).map(SharedSecret)
+    }
+}
+
+impl<Id: AlgorithmIdentifier> fmt::Debug for DecapsulationKey<Id> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecapsulationKey")
+            .field("algorithm", &self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An encapsulation (public) key.
+pub struct EncapsulationKey<Id = AlgorithmId>
+where
+    Id: AlgorithmIdentifier,
+{
+    algorithm: &'static Algorithm<Id>,
+    key: AnyEncapsulationKey,
+}
+
+impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
+    /// Parses ML-KEM's `ek` (FIPS 203), or a hybrid's ML-KEM key followed by
+    /// its X25519 key or uncompressed P-256 or P-384 point.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `bytes` has the wrong length, its ML-KEM key fails
+    /// FIPS 203 §7.2's modulus check, or its point is not on its curve.
+    pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
+        Ok(Self {
+            algorithm: alg,
+            key: alg.scheme.encapsulation_key(bytes)?,
+        })
+    }
+
+    /// The algorithm of this key.
+    #[must_use]
+    pub const fn algorithm(&self) -> &'static Algorithm<Id> {
+        self.algorithm
+    }
+
+    /// The key as [`Self::new`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// Never, in this implementation.
+    pub fn key_bytes(&self) -> Result<EncapsulationKeyBytes<'static>, Unspecified> {
+        EncapsulationKeyBytes::from_writer(|w| self.key.encode(w))
+    }
+
+    /// Encapsulates a fresh random secret to this key.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] if the random number generator fails, or (with
+    /// probability below `2^-128`) a NIST-curve hybrid rejects every
+    /// scalar candidate.
+    pub fn encapsulate(&self) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
+        let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
+        let len = self.algorithm.scheme.encapsulation_seed_len();
+        let seed = buffer.get_mut(..len).ok_or(Unspecified)?;
+        let encapsulated = crate::rand::fill(seed).and_then(|()| self.encapsulate_with(seed));
+        buffer.zeroize();
+        encapsulated
+    }
+
+    /// Encapsulation with the scheme's randomness: ML-KEM's `m`, for
+    /// `ML-KEM.Encaps_internal(ek, m)` (FIPS 203 Algorithm 17), or a
+    /// hybrid's `EncapsDerand` randomness. Never public: reusing it reveals
+    /// the shared secret.
+    pub(crate) fn encapsulate_with(
+        &self,
+        seed: &[u8],
+    ) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
+        let _dit = crate::platform::dit::enable();
+        let len = self.algorithm.scheme.ct_len();
+        let mut owned = [0; MAX_CT_LEN];
+        let secret = self
+            .key
+            .encapsulate(seed, owned.get_mut(..len).unwrap_or_default())?;
+        let ciphertext = Ciphertext {
+            borrowed: None,
+            owned,
+            len,
+        };
+        Ok((ciphertext, SharedSecret(secret)))
+    }
+}
+
+impl<Id: AlgorithmIdentifier> fmt::Debug for EncapsulationKey<Id> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncapsulationKey")
+            .field("algorithm", &self.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A ciphertext: made by [`EncapsulationKey::encapsulate`], or borrowed
+/// from received bytes for [`DecapsulationKey::decapsulate`].
+pub struct Ciphertext<'a> {
+    borrowed: Option<&'a [u8]>,
+    owned: [u8; MAX_CT_LEN],
+    len: usize,
+}
+
+impl AsRef<[u8]> for Ciphertext<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.borrowed
+            .unwrap_or_else(|| self.owned.get(..self.len).unwrap_or_default())
+    }
+}
+
+impl<'a> From<&'a [u8]> for Ciphertext<'a> {
+    fn from(value: &'a [u8]) -> Self {
+        Self {
+            borrowed: Some(value),
+            owned: [0; MAX_CT_LEN],
+            len: 0,
+        }
+    }
+}
+
+impl fmt::Debug for Ciphertext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Ciphertext")
+            .field(&Hex(self.as_ref()))
+            .finish()
+    }
+}
+
+/// The secret both sides of a KEM end up with. Wiped from memory on drop
+/// (best effort).
+pub struct SharedSecret([u8; 32]);
+
+impl AsRef<[u8]> for SharedSecret {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for SharedSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl fmt::Debug for SharedSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedSecret").finish_non_exhaustive()
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}

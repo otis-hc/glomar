@@ -198,20 +198,30 @@ providers do.
 
 ### HPKE (Encrypted Client Hello)
 
-`hpke::ALL_SUPPORTED_SUITES` is RFC 9180 in base mode, for
-`rustls::client::EchConfig`. It covers every DHKEM with the hash its RFC
-pairs it with, and every AEAD:
+`hpke::ALL_SUPPORTED_SUITES` is HPKE in base mode, for
+`rustls::client::EchConfig`: every KEM, KDF and AEAD below, in every
+combination (231 suites), so any ECH configuration tachyon can serve
+matches. `hpke::Suite::new(kem, kdf, aead)` builds one suite, and the 15
+suites rustls's AWS-LC provider names (each DHKEM with its own HKDF) keep
+their names, e.g. `hpke::DH_KEM_X25519_HKDF_SHA256_AES_128`.
 
-| KEM | KDF | AEADs |
+| | Algorithms | Specification |
 |---|---|---|
-| DHKEM(P-256) | HKDF-SHA256 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
-| DHKEM(P-384) | HKDF-SHA384 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
-| DHKEM(P-521) | HKDF-SHA512 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
-| DHKEM(X25519) | HKDF-SHA256 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
-| DHKEM(X448) | HKDF-SHA512 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| KEM | DHKEM with P-256, P-384, P-521, X25519, X448 | RFC 9180 |
+| KEM | ML-KEM-512, ML-KEM-768, ML-KEM-1024 | draft-ietf-hpke-pq-05 |
+| KEM | MLKEM768-P256, MLKEM1024-P384, MLKEM768-X25519 (X-Wing) | draft-ietf-hpke-pq-05 |
+| KDF | HKDF-SHA256, HKDF-SHA384, HKDF-SHA512 | RFC 9180 |
+| KDF | SHAKE128, SHAKE256, TurboSHAKE128, TurboSHAKE256 (single-stage) | draft-ietf-hpke-pq-05, draft-ietf-hpke-hpke-05 |
+| AEAD | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | RFC 9180 |
 
-They are tested against RFC 9180's test vectors and against rustls's AWS-LC
-HPKE.
+A post-quantum KEM's private key is its seed (64 bytes for ML-KEM, 32 for
+the hybrids), as draft-ietf-hpke-pq specifies. Export-only suites, PSK and
+authenticated modes, and `DeriveKeyPair` are left out: rustls's HPKE API
+uses none of them. The draft's ML-KEM-512 is included for completeness; it
+advises ML-KEM-768 or a hybrid instead.
+
+They are tested against RFC 9180's and draft-ietf-hpke-pq-05's test
+vectors, and against rustls's AWS-LC HPKE where it has the suite.
 
 ### Session tickets
 

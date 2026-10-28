@@ -121,21 +121,28 @@ pub fn ed448_sign_deterministic(seed: &[u8; 57], msg: &[u8]) -> [u8; 114] {
 }
 
 /// Deterministic ML-KEM key generation, `ML-KEM.KeyGen_internal(d, z)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Never for ML-KEM.
 pub fn ml_kem_keygen(
     alg: &'static crate::kem::Algorithm,
     d: &[u8; 32],
     z: &[u8; 32],
-) -> crate::kem::DecapsulationKey {
-    crate::kem::DecapsulationKey::from_seeds(alg, d, z)
+) -> Result<crate::kem::DecapsulationKey, crate::error::KeyRejected> {
+    crate::kem::DecapsulationKey::expand(alg, [*d, *z].as_flattened())
 }
 
 /// Deterministic ML-KEM encapsulation, `ML-KEM.Encaps_internal(ek, m)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Never for ML-KEM.
 pub fn ml_kem_encapsulate(
     ek: &crate::kem::EncapsulationKey,
     m: &[u8; 32],
-) -> (crate::kem::Ciphertext<'static>, crate::kem::SharedSecret) {
+) -> Result<(crate::kem::Ciphertext<'static>, crate::kem::SharedSecret), crate::error::Unspecified>
+{
     ek.encapsulate_with(m)
 }
 

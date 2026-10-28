@@ -128,8 +128,12 @@ fn reusable_keys_and_encodings() {
             if algorithm.id.is_ecdh() {
                 let be: EcPrivateKeyBin<'_> = key.as_be_bytes().unwrap();
                 be.to_vec()
+            } else if algorithm == &X25519 {
+                let seed: Curve25519SeedBin<'_> = key.as_be_bytes().unwrap();
+                seed.to_vec()
             } else {
-                key.bytes().to_vec()
+                let seed: Curve448SeedBin<'_> = key.as_be_bytes().unwrap();
+                seed.to_vec()
             }
         };
         let raw = PrivateKey::from_private_key(algorithm, &raw_bytes(&b)).unwrap();
@@ -167,6 +171,8 @@ fn reusable_keys_and_encodings() {
             assert!(der.is_err());
             let seed: Result<Curve25519SeedBin<'_>, _> = b.as_be_bytes();
             assert_eq!(seed.is_ok(), algorithm == &X25519);
+            let seed: Result<Curve448SeedBin<'_>, _> = b.as_be_bytes();
+            assert_eq!(seed.is_ok(), algorithm == &X448);
         }
 
         let other = if algorithm == &X25519 { &X448 } else { &X25519 };

@@ -54,7 +54,6 @@ const P1024: Params = Params {
 pub(crate) const MAX_EK_LEN: usize = 1568;
 pub(crate) const MAX_DK_LEN: usize = 3168;
 pub(crate) const MAX_CT_LEN: usize = 1568;
-pub(crate) const SHARED_SECRET_LEN: usize = 32;
 
 /// One encoded polynomial: `ByteEncode_12`.
 const POLY_BYTES: usize = 384;

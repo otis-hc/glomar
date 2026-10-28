@@ -186,6 +186,16 @@ pub(crate) fn generate_scalar<C: Curve>(
     Err(Unspecified)
 }
 
+/// Whether `d` is a private key: `LEN` bytes encoding a scalar in
+/// `[1, n - 1]`. Constant time but for the result.
+pub(crate) fn in_range<C: Curve>(d: &[u8]) -> bool {
+    C::Scalar::from_be(d).is_some_and(|mut scalar| {
+        let zero = scalar.is_zero().bit() == 1;
+        scalar.zeroize();
+        !zero
+    })
+}
+
 /// `[d]G`, uncompressed, into `out`. `d` is a valid private key.
 pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
     let (mut d, valid) = C::Scalar::from_be_ct(d);

@@ -2,7 +2,9 @@
 
 use super::{KeyPair, PublicKey, Signature, VerificationAlgorithm, sealed};
 use crate::der;
-use crate::encoding::{AsBigEndian, AsDer, Curve25519SeedBin, Pkcs8V1Der, Pkcs8V2Der};
+use crate::encoding::{
+    AsBigEndian, AsDer, Curve448SeedBin, Curve25519SeedBin, Pkcs8V1Der, Pkcs8V2Der,
+};
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::zeroize::Zeroize;
 use crate::rand::{SecureRandom, SystemRandom};
@@ -330,6 +332,18 @@ impl Ed25519KeyPair {
             bytes: self.seed,
             lifetime: PhantomData,
         })
+    }
+}
+
+impl Ed448KeyPair {
+    /// The 57-byte seed, the RFC 8032 private key, for
+    /// [`Self::from_seed_unchecked`].
+    ///
+    /// # Errors
+    ///
+    /// Never, in this implementation.
+    pub fn seed_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
+        Curve448SeedBin::from_writer(|w| w.bytes(&self.seed))
     }
 }
 

@@ -1,7 +1,8 @@
 //! The FIPS 202 sponge (SHA-3 and SHAKE): XOR input into the state, pad,
-//! and read output back out.
+//! and read output back out. `ROUNDS` is 24 (Keccak-f[1600]) but for
+//! `TurboSHAKE`'s 12 (RFC 9861).
 
-use super::keccak_f1600;
+use super::{keccak_f1600, keccak_p1600_12};
 use crate::platform::buffer::BlockBuffer;
 use crate::platform::zeroize::overwrite;
 
@@ -12,12 +13,12 @@ pub(crate) const SHAKE_SUFFIX: u8 = 0x1f;
 
 /// The absorbing phase; `RATE` is in bytes. Wiped on drop (best effort).
 #[derive(Clone)]
-pub(crate) struct Sponge<const RATE: usize> {
+pub(crate) struct Sponge<const RATE: usize, const ROUNDS: usize = 24> {
     state: [u64; 25],
     buffer: BlockBuffer<RATE>,
 }
 
-impl<const RATE: usize> Sponge<RATE> {
+impl<const RATE: usize, const ROUNDS: usize> Sponge<RATE, ROUNDS> {
     pub(crate) const fn new() -> Self {
         Self {
             state: [0; 25],
@@ -27,7 +28,8 @@ impl<const RATE: usize> Sponge<RATE> {
 
     pub(crate) fn update(&mut self, data: &[u8]) {
         let state = &mut self.state;
-        self.buffer.update(data, |block| absorb(state, block));
+        self.buffer
+            .update(data, |block| absorb::<RATE, ROUNDS>(state, block));
     }
 
     /// Bytes absorbed since the last whole block, below `RATE`.
@@ -37,7 +39,7 @@ impl<const RATE: usize> Sponge<RATE> {
 
     /// Pads with `suffix` and pad10*1 (FIPS 202 §5.1) and switches to
     /// squeezing.
-    pub(crate) fn finish(mut self, suffix: u8) -> Squeeze<RATE> {
+    pub(crate) fn finish(mut self, suffix: u8) -> Squeeze<RATE, ROUNDS> {
         let mut last = self.buffer.padded();
         // `len < RATE`, so this always succeeds; the two bytes may coincide.
         if let Some(byte) = last.get_mut(self.buffer.len()) {
@@ -46,7 +48,7 @@ impl<const RATE: usize> Sponge<RATE> {
         if let Some(byte) = last.last_mut() {
             *byte ^= 0x80;
         }
-        absorb(&mut self.state, &last);
+        absorb::<RATE, ROUNDS>(&mut self.state, &last);
         overwrite(&mut last, [0; RATE]);
         Squeeze::new(self.state)
     }
@@ -54,13 +56,13 @@ impl<const RATE: usize> Sponge<RATE> {
 
 /// The squeezing phase. Wiped on drop (best effort).
 #[derive(Clone)]
-pub(crate) struct Squeeze<const RATE: usize> {
+pub(crate) struct Squeeze<const RATE: usize, const ROUNDS: usize = 24> {
     state: [u64; 25],
     block: [u8; RATE],
     used: usize,
 }
 
-impl<const RATE: usize> Squeeze<RATE> {
+impl<const RATE: usize, const ROUNDS: usize> Squeeze<RATE, ROUNDS> {
     fn new(state: [u64; 25]) -> Self {
         let mut squeeze = Self {
             state,
@@ -81,7 +83,7 @@ impl<const RATE: usize> Squeeze<RATE> {
     pub(crate) fn squeeze(&mut self, out: &mut [u8]) {
         for byte in out {
             if self.used == RATE {
-                keccak_f1600(&mut self.state);
+                permute::<ROUNDS>(&mut self.state);
                 self.extract();
             }
             *byte = self.block.get(self.used).copied().unwrap_or(0);
@@ -90,24 +92,32 @@ impl<const RATE: usize> Squeeze<RATE> {
     }
 }
 
-impl<const RATE: usize> Drop for Sponge<RATE> {
+impl<const RATE: usize, const ROUNDS: usize> Drop for Sponge<RATE, ROUNDS> {
     fn drop(&mut self) {
         overwrite(&mut self.state, [0; 25]);
     }
 }
 
-impl<const RATE: usize> Drop for Squeeze<RATE> {
+impl<const RATE: usize, const ROUNDS: usize> Drop for Squeeze<RATE, ROUNDS> {
     fn drop(&mut self) {
         overwrite(&mut self.state, [0; 25]);
         overwrite(&mut self.block, [0; RATE]);
     }
 }
 
-fn absorb<const RATE: usize>(state: &mut [u64; 25], block: &[u8; RATE]) {
+fn absorb<const RATE: usize, const ROUNDS: usize>(state: &mut [u64; 25], block: &[u8; RATE]) {
     for (lane, bytes) in state.iter_mut().zip(block.as_chunks::<8>().0) {
         *lane ^= u64::from_le_bytes(*bytes);
     }
-    keccak_f1600(state);
+    permute::<ROUNDS>(state);
+}
+
+fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
+    if ROUNDS == 12 {
+        keccak_p1600_12(state);
+    } else {
+        keccak_f1600(state);
+    }
 }
 
 /// SHAKE128 of the concatenated `parts`, ready to squeeze.

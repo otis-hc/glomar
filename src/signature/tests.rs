@@ -336,6 +336,8 @@ fn round_trips() {
 
     let doc = Ed448KeyPair::generate_pkcs8(&rng).unwrap();
     let key = Ed448KeyPair::from_pkcs8(doc.as_ref()).unwrap();
+    let reseeded = Ed448KeyPair::from_seed_unchecked(&key.seed_bytes().unwrap()).unwrap();
+    assert_eq!(reseeded.public_key().as_ref(), key.public_key().as_ref());
     let sig = key.sign(b"message");
     let peer = UnparsedPublicKey::new(&ED448, key.public_key().as_ref());
     assert!(peer.verify(b"message", sig.as_ref()).is_ok());
@@ -396,6 +398,8 @@ fn ecdsa_keys_export_and_import() {
         assert!(
             EcdsaKeyPair::from_private_key_and_public_key(alg, d.as_ref(), public, &rng).is_ok()
         );
+        let from_scalar = EcdsaKeyPair::from_private_key(alg, &d).unwrap();
+        assert_eq!(from_scalar.public_key().as_ref(), public);
         let uncompressed: EcPublicKeyUncompressedBin<'_> = key.public_key().as_be_bytes().unwrap();
         assert_eq!(uncompressed.as_ref(), public);
         let compressed: EcPublicKeyCompressedBin<'_> = key.public_key().as_be_bytes().unwrap();
