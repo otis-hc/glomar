@@ -11,7 +11,8 @@ categories = ["cryptography", "network-programming"]
 publish = false
 
 [dependencies]
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+# Exact: `hpke` uses `rustls::internal`, which has no semver guarantee.
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
 tachyon-crypto = { path = ".." }
 zeroize = "1"
 
@@ -23,7 +24,7 @@ serde_json = "1"
 # Independent peers: AWS-LC signs the test certificates and runs the other end
 # of the interop handshakes. `aws_lc_rs_unstable` adds ML-DSA.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs_unstable"] }
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 
 [lints]
 workspace = true

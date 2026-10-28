@@ -364,6 +364,7 @@ fn all() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
         kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
+        signature_verification_algorithms: tachyon_rustls::SUPPORTED_SIG_ALGS,
         ..tachyon_rustls::default_provider()
     }
 }

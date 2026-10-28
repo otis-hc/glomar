@@ -37,10 +37,10 @@ let config = rustls::ClientConfig::builder_with_provider(Arc::new(tachyon_rustls
     .with_no_client_auth();
 ```
 
-`default_provider()` uses `DEFAULT_CIPHER_SUITES` and `DEFAULT_KX_GROUPS`.
-These leave out the `CCM_8` suites, which IANA does not recommend, and the
-groups that only an individual draft or no RFC yet defines. To enable
-everything:
+`default_provider()` uses `DEFAULT_CIPHER_SUITES`, `DEFAULT_KX_GROUPS` and
+`DEFAULT_SIG_ALGS`. These leave out the `CCM_8` suites, which IANA does not
+recommend, the groups that only an individual draft or no RFC yet defines,
+and SLH-DSA, which only an individual draft defines. To enable everything:
 
 ```rust
 use rustls::crypto::CryptoProvider;
@@ -48,6 +48,7 @@ use rustls::crypto::CryptoProvider;
 let provider = CryptoProvider {
     cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
     kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
+    signature_verification_algorithms: tachyon_rustls::SUPPORTED_SIG_ALGS,
     ..tachyon_rustls::default_provider()
 };
 ```
@@ -165,10 +166,14 @@ signatures alike, except where noted.
 | RSASSA-PSS, PSS keys ² | `rsa_pss_pss_sha256`, `_sha384`, `_sha512` | `0x0809`–`0x080b` | RFC 8446 |
 | RSASSA-PKCS1-v1_5 | `rsa_pkcs1_sha256`, `_sha384`, `_sha512` | `0x0401`, `0x0501`, `0x0601` | RFC 8446 |
 | ML-DSA | `mldsa44`, `mldsa65`, `mldsa87` | `0x0904`–`0x0906` | draft-ietf-tls-mldsa |
-| SLH-DSA | all 12 parameter sets: SHA2 and SHAKE, at 128/192/256 bits, each `s` and `f` | `0x0911`–`0x091c` | draft-reddy-tls-slhdsa |
+| SLH-DSA ³ | all 12 parameter sets: SHA2 and SHAKE, at 128/192/256 bits, each `s` and `f` | `0x0911`–`0x091c` | draft-reddy-tls-slhdsa |
 
 ² Verification only: keys with RSASSA-PSS parameters cannot be loaded for
 signing.
+
+³ Not in `DEFAULT_SIG_ALGS`: verified only with `SUPPORTED_SIG_ALGS`.
+Signing needs no opt-in, as a key offers its scheme only to peers that
+advertise it.
 
 Certificate verification also accepts ECDSA signatures that pair a curve with
 a different hash (for example P-256 with SHA-384), as TLS 1.2 and X.509

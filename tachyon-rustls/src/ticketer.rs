@@ -287,7 +287,8 @@ struct Rotator {
 
 struct Keys {
     current: TicketKey,
-    previous: Option<TicketKey>,
+    /// The key before `current`, and when its tickets stop opening.
+    previous: Option<(TicketKey, u64)>,
     next_rotation: u64,
 }
 
@@ -306,7 +307,11 @@ impl Rotator {
             let mut keys = self.keys.write().ok()?;
             // Another thread may have rotated first.
             if now > keys.next_rotation {
-                keys.previous = Some(std::mem::replace(&mut keys.current, next));
+                let expires = keys.next_rotation.saturating_add(self.rotation_secs.into());
+                let retired = std::mem::replace(&mut keys.current, next);
+                // A late rotation (idle server, suspended host) must not
+                // revive a key whose tickets have expired.
+                keys.previous = (now <= expires).then_some((retired, expires));
                 keys.next_rotation = now.saturating_add(self.rotation_secs.into());
             }
         }
@@ -315,9 +320,13 @@ impl Rotator {
 
     fn decrypt_at(&self, now: u64, cipher: &[u8]) -> Option<Vec<u8>> {
         let keys = self.keys_at(now)?;
-        keys.current
-            .decrypt(cipher)
-            .or_else(|| keys.previous.as_ref()?.decrypt(cipher))
+        keys.current.decrypt(cipher).or_else(|| {
+            let (key, _) = keys
+                .previous
+                .as_ref()
+                .filter(|&&(_, expires)| now <= expires)?;
+            key.decrypt(cipher)
+        })
     }
 
     /// Rotates on schedule until the ticketer is dropped, which unparks it.
@@ -477,23 +486,32 @@ mod tests {
         Ok(())
     }
 
-    /// A ticket outlives one rotation, not two.
+    /// A ticket opens for one period after its key's, however late keys
+    /// rotate: offsets are seconds past the end of the key's period.
     #[test]
     fn tickets_expire_after_two_rotations() -> Result {
         let rotation = rand::random_range(1..=MAX_ROTATION_SECS);
-        let ticketer = Ticketer::builder()
-            .rotation(Duration::from_secs(rotation))
-            .scheduled_erasure(false)
-            .build()?;
-        assert_eq!(u64::from(ticketer.lifetime()), rotation);
+        let late = rand::random_range(1..=rotation);
+        for opens_at in [
+            // Rotated late, then held past the ticket's expiry.
+            &[(late, true), (rotation + 1, false)][..],
+            // Idle for a whole period: the rotation retires an expired key.
+            &[(rotation + late, false)],
+        ] {
+            let ticketer = Ticketer::builder()
+                .rotation(Duration::from_secs(rotation))
+                .scheduled_erasure(false)
+                .build()?;
+            assert_eq!(u64::from(ticketer.lifetime()), rotation);
 
-        let message = random_message();
-        let ticket = ticketer.encrypt(&message).ok_or("encrypt failed")?;
-        let rotator = &ticketer.rotator;
-        let start = rotator.keys.read().map_err(|_| "poisoned")?.next_rotation;
-        for (now, opens) in [(start + 1, true), (start + rotation + 2, false)] {
-            let opened = rotator.decrypt_at(now, &ticket);
-            assert_eq!(opened.as_ref() == Some(&message), opens);
+            let message = random_message();
+            let ticket = ticketer.encrypt(&message).ok_or("encrypt failed")?;
+            let rotator = &ticketer.rotator;
+            let end = rotator.keys.read().map_err(|_| "poisoned")?.next_rotation;
+            for &(after, opens) in opens_at {
+                let opened = rotator.decrypt_at(end + after, &ticket);
+                assert_eq!(opened.as_ref() == Some(&message), opens, "{after} s late");
+            }
         }
         Ok(())
     }
@@ -506,15 +524,17 @@ mod tests {
             .rotation(Duration::from_secs(1))
             .build()?;
         let rotator = Arc::downgrade(&ticketer.rotator);
+        let key_name = |ticketer: &Ticketer| {
+            ticketer
+                .rotator
+                .keys
+                .read()
+                .map(|keys| keys.current.key_name)
+                .map_err(|_| "poisoned")
+        };
+        let first = key_name(&ticketer)?;
         std::thread::sleep(Duration::from_secs(3));
-        let rotated = ticketer
-            .rotator
-            .keys
-            .read()
-            .map_err(|_| "poisoned")?
-            .previous
-            .is_some();
-        assert!(rotated);
+        assert_ne!(key_name(&ticketer)?, first);
         drop(ticketer);
         // The eraser may be mid-rotation, briefly holding the keys.
         for _ in 0..100 {

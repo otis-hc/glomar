@@ -181,3 +181,70 @@ impl ActiveKeyExchange for KeyExchange {
         self.group.name
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustls::{Error, PeerMisbehaved};
+
+    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn is_invalid_share<T>(result: &std::result::Result<T, Error>) -> bool {
+        matches!(
+            result,
+            Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))
+        )
+    }
+
+    /// Shorter or longer by a random amount.
+    fn resized(share: &[u8]) -> Vec<u8> {
+        let mut share = share.to_vec();
+        if rand::random() {
+            share.truncate(rand::random_range(0..share.len()));
+        } else {
+            share.extend((0..rand::random_range(1..64)).map(|_| rand::random::<u8>()));
+        }
+        share
+    }
+
+    #[test]
+    fn rejects_malformed_shares() -> Result {
+        for group in [
+            super::X25519MLKEM768,
+            super::SECP256R1MLKEM768,
+            super::SECP384R1MLKEM1024,
+            super::SECP256R1MLKEM512,
+            super::MLKEM512X25519,
+            super::MLKEM1024X448,
+        ] {
+            let client = group.start()?;
+            let share = client.pub_key().to_vec();
+            let server_share = group.start_and_complete(&share)?.pub_key;
+            assert!(
+                is_invalid_share(&group.start_and_complete(&resized(&share))),
+                "{group:?}"
+            );
+            assert!(
+                is_invalid_share(&client.complete(&resized(&server_share))),
+                "{group:?}"
+            );
+
+            // The first coefficient of the encapsulation key becomes
+            // 0xfff, past q (FIPS 203 §7.2).
+            let client = group.start()?;
+            let (_, classical) = client.hybrid_component().ok_or("not a hybrid")?;
+            let mut share = client.pub_key().to_vec();
+            let ek = if share.starts_with(classical) {
+                classical.len()
+            } else {
+                0
+            };
+            *share.get_mut(ek).ok_or("short share")? = 0xff;
+            *share.get_mut(ek + 1).ok_or("short share")? |= 0x0f;
+            assert!(
+                is_invalid_share(&group.start_and_complete(&share)),
+                "{group:?}"
+            );
+        }
+        Ok(())
+    }
+}

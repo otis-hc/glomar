@@ -24,6 +24,11 @@
 //! # let _ = alg;
 //! ```
 
+#![allow(
+    clippy::missing_const_for_fn,
+    reason = "const only where detection is compiled out; the API must not depend on it"
+)]
+
 use crate::platform::cpu::{
     AesTier, ChaChaTier, ClmulTier, KeccakScalarTier, MlKemTier, Sha1Tier, Sha256Tier, Sha512Tier,
 };

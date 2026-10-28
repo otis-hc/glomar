@@ -3,93 +3,98 @@ use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{AlgorithmIdentifier, InvalidSignature, SignatureVerificationAlgorithm};
 use tachyon_crypto::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 
-/// Certificate and handshake signature algorithms: ring's webpki set,
-/// plus Ed448, P-521, RSASSA-PSS keys, ML-DSA (draft-ietf-tls-mldsa) and
-/// SLH-DSA (draft-reddy-tls-slhdsa).
-pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
-    all: &[
-        ECDSA_P256_SHA256,
-        ECDSA_P256_SHA384,
-        ECDSA_P256_SHA512,
-        ECDSA_P384_SHA256,
-        ECDSA_P384_SHA384,
-        ECDSA_P384_SHA512,
-        ECDSA_P521_SHA256,
-        ECDSA_P521_SHA384,
-        ECDSA_P521_SHA512,
-        ED25519,
-        ED448,
-        RSA_PSS_SHA256,
-        RSA_PSS_SHA384,
-        RSA_PSS_SHA512,
-        RSA_PSS_PSS_SHA256,
-        RSA_PSS_PSS_SHA384,
-        RSA_PSS_PSS_SHA512,
-        RSA_PKCS1_SHA256,
-        RSA_PKCS1_SHA384,
-        RSA_PKCS1_SHA512,
-        RSA_PKCS1_SHA256_ABSENT_PARAMS,
-        RSA_PKCS1_SHA384_ABSENT_PARAMS,
-        RSA_PKCS1_SHA512_ABSENT_PARAMS,
-        ML_DSA_44,
-        ML_DSA_65,
-        ML_DSA_87,
-        SLH_DSA_SHA2_128S,
-        SLH_DSA_SHA2_128F,
-        SLH_DSA_SHA2_192S,
-        SLH_DSA_SHA2_192F,
-        SLH_DSA_SHA2_256S,
-        SLH_DSA_SHA2_256F,
-        SLH_DSA_SHAKE_128S,
-        SLH_DSA_SHAKE_128F,
-        SLH_DSA_SHAKE_192S,
-        SLH_DSA_SHAKE_192F,
-        SLH_DSA_SHAKE_256S,
-        SLH_DSA_SHAKE_256F,
-    ],
-    // TLS 1.3 binds the curve to the scheme and rustls then takes only the
-    // first entry; the rest serve TLS 1.2, where the curve is free.
-    mapping: &[
-        (SignatureScheme::ML_DSA_87, &[ML_DSA_87]),
-        (SignatureScheme::ML_DSA_65, &[ML_DSA_65]),
-        (SignatureScheme::ML_DSA_44, &[ML_DSA_44]),
-        (
-            SignatureScheme::ECDSA_NISTP521_SHA512,
-            &[ECDSA_P521_SHA512, ECDSA_P384_SHA512, ECDSA_P256_SHA512],
-        ),
-        (
-            SignatureScheme::ECDSA_NISTP384_SHA384,
-            &[ECDSA_P384_SHA384, ECDSA_P256_SHA384, ECDSA_P521_SHA384],
-        ),
-        (
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            &[ECDSA_P256_SHA256, ECDSA_P384_SHA256, ECDSA_P521_SHA256],
-        ),
-        (SignatureScheme::ED448, &[ED448]),
-        (SignatureScheme::ED25519, &[ED25519]),
-        (SignatureScheme::RSA_PSS_SHA512, &[RSA_PSS_SHA512]),
-        (SignatureScheme::RSA_PSS_SHA384, &[RSA_PSS_SHA384]),
-        (SignatureScheme::RSA_PSS_SHA256, &[RSA_PSS_SHA256]),
-        (scheme::RSA_PSS_PSS_SHA512, &[RSA_PSS_PSS_SHA512]),
-        (scheme::RSA_PSS_PSS_SHA384, &[RSA_PSS_PSS_SHA384]),
-        (scheme::RSA_PSS_PSS_SHA256, &[RSA_PSS_PSS_SHA256]),
-        (SignatureScheme::RSA_PKCS1_SHA512, &[RSA_PKCS1_SHA512]),
-        (SignatureScheme::RSA_PKCS1_SHA384, &[RSA_PKCS1_SHA384]),
-        (SignatureScheme::RSA_PKCS1_SHA256, &[RSA_PKCS1_SHA256]),
-        (scheme::SLH_DSA_SHA2_256F, &[SLH_DSA_SHA2_256F]),
-        (scheme::SLH_DSA_SHAKE_256F, &[SLH_DSA_SHAKE_256F]),
-        (scheme::SLH_DSA_SHA2_256S, &[SLH_DSA_SHA2_256S]),
-        (scheme::SLH_DSA_SHAKE_256S, &[SLH_DSA_SHAKE_256S]),
-        (scheme::SLH_DSA_SHA2_192F, &[SLH_DSA_SHA2_192F]),
-        (scheme::SLH_DSA_SHAKE_192F, &[SLH_DSA_SHAKE_192F]),
-        (scheme::SLH_DSA_SHA2_192S, &[SLH_DSA_SHA2_192S]),
-        (scheme::SLH_DSA_SHAKE_192S, &[SLH_DSA_SHAKE_192S]),
-        (scheme::SLH_DSA_SHA2_128F, &[SLH_DSA_SHA2_128F]),
-        (scheme::SLH_DSA_SHAKE_128F, &[SLH_DSA_SHAKE_128F]),
-        (scheme::SLH_DSA_SHA2_128S, &[SLH_DSA_SHA2_128S]),
-        (scheme::SLH_DSA_SHAKE_128S, &[SLH_DSA_SHAKE_128S]),
-    ],
-};
+/// Both sets list the same algorithms, then `$extra`, each verifying its
+/// own scheme.
+macro_rules! sig_algs {
+    ($($extra:ident),*) => {
+        WebPkiSupportedAlgorithms {
+            all: &[
+                ECDSA_P256_SHA256,
+                ECDSA_P256_SHA384,
+                ECDSA_P256_SHA512,
+                ECDSA_P384_SHA256,
+                ECDSA_P384_SHA384,
+                ECDSA_P384_SHA512,
+                ECDSA_P521_SHA256,
+                ECDSA_P521_SHA384,
+                ECDSA_P521_SHA512,
+                ED25519,
+                ED448,
+                RSA_PSS_SHA256,
+                RSA_PSS_SHA384,
+                RSA_PSS_SHA512,
+                RSA_PSS_PSS_SHA256,
+                RSA_PSS_PSS_SHA384,
+                RSA_PSS_PSS_SHA512,
+                RSA_PKCS1_SHA256,
+                RSA_PKCS1_SHA384,
+                RSA_PKCS1_SHA512,
+                RSA_PKCS1_SHA256_ABSENT_PARAMS,
+                RSA_PKCS1_SHA384_ABSENT_PARAMS,
+                RSA_PKCS1_SHA512_ABSENT_PARAMS,
+                ML_DSA_44,
+                ML_DSA_65,
+                ML_DSA_87,
+                $($extra,)*
+            ],
+            // TLS 1.3 binds the curve to the scheme and rustls then takes only the
+            // first entry; the rest serve TLS 1.2, where the curve is free.
+            mapping: &[
+                (SignatureScheme::ML_DSA_87, &[ML_DSA_87]),
+                (SignatureScheme::ML_DSA_65, &[ML_DSA_65]),
+                (SignatureScheme::ML_DSA_44, &[ML_DSA_44]),
+                (
+                    SignatureScheme::ECDSA_NISTP521_SHA512,
+                    &[ECDSA_P521_SHA512, ECDSA_P384_SHA512, ECDSA_P256_SHA512],
+                ),
+                (
+                    SignatureScheme::ECDSA_NISTP384_SHA384,
+                    &[ECDSA_P384_SHA384, ECDSA_P256_SHA384, ECDSA_P521_SHA384],
+                ),
+                (
+                    SignatureScheme::ECDSA_NISTP256_SHA256,
+                    &[ECDSA_P256_SHA256, ECDSA_P384_SHA256, ECDSA_P521_SHA256],
+                ),
+                (SignatureScheme::ED448, &[ED448]),
+                (SignatureScheme::ED25519, &[ED25519]),
+                (SignatureScheme::RSA_PSS_SHA512, &[RSA_PSS_SHA512]),
+                (SignatureScheme::RSA_PSS_SHA384, &[RSA_PSS_SHA384]),
+                (SignatureScheme::RSA_PSS_SHA256, &[RSA_PSS_SHA256]),
+                (scheme::RSA_PSS_PSS_SHA512, &[RSA_PSS_PSS_SHA512]),
+                (scheme::RSA_PSS_PSS_SHA384, &[RSA_PSS_PSS_SHA384]),
+                (scheme::RSA_PSS_PSS_SHA256, &[RSA_PSS_PSS_SHA256]),
+                (SignatureScheme::RSA_PKCS1_SHA512, &[RSA_PKCS1_SHA512]),
+                (SignatureScheme::RSA_PKCS1_SHA384, &[RSA_PKCS1_SHA384]),
+                (SignatureScheme::RSA_PKCS1_SHA256, &[RSA_PKCS1_SHA256]),
+                $((scheme::$extra, &[$extra]),)*
+            ],
+        }
+    };
+}
+
+/// The signature algorithms of [`crate::default_provider`].
+///
+/// ring's webpki set, plus Ed448, P-521, RSASSA-PSS keys and ML-DSA
+/// (draft-ietf-tls-mldsa). Leaves out SLH-DSA, which only an individual
+/// draft defines.
+pub static DEFAULT_SIG_ALGS: WebPkiSupportedAlgorithms = sig_algs!();
+
+/// All signature algorithms: [`DEFAULT_SIG_ALGS`], then SLH-DSA
+/// (draft-reddy-tls-slhdsa), most preferred first.
+pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = sig_algs!(
+    SLH_DSA_SHA2_256F,
+    SLH_DSA_SHAKE_256F,
+    SLH_DSA_SHA2_256S,
+    SLH_DSA_SHAKE_256S,
+    SLH_DSA_SHA2_192F,
+    SLH_DSA_SHAKE_192F,
+    SLH_DSA_SHA2_192S,
+    SLH_DSA_SHAKE_192S,
+    SLH_DSA_SHA2_128F,
+    SLH_DSA_SHAKE_128F,
+    SLH_DSA_SHA2_128S,
+    SLH_DSA_SHAKE_128S
+);
 
 /// IANA's TLS `SignatureScheme` codepoints that rustls has no name for.
 pub(crate) mod scheme {

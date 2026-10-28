@@ -20,8 +20,8 @@
 //! - [`hpke`] for Encrypted Client Hello, and a session [`Ticketer`].
 //!
 //! [`default_provider`] leaves out what IANA does not recommend or only an
-//! individual draft defines; [`ALL_CIPHER_SUITES`] and [`ALL_KX_GROUPS`]
-//! have the rest.
+//! individual draft defines; [`ALL_CIPHER_SUITES`], [`ALL_KX_GROUPS`] and
+//! [`SUPPORTED_SIG_ALGS`] have the rest.
 //!
 //! Not covered: FFDHE groups (so no DHE suites), brainpool and SM2/SM3/SM4,
 //! ARIA and Camellia, AEGIS and the integrity-only suites (RFC 9150). rustls
@@ -57,7 +57,7 @@ mod tls13;
 mod verify;
 
 pub use ticketer::{TicketAead, Ticketer, TicketerBuilder};
-pub use verify::SUPPORTED_SIG_ALGS;
+pub use verify::{DEFAULT_SIG_ALGS, SUPPORTED_SIG_ALGS};
 
 /// Every cipher suite, by name.
 pub mod cipher_suite {
@@ -170,8 +170,9 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     MLKEM512X25519,
 ];
 
-/// The provider with [`DEFAULT_CIPHER_SUITES`] and [`DEFAULT_KX_GROUPS`];
-/// every primitive rustls uses comes from [`tachyon_crypto`].
+/// The provider with [`DEFAULT_CIPHER_SUITES`], [`DEFAULT_KX_GROUPS`] and
+/// [`DEFAULT_SIG_ALGS`]; every primitive rustls uses comes from
+/// [`tachyon_crypto`].
 ///
 /// # Example
 ///
@@ -181,6 +182,7 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 /// let provider = rustls::crypto::CryptoProvider {
 ///     cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
 ///     kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
+///     signature_verification_algorithms: tachyon_rustls::SUPPORTED_SIG_ALGS,
 ///     ..tachyon_rustls::default_provider()
 /// };
 /// ```
@@ -189,7 +191,7 @@ pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
         kx_groups: DEFAULT_KX_GROUPS.to_vec(),
-        signature_verification_algorithms: SUPPORTED_SIG_ALGS,
+        signature_verification_algorithms: DEFAULT_SIG_ALGS,
         secure_random: &SecureRandom,
         key_provider: &Keys,
     }
