@@ -34,6 +34,28 @@ pub(crate) fn store128(v: __m128i) -> Block {
     out
 }
 
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_u32x4(v: __m128i) -> [u32; 4] {
+    let mut out = [0; 4];
+    #[allow(unsafe_code, reason = "unaligned SSE2 store")]
+    // SAFETY: writes the 16 bytes of `out`.
+    unsafe {
+        _mm_storeu_si128(out.as_mut_ptr().cast(), v);
+    }
+    out
+}
+
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_u64x2(v: __m128i) -> [u64; 2] {
+    let mut out = [0; 2];
+    #[allow(unsafe_code, reason = "unaligned SSE2 store")]
+    // SAFETY: writes the 16 bytes of `out`.
+    unsafe {
+        _mm_storeu_si128(out.as_mut_ptr().cast(), v);
+    }
+    out
+}
+
 #[target_feature(enable = "avx")]
 pub(crate) fn load256(blocks: &[Block; 2]) -> __m256i {
     #[allow(unsafe_code, reason = "unaligned AVX load")]

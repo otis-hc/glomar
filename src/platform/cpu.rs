@@ -219,6 +219,10 @@ family!(
         /// SHA-NI (SHA256RNDS2, SHA256MSG1, SHA256MSG2).
         ShaNi: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha", target_feature = "sse4.1"),
             detect(bits::SHA);
+        /// The message schedule of two blocks in AVX2 registers, the rounds
+        /// with BMI2's RORX and BMI1's ANDN.
+        Sha256Avx2: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2", target_feature = "bmi1", target_feature = "bmi2"),
+            detect(bits::AVX2 | bits::BMI1 | bits::BMI2);
         /// SHA256H, SHA256H2, SHA256SU0, SHA256SU1.
         ArmSha256: arm static(target_arch = "aarch64", target_feature = "sha2"),
             detect(arm::SHA2);
@@ -233,6 +237,9 @@ family!(
         /// The SHA512 extension (VSHA512RNDS2, VSHA512MSG1, VSHA512MSG2).
         Sha512Ni: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sha512", target_feature = "avx2"),
             detect(bits::SHA512 | bits::AVX2);
+        /// As `Sha256Avx2`.
+        Sha512Avx2: x86 static(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "avx2", target_feature = "bmi1", target_feature = "bmi2"),
+            detect(bits::AVX2 | bits::BMI1 | bits::BMI2);
         /// `FEAT_SHA512`: SHA512H, SHA512H2, SHA512SU0, SHA512SU1.
         ArmSha512: arm static(target_arch = "aarch64", target_feature = "sha3"),
             detect(arm::SHA3);
@@ -349,6 +356,7 @@ mod bits {
     pub(super) const BMI1: u32 = 1 << 9;
     pub(super) const SSSE3: u32 = 1 << 10; // SSSE3, SSE2
     pub(super) const AVX: u32 = 1 << 11; // AVX, YMM state
+    pub(super) const BMI2: u32 = 1 << 12;
 }
 
 /// `AT_HWCAP` bits (Linux `arch/arm64/include/uapi/asm/hwcap.h`), grouped
@@ -412,7 +420,7 @@ fn detected(bits: u32) -> bool {
 ))]
 mod runtime {
     use super::bits::{
-        ADX, AES, AVX, AVX2, AVX512, BMI1, CLMUL, SHA, SHA512, SSSE3, VAES, VPCLMUL,
+        ADX, AES, AVX, AVX2, AVX512, BMI1, BMI2, CLMUL, SHA, SHA512, SSSE3, VAES, VPCLMUL,
     };
 
     const DETECTED: u32 = 1 << 31;
@@ -490,6 +498,7 @@ mod runtime {
             (bit(leaf7_1.eax, 0), SHA512),
             (bit(leaf7.ebx, 8) && bit(leaf7.ebx, 19), ADX),
             (bit(leaf7.ebx, 3), BMI1),
+            (bit(leaf7.ebx, 8), BMI2),
             (ssse3, SSSE3),
         ] {
             if on {

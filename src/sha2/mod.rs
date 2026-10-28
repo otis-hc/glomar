@@ -1,12 +1,15 @@
 //! SHA-2, transcribed from FIPS 180-4. Only add, rotate, shift and logic ops:
 //! constant time by construction. SHA-224/256 use SHA-NI or the Armv8
 //! SHA-256 instructions, and SHA-384/512 the x86 SHA512 extension or Arm's
-//! `FEAT_SHA512`, where available (see [`crate::platform::cpu`]).
+//! `FEAT_SHA512`, where available; x86 without them schedules with AVX2
+//! (see [`crate::platform::cpu`]).
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(all(target_arch = "aarch64", miri))]
 mod aarch64_miri;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod avx2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), miri))]
@@ -259,6 +262,8 @@ impl Sha256 {
             Sha256Tier::SoftSha256(_) => blocks.iter().for_each(|block| compress256(state, block)),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Sha256Tier::ShaNi(t) => x86::sha256(t, state, blocks),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Sha256Tier::Sha256Avx2(t) => avx2::sha256(t, state, blocks),
             #[cfg(target_arch = "aarch64")]
             Sha256Tier::ArmSha256(t) => aarch64::sha256(t, state, blocks),
         });
@@ -309,6 +314,8 @@ impl Sha512 {
             Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Sha512Tier::Sha512Ni(t) => x86::sha512(t, state, blocks),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
             #[cfg(target_arch = "aarch64")]
             Sha512Tier::ArmSha512(t) => aarch64::sha512(t, state, blocks),
         });
@@ -353,44 +360,105 @@ pub(crate) fn sha512(parts: &[&[u8]]) -> [u8; 64] {
     hash.finish()
 }
 
-/// FIPS 180-4 §6.2.2. `v` holds the working variables `[a, b, c, d, e, f,
-/// g, h]`; the schedule is a 16-word window in which `w[0]` is `W_t`.
+/// FIPS 180-4 §4.1.2: Σ0, Σ1, σ0 and σ1 on 32-bit words.
+mod sigma256 {
+    pub(super) const fn big0(x: u32) -> u32 {
+        x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22)
+    }
+    pub(super) const fn big1(x: u32) -> u32 {
+        x.rotate_right(6) ^ x.rotate_right(11) ^ x.rotate_right(25)
+    }
+    pub(super) const fn small0(x: u32) -> u32 {
+        x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+    }
+    pub(super) const fn small1(x: u32) -> u32 {
+        x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+    }
+}
+
+/// FIPS 180-4 §4.1.3: Σ0, Σ1, σ0 and σ1 on 64-bit words.
+mod sigma512 {
+    pub(super) const fn big0(x: u64) -> u64 {
+        x.rotate_right(28) ^ x.rotate_right(34) ^ x.rotate_right(39)
+    }
+    pub(super) const fn big1(x: u64) -> u64 {
+        x.rotate_right(14) ^ x.rotate_right(18) ^ x.rotate_right(41)
+    }
+    pub(super) const fn small0(x: u64) -> u64 {
+        x.rotate_right(1) ^ x.rotate_right(8) ^ (x >> 7)
+    }
+    pub(super) const fn small1(x: u64) -> u64 {
+        x.rotate_right(19) ^ x.rotate_right(61) ^ (x >> 6)
+    }
+}
+
+/// One round of FIPS 180-4 §6.2.2 / §6.4.2 step 3 on the working variables
+/// `$v[$a]`..`$v[$h]`, with `$wk = K_t + W_t`. The new `a` lands in `$v[$h]`
+/// and the new `e` in `$v[$d]`, so callers rotate the indices instead of
+/// moving values. `Ch` is added as its two disjoint halves, and
+/// `Maj(a, b, c) = b ^ ((a ^ b) & (b ^ c))` shares `b ^ c` with the previous
+/// round's `a ^ b`.
+macro_rules! round {
+    ($sigma:ident, $v:ident, $wk:expr; $a:literal, $b:literal, $c:literal, $d:literal, $e:literal, $f:literal, $g:literal, $h:literal) => {{
+        let t1 = $v[$h]
+            .wrapping_add($sigma::big1($v[$e]))
+            .wrapping_add($v[$e] & $v[$f])
+            .wrapping_add(!$v[$e] & $v[$g])
+            .wrapping_add($wk);
+        $v[$d] = $v[$d].wrapping_add(t1);
+        $v[$h] = t1
+            .wrapping_add($sigma::big0($v[$a]))
+            .wrapping_add($v[$b] ^ (($v[$a] ^ $v[$b]) & ($v[$b] ^ $v[$c])));
+    }};
+}
+use round;
+
+/// `$step!(args.., i; a, b, c, d, e, f, g, h)` for rounds `i` in `0..16`,
+/// with the working-variable indices for [`round`] rotated one place per
+/// round.
+macro_rules! rounds16 {
+    ($step:ident $(, $arg:tt)*) => {
+        $step!($($arg,)* 0; 0, 1, 2, 3, 4, 5, 6, 7);
+        $step!($($arg,)* 1; 7, 0, 1, 2, 3, 4, 5, 6);
+        $step!($($arg,)* 2; 6, 7, 0, 1, 2, 3, 4, 5);
+        $step!($($arg,)* 3; 5, 6, 7, 0, 1, 2, 3, 4);
+        $step!($($arg,)* 4; 4, 5, 6, 7, 0, 1, 2, 3);
+        $step!($($arg,)* 5; 3, 4, 5, 6, 7, 0, 1, 2);
+        $step!($($arg,)* 6; 2, 3, 4, 5, 6, 7, 0, 1);
+        $step!($($arg,)* 7; 1, 2, 3, 4, 5, 6, 7, 0);
+        $step!($($arg,)* 8; 0, 1, 2, 3, 4, 5, 6, 7);
+        $step!($($arg,)* 9; 7, 0, 1, 2, 3, 4, 5, 6);
+        $step!($($arg,)* 10; 6, 7, 0, 1, 2, 3, 4, 5);
+        $step!($($arg,)* 11; 5, 6, 7, 0, 1, 2, 3, 4);
+        $step!($($arg,)* 12; 4, 5, 6, 7, 0, 1, 2, 3);
+        $step!($($arg,)* 13; 3, 4, 5, 6, 7, 0, 1, 2);
+        $step!($($arg,)* 14; 2, 3, 4, 5, 6, 7, 0, 1);
+        $step!($($arg,)* 15; 1, 2, 3, 4, 5, 6, 7, 0);
+    };
+}
+use rounds16;
+
+/// FIPS 180-4 §6.2.2, sixteen rounds at a time. `w` is the schedule window:
+/// once round `16j + i` has used `W_t` in `w[i]`, it becomes `W_{t+16}`.
 fn compress256(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 16];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);
     }
     let mut v = *state;
-    for k in K256 {
-        let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
-        let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-        let t1 = v[7]
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(k)
-            .wrapping_add(w[0]);
-        let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
-        let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-        let t2 = s0.wrapping_add(maj);
-        v = [
-            t1.wrapping_add(t2),
-            v[0],
-            v[1],
-            v[2],
-            v[3].wrapping_add(t1),
-            v[4],
-            v[5],
-            v[6],
-        ];
-
-        // W_{t+16} = σ1(W_{t+14}) + W_{t+9} + σ0(W_{t+1}) + W_t
-        let sigma0 = w[1].rotate_right(7) ^ w[1].rotate_right(18) ^ (w[1] >> 3);
-        let sigma1 = w[14].rotate_right(17) ^ w[14].rotate_right(19) ^ (w[14] >> 10);
-        let next = sigma1
-            .wrapping_add(w[9])
-            .wrapping_add(sigma0)
-            .wrapping_add(w[0]);
-        w = advance(&w, next);
+    for (chunk, k) in (0..).zip(K256.as_chunks::<16>().0) {
+        macro_rules! step {
+            ($i:literal; $($x:literal),+) => {
+                round!(sigma256, v, k[$i].wrapping_add(w[$i]); $($x),+);
+                if chunk < 3 {
+                    w[$i] = sigma256::small1(w[($i + 14) & 15])
+                        .wrapping_add(w[($i + 9) & 15])
+                        .wrapping_add(sigma256::small0(w[($i + 1) & 15]))
+                        .wrapping_add(w[$i]);
+                }
+            };
+        }
+        rounds16!(step);
     }
     for (word, add) in state.iter_mut().zip(v) {
         *word = word.wrapping_add(add);
@@ -404,46 +472,23 @@ fn compress512(state: &mut [u64; 8], block: &[u8; 128]) {
         *word = u64::from_be_bytes(*bytes);
     }
     let mut v = *state;
-    for k in K512 {
-        let s1 = v[4].rotate_right(14) ^ v[4].rotate_right(18) ^ v[4].rotate_right(41);
-        let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-        let t1 = v[7]
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(k)
-            .wrapping_add(w[0]);
-        let s0 = v[0].rotate_right(28) ^ v[0].rotate_right(34) ^ v[0].rotate_right(39);
-        let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-        let t2 = s0.wrapping_add(maj);
-        v = [
-            t1.wrapping_add(t2),
-            v[0],
-            v[1],
-            v[2],
-            v[3].wrapping_add(t1),
-            v[4],
-            v[5],
-            v[6],
-        ];
-
-        let sigma0 = w[1].rotate_right(1) ^ w[1].rotate_right(8) ^ (w[1] >> 7);
-        let sigma1 = w[14].rotate_right(19) ^ w[14].rotate_right(61) ^ (w[14] >> 6);
-        let next = sigma1
-            .wrapping_add(w[9])
-            .wrapping_add(sigma0)
-            .wrapping_add(w[0]);
-        w = advance(&w, next);
+    for (chunk, k) in (0..).zip(K512.as_chunks::<16>().0) {
+        macro_rules! step {
+            ($i:literal; $($x:literal),+) => {
+                round!(sigma512, v, k[$i].wrapping_add(w[$i]); $($x),+);
+                if chunk < 4 {
+                    w[$i] = sigma512::small1(w[($i + 14) & 15])
+                        .wrapping_add(w[($i + 9) & 15])
+                        .wrapping_add(sigma512::small0(w[($i + 1) & 15]))
+                        .wrapping_add(w[$i]);
+                }
+            };
+        }
+        rounds16!(step);
     }
     for (word, add) in state.iter_mut().zip(v) {
         *word = word.wrapping_add(add);
     }
-}
-
-/// The schedule window one word later: `w[1..]`, then `next`. A fixed-index
-/// rebuild, not `rotate_left`, which can become a call to std's generic slice
-/// rotation.
-fn advance<T: Copy>(w: &[T; 16], next: T) -> [T; 16] {
-    core::array::from_fn(|i| w.get(i.wrapping_add(1)).copied().unwrap_or(next))
 }
 
 // Only the hardware tiers are tested here.
@@ -472,6 +517,12 @@ mod tests {
             x86::sha256(token, &mut state, &blocks);
             hardware.push(state);
         }
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if let Some(token) = cpu::Sha256Avx2::get() {
+            let mut state = SHA256_IV;
+            avx2::sha256(token, &mut state, &blocks);
+            hardware.push(state);
+        }
         #[cfg(target_arch = "aarch64")]
         if let Some(token) = cpu::ArmSha256::get() {
             let mut state = SHA256_IV;
@@ -490,6 +541,12 @@ mod tests {
         if let Some(token) = cpu::Sha512Ni::get() {
             let mut state = SHA512_IV;
             x86::sha512(token, &mut state, &blocks);
+            hardware.push(state);
+        }
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if let Some(token) = cpu::Sha512Avx2::get() {
+            let mut state = SHA512_IV;
+            avx2::sha512(token, &mut state, &blocks);
             hardware.push(state);
         }
         #[cfg(target_arch = "aarch64")]

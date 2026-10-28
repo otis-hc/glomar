@@ -61,8 +61,8 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
 | GHASH, POLYVAL | VPCLMULQDQ 512-bit, VPCLMULQDQ 256-bit, PCLMULQDQ | PMULL | integer-multiply software (32-bit multiplies on 32-bit targets) |
 | ChaCha20, XChaCha20 | AVX-512 (16 blocks at once), AVX2 (8), SSSE3 (4) | Advanced SIMD (4) | software |
 | SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | software |
-| SHA-224/256 | SHA-NI | SHA256H/H2/SU0/SU1 | software |
-| SHA-384/512 | SHA512 extension | `FEAT_SHA512` | software |
+| SHA-224/256 | SHA-NI, AVX2 + BMI2 (schedule of 2 blocks in AVX2) | SHA256H/H2/SU0/SU1 | software |
+| SHA-384/512 | SHA512 extension, AVX2 + BMI2 (schedule of 2 blocks in AVX2) | `FEAT_SHA512` | software |
 | Keccak-f[1600] | BMI1 (ANDN) | | software |
 | Keccak-f[1600], 4 or 8 states | AVX-512 (8 at once), AVX2 (4 at once) | `FEAT_SHA3` (2 at once: EOR3, RAX1, XAR, BCAX) | software |
 
@@ -351,7 +351,7 @@ Marvin advisory) is left out.
 
 ## License
 
-Licensed under the [0BSD license](LICENSE).
+Licensed under the [0BSD license](https://opensource.org/license/0bsd).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this crate shall be licensed as above, without any additional terms or conditions.

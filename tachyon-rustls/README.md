@@ -87,6 +87,8 @@ The suites' ECDSA authentication also covers Ed25519 and Ed448 keys
 
 ### Key exchange groups
 
+Lists are in the provider's order of preference.
+
 | Group | Code point | Kind | TLS 1.2 | Specification |
 |---|---|---|---|---|
 | `X25519MLKEM768` | `0x11ec` | hybrid | | RFC 10024 |
@@ -169,4 +171,7 @@ for a CCM suite returns `UnsupportedOperationError`.
 
 ## License
 
-[0BSD](https://opensource.org/license/0bsd).
+Licensed under the [0BSD license](https://opensource.org/license/0bsd).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this crate shall be licensed as above, without any additional terms or conditions.
