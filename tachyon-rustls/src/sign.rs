@@ -1,8 +1,12 @@
+//! Signing keys, for loading a key outside [`crate::default_provider`].
+
 use std::fmt;
 use std::slice;
 use std::sync::Arc;
 
-use rustls::pki_types::{AlgorithmIdentifier, PrivateKeyDer, SubjectPublicKeyInfoDer};
+use rustls::pki_types::{
+    AlgorithmIdentifier, PrivateKeyDer, PrivatePkcs8KeyDer, SubjectPublicKeyInfoDer,
+};
 use rustls::sign::{Signer, SigningKey, public_key_to_spki};
 use rustls::{Error, SignatureAlgorithm, SignatureScheme};
 use tachyon_crypto::rand::SystemRandom;
@@ -13,7 +17,27 @@ use tachyon_crypto::signature::{
 
 use crate::verify::{alg_id, scheme};
 
-pub(crate) fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+/// Loads an RSA, ECDSA, `EdDSA`, ML-DSA or SLH-DSA private key, as
+/// [`rustls::crypto::KeyProvider::load_private_key`] does.
+///
+/// # Errors
+///
+/// If `der` is none of these.
+///
+/// # Example
+///
+/// ```
+/// use rustls::pki_types::PrivateKeyDer;
+/// use tachyon_crypto::rand::SystemRandom;
+/// use tachyon_crypto::signature::Ed25519KeyPair;
+///
+/// let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?;
+/// let der = PrivateKeyDer::Pkcs8(pkcs8.as_ref().to_vec().into());
+/// let key = tachyon_rustls::sign::any_supported_type(&der)?;
+/// assert_eq!(key.algorithm(), rustls::SignatureAlgorithm::ED25519);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
     let key = match der {
         PrivateKeyDer::Pkcs1(der) => rsa(RsaKeyPair::from_der(der.secret_pkcs1_der()).ok()),
         PrivateKeyDer::Sec1(der) => ecdsa(der.secret_sec1_der()),
@@ -31,6 +55,70 @@ pub(crate) fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn Sign
         Error::General("failed to parse private key as RSA, ECDSA, EdDSA, ML-DSA or SLH-DSA".into())
     })?;
     Ok(Arc::new(key))
+}
+
+/// Loads an ECDSA private key on P-256, P-384 or P-521: SEC1 or PKCS #8.
+///
+/// # Errors
+///
+/// If `der` is neither, or is for another curve.
+pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    let key = match der {
+        PrivateKeyDer::Sec1(der) => ecdsa(der.secret_sec1_der()),
+        PrivateKeyDer::Pkcs8(der) => ecdsa(der.secret_pkcs8_der()),
+        _ => None,
+    };
+    let key = key.ok_or_else(|| Error::General("failed to parse ECDSA private key".into()))?;
+    Ok(Arc::new(key))
+}
+
+/// Loads an Ed25519 or Ed448 private key.
+///
+/// # Errors
+///
+/// If `der` is neither.
+pub fn any_eddsa_type(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    let der = der.secret_pkcs8_der();
+    let key = ed25519(der)
+        .or_else(|| ed448(der))
+        .ok_or_else(|| Error::General("failed to parse EdDSA private key".into()))?;
+    Ok(Arc::new(key))
+}
+
+/// An RSA signing key, for RSASSA-PSS and PKCS #1 v1.5 signatures.
+#[derive(Debug)]
+pub struct RsaSigningKey(Key);
+
+impl RsaSigningKey {
+    /// Loads a PKCS #1 or PKCS #8 RSA private key.
+    ///
+    /// # Errors
+    ///
+    /// If `der` is neither.
+    pub fn new(der: &PrivateKeyDer<'_>) -> Result<Self, Error> {
+        let pair = match der {
+            PrivateKeyDer::Pkcs1(der) => RsaKeyPair::from_der(der.secret_pkcs1_der()).ok(),
+            PrivateKeyDer::Pkcs8(der) => RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).ok(),
+            _ => None,
+        };
+        rsa(pair)
+            .map(Self)
+            .ok_or_else(|| Error::General("failed to parse RSA private key".into()))
+    }
+}
+
+impl SigningKey for RsaSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        self.0.choose_scheme(offered)
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        self.0.public_key()
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        self.0.algorithm()
+    }
 }
 
 fn rsa(pair: Option<RsaKeyPair>) -> Option<Key> {

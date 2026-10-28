@@ -61,6 +61,7 @@ pub mod chacha;
 pub mod cipher;
 pub mod cmac;
 pub mod constant_time;
+pub mod cpu;
 pub mod digest;
 pub mod encoding;
 pub mod error;

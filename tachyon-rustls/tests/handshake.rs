@@ -1,7 +1,7 @@
-//! In-memory TLS 1.3 and 1.2 handshakes. Most certificates are minted and signed by
-//! `rcgen` on AWS-LC, so chain verification is checked against an
-//! independent signer, and rustls's own AWS-LC provider is the peer in the
-//! interop test.
+//! In-memory TLS 1.3, TLS 1.2 and QUIC handshakes. Most certificates are
+//! minted and signed by `rcgen` on AWS-LC, so chain verification is checked
+//! against an independent signer, and rustls's own AWS-LC provider is the
+//! peer in the interop tests.
 #![cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 
 use std::error::Error;
@@ -18,12 +18,15 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::ServerCertVerifier as _;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
+use rustls::quic::{self, KeyChange};
 use rustls::{
-    CertificateError, ClientConfig, ClientConnection, ConnectionCommon, RootCertStore,
-    ServerConfig, ServerConnection, SupportedCipherSuite,
+    CertificateError, ClientConfig, ClientConnection, ConnectionCommon, HandshakeKind,
+    RootCertStore, ServerConfig, ServerConnection, Side, SupportedCipherSuite,
+    SupportedProtocolVersion,
 };
 use tachyon_crypto::rand::SystemRandom;
 use tachyon_crypto::signature::{self, Ed448KeyPair, PqdsaKeyPair};
+use tachyon_rustls::kx_group;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -46,7 +49,7 @@ fn every_suite_and_group_round_trips() -> Result {
             let provider = Arc::new(CryptoProvider {
                 cipher_suites: vec![suite],
                 kx_groups: vec![group],
-                ..tachyon_rustls::provider()
+                ..all()
             });
             let (mut client, mut server) = connect(
                 &provider,
@@ -64,7 +67,7 @@ fn every_suite_and_group_round_trips() -> Result {
 
 #[test]
 fn every_signature_scheme_round_trips() -> Result {
-    let provider = Arc::new(tachyon_rustls::provider());
+    let provider = Arc::new(all());
     let mut identities = Vec::new();
     for alg in [
         &PKCS_ECDSA_P256_SHA256,
@@ -105,7 +108,7 @@ fn every_signature_scheme_round_trips() -> Result {
     ignore = "the small-signature sets take minutes to sign unoptimized"
 )]
 fn every_slh_dsa_certificate_verifies() -> Result {
-    let provider = Arc::new(tachyon_rustls::provider());
+    let provider = Arc::new(all());
     for alg in [
         &signature::SLH_DSA_SHA2_128S_SIGNING,
         &signature::SLH_DSA_SHA2_128F_SIGNING,
@@ -132,7 +135,7 @@ fn every_slh_dsa_certificate_verifies() -> Result {
 
 #[test]
 fn interoperates_with_aws_lc_rs() -> Result {
-    let ours = tachyon_rustls::provider();
+    let ours = all();
     let theirs = CryptoProvider {
         kx_groups: aws_lc_rs::ALL_KX_GROUPS.to_vec(),
         ..aws_lc_rs::default_provider()
@@ -176,14 +179,11 @@ fn interoperates_with_aws_lc_rs() -> Result {
             ..theirs.clone()
         });
         let client = Arc::new(CryptoProvider {
-            kx_groups: vec![tachyon_rustls::X25519MLKEM768, tachyon_rustls::X25519],
+            kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
             ..ours.clone()
         });
         let (mut client, mut server) = connect(&client, &server, (root, leaf, key))?;
-        assert_eq!(
-            negotiated_group(&server),
-            Some(tachyon_rustls::X25519.name())
-        );
+        assert_eq!(negotiated_group(&server), Some(kx_group::X25519.name()));
         round_trip(&mut client, &mut server)?;
     }
     Ok(())
@@ -204,7 +204,7 @@ fn interoperates_with_aws_lc_rs_over_tls12() -> Result {
             .ok_or_else(|| format!("{:?} missing", suite.suite()))?;
         let ours = Arc::new(CryptoProvider {
             cipher_suites: vec![ours],
-            ..tachyon_rustls::provider()
+            ..all()
         });
         let theirs = Arc::new(CryptoProvider {
             cipher_suites: vec![suite],
@@ -229,12 +229,124 @@ fn interoperates_with_aws_lc_rs_over_tls12() -> Result {
 }
 
 #[test]
+fn resumes_from_tickets() -> Result {
+    let provider = Arc::new(tachyon_rustls::default_provider());
+    let (root, leaf, key) = rcgen_chain(&PKCS_ECDSA_P256_SHA256)?;
+    for &version in rustls::ALL_VERSIONS {
+        let (client, mut server) = configs(
+            &provider,
+            &provider,
+            (root.clone(), leaf.clone(), key.clone_key()),
+            &[version],
+        )?;
+        server.ticketer = Arc::new(tachyon_rustls::Ticketer::new()?);
+        server.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        let (client, server) = (Arc::new(client), Arc::new(server));
+
+        let (mut first, mut server_side) = handshake(&client, &server)?;
+        // Delivers TLS 1.3's post-handshake tickets.
+        round_trip(&mut server_side, &mut first)?;
+        let (second, _) = handshake(&client, &server)?;
+        assert_eq!(second.handshake_kind(), Some(HandshakeKind::Resumed));
+    }
+    Ok(())
+}
+
+/// Each QUIC suite, with AWS-LC's provider as the peer where it has the
+/// suite: packets in every key space, sealed by one side and opened by the
+/// other.
+#[test]
+fn quic_interoperates_with_aws_lc_rs() -> Result {
+    let (root, leaf, key) = rcgen_chain(&PKCS_ECDSA_P256_SHA256)?;
+    let quic_suites = tachyon_rustls::ALL_CIPHER_SUITES
+        .iter()
+        .copied()
+        .filter(|suite| suite.tls13().is_some_and(|suite| suite.quic.is_some()));
+    for suite in quic_suites {
+        let ours = Arc::new(CryptoProvider {
+            cipher_suites: vec![suite],
+            ..all()
+        });
+        // AWS-LC has no CCM; there, both sides are ours.
+        let theirs = aws_lc_rs::ALL_CIPHER_SUITES
+            .iter()
+            .find(|theirs| theirs.suite() == suite.suite())
+            .map_or_else(
+                || Arc::clone(&ours),
+                |&theirs| {
+                    Arc::new(CryptoProvider {
+                        cipher_suites: vec![theirs],
+                        ..aws_lc_rs::default_provider()
+                    })
+                },
+            );
+        for (client, server) in [(&ours, &theirs), (&theirs, &ours)] {
+            let (mut client, mut server) = configs(
+                client,
+                server,
+                (root.clone(), leaf.clone(), key.clone_key()),
+                &[&rustls::version::TLS13],
+            )?;
+            client.alpn_protocols = vec![b"tachyon".to_vec()];
+            server.alpn_protocols = vec![b"tachyon".to_vec()];
+
+            let connection_id = random_bytes(8..21);
+            let initial = |config: &CryptoProvider, side| -> Result<quic::Keys> {
+                let suite = config
+                    .cipher_suites
+                    .iter()
+                    .find_map(SupportedCipherSuite::tls13)
+                    .ok_or("no TLS 1.3 suite")?;
+                let algorithm = suite.quic.ok_or("no QUIC")?;
+                Ok(quic::Keys::initial(
+                    quic::Version::V1,
+                    suite,
+                    algorithm,
+                    &connection_id,
+                    side,
+                ))
+            };
+            quic_keys(
+                &initial(client.crypto_provider(), Side::Client)?,
+                &initial(server.crypto_provider(), Side::Server)?,
+            )?;
+
+            let mut client = quic::Connection::Client(quic::ClientConnection::new(
+                Arc::new(client),
+                quic::Version::V1,
+                "localhost".try_into()?,
+                b"client parameters".to_vec(),
+            )?);
+            let mut server = quic::Connection::Server(quic::ServerConnection::new(
+                Arc::new(server),
+                quic::Version::V1,
+                b"server parameters".to_vec(),
+            )?);
+            let (mut client_keys, mut server_keys) = (Vec::new(), Vec::new());
+            while client.is_handshaking() || server.is_handshaking() {
+                let sent = quic_transfer(&mut client, &mut server, &mut client_keys)?;
+                if !(quic_transfer(&mut server, &mut client, &mut server_keys)? || sent) {
+                    return Err("handshake stalled".into());
+                }
+            }
+            assert_eq!(
+                server.quic_transport_parameters(),
+                Some(&b"client parameters"[..])
+            );
+
+            quic_key_changes(client_keys, server_keys)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_chain_signed_by_another_key() -> Result {
     // Same subject name as the trusted root, so webpki reaches the signature check.
     let (trusted, ..) = rcgen_chain(&PKCS_ECDSA_P256_SHA256)?;
     let (_, leaf, key) = rcgen_chain(&PKCS_ECDSA_P256_SHA256)?;
 
-    let provider = Arc::new(tachyon_rustls::provider());
+    let provider = Arc::new(all());
     let err = connect(&provider, &provider, (trusted, leaf, key))
         .err()
         .ok_or("handshake succeeded")?;
@@ -245,6 +357,15 @@ fn rejects_chain_signed_by_another_key() -> Result {
         ))
     );
     Ok(())
+}
+
+/// Every suite, group and signature algorithm.
+fn all() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
+        ..tachyon_rustls::default_provider()
+    }
 }
 
 /// An ECDSA and an RSA identity, for TLS 1.2 suites that fix the server's key type.
@@ -293,9 +414,7 @@ fn rcgen_chain(alg: &'static SignatureAlgorithm) -> Result<Identity> {
 /// have one for both.
 fn self_signed(pkcs8: &[u8]) -> Result<Identity> {
     let key = PrivateKeyDer::Pkcs8(pkcs8.to_vec().into());
-    let signing_key = tachyon_rustls::provider()
-        .key_provider
-        .load_private_key(key.clone_key())?;
+    let signing_key = all().key_provider.load_private_key(key.clone_key())?;
     let spki = signing_key.public_key().ok_or("no public key")?;
     // The keys here have short SPKIs: `30 len (30 len' oid) ...`.
     let alg = spki
@@ -372,21 +491,37 @@ fn der(tag: u8, content: &[u8]) -> Vec<u8> {
 fn connect(
     client: &Arc<CryptoProvider>,
     server: &Arc<CryptoProvider>,
-    (root, leaf, key): Identity,
+    identity: Identity,
 ) -> Result<(ClientConnection, ServerConnection)> {
+    let (client, server) = configs(client, server, identity, rustls::ALL_VERSIONS)?;
+    handshake(&Arc::new(client), &Arc::new(server))
+}
+
+fn configs(
+    client: &Arc<CryptoProvider>,
+    server: &Arc<CryptoProvider>,
+    (root, leaf, key): Identity,
+    versions: &[&'static SupportedProtocolVersion],
+) -> Result<(ClientConfig, ServerConfig)> {
     let mut roots = RootCertStore::empty();
     roots.add(root)?;
     let client = ClientConfig::builder_with_provider(Arc::clone(client))
-        .with_protocol_versions(rustls::ALL_VERSIONS)?
+        .with_protocol_versions(versions)?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let server = ServerConfig::builder_with_provider(Arc::clone(server))
-        .with_protocol_versions(rustls::ALL_VERSIONS)?
+        .with_protocol_versions(versions)?
         .with_no_client_auth()
         .with_single_cert(vec![leaf], key)?;
+    Ok((client, server))
+}
 
-    let mut client = ClientConnection::new(Arc::new(client), "localhost".try_into()?)?;
-    let mut server = ServerConnection::new(Arc::new(server))?;
+fn handshake(
+    client: &Arc<ClientConfig>,
+    server: &Arc<ServerConfig>,
+) -> Result<(ClientConnection, ServerConnection)> {
+    let mut client = ClientConnection::new(Arc::clone(client), "localhost".try_into()?)?;
+    let mut server = ServerConnection::new(Arc::clone(server))?;
     while client.is_handshaking() || server.is_handshaking() {
         let sent = transfer(&mut client, &mut server)?;
         if !(transfer(&mut server, &mut client)? || sent) {
@@ -402,15 +537,19 @@ fn negotiated_group(server: &ServerConnection) -> Option<rustls::NamedGroup> {
         .map(SupportedKxGroup::name)
 }
 
+fn random_bytes(len: std::ops::Range<usize>) -> Vec<u8> {
+    (0..rand::random_range(len))
+        .map(|_| rand::random())
+        .collect()
+}
+
 /// Random application data, up to rustls's default receive buffer.
 fn round_trip<A, B, DA, DB>(from: &mut A, to: &mut B) -> Result
 where
     A: DerefMut<Target = ConnectionCommon<DA>>,
     B: DerefMut<Target = ConnectionCommon<DB>>,
 {
-    let sent: Vec<u8> = (0..rand::random_range(1..=16 * 1024))
-        .map(|_| rand::random())
-        .collect();
+    let sent = random_bytes(1..16 * 1024 + 1);
     from.writer().write_all(&sent)?;
     transfer(from, to)?;
     let mut received = vec![0; sent.len()];
@@ -435,4 +574,109 @@ where
         to.process_new_packets()?;
     }
     Ok(!wire.is_empty())
+}
+
+/// Moves `from`'s pending QUIC handshake data to `to`, recording the key
+/// changes `from` makes along the way; false if there was none.
+fn quic_transfer(
+    from: &mut quic::Connection,
+    to: &mut quic::Connection,
+    keys: &mut Vec<KeyChange>,
+) -> Result<bool> {
+    let mut sent = false;
+    loop {
+        let mut data = Vec::new();
+        let change = from.write_hs(&mut data);
+        if !data.is_empty() {
+            to.read_hs(&data)?;
+            sent = true;
+        }
+        match change {
+            Some(change) => keys.push(change),
+            None => return Ok(sent),
+        }
+    }
+}
+
+/// The handshake and 1-RTT keys each side switched to, a packet each way in
+/// each space, and a packet each way after a 1-RTT key update.
+fn quic_key_changes(client: Vec<KeyChange>, server: Vec<KeyChange>) -> Result {
+    assert_eq!((client.len(), server.len()), (2, 2));
+    for pair in client.into_iter().zip(server) {
+        match pair {
+            (KeyChange::Handshake { keys: client }, KeyChange::Handshake { keys: server }) => {
+                quic_keys(&client, &server)?;
+            }
+            (
+                KeyChange::OneRtt {
+                    keys: client,
+                    next: mut client_next,
+                },
+                KeyChange::OneRtt {
+                    keys: server,
+                    next: mut server_next,
+                },
+            ) => {
+                quic_keys(&client, &server)?;
+                let (client, server) = (
+                    client_next.next_packet_keys(),
+                    server_next.next_packet_keys(),
+                );
+                quic_payload(&*client.local, &*server.remote)?;
+                quic_payload(&*server.local, &*client.remote)?;
+            }
+            _ => return Err("key changes differ".into()),
+        }
+    }
+    Ok(())
+}
+
+/// A packet each way between a client's and a server's keys for one space.
+fn quic_keys(client: &quic::Keys, server: &quic::Keys) -> Result {
+    quic_packet(&client.local, &server.remote)?;
+    quic_packet(&server.local, &client.remote)
+}
+
+/// A random packet under `from`, opened by `to` (RFC 9001 section 5).
+fn quic_packet(from: &quic::DirectionalKeys, to: &quic::DirectionalKeys) -> Result {
+    let ciphertext = quic_payload(&*from.packet, &*to.packet)?;
+    // With a 4-byte packet number, the sample starts the ciphertext.
+    let sample = ciphertext
+        .get(..from.header.sample_len())
+        .ok_or("short packet")?;
+    let first = rand::random::<u8>() | 0x03;
+    let packet_number: [u8; 4] = rand::random();
+    let (mut masked_first, mut masked_number) = (first, packet_number);
+    from.header
+        .encrypt_in_place(sample, &mut masked_first, &mut masked_number)?;
+    to.header
+        .decrypt_in_place(sample, &mut masked_first, &mut masked_number)?;
+    assert_eq!((masked_first, masked_number), (first, packet_number));
+    Ok(())
+}
+
+/// Seals a random payload under `from` and opens it with `to`, on the main
+/// path and on a multipath one; returns the main path's ciphertext.
+fn quic_payload(from: &dyn quic::PacketKey, to: &dyn quic::PacketKey) -> Result<Vec<u8>> {
+    let (packet_number, path_id) = (rand::random(), rand::random());
+    let header = random_bytes(1..64);
+    let plaintext = random_bytes(16..1200);
+
+    let mut sealed = plaintext.clone();
+    let tag = from.encrypt_in_place(packet_number, &header, &mut sealed)?;
+    sealed.extend_from_slice(tag.as_ref());
+    let ciphertext = sealed.clone();
+    assert_eq!(
+        to.decrypt_in_place(packet_number, &header, &mut sealed)?,
+        plaintext
+    );
+
+    let mut sealed = plaintext.clone();
+    let tag = from.encrypt_in_place_for_path(path_id, packet_number, &header, &mut sealed)?;
+    sealed.extend_from_slice(tag.as_ref());
+    assert_eq!(
+        to.decrypt_in_place_for_path(path_id, packet_number, &header, &mut sealed)?,
+        plaintext
+    );
+    Ok(ciphertext)
 }

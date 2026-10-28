@@ -1748,6 +1748,7 @@ dependencies = [
  "rand",
  "rcgen",
  "rustls",
+ "serde_json",
  "tachyon-crypto",
  "zeroize",
 ]

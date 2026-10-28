@@ -10,7 +10,7 @@ use rustls::{
 };
 use tachyon_crypto::aead;
 
-use crate::hash;
+use crate::{hash, quic};
 
 /// `TLS_AES_256_GCM_SHA384`.
 pub static TLS13_AES_256_GCM_SHA384: SupportedCipherSuite =
@@ -26,7 +26,12 @@ pub static TLS13_AES_256_GCM_SHA384: SupportedCipherSuite =
             alg: &aead::AES_256_GCM,
             secrets: Some(|key, iv| ConnectionTrafficSecrets::Aes256Gcm { key, iv }),
         },
-        quic: None,
+        quic: Some(&quic::KeyBuilder {
+            packet_alg: &aead::AES_256_GCM,
+            header_alg: &aead::quic::AES_256,
+            confidentiality_limit: 1 << 23,
+            integrity_limit: 1 << 52,
+        }),
     });
 
 /// `TLS_AES_128_GCM_SHA256`.
@@ -42,7 +47,12 @@ pub static TLS13_AES_128_GCM_SHA256: SupportedCipherSuite =
             alg: &aead::AES_128_GCM,
             secrets: Some(|key, iv| ConnectionTrafficSecrets::Aes128Gcm { key, iv }),
         },
-        quic: None,
+        quic: Some(&quic::KeyBuilder {
+            packet_alg: &aead::AES_128_GCM,
+            header_alg: &aead::quic::AES_128,
+            confidentiality_limit: 1 << 23,
+            integrity_limit: 1 << 52,
+        }),
     });
 
 /// `TLS_CHACHA20_POLY1305_SHA256`.
@@ -59,7 +69,13 @@ pub static TLS13_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
             alg: &aead::CHACHA20_POLY1305,
             secrets: Some(|key, iv| ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv }),
         },
-        quic: None,
+        quic: Some(&quic::KeyBuilder {
+            packet_alg: &aead::CHACHA20_POLY1305,
+            header_alg: &aead::quic::CHACHA20,
+            // More than the 2^62 packet numbers QUIC has.
+            confidentiality_limit: u64::MAX,
+            integrity_limit: 1 << 36,
+        }),
     });
 
 /// `TLS_AES_128_CCM_SHA256`.
@@ -77,7 +93,13 @@ pub static TLS13_AES_128_CCM_SHA256: SupportedCipherSuite =
             alg: &aead::AES_128_CCM,
             secrets: None,
         },
-        quic: None,
+        quic: Some(&quic::KeyBuilder {
+            packet_alg: &aead::AES_128_CCM,
+            header_alg: &aead::quic::AES_128,
+            // 2^21.5, rounded down.
+            confidentiality_limit: 2_965_820,
+            integrity_limit: 2_965_820,
+        }),
     });
 
 /// `TLS_AES_128_CCM_8_SHA256`, for constrained devices only: its 64-bit tag
@@ -95,6 +117,7 @@ pub static TLS13_AES_128_CCM_8_SHA256: SupportedCipherSuite =
             alg: &aead::AES_128_CCM_8,
             secrets: None,
         },
+        // RFC 9001 section 5.3: QUIC must not negotiate it.
         quic: None,
     });
 

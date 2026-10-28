@@ -2,7 +2,9 @@
 
 A [rustls] `CryptoProvider` backed by [tachyon-crypto]: every primitive
 rustls uses (AEADs, hashes, HMAC, key exchange, signatures and randomness)
-comes from tachyon.
+comes from tachyon. Its layout follows rustls's own `aws_lc_rs` and `ring`
+providers, and like them it also covers QUIC, HPKE for Encrypted Client
+Hello, and session tickets.
 
 It covers every IANA-registered TLS 1.3 and TLS 1.2 algorithm that tachyon
 implements and rustls can negotiate. That includes post-quantum key exchange
@@ -19,7 +21,7 @@ SLH-DSA).
 Install the provider as the process default:
 
 ```rust
-tachyon_rustls::provider()
+tachyon_rustls::default_provider()
     .install_default()
     .expect("no other provider installed");
 ```
@@ -29,38 +31,74 @@ Or pass it to a single config:
 ```rust
 use std::sync::Arc;
 
-let config = rustls::ClientConfig::builder_with_provider(Arc::new(tachyon_rustls::provider()))
+let config = rustls::ClientConfig::builder_with_provider(Arc::new(tachyon_rustls::default_provider()))
     .with_safe_default_protocol_versions()?
     .with_root_certificates(roots)
     .with_no_client_auth();
 ```
 
-Every suite, group and signature algorithm is exported individually, so you
-can narrow the provider:
+`default_provider()` uses `DEFAULT_CIPHER_SUITES` and `DEFAULT_KX_GROUPS`.
+These leave out the `CCM_8` suites, which IANA does not recommend, and the
+groups that only an individual draft or no RFC yet defines. To enable
+everything:
 
 ```rust
 use rustls::crypto::CryptoProvider;
 
 let provider = CryptoProvider {
-    cipher_suites: vec![tachyon_rustls::TLS13_AES_256_GCM_SHA384],
-    kx_groups: vec![tachyon_rustls::X25519MLKEM768, tachyon_rustls::X25519],
-    ..tachyon_rustls::provider()
+    cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
+    kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
+    ..tachyon_rustls::default_provider()
 };
+```
+
+Every suite and group is also exported by name, in `cipher_suite` and
+`kx_group`, so you can narrow the provider:
+
+```rust
+use tachyon_rustls::{cipher_suite, kx_group};
+
+let provider = CryptoProvider {
+    cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
+    kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+    ..tachyon_rustls::default_provider()
+};
+```
+
+To issue session tickets from a server:
+
+```rust
+config.ticketer = Arc::new(tachyon_rustls::Ticketer::new()?);
+```
+
+or with a chosen AEAD and rotation period:
+
+```rust
+config.ticketer = Arc::new(
+    Ticketer::builder()
+        .aead(TicketAead::XChaCha20Poly1305)
+        .rotation(Duration::from_secs(2 * 60 * 60))
+        .build()?,
+);
 ```
 
 ## Supported algorithms
 
-Lists are in the provider's order of preference.
+Lists are in the provider's order of preference. Items marked ¹ are not in
+the defaults.
 
 ### TLS 1.3 cipher suites
 
-| Suite | Code point | Specification |
-|---|---|---|
-| `TLS13_AES_256_GCM_SHA384` | `0x1302` | RFC 8446 |
-| `TLS13_AES_128_GCM_SHA256` | `0x1301` | RFC 8446 |
-| `TLS13_CHACHA20_POLY1305_SHA256` | `0x1303` | RFC 8446 |
-| `TLS13_AES_128_CCM_SHA256` | `0x1304` | RFC 8446 |
-| `TLS13_AES_128_CCM_8_SHA256` ¹ | `0x1305` | RFC 8446 |
+| Suite | Code point | QUIC | Specification |
+|---|---|---|---|
+| `TLS13_AES_256_GCM_SHA384` | `0x1302` | ✓ | RFC 8446 |
+| `TLS13_AES_128_GCM_SHA256` | `0x1301` | ✓ | RFC 8446 |
+| `TLS13_CHACHA20_POLY1305_SHA256` | `0x1303` | ✓ | RFC 8446 |
+| `TLS13_AES_128_CCM_SHA256` | `0x1304` | ✓ | RFC 8446 |
+| `TLS13_AES_128_CCM_8_SHA256` ¹ | `0x1305` | | RFC 8446 |
+
+QUIC packet and header protection follow RFC 9001, with its usage limits per
+key. RFC 9001 forbids `CCM_8` in QUIC.
 
 ### TLS 1.2 cipher suites
 
@@ -79,8 +117,9 @@ All TLS 1.2 suites use ephemeral ECDH, so they all have forward secrecy.
 | `TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8` ¹ | `0xc0af` | RFC 7251 |
 | `TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8` ¹ | `0xc0ae` | RFC 7251 |
 
-¹ IANA does not recommend the `CCM_8` suites because of their 64-bit tag.
-Use them only on constrained devices that need them.
+¹ IANA does not recommend the `CCM_8` suites because of their 64-bit tag, so
+they are not in the defaults. Use them only on constrained devices that need
+them.
 
 The suites' ECDSA authentication also covers Ed25519 and Ed448 keys
 (RFC 8422).
@@ -99,12 +138,12 @@ Lists are in the provider's order of preference.
 | `SECP384R1` (P-384) | `0x0018` | classical | ✓ | RFC 8422 |
 | `SECP521R1` (P-521) | `0x0019` | classical | ✓ | RFC 8422 |
 | `X448` | `0x001e` | classical | ✓ | RFC 7748, RFC 8422 |
-| `MLKEM768` | `0x0201` | post-quantum | | draft-ietf-tls-mlkem |
-| `MLKEM1024` | `0x0202` | post-quantum | | draft-ietf-tls-mlkem |
-| `MLKEM512` | `0x0200` | post-quantum | | draft-ietf-tls-mlkem |
-| `MLKEM1024X448` | `0x11ef` | hybrid | | draft-preussmattsson-tls-mlkem1024-x448 |
-| `SECP256R1MLKEM512` | `0x11e9` | hybrid | | draft-rosomakho-tls-ecdhe-mlkem512 |
-| `MLKEM512X25519` | `0x11ea` | hybrid | | draft-rosomakho-tls-ecdhe-mlkem512 |
+| `MLKEM768` ¹ | `0x0201` | post-quantum | | draft-ietf-tls-mlkem |
+| `MLKEM1024` ¹ | `0x0202` | post-quantum | | draft-ietf-tls-mlkem |
+| `MLKEM512` ¹ | `0x0200` | post-quantum | | draft-ietf-tls-mlkem |
+| `MLKEM1024X448` ¹ | `0x11ef` | hybrid | | draft-preussmattsson-tls-mlkem1024-x448 |
+| `SECP256R1MLKEM512` ¹ | `0x11e9` | hybrid | | draft-rosomakho-tls-ecdhe-mlkem512 |
+| `MLKEM512X25519` ¹ | `0x11ea` | hybrid | | draft-rosomakho-tls-ecdhe-mlkem512 |
 
 A client sends a key share for the first group only, plus that group's
 classical half when it is a hybrid. A server that supports only X25519 can
@@ -147,7 +186,60 @@ EdDSA or RSA.
 - **PKCS #1:** RSA.
 - **SEC1** (RFC 5915 `ECPrivateKey`): ECDSA.
 
-The key's DER encoding is wiped from memory once it has been parsed.
+The key's DER encoding is wiped from memory once it has been parsed. To load
+a key directly, the `sign` module has `any_supported_type`,
+`any_ecdsa_type`, `any_eddsa_type` and `RsaSigningKey`, as rustls's
+providers do.
+
+### HPKE (Encrypted Client Hello)
+
+`hpke::ALL_SUPPORTED_SUITES` is RFC 9180 in base mode, for
+`rustls::client::EchConfig`. It covers every DHKEM with the hash its RFC
+pairs it with, and every AEAD:
+
+| KEM | KDF | AEADs |
+|---|---|---|
+| DHKEM(P-256) | HKDF-SHA256 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| DHKEM(P-384) | HKDF-SHA384 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| DHKEM(P-521) | HKDF-SHA512 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| DHKEM(X25519) | HKDF-SHA256 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| DHKEM(X448) | HKDF-SHA512 | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+
+They are tested against RFC 9180's test vectors and against rustls's AWS-LC
+HPKE.
+
+### Session tickets
+
+`Ticketer` seals tickets under a random key, with a random nonce and the
+key's name as associated data. The key is replaced every 6 hours and
+decrypts for 12, so a ticket is accepted for 6 to 12 hours; clients are told
+6. A background thread (`tachyon-ticket-eraser`) replaces and erases keys on
+schedule, so an idle server does not keep expired keys (RFC 9325 §3.4).
+
+`Ticketer::builder()` sets the rotation period (1 second to 3.5 days, so a
+key lives at most a week), whether the eraser thread runs
+(`scheduled_erasure`, on by default; off, keys rotate only when a ticket is
+sealed or opened), and the AEAD, a `TicketAead`:
+
+| `TicketAead` | Algorithm | Random nonces per key |
+|---|---|---|
+| `Auto` (default) | `Aes256GcmSiv` with AES and CLMUL hardware, else `XChaCha20Poly1305` | |
+| `Aes128Gcm`, `Aes192Gcm`, `Aes256Gcm` | AES-GCM (SP 800-38D) | `2^32` |
+| `Aes128GcmSiv`, `Aes256GcmSiv` | AES-GCM-SIV (RFC 8452), nonce-misuse resistant | `2^32` |
+| `Aes128Ccm`, `Aes192Ccm`, `Aes256Ccm` | AES-CCM (SP 800-38C) | `2^32` |
+| `Aes128Ocb`, `Aes192Ocb`, `Aes256Ocb` | AES-OCB (RFC 7253) | `2^32` |
+| `AesSivCmac256`, `AesSivCmac384`, `AesSivCmac512` | AES-SIV-CMAC (RFC 5297), nonce-misuse resistant | `2^32` |
+| `ChaCha20Poly1305` | ChaCha20-Poly1305 (RFC 8439) | `2^32` |
+| `XChaCha20Poly1305` | XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03) | unlimited |
+
+Once a key's nonces run out (SP 800-38D §8.3), no ticket is issued until it
+rotates. Every choice has a 16-byte tag; shortened tags are not offered.
+
+A leaked ticket key matters most for TLS 1.2: its tickets carry the master
+secret, which decrypts the recorded session. rustls reissues a ticket with
+the same master secret on every TLS 1.2 resumption, so a session resumed
+within each period never expires, against RFC 9325 §3.4. Where that matters,
+serve TLS 1.3 only.
 
 ### Other primitives
 
@@ -155,6 +247,9 @@ The key's DER encoding is wiped from memory once it has been parsed.
 - **Key schedule:** the HKDF schedule for TLS 1.3, and the RFC 5246 PRF with
   extended master secret (RFC 7627) for TLS 1.2.
 - **Randomness:** tachyon's system RNG.
+
+FIPS mode is not offered: tachyon has no FIPS validation, so every
+algorithm reports `fips() == false`.
 
 ## Not supported
 

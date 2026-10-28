@@ -1,10 +1,11 @@
-//! A [rustls] [`CryptoProvider`] backed by [`tachyon_crypto`].
+//! A [rustls] [`CryptoProvider`] backed by [`tachyon_crypto`], laid out as
+//! rustls's own `aws_lc_rs` and `ring` providers.
 //!
 //! Supports TLS 1.3 and 1.2, with every IANA-registered algorithm tachyon
 //! implements that rustls can negotiate:
 //!
 //! - TLS 1.3 cipher suites: AES-GCM, ChaCha20-Poly1305, AES-CCM and
-//!   AES-CCM-8.
+//!   AES-CCM-8. All but AES-CCM-8 also protect QUIC packets (RFC 9001).
 //! - TLS 1.2 cipher suites: ECDHE with ECDSA or RSA authentication and
 //!   AES-GCM or ChaCha20-Poly1305, plus ECDHE-ECDSA with AES-CCM and
 //!   AES-CCM-8 (RFC 7251). TLS 1.2 uses the classical groups only.
@@ -16,6 +17,11 @@
 //!   (draft-ietf-tls-mldsa) and SLH-DSA (draft-reddy-tls-slhdsa), for both
 //!   signing and verification. Keys with RSASSA-PSS parameters
 //!   (`rsa_pss_pss_*`) verify only.
+//! - [`hpke`] for Encrypted Client Hello, and a session [`Ticketer`].
+//!
+//! [`default_provider`] leaves out what IANA does not recommend or only an
+//! individual draft defines; [`ALL_CIPHER_SUITES`] and [`ALL_KX_GROUPS`]
+//! have the rest.
 //!
 //! Not covered: FFDHE groups (so no DHE suites), brainpool and SM2/SM3/SM4,
 //! ARIA and Camellia, AEGIS and the integrity-only suites (RFC 9150). rustls
@@ -24,7 +30,7 @@
 //! # Example
 //!
 //! ```
-//! tachyon_rustls::provider()
+//! tachyon_rustls::default_provider()
 //!     .install_default()
 //!     .expect("no other provider installed");
 //! ```
@@ -39,35 +45,79 @@ use rustls::{SupportedCipherSuite, crypto};
 use zeroize::Zeroizing;
 
 mod hash;
+pub mod hpke;
 mod hybrid;
 mod kx;
 mod mlkem;
-mod sign;
+mod quic;
+pub mod sign;
+mod ticketer;
 mod tls12;
 mod tls13;
 mod verify;
 
-pub use hybrid::{
-    MLKEM512X25519, MLKEM1024X448, SECP256R1MLKEM512, SECP256R1MLKEM768, SECP384R1MLKEM1024,
-    X25519MLKEM768,
-};
-pub use kx::{SECP256R1, SECP384R1, SECP521R1, X448, X25519};
-pub use mlkem::{MLKEM512, MLKEM768, MLKEM1024};
-pub use tls12::{
+pub use ticketer::{TicketAead, Ticketer, TicketerBuilder};
+pub use verify::SUPPORTED_SIG_ALGS;
+
+/// Every cipher suite, by name.
+pub mod cipher_suite {
+    pub use crate::tls12::{
+        TLS_ECDHE_ECDSA_WITH_AES_128_CCM, TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8,
+        TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_CCM,
+        TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    };
+    pub use crate::tls13::{
+        TLS13_AES_128_CCM_8_SHA256, TLS13_AES_128_CCM_SHA256, TLS13_AES_128_GCM_SHA256,
+        TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
+    };
+}
+
+/// Every key exchange group, by name.
+pub mod kx_group {
+    pub use crate::hybrid::{
+        MLKEM512X25519, MLKEM1024X448, SECP256R1MLKEM512, SECP256R1MLKEM768, SECP384R1MLKEM1024,
+        X25519MLKEM768,
+    };
+    pub use crate::kx::{SECP256R1, SECP384R1, SECP521R1, X448, X25519};
+    pub use crate::mlkem::{MLKEM512, MLKEM768, MLKEM1024};
+}
+
+use cipher_suite::{
     TLS_ECDHE_ECDSA_WITH_AES_128_CCM, TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8,
     TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_CCM,
     TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
     TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
     TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-};
-pub use tls13::{
     TLS13_AES_128_CCM_8_SHA256, TLS13_AES_128_CCM_SHA256, TLS13_AES_128_GCM_SHA256,
     TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
 };
-pub use verify::SUPPORTED_SIG_ALGS;
+use kx_group::{
+    MLKEM512, MLKEM512X25519, MLKEM768, MLKEM1024, MLKEM1024X448, SECP256R1, SECP256R1MLKEM512,
+    SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP521R1, X448, X25519, X25519MLKEM768,
+};
 
-/// All cipher suites, most preferred first: TLS 1.3, then TLS 1.2. IANA
-/// does not recommend the `CCM_8` suites.
+/// The cipher suites of [`default_provider`], most preferred first: TLS 1.3,
+/// then TLS 1.2. Leaves out the `CCM_8` suites, which IANA does not
+/// recommend.
+pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
+    TLS13_AES_256_GCM_SHA384,
+    TLS13_AES_128_GCM_SHA256,
+    TLS13_CHACHA20_POLY1305_SHA256,
+    TLS13_AES_128_CCM_SHA256,
+    TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_ECDSA_WITH_AES_256_CCM,
+    TLS_ECDHE_ECDSA_WITH_AES_128_CCM,
+];
+
+/// All cipher suites, most preferred first: [`DEFAULT_CIPHER_SUITES`] with
+/// the `CCM_8` suites after their `CCM` counterparts.
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     TLS13_AES_256_GCM_SHA384,
     TLS13_AES_128_GCM_SHA256,
@@ -86,10 +136,23 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8,
 ];
 
-/// All key exchange groups, most preferred first: RFC 10024's hybrids, the
-/// classical groups, then pure ML-KEM and the hybrids of individual drafts.
+/// The key exchange groups of [`default_provider`], most preferred first:
+/// RFC 10024's hybrids, then the classical groups.
 ///
 /// A client sends a key share for the first only, plus its classical half.
+pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    X25519MLKEM768,
+    SECP256R1MLKEM768,
+    SECP384R1MLKEM1024,
+    X25519,
+    SECP256R1,
+    SECP384R1,
+    SECP521R1,
+    X448,
+];
+
+/// All key exchange groups, most preferred first: [`DEFAULT_KX_GROUPS`],
+/// then pure ML-KEM and the hybrids of individual drafts.
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,
@@ -107,12 +170,25 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     MLKEM512X25519,
 ];
 
-/// The provider: every primitive rustls uses comes from [`tachyon_crypto`].
+/// The provider with [`DEFAULT_CIPHER_SUITES`] and [`DEFAULT_KX_GROUPS`];
+/// every primitive rustls uses comes from [`tachyon_crypto`].
+///
+/// # Example
+///
+/// Everything this crate supports:
+///
+/// ```
+/// let provider = rustls::crypto::CryptoProvider {
+///     cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
+///     kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
+///     ..tachyon_rustls::default_provider()
+/// };
+/// ```
 #[must_use]
-pub fn provider() -> CryptoProvider {
+pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
-        cipher_suites: ALL_CIPHER_SUITES.to_vec(),
-        kx_groups: ALL_KX_GROUPS.to_vec(),
+        cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
+        kx_groups: DEFAULT_KX_GROUPS.to_vec(),
         signature_verification_algorithms: SUPPORTED_SIG_ALGS,
         secure_random: &SecureRandom,
         key_provider: &Keys,

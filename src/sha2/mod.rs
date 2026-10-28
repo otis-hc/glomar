@@ -411,6 +411,7 @@ macro_rules! round {
             .wrapping_add($v[$b] ^ (($v[$a] ^ $v[$b]) & ($v[$b] ^ $v[$c])));
     }};
 }
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use round;
 
 /// `$step!(args.., i; a, b, c, d, e, f, g, h)` for rounds `i` in `0..16`,
@@ -436,6 +437,7 @@ macro_rules! rounds16 {
         $step!($($arg,)* 15; 1, 2, 3, 4, 5, 6, 7, 0);
     };
 }
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use rounds16;
 
 /// FIPS 180-4 §6.2.2, sixteen rounds at a time. `w` is the schedule window:

@@ -33,6 +33,8 @@ cd "$(dirname "$0")/.."
 FIAT_COMMIT=1e721c6f18c43b90922e7bc57fd64848e5cff2be
 WYCHEPROOF_COMMIT=d17cc89fa5c8f4f4d378b5385ebf75da5d0926c9
 ACVP_COMMIT=975de31eb83d87039ec88934fdc47d8c312b892d
+# RFC 9180's test vectors, from its draft's repository, for tachyon-rustls's HPKE.
+HPKE_COMMIT=b1f7cb0cdeab6906c61b3d6574e8bdfdbe1cd3fb
 S2N_COMMIT=330672965f9ee29eaa27df14c484806d7b8ef0bc
 # PKCS#1 v1.5 implicit-rejection vectors: Appendix B of this draft.
 RSA_GUIDANCE=draft-irtf-cfrg-rsa-guidance-08
@@ -130,7 +132,7 @@ fetch() {
 }
 
 out="$work/out"
-mkdir -p "$out"/vendor/{fiat-crypto,s2n-bignum/x86_64,s2n-bignum/aarch64} "$out"/vectors/{wycheproof,acvp}
+mkdir -p "$out"/vendor/{fiat-crypto,s2n-bignum/x86_64,s2n-bignum/aarch64} "$out"/vectors/{wycheproof,acvp,cfrg-hpke}
 
 : "${FIAT_GENERATOR:?set it to standalone-sid.zip from https://github.com/mit-plv/fiat-crypto/actions/runs/$FIAT_RUN}"
 echo "$FIAT_GENERATOR_SHA256  $FIAT_GENERATOR" | sha256sum --quiet -c
@@ -247,6 +249,9 @@ for f in "${WYCHEPROOF_FILES[@]}"; do
     cp "$work/src/wycheproof/testvectors_v1/$f.json" "$out/vectors/wycheproof/"
 done
 cp "$work/src/wycheproof/LICENSE" "$out/vectors/wycheproof/"
+
+fetch cfrg/draft-irtf-cfrg-hpke "$HPKE_COMMIT" hpke /test-vectors.json /LICENSE.md /CONTRIBUTING.md
+cp "$work/src/hpke"/{test-vectors.json,LICENSE.md,CONTRIBUTING.md} "$out/vectors/cfrg-hpke/"
 
 fetch usnistgov/ACVP-Server "$ACVP_COMMIT" acvp '/README.md' \
     $(for d in "${ACVP_DIRS[@]}"; do
