@@ -1,0 +1,28 @@
+[package]
+name = "tachyon-rustls"
+description = "rustls crypto provider backed by tachyon-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+keywords = ["crypto", "tls", "rustls"]
+categories = ["cryptography", "network-programming"]
+publish = false
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+tachyon-crypto = { path = ".." }
+zeroize = "1"
+
+[dev-dependencies]
+rand.workspace = true
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
+# Independent peers: AWS-LC signs the test certificates and runs the other end
+# of the interop handshakes. `aws_lc_rs_unstable` adds ML-DSA.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs_unstable"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+
+[lints]
+workspace = true

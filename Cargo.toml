@@ -9,9 +9,7 @@ authors.workspace = true
 readme = "README.md"
 keywords = ["crypto", "aes"]
 categories = ["cryptography", "no-std"]
-# Test vectors (vectors/) stay out of the package.
 include = ["/src", "/vendor", "/LICENSE", "/README.md"]
-# Unaudited; set a repository and flip this before the first release.
 publish = false
 
 [dependencies]
@@ -145,11 +143,9 @@ members = [
     "tools/ct-audit",
     "tools/jitter-dump",
     "tools/panic-audit",
+    "tachyon-rustls",
 ]
-# panic-audit builds only with `--profile audit` (no_std needs panic = "abort"),
-# ct-audit and jitter-dump only with `--cfg tachyon_audit`.
-default-members = ["."]
-# Separate workspace: cargo-fuzz needs nightly and its own lockfile.
+default-members = [".", "tachyon-rustls"]
 exclude = ["fuzz"]
 
 [workspace.package]

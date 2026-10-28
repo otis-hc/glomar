@@ -1,0 +1,316 @@
+use std::fmt;
+use std::slice;
+use std::sync::Arc;
+
+use rustls::pki_types::{AlgorithmIdentifier, PrivateKeyDer, SubjectPublicKeyInfoDer};
+use rustls::sign::{Signer, SigningKey, public_key_to_spki};
+use rustls::{Error, SignatureAlgorithm, SignatureScheme};
+use tachyon_crypto::rand::SystemRandom;
+use tachyon_crypto::signature::{
+    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed448KeyPair, Ed25519KeyPair, KeyPair as _,
+    PqdsaKeyPair, PqdsaSigningAlgorithm, RsaEncoding, RsaKeyPair,
+};
+
+use crate::verify::{alg_id, scheme};
+
+pub(crate) fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    let key = match der {
+        PrivateKeyDer::Pkcs1(der) => rsa(RsaKeyPair::from_der(der.secret_pkcs1_der()).ok()),
+        PrivateKeyDer::Sec1(der) => ecdsa(der.secret_sec1_der()),
+        PrivateKeyDer::Pkcs8(der) => {
+            let der = der.secret_pkcs8_der();
+            rsa(RsaKeyPair::from_pkcs8(der).ok())
+                .or_else(|| ecdsa(der))
+                .or_else(|| ed25519(der))
+                .or_else(|| ed448(der))
+                .or_else(|| pqdsa(der))
+        }
+        _ => None,
+    };
+    let key = key.ok_or_else(|| {
+        Error::General("failed to parse private key as RSA, ECDSA, EdDSA, ML-DSA or SLH-DSA".into())
+    })?;
+    Ok(Arc::new(key))
+}
+
+fn rsa(pair: Option<RsaKeyPair>) -> Option<Key> {
+    Some(Key {
+        pair: Arc::new(Pair::Rsa(Box::new(pair?))),
+        schemes: &[
+            SignatureScheme::RSA_PSS_SHA512,
+            SignatureScheme::RSA_PSS_SHA384,
+            SignatureScheme::RSA_PSS_SHA256,
+            SignatureScheme::RSA_PKCS1_SHA512,
+            SignatureScheme::RSA_PKCS1_SHA384,
+            SignatureScheme::RSA_PKCS1_SHA256,
+        ],
+        spki_alg: alg_id::RSA_ENCRYPTION,
+    })
+}
+
+/// A bare RFC 5915 `ECPrivateKey`, or one in PKCS #8.
+fn ecdsa(der: &[u8]) -> Option<Key> {
+    ecdsa_on(
+        der,
+        &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        &[SignatureScheme::ECDSA_NISTP256_SHA256],
+        alg_id::ECDSA_P256,
+    )
+    .or_else(|| {
+        ecdsa_on(
+            der,
+            &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
+            &[SignatureScheme::ECDSA_NISTP384_SHA384],
+            alg_id::ECDSA_P384,
+        )
+    })
+    .or_else(|| {
+        ecdsa_on(
+            der,
+            &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
+            &[SignatureScheme::ECDSA_NISTP521_SHA512],
+            alg_id::ECDSA_P521,
+        )
+    })
+}
+
+fn ecdsa_on(
+    der: &[u8],
+    alg: &'static EcdsaSigningAlgorithm,
+    schemes: &'static [SignatureScheme],
+    spki_alg: AlgorithmIdentifier,
+) -> Option<Key> {
+    Some(Key {
+        pair: Arc::new(Pair::Ecdsa(
+            EcdsaKeyPair::from_private_key_der(alg, der).ok()?,
+        )),
+        schemes,
+        spki_alg,
+    })
+}
+
+fn ed25519(der: &[u8]) -> Option<Key> {
+    Some(Key {
+        pair: Arc::new(Pair::Ed25519(
+            Ed25519KeyPair::from_pkcs8_maybe_unchecked(der).ok()?,
+        )),
+        schemes: &[SignatureScheme::ED25519],
+        spki_alg: alg_id::ED25519,
+    })
+}
+
+fn ed448(der: &[u8]) -> Option<Key> {
+    Some(Key {
+        pair: Arc::new(Pair::Ed448(
+            Ed448KeyPair::from_pkcs8_maybe_unchecked(der).ok()?,
+        )),
+        schemes: &[SignatureScheme::ED448],
+        spki_alg: alg_id::ED448,
+    })
+}
+
+/// The PKCS #8 algorithm identifier names the parameter set.
+fn pqdsa(der: &[u8]) -> Option<Key> {
+    PQDSA.iter().find_map(|(alg, scheme, spki_alg)| {
+        Some(Key {
+            pair: Arc::new(Pair::Pqdsa(Box::new(
+                PqdsaKeyPair::from_pkcs8(alg, der).ok()?,
+            ))),
+            schemes: slice::from_ref(scheme),
+            spki_alg: *spki_alg,
+        })
+    })
+}
+
+static PQDSA: [(&PqdsaSigningAlgorithm, SignatureScheme, AlgorithmIdentifier); 15] = [
+    (
+        &signature::ML_DSA_44_SIGNING,
+        SignatureScheme::ML_DSA_44,
+        alg_id::ML_DSA_44,
+    ),
+    (
+        &signature::ML_DSA_65_SIGNING,
+        SignatureScheme::ML_DSA_65,
+        alg_id::ML_DSA_65,
+    ),
+    (
+        &signature::ML_DSA_87_SIGNING,
+        SignatureScheme::ML_DSA_87,
+        alg_id::ML_DSA_87,
+    ),
+    (
+        &signature::SLH_DSA_SHA2_128S_SIGNING,
+        scheme::SLH_DSA_SHA2_128S,
+        alg_id::SLH_DSA_SHA2_128S,
+    ),
+    (
+        &signature::SLH_DSA_SHA2_128F_SIGNING,
+        scheme::SLH_DSA_SHA2_128F,
+        alg_id::SLH_DSA_SHA2_128F,
+    ),
+    (
+        &signature::SLH_DSA_SHA2_192S_SIGNING,
+        scheme::SLH_DSA_SHA2_192S,
+        alg_id::SLH_DSA_SHA2_192S,
+    ),
+    (
+        &signature::SLH_DSA_SHA2_192F_SIGNING,
+        scheme::SLH_DSA_SHA2_192F,
+        alg_id::SLH_DSA_SHA2_192F,
+    ),
+    (
+        &signature::SLH_DSA_SHA2_256S_SIGNING,
+        scheme::SLH_DSA_SHA2_256S,
+        alg_id::SLH_DSA_SHA2_256S,
+    ),
+    (
+        &signature::SLH_DSA_SHA2_256F_SIGNING,
+        scheme::SLH_DSA_SHA2_256F,
+        alg_id::SLH_DSA_SHA2_256F,
+    ),
+    (
+        &signature::SLH_DSA_SHAKE_128S_SIGNING,
+        scheme::SLH_DSA_SHAKE_128S,
+        alg_id::SLH_DSA_SHAKE_128S,
+    ),
+    (
+        &signature::SLH_DSA_SHAKE_128F_SIGNING,
+        scheme::SLH_DSA_SHAKE_128F,
+        alg_id::SLH_DSA_SHAKE_128F,
+    ),
+    (
+        &signature::SLH_DSA_SHAKE_192S_SIGNING,
+        scheme::SLH_DSA_SHAKE_192S,
+        alg_id::SLH_DSA_SHAKE_192S,
+    ),
+    (
+        &signature::SLH_DSA_SHAKE_192F_SIGNING,
+        scheme::SLH_DSA_SHAKE_192F,
+        alg_id::SLH_DSA_SHAKE_192F,
+    ),
+    (
+        &signature::SLH_DSA_SHAKE_256S_SIGNING,
+        scheme::SLH_DSA_SHAKE_256S,
+        alg_id::SLH_DSA_SHAKE_256S,
+    ),
+    (
+        &signature::SLH_DSA_SHAKE_256F_SIGNING,
+        scheme::SLH_DSA_SHAKE_256F,
+        alg_id::SLH_DSA_SHAKE_256F,
+    ),
+];
+
+enum Pair {
+    Rsa(Box<RsaKeyPair>),
+    Ecdsa(EcdsaKeyPair),
+    Ed25519(Ed25519KeyPair),
+    Ed448(Ed448KeyPair),
+    Pqdsa(Box<PqdsaKeyPair>),
+}
+
+struct Key {
+    pair: Arc<Pair>,
+    /// Most preferred first.
+    schemes: &'static [SignatureScheme],
+    spki_alg: AlgorithmIdentifier,
+}
+
+impl SigningKey for Key {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let scheme = *self
+            .schemes
+            .iter()
+            .find(|scheme| offered.contains(scheme))?;
+        Some(Box::new(KeySigner {
+            pair: Arc::clone(&self.pair),
+            scheme,
+        }))
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        let key = match &*self.pair {
+            Pair::Rsa(pair) => pair.public_key().as_ref(),
+            Pair::Ecdsa(pair) => pair.public_key().as_ref(),
+            Pair::Ed25519(pair) => pair.public_key().as_ref(),
+            Pair::Ed448(pair) => pair.public_key().as_ref(),
+            Pair::Pqdsa(pair) => pair.public_key().as_ref(),
+        };
+        Some(public_key_to_spki(&self.spki_alg, key))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        match *self.pair {
+            Pair::Rsa(_) => SignatureAlgorithm::RSA,
+            Pair::Ecdsa(_) => SignatureAlgorithm::ECDSA,
+            Pair::Ed25519(_) => SignatureAlgorithm::ED25519,
+            Pair::Ed448(_) => SignatureAlgorithm::ED448,
+            // TLS 1.2's signature algorithms predate ML-DSA and SLH-DSA.
+            Pair::Pqdsa(_) => SignatureAlgorithm::Unknown(0),
+        }
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Key")
+            .field("algorithm", &self.algorithm())
+            .finish_non_exhaustive()
+    }
+}
+
+struct KeySigner {
+    pair: Arc<Pair>,
+    scheme: SignatureScheme,
+}
+
+impl Signer for KeySigner {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let rng = SystemRandom::new();
+        match &*self.pair {
+            Pair::Rsa(pair) => {
+                let mut sig = vec![0; pair.public_modulus_len()];
+                rsa_encoding(self.scheme)
+                    .and_then(|encoding| pair.sign(encoding, &rng, message, &mut sig).ok())
+                    .map(|()| sig)
+            }
+            Pair::Ecdsa(pair) => pair
+                .sign(&rng, message)
+                .ok()
+                .map(|sig| sig.as_ref().to_vec()),
+            Pair::Ed25519(pair) => Some(pair.sign(message).as_ref().to_vec()),
+            Pair::Ed448(pair) => Some(pair.sign(message).as_ref().to_vec()),
+            Pair::Pqdsa(pair) => {
+                let mut sig = vec![0; pair.algorithm().signature_len()];
+                pair.sign(message, &mut sig).ok().map(|len| {
+                    sig.truncate(len);
+                    sig
+                })
+            }
+        }
+        .ok_or_else(|| Error::General("signing failed".into()))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        self.scheme
+    }
+}
+
+impl fmt::Debug for KeySigner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeySigner")
+            .field("scheme", &self.scheme)
+            .finish_non_exhaustive()
+    }
+}
+
+fn rsa_encoding(scheme: SignatureScheme) -> Option<&'static dyn RsaEncoding> {
+    Some(match scheme {
+        SignatureScheme::RSA_PSS_SHA512 => &signature::RSA_PSS_SHA512,
+        SignatureScheme::RSA_PSS_SHA384 => &signature::RSA_PSS_SHA384,
+        SignatureScheme::RSA_PSS_SHA256 => &signature::RSA_PSS_SHA256,
+        SignatureScheme::RSA_PKCS1_SHA512 => &signature::RSA_PKCS1_SHA512,
+        SignatureScheme::RSA_PKCS1_SHA384 => &signature::RSA_PKCS1_SHA384,
+        SignatureScheme::RSA_PKCS1_SHA256 => &signature::RSA_PKCS1_SHA256,
+        _ => return None,
+    })
+}

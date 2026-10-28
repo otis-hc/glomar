@@ -1,8 +1,7 @@
 use super::*;
-use std::vec::Vec;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn random(len: usize) -> Vec<u8> {
+fn random(len: usize) -> std::vec::Vec<u8> {
     (0..len).map(|_| rand::random()).collect()
 }
 

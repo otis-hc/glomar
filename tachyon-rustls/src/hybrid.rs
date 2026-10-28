@@ -1,0 +1,183 @@
+use std::fmt;
+
+use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, SharedSecret, SupportedKxGroup};
+use rustls::ffdhe_groups::FfdheGroup;
+use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
+
+use crate::{kx, mlkem};
+
+/// X25519 with ML-KEM-768 (RFC 10024).
+pub static X25519MLKEM768: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::X25519MLKEM768,
+    classical: kx::X25519,
+    classical_share_len: 32,
+    post_quantum: mlkem::MLKEM768,
+    post_quantum_first: true,
+};
+
+/// P-256 with ML-KEM-768 (RFC 10024).
+pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::secp256r1MLKEM768,
+    classical: kx::SECP256R1,
+    classical_share_len: 65,
+    post_quantum: mlkem::MLKEM768,
+    post_quantum_first: false,
+};
+
+/// P-384 with ML-KEM-1024 (RFC 10024).
+pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::Unknown(0x11ed),
+    classical: kx::SECP384R1,
+    classical_share_len: 97,
+    post_quantum: mlkem::MLKEM1024,
+    post_quantum_first: false,
+};
+
+/// P-256 with ML-KEM-512 (draft-rosomakho-tls-ecdhe-mlkem512).
+pub static SECP256R1MLKEM512: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::Unknown(0x11e9),
+    classical: kx::SECP256R1,
+    classical_share_len: 65,
+    post_quantum: mlkem::MLKEM512,
+    post_quantum_first: false,
+};
+
+/// ML-KEM-512 with X25519 (draft-rosomakho-tls-ecdhe-mlkem512).
+pub static MLKEM512X25519: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::Unknown(0x11ea),
+    classical: kx::X25519,
+    classical_share_len: 32,
+    post_quantum: mlkem::MLKEM512,
+    post_quantum_first: true,
+};
+
+/// ML-KEM-1024 with X448 (draft-preussmattsson-tls-mlkem1024-x448).
+pub static MLKEM1024X448: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::Unknown(0x11ef),
+    classical: kx::X448,
+    classical_share_len: 56,
+    post_quantum: mlkem::MLKEM1024,
+    post_quantum_first: true,
+};
+
+/// Shares and secrets are the two components' concatenated in the same
+/// order (draft-ietf-tls-hybrid-design section 3.2); each component checks
+/// its own part.
+#[derive(Clone, Copy)]
+struct Hybrid {
+    name: NamedGroup,
+    classical: &'static dyn SupportedKxGroup,
+    classical_share_len: usize,
+    post_quantum: &'static dyn SupportedKxGroup,
+    post_quantum_first: bool,
+}
+
+impl Hybrid {
+    /// A peer's share, as `(classical, post_quantum)`.
+    fn split<'a>(&self, share: &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> {
+        let split = if self.post_quantum_first {
+            share
+                .len()
+                .checked_sub(self.classical_share_len)
+                .and_then(|mid| share.split_at_checked(mid))
+                .map(|(post_quantum, classical)| (classical, post_quantum))
+        } else {
+            share.split_at_checked(self.classical_share_len)
+        };
+        split.ok_or_else(|| PeerMisbehaved::InvalidKeyShare.into())
+    }
+
+    fn concat(&self, classical: &[u8], post_quantum: &[u8]) -> Vec<u8> {
+        if self.post_quantum_first {
+            [post_quantum, classical].concat()
+        } else {
+            [classical, post_quantum].concat()
+        }
+    }
+}
+
+impl fmt::Debug for Hybrid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name.fmt(f)
+    }
+}
+
+impl SupportedKxGroup for Hybrid {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        let classical = self.classical.start()?;
+        let post_quantum = self.post_quantum.start()?;
+        let pub_key = self.concat(classical.pub_key(), post_quantum.pub_key());
+        Ok(Box::new(KeyExchange {
+            group: *self,
+            classical,
+            post_quantum,
+            pub_key,
+        }))
+    }
+
+    fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
+        let (classical, post_quantum) = self.split(client_share)?;
+        let classical = self.classical.start_and_complete(classical)?;
+        let post_quantum = self.post_quantum.start_and_complete(post_quantum)?;
+        Ok(CompletedKeyExchange {
+            group: self.name,
+            pub_key: self.concat(&classical.pub_key, &post_quantum.pub_key),
+            secret: SharedSecret::from(self.concat(
+                classical.secret.secret_bytes(),
+                post_quantum.secret.secret_bytes(),
+            )),
+        })
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        None
+    }
+
+    fn name(&self) -> NamedGroup {
+        self.name
+    }
+
+    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
+        version == ProtocolVersion::TLSv1_3
+    }
+}
+
+struct KeyExchange {
+    group: Hybrid,
+    classical: Box<dyn ActiveKeyExchange>,
+    post_quantum: Box<dyn ActiveKeyExchange>,
+    pub_key: Vec<u8>,
+}
+
+impl ActiveKeyExchange for KeyExchange {
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        let (classical, post_quantum) = self.group.split(peer)?;
+        let classical = self.classical.complete(classical)?;
+        let post_quantum = self.post_quantum.complete(post_quantum)?;
+        Ok(SharedSecret::from(self.group.concat(
+            classical.secret_bytes(),
+            post_quantum.secret_bytes(),
+        )))
+    }
+
+    /// Lets rustls also offer the classical group, sharing this key.
+    fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
+        Some((self.classical.group(), self.classical.pub_key()))
+    }
+
+    fn complete_hybrid_component(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+        self.classical.complete(peer)
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &self.pub_key
+    }
+
+    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
+        None
+    }
+
+    fn group(&self) -> NamedGroup {
+        self.group.name
+    }
+}
