@@ -71,6 +71,7 @@ extern "C" fn main() -> i32 {
     exercise_bound_keys();
     exercise_accessors();
     exercise_kem();
+    exercise_hpke();
     exercise_pqdsa();
     exercise_kdf();
     exercise_tls_records();
@@ -1219,6 +1220,40 @@ fn exercise_kem() {
         }
         let junk_ct = Ciphertext::from(black_box(&junk[..]));
         let _ = black_box(dk.decapsulate(junk_ct).is_ok());
+    }
+}
+
+fn exercise_hpke() {
+    use tachyon_crypto::hpke::{Aead, Kdf, Kem, Psk, Suite};
+    let junk = [0x5au8; 1700];
+    let mut buf = [0u8; 64];
+    let psk = Psk::new(black_box(&junk[..32]), black_box(&junk[..4])).ok();
+    for kem in Kem::ALL {
+        for kdf in Kdf::ALL {
+            for aead in Aead::ALL {
+                let suite = black_box(Suite::new(kem, kdf, aead));
+                black_box((suite.kem(), suite.kdf(), suite.aead()));
+                black_box(Kem::from_id(black_box(kem.id())));
+                black_box(Kdf::from_id(black_box(kdf.id())));
+                black_box(Aead::from_id(black_box(aead.id())));
+                let _ = black_box(suite.setup_recipient(&junk, &junk, &junk, psk).is_ok());
+                let Ok((public_key, private_key)) = suite.generate_key_pair() else {
+                    return;
+                };
+                let Ok((enc, mut sender)) = suite.setup_sender(public_key.as_ref(), &junk, psk)
+                else {
+                    return;
+                };
+                let _ = black_box(sender.export(black_box(&junk), black_box(&mut buf)));
+                let _ = black_box(sender.seal_in_place_separate_tag(&junk, black_box(&mut buf)));
+                if let Ok(mut recipient) =
+                    suite.setup_recipient(enc.as_ref(), private_key.as_ref(), &junk, psk)
+                {
+                    let _ = black_box(recipient.export(&junk, black_box(&mut buf)));
+                    let _ = black_box(recipient.open_in_place(&junk, black_box(&mut buf)).is_ok());
+                }
+            }
+        }
     }
 }
 

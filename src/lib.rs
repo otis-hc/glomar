@@ -68,6 +68,7 @@ pub mod error;
 pub mod gmac;
 pub mod hkdf;
 pub mod hmac;
+pub mod hpke;
 pub mod io;
 pub mod iv;
 pub mod kdf;

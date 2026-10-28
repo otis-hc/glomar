@@ -23,6 +23,11 @@ fn load(path: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// RFC 9180's (`cfrg-hpke`) or draft-ietf-hpke-pq-05's (`hpke-pq`) vectors.
+pub(crate) fn hpke(dir: &str) -> Value {
+    load(&(String::from(dir) + "/test-vectors.json"))
+}
+
 pub(crate) fn wycheproof(name: &str) -> Value {
     load(&(String::from("wycheproof/") + name + ".json"))
 }

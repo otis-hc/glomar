@@ -1,0 +1,305 @@
+//! [`tachyon_crypto::hpke`] in base mode, as rustls's HPKE, for Encrypted
+//! Client Hello.
+//!
+//! Every [`Kem`] and [`Kdf`] with AES-128-GCM, AES-256-GCM and
+//! ChaCha20-Poly1305, in every combination: [`ALL_SUPPORTED_SUITES`], or
+//! one [`Suite`] at a time. Export-only is left out, as rustls's HPKE API
+//! has no exporter.
+//!
+//! # Example
+//!
+//! ```
+//! use rustls::crypto::hpke::Hpke as _;
+//! use tachyon_rustls::hpke::DH_KEM_X25519_HKDF_SHA256_AES_128 as SUITE;
+//!
+//! let (public_key, private_key) = SUITE.generate_key_pair()?;
+//! let (enc, ciphertext) = SUITE.seal(b"info", b"aad", b"hello", &public_key)?;
+//! let plaintext = SUITE.open(&enc, b"info", b"aad", &ciphertext, &private_key)?;
+//! assert_eq!(plaintext, b"hello");
+//! # Ok::<(), rustls::Error>(())
+//! ```
+
+use rustls::Error;
+use rustls::crypto::GetRandomFailed;
+use rustls::crypto::hpke::{
+    EncapsulatedSecret, Hpke, HpkeOpener, HpkePrivateKey, HpkePublicKey, HpkeSealer, HpkeSuite,
+};
+// rustls exports HPKE's codepoints only from its unstable `internal` module.
+use rustls::internal::msgs::enums::{HpkeAead, HpkeKdf, HpkeKem};
+use rustls::internal::msgs::handshake::HpkeSymmetricCipherSuite;
+use tachyon_crypto::hpke::{self, RecipientContext, SenderContext};
+
+pub use tachyon_crypto::hpke::{Aead, Kdf, Kem};
+
+/// An HPKE suite in base mode: any [`Kem`], [`Kdf`] and [`Aead`] but
+/// export-only.
+///
+/// # Example
+///
+/// ```
+/// use rustls::crypto::hpke::Hpke as _;
+/// use tachyon_rustls::hpke::{Aead, Kdf, Kem, Suite};
+///
+/// static SUITE: Suite = Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::Aes128Gcm);
+///
+/// let (public_key, private_key) = SUITE.generate_key_pair()?;
+/// let (enc, ciphertext) = SUITE.seal(b"info", b"aad", b"hello", &public_key)?;
+/// let plaintext = SUITE.open(&enc, b"info", b"aad", &ciphertext, &private_key)?;
+/// assert_eq!(plaintext, b"hello");
+/// # Ok::<(), rustls::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Suite(hpke::Suite);
+
+impl Suite {
+    /// The suite of `kem`, `kdf` and `aead`.
+    #[must_use]
+    pub const fn new(kem: Kem, kdf: Kdf, aead: Aead) -> Self {
+        Self(hpke::Suite::new(kem, kdf, aead))
+    }
+}
+
+impl Hpke for Suite {
+    fn seal(
+        &self,
+        info: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+        pub_key: &HpkePublicKey,
+    ) -> Result<(EncapsulatedSecret, Vec<u8>), Error> {
+        let (enc, mut sealer) = self.setup_sealer(info, pub_key)?;
+        Ok((enc, sealer.seal(aad, plaintext)?))
+    }
+
+    fn setup_sealer(
+        &self,
+        info: &[u8],
+        pub_key: &HpkePublicKey,
+    ) -> Result<(EncapsulatedSecret, Box<dyn HpkeSealer + 'static>), Error> {
+        let (enc, context) = self
+            .0
+            .setup_sender(&pub_key.0, info, None)
+            .map_err(|_| setup_failed())?;
+        Ok((
+            EncapsulatedSecret(enc.as_ref().to_vec()),
+            Box::new(Sealer(context)),
+        ))
+    }
+
+    fn open(
+        &self,
+        enc: &EncapsulatedSecret,
+        info: &[u8],
+        aad: &[u8],
+        ciphertext: &[u8],
+        secret_key: &HpkePrivateKey,
+    ) -> Result<Vec<u8>, Error> {
+        self.setup_opener(enc, info, secret_key)?
+            .open(aad, ciphertext)
+    }
+
+    fn setup_opener(
+        &self,
+        enc: &EncapsulatedSecret,
+        info: &[u8],
+        secret_key: &HpkePrivateKey,
+    ) -> Result<Box<dyn HpkeOpener + 'static>, Error> {
+        let context = self
+            .0
+            .setup_recipient(&enc.0, secret_key.secret_bytes(), info, None)
+            .map_err(|_| setup_failed())?;
+        Ok(Box::new(Opener(context)))
+    }
+
+    fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error> {
+        let (public_key, private_key) = self.0.generate_key_pair().map_err(|_| GetRandomFailed)?;
+        Ok((
+            HpkePublicKey(public_key.as_ref().to_vec()),
+            HpkePrivateKey::from(private_key.as_ref().to_vec()),
+        ))
+    }
+
+    fn suite(&self) -> HpkeSuite {
+        HpkeSuite {
+            kem: HpkeKem::from(self.0.kem().id()),
+            sym: HpkeSymmetricCipherSuite {
+                kdf_id: HpkeKdf::from(self.0.kdf().id()),
+                aead_id: HpkeAead::from(self.0.aead().id()),
+            },
+        }
+    }
+}
+
+fn setup_failed() -> Error {
+    Error::General("HPKE setup failed".into())
+}
+
+const AEADS: [Aead; 3] = [Aead::Aes128Gcm, Aead::Aes256Gcm, Aead::ChaCha20Poly1305];
+
+const SUITE_COUNT: usize = Kem::ALL.len() * Kdf::ALL.len() * AEADS.len();
+
+/// Every combination, by KEM, then KDF, then AEAD: an odometer over the
+/// three lists, without indexing.
+static SUITES: [Suite; SUITE_COUNT] = {
+    let mut suites = [Suite::new(Kem::DhKemP256, Kdf::HkdfSha256, Aead::Aes128Gcm); SUITE_COUNT];
+    let mut slots: &mut [Suite] = &mut suites;
+    let (mut kems, mut kdfs, mut aeads): (&[Kem], &[Kdf], &[Aead]) = (&Kem::ALL, &Kdf::ALL, &AEADS);
+    while let (
+        [slot, more_slots @ ..],
+        [kem, more_kems @ ..],
+        [kdf, more_kdfs @ ..],
+        [aead, more_aeads @ ..],
+    ) = (slots, kems, kdfs, aeads)
+    {
+        *slot = Suite::new(*kem, *kdf, *aead);
+        slots = more_slots;
+        (kems, kdfs, aeads) = match (more_aeads, more_kdfs) {
+            ([_, ..], _) => (kems, kdfs, more_aeads),
+            ([], [_, ..]) => (kems, more_kdfs, AEADS.as_slice()),
+            ([], []) => (more_kems, Kdf::ALL.as_slice(), AEADS.as_slice()),
+        };
+    }
+    suites
+};
+
+/// Every suite: each [`Kem`] with each [`Kdf`] and each [`Aead`] but
+/// export-only, so any ECH configuration that tachyon can serve is matched.
+/// The server's configuration, not this order, picks the suite.
+pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &{
+    let mut all = [DH_KEM_P256_HKDF_SHA256_AES_128; SUITE_COUNT];
+    let mut slots: &mut [&dyn Hpke] = &mut all;
+    let mut suites: &[Suite] = &SUITES;
+    while let ([slot, more_slots @ ..], [suite, more_suites @ ..]) = (slots, suites) {
+        *slot = suite;
+        (slots, suites) = (more_slots, more_suites);
+    }
+    all
+};
+
+/// The suites rustls's AWS-LC provider names: each DHKEM with its own KDF.
+macro_rules! named {
+    ($name:ident, $kem:ident, $kdf:ident, $aead:ident) => {
+        #[doc = concat!("`", stringify!($name), "`, as in rustls's AWS-LC provider.")]
+        pub static $name: &dyn Hpke = &Suite::new(Kem::$kem, Kdf::$kdf, Aead::$aead);
+    };
+}
+
+named!(
+    DH_KEM_P256_HKDF_SHA256_AES_128,
+    DhKemP256,
+    HkdfSha256,
+    Aes128Gcm
+);
+named!(
+    DH_KEM_P256_HKDF_SHA256_AES_256,
+    DhKemP256,
+    HkdfSha256,
+    Aes256Gcm
+);
+named!(
+    DH_KEM_P256_HKDF_SHA256_CHACHA20_POLY1305,
+    DhKemP256,
+    HkdfSha256,
+    ChaCha20Poly1305
+);
+named!(
+    DH_KEM_P384_HKDF_SHA384_AES_128,
+    DhKemP384,
+    HkdfSha384,
+    Aes128Gcm
+);
+named!(
+    DH_KEM_P384_HKDF_SHA384_AES_256,
+    DhKemP384,
+    HkdfSha384,
+    Aes256Gcm
+);
+named!(
+    DH_KEM_P384_HKDF_SHA384_CHACHA20_POLY1305,
+    DhKemP384,
+    HkdfSha384,
+    ChaCha20Poly1305
+);
+named!(
+    DH_KEM_P521_HKDF_SHA512_AES_128,
+    DhKemP521,
+    HkdfSha512,
+    Aes128Gcm
+);
+named!(
+    DH_KEM_P521_HKDF_SHA512_AES_256,
+    DhKemP521,
+    HkdfSha512,
+    Aes256Gcm
+);
+named!(
+    DH_KEM_P521_HKDF_SHA512_CHACHA20_POLY1305,
+    DhKemP521,
+    HkdfSha512,
+    ChaCha20Poly1305
+);
+named!(
+    DH_KEM_X25519_HKDF_SHA256_AES_128,
+    DhKemX25519,
+    HkdfSha256,
+    Aes128Gcm
+);
+named!(
+    DH_KEM_X25519_HKDF_SHA256_AES_256,
+    DhKemX25519,
+    HkdfSha256,
+    Aes256Gcm
+);
+named!(
+    DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305,
+    DhKemX25519,
+    HkdfSha256,
+    ChaCha20Poly1305
+);
+named!(
+    DH_KEM_X448_HKDF_SHA512_AES_128,
+    DhKemX448,
+    HkdfSha512,
+    Aes128Gcm
+);
+named!(
+    DH_KEM_X448_HKDF_SHA512_AES_256,
+    DhKemX448,
+    HkdfSha512,
+    Aes256Gcm
+);
+named!(
+    DH_KEM_X448_HKDF_SHA512_CHACHA20_POLY1305,
+    DhKemX448,
+    HkdfSha512,
+    ChaCha20Poly1305
+);
+
+#[derive(Debug)]
+struct Sealer(SenderContext);
+
+impl HpkeSealer for Sealer {
+    fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut sealed = plaintext.to_vec();
+        self.0
+            .seal_in_place_append_tag(aad, &mut sealed)
+            .map_err(|_| Error::EncryptError)?;
+        Ok(sealed)
+    }
+}
+
+#[derive(Debug)]
+struct Opener(RecipientContext);
+
+impl HpkeOpener for Opener {
+    fn open(&mut self, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut plain = ciphertext.to_vec();
+        let plain_len = self
+            .0
+            .open_in_place(aad, &mut plain)
+            .map_err(|_| Error::DecryptError)?
+            .len();
+        plain.truncate(plain_len);
+        Ok(plain)
+    }
+}

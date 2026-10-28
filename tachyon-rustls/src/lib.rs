@@ -17,7 +17,8 @@
 //!   (draft-ietf-tls-mldsa) and SLH-DSA (draft-reddy-tls-slhdsa), for both
 //!   signing and verification. Keys with RSASSA-PSS parameters
 //!   (`rsa_pss_pss_*`) verify only.
-//! - [`hpke`] for Encrypted Client Hello, and a session [`Ticketer`].
+//! - [`hpke`] for Encrypted Client Hello (over [`tachyon_crypto::hpke`]),
+//!   and a session [`Ticketer`].
 //!
 //! [`default_provider`] leaves out what IANA does not recommend or only an
 //! individual draft defines; [`ALL_CIPHER_SUITES`], [`ALL_KX_GROUPS`] and

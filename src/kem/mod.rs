@@ -64,7 +64,7 @@ use x_wing::XWing;
 pub(crate) const MAX_EK_LEN: usize = 1665;
 pub(crate) const MAX_DK_LEN: usize = mlkem::MAX_DK_LEN;
 pub(crate) const MAX_SEED_LEN: usize = ml_kem::SEED_LEN;
-const MAX_CT_LEN: usize = 1665;
+pub(crate) const MAX_CT_LEN: usize = 1665;
 const MAX_ENCAPSULATION_SEED_LEN: usize = 160;
 
 /// ML-KEM-512 (FIPS 203): NIST security category 1.

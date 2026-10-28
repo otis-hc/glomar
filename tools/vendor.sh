@@ -33,10 +33,10 @@ cd "$(dirname "$0")/.."
 FIAT_COMMIT=1e721c6f18c43b90922e7bc57fd64848e5cff2be
 WYCHEPROOF_COMMIT=d17cc89fa5c8f4f4d378b5385ebf75da5d0926c9
 ACVP_COMMIT=975de31eb83d87039ec88934fdc47d8c312b892d
-# RFC 9180's test vectors, from its draft's repository, for tachyon-rustls's HPKE.
+# RFC 9180's test vectors, from its draft's repository, for HPKE.
 HPKE_COMMIT=b1f7cb0cdeab6906c61b3d6574e8bdfdbe1cd3fb
 # draft-ietf-hpke-pq-05's test vectors (post-quantum KEMs, SHA-3 KDFs), from
-# its repository, for tachyon-rustls's HPKE.
+# its repository, for HPKE.
 HPKE_PQ_COMMIT=11b5b9541e9976fc9ce25902011d20dacc089066
 S2N_COMMIT=330672965f9ee29eaa27df14c484806d7b8ef0bc
 # PKCS#1 v1.5 implicit-rejection vectors: Appendix B of this draft.

@@ -239,6 +239,13 @@ Node.js), or register a
   draft-connolly-cfrg-xwing-kem-11), ML-KEM-768 with X25519, and
   MLKEM768-P256 and MLKEM1024-P384 (`ML_KEM_768_P256`, `ML_KEM_1024_P384`,
   draft-irtf-cfrg-concrete-hybrid-kems-03).
+- `hpke`: HPKE (RFC 9180, draft-ietf-hpke-hpke-05) in base and PSK modes,
+  with sender and recipient contexts and the exporter, allocation-free:
+  DHKEM over P-256, P-384, P-521, X25519 and X448, the ML-KEM and hybrid
+  KEMs above (draft-ietf-hpke-pq-05), HKDF-SHA256/384/512 and the
+  single-stage SHAKE and TurboSHAKE KDFs, and AES-GCM, ChaCha20-Poly1305 or
+  export-only. Not in `ring` or `aws-lc-rs`. The authenticated modes, which
+  draft-ietf-hpke-hpke drops, and `DeriveKeyPair` are left out.
 - `signature`: ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) in
   `aws-lc-rs`'s API (`PqdsaKeyPair`, `ML_DSA_44`, `ML_DSA_44_SIGNING`, ...),
   with seed, expanded and `both` PKCS#8 keys (RFC 9881); and all twelve

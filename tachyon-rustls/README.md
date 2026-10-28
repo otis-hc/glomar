@@ -198,7 +198,7 @@ providers do.
 
 ### HPKE (Encrypted Client Hello)
 
-`hpke::ALL_SUPPORTED_SUITES` is HPKE in base mode, for
+`hpke::ALL_SUPPORTED_SUITES` is `tachyon_crypto::hpke` in base mode, for
 `rustls::client::EchConfig`: every KEM, KDF and AEAD below, in every
 combination (231 suites), so any ECH configuration tachyon can serve
 matches. `hpke::Suite::new(kem, kdf, aead)` builds one suite, and the 15
@@ -215,13 +215,14 @@ their names, e.g. `hpke::DH_KEM_X25519_HKDF_SHA256_AES_128`.
 | AEAD | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | RFC 9180 |
 
 A post-quantum KEM's private key is its seed (64 bytes for ML-KEM, 32 for
-the hybrids), as draft-ietf-hpke-pq specifies. Export-only suites, PSK and
-authenticated modes, and `DeriveKeyPair` are left out: rustls's HPKE API
-uses none of them. The draft's ML-KEM-512 is included for completeness; it
-advises ML-KEM-768 or a hybrid instead.
+the hybrids), as draft-ietf-hpke-pq specifies. Export-only suites and PSK
+mode are left out here, as rustls's HPKE API uses neither; use
+`tachyon_crypto::hpke` directly for them. The draft's ML-KEM-512 is included
+for completeness; it advises ML-KEM-768 or a hybrid instead.
 
-They are tested against RFC 9180's and draft-ietf-hpke-pq-05's test
-vectors, and against rustls's AWS-LC HPKE where it has the suite.
+`tachyon_crypto::hpke` is tested against RFC 9180's and
+draft-ietf-hpke-pq-05's test vectors; these suites are tested against
+rustls's AWS-LC HPKE where it has the suite.
 
 ### Session tickets
 
