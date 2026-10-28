@@ -5,3 +5,6 @@ arithmetic-side-effects-allowed = [
     "curve25519::edwards::Point",
     "curve25519::scalar::Scalar",
 ]
+
+# Dev-only: criterion's serde_derive uses syn 3; dalek/zerocopy/zeroize derives use syn 2.
+allowed-duplicate-crates = ["syn"]

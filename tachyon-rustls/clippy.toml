@@ -1,0 +1,3 @@
+# Duplicates come only from the AWS-LC interop peer (dev-only `aws_lc_rs` feature),
+# which `cargo metadata` unifies into the normal graph.
+allowed-duplicate-crates = ["getrandom", "untrusted"]
