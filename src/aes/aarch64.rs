@@ -20,6 +20,8 @@ use core::arch::aarch64::{vaesdq_u8, vaeseq_u8, vaesimcq_u8, vaesmcq_u8};
 pub(super) struct RoundKeys([Block; MAX_ROUNDS + 1]);
 
 impl RoundKeys {
+    pub(super) const ZERO: Self = Self([[0; 16]; MAX_ROUNDS + 1]);
+
     pub(super) fn new(token: cpu::ArmAes, key: &[u8]) -> Self {
         Self(super::expand(key, |word| sub_word(token, word)))
     }

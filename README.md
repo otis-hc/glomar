@@ -289,6 +289,7 @@ on x86-64 and AArch64:
 | Bench | ring | aws-lc-rs | RustCrypto / dalek |
 | :--- | :---: | :---: | :---: |
 | `aes` (GCM, GCM-SIV) | GCM | ✅ | ✅ |
+| `aes_extended` (CCM, OCB, SIV, CTR, CBC, CFB, ECB, XTS, CMAC, GMAC, KW) | ❌ | CTR, CBC, CFB, ECB, CMAC, KW | CCM, OCB, SIV |
 | `chacha` (ChaCha20-Poly1305) | ✅ | ✅ | ✅ |
 | `hashing` (SHA-256, SHA-512, SHA3-256) | SHA-2 | ✅ | ✅ |
 | `hmac`, `hkdf` (SHA-256, SHA-512) | ✅ | ✅ | ✅ |

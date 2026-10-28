@@ -19,7 +19,7 @@ use crate::block::{
     portable_xex,
 };
 use crate::platform::cpu::{self, AesTier};
-use crate::platform::zeroize::overwrite;
+use crate::platform::zeroize::{Zeroize, overwrite};
 use crate::polyval::Hash;
 
 const MAX_ROUNDS: usize = 14;
@@ -47,32 +47,74 @@ enum Keys {
 }
 
 impl Aes {
-    /// Expands a key whose length is checked at compile time.
-    pub(crate) fn from_key<const N: usize>(key: &[u8; N]) -> Self {
-        const { assert!(N == 16 || N == 24 || N == 32) };
-        Self::with_tier(key, N.wrapping_add(24) >> 2, AesTier::get())
+    fn with_tier(key: &[u8], rounds: usize, tier: AesTier) -> Self {
+        let mut aes = Self::zeroed(rounds, tier);
+        aes.expand(key, true);
+        aes
     }
 
-    fn with_tier(key: &[u8], rounds: usize, tier: AesTier) -> Self {
-        let keys = match tier {
-            AesTier::SoftAes(t) => {
+    /// Zero keys for [`Self::expand`] to fill in place, each arm built
+    /// whole: LLVM keeps the copy of keys expanded (or a `Keys` built)
+    /// first and then moved.
+    #[inline]
+    const fn zeroed(rounds: usize, tier: AesTier) -> Self {
+        match tier {
+            AesTier::SoftAes(t) => Self {
+                rounds,
+                keys: Keys::Soft(soft::RoundKeys::ZERO, t),
+            },
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            AesTier::AesNi(t) => Self {
+                rounds,
+                keys: Keys::Ni(x86::RoundKeys::ZERO, t),
+            },
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            AesTier::AesNiAvx(t) => Self {
+                rounds,
+                keys: Keys::NiAvx(x86::RoundKeys::ZERO, t),
+            },
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            AesTier::Vaes256(t) => Self {
+                rounds,
+                keys: Keys::Vaes256(x86::RoundKeys::ZERO, t),
+            },
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            AesTier::Vaes512(t) => Self {
+                rounds,
+                keys: Keys::Vaes512(x86::RoundKeys::ZERO, t),
+            },
+            #[cfg(target_arch = "aarch64")]
+            AesTier::ArmAes(t) => Self {
+                rounds,
+                keys: Keys::Arm(aarch64::RoundKeys::ZERO, t),
+            },
+        }
+    }
+
+    /// Expands `key` into [`Self::zeroed`] keys. The x86 hardware tiers
+    /// derive the decryption round keys only if `decrypts` (see
+    /// [`EncryptOnly`]); the others need none stored.
+    #[inline]
+    fn expand(&mut self, key: &[u8], decrypts: bool) {
+        match &mut self.keys {
+            Keys::Soft(k, _) => {
                 let mut round_keys = expand(key, soft::sub_word);
-                let keys = Keys::Soft(soft::RoundKeys::new(&round_keys), t);
-                overwrite(&mut round_keys, [[0; 16]; MAX_ROUNDS + 1]);
-                keys
+                *k = soft::RoundKeys::new(&round_keys);
+                round_keys.as_flattened_mut().zeroize();
             }
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::AesNi(t) => Keys::Ni(hardware_keys((&t).into(), key, rounds), t),
+            Keys::Ni(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::AesNiAvx(t) => Keys::NiAvx(hardware_keys((&t).into(), key, rounds), t),
+            Keys::NiAvx(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::Vaes256(t) => Keys::Vaes256(hardware_keys((&t).into(), key, rounds), t),
+            Keys::Vaes256(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::Vaes512(t) => Keys::Vaes512(hardware_keys((&t).into(), key, rounds), t),
+            Keys::Vaes512(k, t) => k.expand((&*t).into(), key, self.rounds, decrypts),
             #[cfg(target_arch = "aarch64")]
-            AesTier::ArmAes(t) => Keys::Arm(aarch64::RoundKeys::new(t, key), t),
-        };
-        Self { rounds, keys }
+            Keys::Arm(k, t) => *k = aarch64::RoundKeys::new(*t, key),
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let _ = decrypts;
     }
 }
 
@@ -80,6 +122,14 @@ impl BlockCipher for Aes {
     fn new(key: &[u8]) -> Option<Self> {
         let rounds = rounds(key.len())?;
         Some(Self::with_tier(key, rounds, AesTier::get()))
+    }
+
+    fn encrypt_block(&self, block: Block) -> Block {
+        self.crypt_block(Direction::Encrypt, block)
+    }
+
+    fn decrypt_block(&self, block: Block) -> Block {
+        self.crypt_block(Direction::Decrypt, block)
     }
 
     fn encrypt_blocks(&self, blocks: &mut [Block]) {
@@ -176,6 +226,52 @@ impl BlockCipher for Aes {
     }
 }
 
+/// An AES key that only encrypts, so it derives no decryption round keys:
+/// for keys used once, such as GCM-SIV's per-nonce ones.
+#[derive(Clone, Copy)]
+pub(crate) struct EncryptOnly<'a>(&'a Aes);
+
+impl EncryptOnly<'_> {
+    /// `f` under `key`, whose length is checked at compile time. The key
+    /// is lent, not returned: moving ~500 bytes costs about as much as
+    /// expanding them.
+    pub(crate) fn with<const N: usize, R>(
+        key: &[u8; N],
+        f: impl FnOnce(EncryptOnly<'_>) -> R,
+    ) -> R {
+        const { assert!(N == 16 || N == 24 || N == 32) };
+        let mut aes = Aes::zeroed(N.wrapping_add(24) >> 2, AesTier::get());
+        aes.expand(key, false);
+        f(EncryptOnly(&aes))
+    }
+
+    pub(crate) fn encrypt_block(self, block: Block) -> Block {
+        self.0.encrypt_block(block)
+    }
+
+    pub(crate) fn ctr(self, counter: &mut Block, kind: Counter, data: &mut [u8]) {
+        self.0.ctr(counter, kind, data);
+    }
+}
+
+impl Aes {
+    /// One block, in registers on the x86 hardware tiers (see
+    /// [`x86::block`]): CBC-MAC, CMAC and the tag steps chain single blocks.
+    fn crypt_block(&self, direction: Direction, block: Block) -> Block {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if let Some((keys, width)) = self.hardware() {
+            return x86::block(width, keys, self.rounds, direction, block);
+        }
+        let mut blocks = [block];
+        match direction {
+            Direction::Encrypt => self.encrypt_blocks(&mut blocks),
+            Direction::Decrypt => self.decrypt_blocks(&mut blocks),
+        }
+        let [out] = blocks;
+        out
+    }
+}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 impl Aes {
     /// The hardware round keys and register width, unless bitsliced.
@@ -214,14 +310,6 @@ const fn rounds(len: usize) -> Option<usize> {
         32 => Some(14),
         _ => None,
     }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn hardware_keys(aesni: x86::Aesni, key: &[u8], rounds: usize) -> x86::RoundKeys {
-    let mut enc = x86::expand(aesni, key);
-    let keys = x86::RoundKeys::new(aesni, enc, rounds);
-    overwrite(&mut enc, [[0; 16]; MAX_ROUNDS + 1]);
-    keys
 }
 
 /// `KeyExpansion` (FIPS 197 §5.2). The key is `Nk` words; each further

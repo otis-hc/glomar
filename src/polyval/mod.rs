@@ -119,33 +119,49 @@ impl HashKey {
         Self { key, order }
     }
 
+    /// Each arm builds `Self` in place: a `Key` built first and then moved
+    /// is a copy of the widest variant.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn new(h: u128, order: Order, tier: ClmulTier, blocks: usize) -> Self {
         let clmul = |p: x86::Pclmul| {
             let n = blocks.clamp(1, 8);
-            Key::Clmul(x86::powers(p, h, n), n, p)
+            Self {
+                key: Key::Clmul(x86::powers(p, h, n), n, p),
+                order,
+            }
         };
         let wide = |p: x86::Vpclmul256| {
             if blocks >= 16 {
-                Key::Vpclmul256(x86::powers(p.into(), h, 16), p)
+                Self {
+                    key: Key::Vpclmul256(x86::powers(p.into(), h, 16), p),
+                    order,
+                }
             } else {
                 clmul(p.into())
             }
         };
-        let key = match tier {
-            ClmulTier::SoftClmul(t) => Key::Soft(h, t),
+        match tier {
+            ClmulTier::SoftClmul(t) => Self {
+                key: Key::Soft(h, t),
+                order,
+            },
             ClmulTier::Clmul(t) => clmul((&t).into()),
             ClmulTier::Vpclmul256(t) => wide((&t).into()),
             ClmulTier::Vpclmul512(t) => {
                 let p = x86::Vpclmul512::from(&t);
                 if blocks >= 32 {
-                    Key::Vpclmul512(x86::powers(x86::Vpclmul256::from(p).into(), h, 32), p)
+                    Self {
+                        key: Key::Vpclmul512(
+                            x86::powers(x86::Vpclmul256::from(p).into(), h, 32),
+                            p,
+                        ),
+                        order,
+                    }
                 } else {
                     wide(p.into())
                 }
             }
-        };
-        Self { key, order }
+        }
     }
 
     /// Starts a hash under this key.

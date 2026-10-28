@@ -59,6 +59,8 @@ impl<C: BlockCipher> Key<C> {
         let mut j0 = [0; BLOCK_LEN];
         j0[..NONCE_LEN].copy_from_slice(iv);
         j0[15] = 1;
+        // First, so that its AES latency hides under the payload's.
+        let mask = u128::from_ne_bytes(self.cipher.encrypt_block(j0));
         let mut ghash = self.ghash.start();
         ghash.update_padded(aad);
         let mut counter = j0;
@@ -69,7 +71,6 @@ impl<C: BlockCipher> Key<C> {
         lengths[..8].copy_from_slice(&bits(aad.len()).to_be_bytes());
         lengths[8..].copy_from_slice(&bits(in_out.len()).to_be_bytes());
         ghash.update(&[lengths]);
-        let mask = u128::from_ne_bytes(self.cipher.encrypt_block(j0));
         (mask ^ u128::from_ne_bytes(ghash.finish())).to_ne_bytes()
     }
 }

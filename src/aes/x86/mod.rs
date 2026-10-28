@@ -20,7 +20,7 @@ use crate::platform::simd::arch::{
     _mm512_broadcast_i32x4, _mm512_setzero_si512, _mm512_xor_si512,
 };
 use crate::platform::simd::{load128, load256, load512, store128, store256, store512};
-use crate::platform::zeroize::overwrite;
+use crate::platform::zeroize::Zeroize;
 
 /// Proof that AES-NI and SSSE3 are usable: every tier of this module
 /// implies them.
@@ -98,27 +98,35 @@ pub(super) struct RoundKeys {
 }
 
 impl RoundKeys {
-    pub(super) fn new(_: Aesni, enc: [Block; MAX_ROUNDS + 1], rounds: usize) -> Self {
+    pub(super) const ZERO: Self = Self {
+        enc: [[0; 16]; MAX_ROUNDS + 1],
+        dec: [[0; 16]; MAX_ROUNDS + 1],
+    };
+
+    /// Expands `key` into these zero keys, with the decryption round keys
+    /// only if `decrypts`.
+    pub(super) fn expand(&mut self, _: Aesni, key: &[u8], rounds: usize, decrypts: bool) {
         #[allow(unsafe_code, reason = "calls an AES-NI function")]
-        // SAFETY: `Aesni` proves AES-NI is available.
-        let dec = unsafe { inverse_keys(&enc, rounds) };
-        Self { enc, dec }
+        // SAFETY: `Aesni` proves AES-NI and SSSE3 are available.
+        unsafe {
+            expand_ni(key, &mut self.enc);
+        }
+        if decrypts {
+            #[allow(unsafe_code, reason = "calls an AES-NI function")]
+            // SAFETY: `Aesni` proves AES-NI is available.
+            unsafe {
+                inverse_keys(&self.enc, rounds, &mut self.dec);
+            }
+        }
     }
 }
 
+/// `memset` and a barrier: a volatile store of an array this size is a
+/// `memcpy` call from a zeroed copy.
 impl Drop for RoundKeys {
     fn drop(&mut self) {
-        overwrite(&mut self.enc, [[0; 16]; MAX_ROUNDS + 1]);
-        overwrite(&mut self.dec, [[0; 16]; MAX_ROUNDS + 1]);
-    }
-}
-
-/// [`super::expand`] with `SubWord` inlined.
-pub(super) fn expand(_: Aesni, key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
-    #[allow(unsafe_code, reason = "calls an AES-NI function")]
-    // SAFETY: `Aesni` proves AES-NI and SSSE3 are available.
-    unsafe {
-        expand_ni(key)
+        self.enc.as_flattened_mut().zeroize();
+        self.dec.as_flattened_mut().zeroize();
     }
 }
 
@@ -183,6 +191,39 @@ pub(super) fn decrypt_vaes512(_: Vaes512, keys: &RoundKeys, rounds: usize, block
     // SAFETY: the token proves AES-NI, AVX-512 F/BW and VAES are available.
     unsafe {
         decrypt_v512(&keys.dec, rounds, blocks);
+    }
+}
+
+/// One block in registers: through [`encrypt`] it goes to memory and back,
+/// and a block just built from narrower stores stalls that load (no store
+/// forwarding).
+pub(super) fn block(
+    width: Width,
+    keys: &RoundKeys,
+    rounds: usize,
+    direction: Direction,
+    block: Block,
+) -> Block {
+    let keys = match direction {
+        Direction::Encrypt => &keys.enc,
+        Direction::Decrypt => &keys.dec,
+    };
+    match width {
+        Width::W128(_) => {
+            #[allow(unsafe_code, reason = "calls an AES-NI function")]
+            // SAFETY: `Aesni` proves AES-NI.
+            unsafe {
+                one128(keys, rounds, direction, block)
+            }
+        }
+        Width::W128Avx(_) | Width::W256(_) | Width::W512(_) => {
+            #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
+            // SAFETY: each of these tiers proves AES-NI and AVX (AVX2 and
+            // AVX-512 F imply it).
+            unsafe {
+                one128v(keys, rounds, direction, block)
+            }
+        }
     }
 }
 
@@ -390,7 +431,7 @@ fn decrypt_v512(dec: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Bloc
 /// the running word in every column, from one `AESENCLAST` on equal
 /// columns (see [`sub_word_ni`]) with `Rcon` as its round key.
 #[target_feature(enable = "aes,ssse3")]
-fn expand_ni(key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
+fn expand_ni(key: &[u8], out: &mut [Block; MAX_ROUNDS + 1]) {
     const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
     let prefix = |k: __m128i| {
         let k = _mm_xor_si128(k, _mm_slli_si128::<4>(k));
@@ -408,7 +449,6 @@ fn expand_ni(key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
         _mm_xor_si128(prefix(previous), running)
     };
 
-    let mut out = [[0; 16]; MAX_ROUNDS + 1];
     match key.len() {
         16 => {
             let mut k = load128(key.first_chunk().unwrap_or(&[0; 16]));
@@ -439,9 +479,8 @@ fn expand_ni(key: &[u8]) -> [Block; MAX_ROUNDS + 1] {
                 rest = core::mem::take(&mut rest).get_mut(2..).unwrap_or_default();
             }
         }
-        _ => out = super::expand(key, |word| sub_word_ni(word)),
+        _ => *out = super::expand(key, |word| sub_word_ni(word)),
     }
-    out
 }
 
 /// `AESENCLAST` with a zero round key on `word` in every column: `ShiftRows`
@@ -455,10 +494,9 @@ fn sub_word_ni(word: u32) -> u32 {
 
 /// `dw[0] = w[Nr]`, `dw[i] = InvMixColumns(w[Nr - i])`, `dw[Nr] = w[0]`.
 #[target_feature(enable = "aes")]
-fn inverse_keys(enc: &[Block; MAX_ROUNDS + 1], rounds: usize) -> [Block; MAX_ROUNDS + 1] {
-    let mut dec = [[0; 16]; MAX_ROUNDS + 1];
+fn inverse_keys(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, dec: &mut [Block; MAX_ROUNDS + 1]) {
     let ([first], [last]) = (&enc[..1], enc.get(rounds..=rounds).unwrap_or_default()) else {
-        return dec;
+        return;
     };
     let inner = enc.get(1..rounds).unwrap_or_default();
     let (head, rest) = dec.split_at_mut(1);
@@ -469,11 +507,30 @@ fn inverse_keys(enc: &[Block; MAX_ROUNDS + 1], rounds: usize) -> [Block; MAX_ROU
     if let Some(d) = dec.get_mut(rounds) {
         *d = *first;
     }
-    dec
 }
 
 const fn identity(v: __m128i) -> __m128i {
     v
+}
+
+/// Runs the first `n` registers of `state` through `cipher` side by side:
+/// one register alone, else four at a time, which costs no more than one
+/// AESENC latency per round. Each call has a fixed width so the state stays
+/// in registers; were two widths to reach one call (LLVM merges the calls
+/// that end a `match`'s arms), the loops would run over memory.
+#[inline]
+fn batch<V>(state: &mut [V; 8], n: usize, cipher: &impl Fn(&mut [V])) {
+    let (low, high) = state.split_at_mut(4);
+    if n == 1 {
+        cipher(low.get_mut(..1).unwrap_or_default());
+        return;
+    }
+    if n > 0 {
+        cipher(low);
+    }
+    if n > 4 {
+        cipher(high);
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -487,9 +544,45 @@ fn store1(v: __m128i) -> [Block; 1] {
     [store128(v)]
 }
 
+/// Defines a function for [`block`]: one block through every round, by the
+/// decryption round keys when decrypting.
+macro_rules! one {
+    ($name:ident, $features:literal) => {
+        #[target_feature(enable = $features)]
+        fn $name(
+            keys: &[Block; MAX_ROUNDS + 1],
+            rounds: usize,
+            direction: Direction,
+            block: Block,
+        ) -> Block {
+            let [first, ..] = keys;
+            let middle = keys.get(1..rounds).unwrap_or_default();
+            let last = load128(keys.get(rounds).unwrap_or(first));
+            let mut s = _mm_xor_si128(load128(&block), load128(first));
+            match direction {
+                Direction::Encrypt => {
+                    for key in middle {
+                        s = _mm_aesenc_si128(s, load128(key));
+                    }
+                    store128(_mm_aesenclast_si128(s, last))
+                }
+                Direction::Decrypt => {
+                    for key in middle {
+                        s = _mm_aesdec_si128(s, load128(key));
+                    }
+                    store128(_mm_aesdeclast_si128(s, last))
+                }
+            }
+        }
+    };
+}
+
+one!(one128, "aes");
+one!(one128v, "aes,avx");
+
 /// Defines a function that runs whole groups of `$lanes` blocks through the
-/// cipher, eight registers at a time while it can, and returns the blocks
-/// left over (fewer than `$lanes`).
+/// cipher, eight registers at a time, then the rest as one [`batch`], and
+/// returns the blocks left over (fewer than `$lanes`).
 macro_rules! bulk {
     (
         $(#[$doc:meta])* $name:ident, $features:literal, $vec:ty, $lanes:literal,
@@ -507,7 +600,7 @@ macro_rules! bulk {
                     *s = $xor(*s, first);
                 }
                 for key in middle {
- let key = $broadcast(load128(key));
+                    let key = $broadcast(load128(key));
                     for s in state.iter_mut() {
                         *s = $round(*s, key);
                     }
@@ -525,11 +618,20 @@ macro_rules! bulk {
                 cipher(&mut state);
                 eight.iter_mut().zip(state).for_each(|(g, s)| *g = $store(s));
             }
-            for group in eights.into_remainder() {
-                let mut state = [$load(group)];
-                cipher(&mut state);
-                let [s] = state;
-                *group = $store(s);
+            // Lane by lane over all eight, so that the state stays in
+            // registers: a loop of the remainder's length spills it.
+            let remainder = eights.into_remainder();
+            let mut state = [$zero(); 8];
+            for (i, s) in state.iter_mut().enumerate() {
+                if let Some(g) = remainder.get(i) {
+                    *s = $load(g);
+                }
+            }
+            batch(&mut state, remainder.len(), &cipher);
+            for (i, s) in state.iter().enumerate() {
+                if let Some(g) = remainder.get_mut(i) {
+                    *g = $store(*s);
+                }
             }
             rest
         }

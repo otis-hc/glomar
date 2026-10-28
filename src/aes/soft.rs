@@ -21,6 +21,8 @@ type Lane = u16;
 pub(super) struct RoundKeys([[Lane; 8]; MAX_ROUNDS + 1]);
 
 impl RoundKeys {
+    pub(super) const ZERO: Self = Self([[0; 8]; MAX_ROUNDS + 1]);
+
     pub(super) fn new(round_keys: &[Block; MAX_ROUNDS + 1]) -> Self {
         let mut lanes = [[0; 8]; MAX_ROUNDS + 1];
         for (lane, key) in lanes.iter_mut().zip(round_keys) {

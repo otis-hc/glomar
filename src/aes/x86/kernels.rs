@@ -11,7 +11,7 @@
 //! single registers) and returns how many blocks it did; the caller finishes
 //! the rest with the portable loop.
 
-use super::{Block, MAX_ROUNDS, load1, store1};
+use super::{Block, MAX_ROUNDS, batch, load1, store1};
 use crate::block::{Counter, Direction, double};
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_add_epi64, _mm_aesdec_si128,
@@ -145,12 +145,18 @@ macro_rules! kernels {
                 }
             }
             let (singles, _) = rest.as_chunks_mut::<$lanes>();
-            for chunk in singles.iter_mut() {
-                let mut state = [swap(next)];
+            let mut state = [$zero(); 8];
+            for s in &mut state {
+                *s = swap(next);
                 next = add(next, step);
-                encrypt(&mut state);
-                let [s] = state;
-                *chunk = $store($xor($load(chunk), s));
+            }
+            batch(&mut state, singles.len(), &encrypt);
+            // Lane by lane over all eight, so that the state stays in
+            // registers (see `bulk!`).
+            for (i, s) in state.iter().enumerate() {
+                if let Some(chunk) = singles.get_mut(i) {
+                    *chunk = $store($xor($load(chunk), *s));
+                }
             }
             groups
                 .len()
@@ -236,13 +242,21 @@ macro_rules! kernels {
                 }
             }
             let (singles, _) = rest.as_chunks_mut::<$lanes>();
-            for chunk in singles.iter_mut() {
-                let tw = t;
-                t = advance(t);
-                let mut state = [$xor($load(chunk), tw)];
-                cipher(&mut state);
-                let [s] = state;
-                *chunk = $store($xor(s, tw));
+            let mut tweaks = [$zero(); 8];
+            let mut state = [$zero(); 8];
+            // Lane by lane over all eight (see `bulk!`).
+            for (i, (s, tw)) in state.iter_mut().zip(tweaks.iter_mut()).enumerate() {
+                if let Some(chunk) = singles.get(i) {
+                    *tw = t;
+                    t = advance(t);
+                    *s = $xor($load(chunk), *tw);
+                }
+            }
+            batch(&mut state, singles.len(), &cipher);
+            for (i, (s, tw)) in state.iter().zip(tweaks.iter()).enumerate() {
+                if let Some(chunk) = singles.get_mut(i) {
+                    *chunk = $store($xor(*s, *tw));
+                }
             }
             let [next, ..] = $store(t);
             let done = groups
@@ -456,9 +470,10 @@ macro_rules! kernels {
                 Some(acc)
             }
 
-            /// Fewer registers than a group: CTR, and GHASH by the top
-            /// powers after (encrypting) or before (decrypting) it. Round
-            /// keys are read in place: no copy to set up for a short input.
+            /// Fewer registers than a group: CTR as one [`batch`], and GHASH
+            /// by the top powers after (encrypting) or before (decrypting)
+            /// it. Round keys are read in place: no copy to set up for a
+            /// short input.
             #[target_feature(enable = $gcm_features)]
             pub(super) fn tail(
                 keys: &[Block; MAX_ROUNDS + 1],
@@ -482,13 +497,27 @@ macro_rules! kernels {
                 let first = $bc(load128(first));
                 let step = $load(&lane_step::<$lanes>());
                 let mut next = counters(counter);
-                for chunk in singles.iter_mut() {
-                    let mut s = $xor($shuffle(next, reverse), first);
+                let mut state = [$zero(); 8];
+                for s in &mut state {
+                    *s = $xor($shuffle(next, reverse), first);
                     next = $add32(next, step);
+                }
+                let encrypt = |state: &mut [$vec]| {
                     for key in middle {
-                        s = $enc(s, $bc(load128(key)));
+                        let key = $bc(load128(key));
+                        for s in state.iter_mut() {
+                            *s = $enc(*s, key);
+                        }
                     }
-                    *chunk = $store($xor($load(chunk), $enclast(s, last)));
+                    for s in state.iter_mut() {
+                        *s = $enclast(*s, last);
+                    }
+                };
+                batch(&mut state, singles.len(), &encrypt);
+                for (i, s) in state.iter().enumerate() {
+                    if let Some(chunk) = singles.get_mut(i) {
+                        *chunk = $store($xor($load(chunk), *s));
+                    }
                 }
                 if direction == Direction::Encrypt {
                     acc = absorb(singles, hash_keys, reverse, acc);

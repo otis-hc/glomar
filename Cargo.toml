@@ -79,6 +79,10 @@ name = "aes"
 harness = false
 
 [[bench]]
+name = "aes_extended"
+harness = false
+
+[[bench]]
 name = "chacha"
 harness = false
 

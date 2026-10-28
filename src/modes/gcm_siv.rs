@@ -2,10 +2,10 @@
 
 use super::{Aead, bits, tag_matches};
 use crate::aead::NONCE_LEN;
-use crate::aes::Aes;
+use crate::aes::{Aes, EncryptOnly};
 use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter};
 use crate::platform::ct::{self, Choice};
-use crate::platform::zeroize::overwrite;
+use crate::platform::zeroize::Zeroize;
 use crate::polyval::HashKey;
 
 pub(crate) struct Key {
@@ -26,79 +26,98 @@ impl Aead for Key {
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
         let nonce = <&[u8; NONCE_LEN]>::try_from(nonce).ok()?;
-        let (mut auth, enc) = self.derive_keys(nonce);
-        let tag = tag(&auth, &enc, nonce, aad, in_out);
-        overwrite(&mut auth, [0; BLOCK_LEN]);
-        ctr(&enc, &tag, in_out);
-        Some(tag)
+        Some(if self.aes_256 {
+            self.seal_with::<32>(nonce, aad, in_out)
+        } else {
+            self.seal_with::<16>(nonce, aad, in_out)
+        })
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
-        let Ok(nonce) = <&[u8; NONCE_LEN]>::try_from(nonce) else {
-            in_out.fill(0);
-            return Choice::from_bit(0);
+        let ok = match <&[u8; NONCE_LEN]>::try_from(nonce) {
+            Ok(nonce) if self.aes_256 => self.open_with::<32>(nonce, aad, in_out, tag),
+            Ok(nonce) => self.open_with::<16>(nonce, aad, in_out, tag),
+            Err(_) => Choice::from_bit(0),
         };
-        let (mut auth, enc) = self.derive_keys(nonce);
-        let mut counter = [0; BLOCK_LEN];
-        counter.iter_mut().zip(tag).for_each(|(c, t)| *c = *t);
-        ctr(&enc, &counter, in_out);
-        let ok = tag_matches(self::tag(&auth, &enc, nonce, aad, in_out), tag);
-        overwrite(&mut auth, [0; BLOCK_LEN]);
         ct::keep_or_wipe(in_out, ok);
         ok
     }
 }
 
 impl Key {
+    /// §4, with an `N`-byte encryption key. `S_s` comes first, so that the
+    /// tag's AES rounds can run as the expansion makes each round key.
+    fn seal_with<const N: usize>(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Block {
+        let (mut auth, mut key) = self.derive::<N>(nonce);
+        let mut s = s_s(&auth, nonce, aad, in_out);
+        auth.zeroize();
+        let tag = EncryptOnly::with(&key, |enc| {
+            let tag = enc.encrypt_block(s);
+            ctr(enc, &tag, in_out);
+            tag
+        });
+        key.zeroize();
+        s.zeroize();
+        tag
+    }
+
+    /// §5: CTR under the tag, then the tag again from the plaintext.
+    fn open_with<const N: usize>(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8],
+    ) -> Choice {
+        let (mut auth, mut key) = self.derive::<N>(nonce);
+        let ok = EncryptOnly::with(&key, |enc| {
+            let mut counter = [0; BLOCK_LEN];
+            counter.iter_mut().zip(tag).for_each(|(c, t)| *c = *t);
+            ctr(enc, &counter, in_out);
+            let mut s = s_s(&auth, nonce, aad, in_out);
+            let ok = tag_matches(enc.encrypt_block(s), tag);
+            s.zeroize();
+            ok
+        });
+        auth.zeroize();
+        key.zeroize();
+        ok
+    }
+
     /// §4: the first halves of `AES(K, LE32(i) || nonce)` are the
-    /// authentication key (`i = 0, 1`), then the encryption key (`i = 2..`).
-    fn derive_keys(&self, nonce: &[u8; NONCE_LEN]) -> (Block, Aes) {
+    /// authentication key (`i = 0, 1`), then the `N`-byte encryption key
+    /// (`i = 2..`), all encrypted side by side.
+    fn derive<const N: usize>(&self, nonce: &[u8; NONCE_LEN]) -> (Block, [u8; N]) {
         let mut blocks = [[0; BLOCK_LEN]; 6];
         for (counter, block) in (0u32..).zip(&mut blocks) {
             block[..4].copy_from_slice(&counter.to_le_bytes());
             block[4..].copy_from_slice(nonce);
         }
-        self.aes.encrypt_blocks(if self.aes_256 {
-            &mut blocks
-        } else {
-            &mut blocks[..4]
-        });
-
-        let mut halves = [[0; 8]; 6];
-        for (half, block) in halves.iter_mut().zip(&blocks) {
+        let used = blocks.get_mut(..const { 2 + (N >> 3) }).unwrap_or_default();
+        self.aes.encrypt_blocks(used);
+        let mut auth = [0; BLOCK_LEN];
+        let mut key = [0; N];
+        let halves = auth
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .chain(key.as_chunks_mut::<8>().0);
+        for (half, block) in halves.zip(used.iter()) {
             half.copy_from_slice(&block[..8]);
         }
-        let [a0, a1, e0, e1, e2, e3] = halves;
-        let auth = concat([a0, a1]);
-        let enc = if self.aes_256 {
-            let mut key: [u8; 32] = concat([e0, e1, e2, e3]);
-            let aes = Aes::from_key(&key);
-            overwrite(&mut key, [0; 32]);
-            aes
-        } else {
-            let mut key: [u8; 16] = concat([e0, e1]);
-            let aes = Aes::from_key(&key);
-            overwrite(&mut key, [0; 16]);
-            aes
-        };
-        overwrite(&mut blocks, [[0; BLOCK_LEN]; 6]);
-        overwrite(&mut halves, [[0; 8]; 6]);
-        (auth, enc)
+        blocks.as_flattened_mut().zeroize();
+        (auth, key)
     }
 }
 
-fn concat<const N: usize, const M: usize>(halves: [[u8; 8]; N]) -> [u8; M] {
-    let mut out = [0; M];
-    out.iter_mut()
-        .zip(halves.as_flattened())
-        .for_each(|(o, h)| *o = *h);
-    out
-}
-
-/// §4: `AES(enc, S_s)`, where `S_s` is the POLYVAL of the padded AAD and
-/// plaintext and their bit lengths, XOR-ed with the nonce, with the top bit
-/// cleared.
-fn tag(auth: &Block, enc: &Aes, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Block {
+/// §4: `S_s`, the POLYVAL of the padded AAD and plaintext and their bit
+/// lengths, XOR-ed with the nonce, with the top bit cleared.
+fn s_s(auth: &Block, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Block {
     let blocks = aad
         .len()
         .div_ceil(BLOCK_LEN)
@@ -115,13 +134,11 @@ fn tag(auth: &Block, enc: &Aes, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: 
     let mut s = polyval.finish();
     s.iter_mut().zip(nonce).for_each(|(s, n)| *s ^= n);
     s[15] &= 0x7f;
-    let tag = enc.encrypt_block(s);
-    overwrite(&mut s, [0; BLOCK_LEN]);
-    tag
+    s
 }
 
 /// §4: CTR from the tag with its MSB set; the first 32 bits count, LE.
-fn ctr(enc: &Aes, tag: &Block, data: &mut [u8]) {
+fn ctr(enc: EncryptOnly<'_>, tag: &Block, data: &mut [u8]) {
     let mut counter = *tag;
     counter[15] |= 0x80;
     enc.ctr(&mut counter, Counter::Le32, data);
