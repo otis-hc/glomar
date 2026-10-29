@@ -1,25 +1,3 @@
-//! Several SHAKE computations in lockstep, in SIMD lanes where the CPU has
-//! them: four states in AVX2 registers, eight in AVX-512 ones.
-//!
-//! Each call takes one input (or output) per computation, all of the same
-//! length, which is what ML-KEM, ML-DSA and SLH-DSA need. The outputs are
-//! exactly those of [`super::XofContext`] run `N` times. Neither `ring` nor
-//! `aws-lc-rs` has this.
-//!
-//! # Example
-//!
-//! ```
-//! use tachyon_crypto::digest::{ParallelXofContext, SHAKE128};
-//!
-//! let mut xof = ParallelXofContext::<4>::new(&SHAKE128);
-//! xof.update([b"seed0", b"seed1", b"seed2", b"seed3"])?;
-//! let mut reader = xof.finish();
-//! let mut out = [[0u8; 168]; 4];
-//! let [a, b, c, d] = &mut out;
-//! reader.squeeze([a, b, c, d])?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
-//! ```
-
 use super::XofAlgorithm;
 use super::xof::Rate;
 use crate::error::Unspecified;
@@ -34,6 +12,28 @@ enum Absorb<const N: usize> {
 }
 
 /// `N` SHAKE computations absorbing input; `N` is 4 or 8.
+///
+/// They run in lockstep, in SIMD lanes where the CPU has them: four states
+/// in AVX2 registers, eight in AVX-512 ones.
+///
+/// Each call takes one input (or output) per computation, all of the same
+/// length, which is what ML-KEM, ML-DSA and SLH-DSA need. The outputs are
+/// exactly those of [`super::XofContext`] run `N` times. Neither `ring` nor
+/// `aws-lc-rs` has this.
+///
+/// # Example
+///
+/// ```
+/// use tachyon_crypto::digest::{ParallelXofContext, SHAKE128};
+///
+/// let mut xof = ParallelXofContext::<4>::new(&SHAKE128);
+/// xof.update([b"seed0", b"seed1", b"seed2", b"seed3"])?;
+/// let mut reader = xof.finish();
+/// let mut out = [[0u8; 168]; 4];
+/// let [a, b, c, d] = &mut out;
+/// reader.squeeze([a, b, c, d])?;
+/// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+/// ```
 #[derive(Clone)]
 pub struct ParallelXofContext<const N: usize> {
     algorithm: &'static XofAlgorithm,

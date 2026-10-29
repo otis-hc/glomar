@@ -1,17 +1,17 @@
 # Tachyon Rustls
 
-A [rustls] `CryptoProvider` backed by [tachyon-crypto]: every primitive
-rustls uses (AEADs, hashes, HMAC, key exchange, signatures and randomness)
-comes from tachyon. Its layout follows rustls's own `aws_lc_rs` and `ring`
-providers, and like them it also covers QUIC, HPKE for Encrypted Client
-Hello, and session tickets.
+A [rustls] `CryptoProvider` backed by [tachyon-crypto]. Every primitive rustls
+uses — AEADs, hashes, HMAC, key exchange, signatures and randomness — comes
+from tachyon.
 
-It covers every IANA-registered TLS 1.3 and TLS 1.2 algorithm that tachyon
-implements and rustls can negotiate. That includes post-quantum key exchange
-(ML-KEM and ECDHE/ML-KEM hybrids) and post-quantum signatures (ML-DSA and
-SLH-DSA).
+The layout follows rustls's own `aws_lc_rs` and `ring` providers, and likewise
+covers QUIC, HPKE for Encrypted Client Hello, and session tickets. It supports
+every IANA-registered TLS 1.3 and TLS 1.2 algorithm that tachyon implements and
+rustls can negotiate, including post-quantum key exchange (ML-KEM and hybrids)
+and post-quantum signatures (ML-DSA, SLH-DSA).
 
-> **Status: unaudited, pre-release.** Do not use it to protect real data yet.
+> [!CAUTION]
+> **Unaudited, pre-release.** Do not use it to protect real data yet.
 
 [rustls]: https://github.com/rustls/rustls
 [tachyon-crypto]: https://crates.io/crates/tachyon-crypto
@@ -37,10 +37,19 @@ let config = rustls::ClientConfig::builder_with_provider(Arc::new(tachyon_rustls
     .with_no_client_auth();
 ```
 
+### Defaults and opt-ins
+
 `default_provider()` uses `DEFAULT_CIPHER_SUITES`, `DEFAULT_KX_GROUPS` and
-`DEFAULT_SIG_ALGS`. These leave out the `CCM_8` suites, which IANA does not
-recommend, the groups that only an individual draft or no RFC yet defines,
-and SLH-DSA, which only an individual draft defines. To enable everything:
+`DEFAULT_SIG_ALGS`. Items marked ¹ in the tables below are left out of the
+defaults:
+
+| Left out | Why |
+|---|---|
+| `CCM_8` suites | 64-bit tag; IANA does not recommend them |
+| Groups defined only by an individual draft, or no RFC yet | Not yet standardised |
+| SLH-DSA | Defined only by an individual draft |
+
+To enable everything:
 
 ```rust
 use rustls::crypto::CryptoProvider;
@@ -53,8 +62,8 @@ let provider = CryptoProvider {
 };
 ```
 
-Every suite and group is also exported by name, in `cipher_suite` and
-`kx_group`, so you can narrow the provider:
+Every suite and group is exported by name in `cipher_suite` and `kx_group`, so
+you can also narrow the provider:
 
 ```rust
 use tachyon_rustls::{cipher_suite, kx_group};
@@ -66,15 +75,12 @@ let provider = CryptoProvider {
 };
 ```
 
-To issue session tickets from a server:
+### Session tickets
 
 ```rust
 config.ticketer = Arc::new(tachyon_rustls::Ticketer::new()?);
-```
 
-or with a chosen AEAD and rotation period:
-
-```rust
+// or with a chosen AEAD and rotation period:
 config.ticketer = Arc::new(
     Ticketer::builder()
         .aead(&aead::XCHACHA20_POLY1305)
@@ -83,27 +89,28 @@ config.ticketer = Arc::new(
 );
 ```
 
+See [Session tickets](#session-tickets-1) for how keys rotate.
+
 ## Supported algorithms
 
-Lists are in the provider's order of preference. Items marked ¹ are not in
-the defaults.
+Tables are in the provider's order of preference. ¹ = not in the defaults.
 
 ### TLS 1.3 cipher suites
 
 | Suite | Code point | QUIC | Specification |
-|---|---|---|---|
+|---|---|:---:|---|
 | `TLS13_AES_256_GCM_SHA384` | `0x1302` | ✓ | RFC 8446 |
 | `TLS13_AES_128_GCM_SHA256` | `0x1301` | ✓ | RFC 8446 |
 | `TLS13_CHACHA20_POLY1305_SHA256` | `0x1303` | ✓ | RFC 8446 |
 | `TLS13_AES_128_CCM_SHA256` | `0x1304` | ✓ | RFC 8446 |
 | `TLS13_AES_128_CCM_8_SHA256` ¹ | `0x1305` | | RFC 8446 |
 
-QUIC packet and header protection follow RFC 9001, with its usage limits per
-key. RFC 9001 forbids `CCM_8` in QUIC.
+QUIC packet and header protection follow RFC 9001, with its per-key usage
+limits. RFC 9001 forbids `CCM_8` in QUIC.
 
 ### TLS 1.2 cipher suites
 
-All TLS 1.2 suites use ephemeral ECDH, so they all have forward secrecy.
+All use ephemeral ECDH, so all have forward secrecy.
 
 | Suite | Code point | Specification |
 |---|---|---|
@@ -118,19 +125,13 @@ All TLS 1.2 suites use ephemeral ECDH, so they all have forward secrecy.
 | `TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8` ¹ | `0xc0af` | RFC 7251 |
 | `TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8` ¹ | `0xc0ae` | RFC 7251 |
 
-¹ IANA does not recommend the `CCM_8` suites because of their 64-bit tag, so
-they are not in the defaults. Use them only on constrained devices that need
-them.
-
-The suites' ECDSA authentication also covers Ed25519 and Ed448 keys
-(RFC 8422).
+The `ECDSA` suites also authenticate with Ed25519 and Ed448 keys (RFC 8422).
+Use `CCM_8` only on constrained devices that need it.
 
 ### Key exchange groups
 
-Lists are in the provider's order of preference.
-
 | Group | Code point | Kind | TLS 1.2 | Specification |
-|---|---|---|---|---|
+|---|---|---|:---:|---|
 | `X25519MLKEM768` | `0x11ec` | hybrid | | RFC 10024 |
 | `SECP256R1MLKEM768` | `0x11eb` | hybrid | | RFC 10024 |
 | `SECP384R1MLKEM1024` | `0x11ed` | hybrid | | RFC 10024 |
@@ -148,63 +149,51 @@ Lists are in the provider's order of preference.
 
 A client sends a key share for the first group only, plus that group's
 classical half when it is a hybrid. A server that supports only X25519 can
-therefore still accept a client that prefers `X25519MLKEM768`, with no extra
+therefore still accept a client preferring `X25519MLKEM768`, with no extra
 round trip.
-
-The ML-KEM groups and hybrids are TLS 1.3 only.
 
 ### Signature schemes
 
-Every scheme below can both sign and verify, for certificates and handshake
-signatures alike, except where noted.
+Every scheme signs and verifies, for certificates and handshakes alike, unless
+noted.
 
-| Family | Schemes | Code points | Specification |
-|---|---|---|---|
-| ECDSA | `ecdsa_secp256r1_sha256`, `ecdsa_secp384r1_sha384`, `ecdsa_secp521r1_sha512` | `0x0403`, `0x0503`, `0x0603` | RFC 8446 |
-| EdDSA | `ed25519`, `ed448` | `0x0807`, `0x0808` | RFC 8446, RFC 8410 |
-| RSASSA-PSS | `rsa_pss_rsae_sha256`, `_sha384`, `_sha512` | `0x0804`–`0x0806` | RFC 8446 |
-| RSASSA-PSS, PSS keys ² | `rsa_pss_pss_sha256`, `_sha384`, `_sha512` | `0x0809`–`0x080b` | RFC 8446 |
-| RSASSA-PKCS1-v1_5 | `rsa_pkcs1_sha256`, `_sha384`, `_sha512` | `0x0401`, `0x0501`, `0x0601` | RFC 8446 |
-| ML-DSA | `mldsa44`, `mldsa65`, `mldsa87` | `0x0904`–`0x0906` | draft-ietf-tls-mldsa |
-| SLH-DSA ³ | all 12 parameter sets: SHA2 and SHAKE, at 128/192/256 bits, each `s` and `f` | `0x0911`–`0x091c` | draft-reddy-tls-slhdsa |
+| Family | Schemes | Code points | TLS 1.2 | Specification |
+|---|---|---|:---:|---|
+| ECDSA | `ecdsa_secp256r1_sha256`, `ecdsa_secp384r1_sha384`, `ecdsa_secp521r1_sha512` | `0x0403`, `0x0503`, `0x0603` | ✓ | RFC 8446 |
+| EdDSA | `ed25519`, `ed448` | `0x0807`, `0x0808` | ✓ | RFC 8446, RFC 8410 |
+| RSASSA-PSS | `rsa_pss_rsae_sha256`, `_sha384`, `_sha512` | `0x0804`–`0x0806` | ✓ | RFC 8446 |
+| RSASSA-PSS, PSS keys ² | `rsa_pss_pss_sha256`, `_sha384`, `_sha512` | `0x0809`–`0x080b` | ✓ | RFC 8446 |
+| RSASSA-PKCS1-v1_5 | `rsa_pkcs1_sha256`, `_sha384`, `_sha512` | `0x0401`, `0x0501`, `0x0601` | ✓ | RFC 8446 |
+| ML-DSA | `mldsa44`, `mldsa65`, `mldsa87` | `0x0904`–`0x0906` | | draft-ietf-tls-mldsa |
+| SLH-DSA ¹ | All 12 sets: SHA2 and SHAKE, 128 / 192 / 256, `s` and `f` | `0x0911`–`0x091c` | | draft-reddy-tls-slhdsa |
 
 ² Verification only: keys with RSASSA-PSS parameters cannot be loaded for
 signing.
 
-³ Not in `DEFAULT_SIG_ALGS`: verified only with `SUPPORTED_SIG_ALGS`.
-Signing needs no opt-in, as a key offers its scheme only to peers that
-advertise it.
-
-Certificate verification also accepts ECDSA signatures that pair a curve with
-a different hash (for example P-256 with SHA-384), as TLS 1.2 and X.509
-allow.
-
-ML-DSA and SLH-DSA are TLS 1.3 only. TLS 1.2 suites authenticate with ECDSA,
-EdDSA or RSA.
+- SLH-DSA is verified only with `SUPPORTED_SIG_ALGS`. Signing needs no opt-in,
+  as a key offers its scheme only to peers that advertise it.
+- Certificate verification also accepts ECDSA signatures pairing a curve with
+  a different hash (e.g. P-256 with SHA-384), as TLS 1.2 and X.509 allow.
 
 ### Private keys
 
 `KeyProvider::load_private_key` accepts:
 
-- **PKCS #8:** RSA, ECDSA (P-256, P-384, P-521), Ed25519, Ed448, ML-DSA and
-  SLH-DSA.
-- **PKCS #1:** RSA.
-- **SEC1** (RFC 5915 `ECPrivateKey`): ECDSA.
+| Format | Key types |
+|---|---|
+| PKCS #8 | RSA, ECDSA (P-256, P-384, P-521), Ed25519, Ed448, ML-DSA, SLH-DSA |
+| PKCS #1 | RSA |
+| SEC 1 (RFC 5915 `ECPrivateKey`) | ECDSA |
 
-The key's DER encoding is wiped from memory once it has been parsed. To load
-a key directly, the `sign` module has `any_supported_type`,
-`any_ecdsa_type`, `any_eddsa_type` and `RsaSigningKey`, as rustls's
-providers do.
+The key's DER encoding is wiped once parsed. To load a key directly, the `sign`
+module has `any_supported_type`, `any_ecdsa_type`, `any_eddsa_type` and
+`RsaSigningKey`, as rustls's providers do.
 
 ### HPKE (Encrypted Client Hello)
 
-`hpke::ALL_SUPPORTED_SUITES` is `tachyon_crypto::hpke` in base mode, for
-`rustls::client::EchConfig`: every KEM, KDF and AEAD below, in every
-combination (231 suites), so any ECH configuration tachyon can serve
-matches. `hpke::Suite::new(kem, kdf, aead)` builds one suite (`None` for
-export-only, which rustls's HPKE cannot use), and the 15
-suites rustls's AWS-LC provider names (each DHKEM with its own HKDF) keep
-their names, e.g. `hpke::DH_KEM_X25519_HKDF_SHA256_AES_128`.
+`hpke::ALL_SUPPORTED_SUITES` exposes `tachyon_crypto::hpke` in base mode for
+`rustls::client::EchConfig`: every KEM × KDF × AEAD below (231 suites), so any
+ECH configuration tachyon can serve matches.
 
 | | Algorithms | Specification |
 |---|---|---|
@@ -215,70 +204,66 @@ their names, e.g. `hpke::DH_KEM_X25519_HKDF_SHA256_AES_128`.
 | KDF | SHAKE128, SHAKE256, TurboSHAKE128, TurboSHAKE256 (single-stage) | draft-ietf-hpke-pq-05, draft-ietf-hpke-hpke-05 |
 | AEAD | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | RFC 9180 |
 
-A post-quantum KEM's private key is its seed (64 bytes for ML-KEM, 32 for
-the hybrids), as draft-ietf-hpke-pq specifies. Export-only suites and PSK
-mode are left out here, as rustls's HPKE API uses neither; use
-`tachyon_crypto::hpke` directly for them. The draft's ML-KEM-512 is included
-for completeness; it advises ML-KEM-768 or a hybrid instead.
-
-`tachyon_crypto::hpke` is tested against RFC 9180's and
-draft-ietf-hpke-pq-05's test vectors; these suites are tested against
-rustls's AWS-LC HPKE where it has the suite.
+- `hpke::Suite::new(kem, kdf, aead)` builds a single suite. The 15 suites
+  named by rustls's AWS-LC provider keep their names, e.g.
+  `hpke::DH_KEM_X25519_HKDF_SHA256_AES_128`.
+- A post-quantum KEM's private key is its seed (64 bytes for ML-KEM, 32 for
+  the hybrids), per draft-ietf-hpke-pq.
+- ML-KEM-512 is included for completeness; the draft advises ML-KEM-768 or a
+  hybrid instead.
+- Export-only suites and PSK mode are left out, as rustls's HPKE API uses
+  neither; use `tachyon_crypto::hpke` directly for them.
+- Tested against RFC 9180 and draft-ietf-hpke-pq-05 vectors, and against
+  rustls's AWS-LC HPKE where it has the suite.
 
 ### Session tickets
 
-`Ticketer` seals tickets under a random key, with a random nonce and the
-key's name as associated data. The key is replaced every 6 hours and
-decrypts for 12, so a ticket is accepted for 6 to 12 hours; clients are told
-6. A background thread (`tachyon-ticket-eraser`) replaces and erases keys on
-schedule, so an idle server does not keep expired keys (RFC 9325 §3.4).
+`Ticketer` seals tickets under a random key, with a random nonce and the key's
+name as associated data.
 
-`Ticketer::builder()` sets the rotation period (1 second to 3.5 days, so a
-key lives at most a week), whether the eraser thread runs
-(`scheduled_erasure`, on by default; off, keys rotate only when a ticket is
-sealed or opened), and the AEAD: any of tachyon's `aead::ALL_ALGORITHMS`
-with a 16-byte tag, as tickets come from the network and tags are never
-shortened. The default is AES-256-GCM-SIV with AES and CLMUL hardware, else
-XChaCha20-Poly1305.
+| Setting | Default | Range / options |
+|---|---|---|
+| Rotation period | 6 h (key decrypts for 12 h, so a ticket lives 6–12 h; clients are told 6 h) | 1 s to 3.5 days (a key lives at most a week) |
+| AEAD | AES-256-GCM-SIV with AES and CLMUL hardware, else XChaCha20-Poly1305 | Any `aead::ALL_ALGORITHMS` entry with a 16-byte tag |
+| `scheduled_erasure` | On: thread `tachyon-ticket-eraser` replaces and erases keys on schedule (RFC 9325 §3.4) | Off: keys rotate only when a ticket is sealed or opened |
 
-Nonces are random. A key with nonces under 16 bytes (every choice but
-XChaCha20-Poly1305) seals at most `2^32` tickets (SP 800-38D §8.3); past
-that, no ticket is issued until it rotates. The misuse-resistant choices
-(AES-GCM-SIV, AES-SIV-CMAC) reveal only whether two tickets are equal if a
-nonce ever repeats.
+- **Nonce budget.** Keys with nonces under 16 bytes (all but
+  XChaCha20-Poly1305) seal at most `2^32` tickets (SP 800-38D §8.3); past that,
+  no ticket is issued until rotation. AES-GCM-SIV and AES-SIV-CMAC reveal only
+  ticket equality if a nonce ever repeats.
+- **Tags are never shortened**, as tickets come from the network.
 
-A leaked ticket key matters most for TLS 1.2: its tickets carry the master
-secret, which decrypts the recorded session. rustls reissues a ticket with
-the same master secret on every TLS 1.2 resumption, so a session resumed
-within each period never expires, against RFC 9325 §3.4. Where that matters,
-serve TLS 1.3 only.
+> [!WARNING]
+> A leaked ticket key matters most for TLS 1.2: its tickets carry the master
+> secret, which decrypts the recorded session. rustls reissues a ticket with
+> the same master secret on every TLS 1.2 resumption, so a session resumed
+> within each period never expires, against RFC 9325 §3.4. Where that
+> matters, serve TLS 1.3 only.
 
 ### Other primitives
 
-- **Hashes and HMAC:** SHA-256 and SHA-384.
-- **Key schedule:** the HKDF schedule for TLS 1.3, and the RFC 5246 PRF with
-  extended master secret (RFC 7627) for TLS 1.2.
-- **Randomness:** tachyon's system RNG.
+| Primitive | Implementation |
+|---|---|
+| Hashes, HMAC | SHA-256, SHA-384 |
+| TLS 1.3 key schedule | HKDF |
+| TLS 1.2 key schedule | RFC 5246 PRF with extended master secret (RFC 7627) |
+| Randomness | tachyon's system RNG |
 
-FIPS mode is not offered: tachyon has no FIPS validation, so every
-algorithm reports `fips() == false`.
+FIPS mode is not offered: tachyon has no FIPS validation, so every algorithm
+reports `fips() == false`.
 
 ## Not supported
 
 | What | Why |
 |---|---|
-| FFDHE groups and `DHE_*` suites | tachyon has no finite-field Diffie-Hellman yet |
-| ARIA, Camellia, SM2/SM3/SM4, brainpool curves | not implemented in tachyon |
-| AEGIS, integrity-only suites (RFC 9150) | not implemented in tachyon |
-| Static RSA, PSK and CBC suites, TLS 1.1 and earlier | not supported by rustls |
-
-`ConnectionTrafficSecrets` export (used for kTLS) works for the AES-GCM and
-ChaCha20-Poly1305 suites. rustls has no variant for CCM, so exporting keys
-for a CCM suite returns `UnsupportedOperationError`.
+| FFDHE groups, `DHE_*` suites | No finite-field Diffie-Hellman in tachyon yet |
+| ARIA, Camellia, SM2 / SM3 / SM4, brainpool curves | Not implemented in tachyon |
+| AEGIS, integrity-only suites (RFC 9150) | Not implemented in tachyon |
+| Static RSA, PSK and CBC suites; TLS 1.1 and earlier | Not supported by rustls |
+| `ConnectionTrafficSecrets` export (kTLS) for CCM suites | rustls has no CCM variant; returns `UnsupportedOperationError`. AES-GCM and ChaCha20-Poly1305 work. |
 
 ## License
 
-Licensed under the [0BSD license](https://opensource.org/license/0bsd).
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
-this crate shall be licensed as above, without any additional terms or conditions.
+[0BSD](https://opensource.org/license/0bsd). Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in this
+crate shall be licensed as above, without any additional terms or conditions.
