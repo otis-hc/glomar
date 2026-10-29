@@ -1,8 +1,6 @@
 //! Short Weierstrass curves of prime order: NIST P-256, P-384 and P-521
 //! (SP 800-186, identical to SEC 2's secp256r1, secp384r1 and secp521r1) and
-//! secp256k1 (SEC 2 §2.4.1). Field and scalar arithmetic is fiat-crypto's;
-//! P-384 and P-521 scalar multiplication runs on s2n-bignum's verified
-//! assembly where it is linked.
+//! secp256k1 (SEC 2 §2.4.1). Field and scalar arithmetic is fiat-crypto's.
 //!
 //! Every curve has cofactor 1, so a point on the curve other than the
 //! identity generates the whole group.
@@ -236,45 +234,6 @@ pub(crate) fn shared_point<C: Curve>(d: &[u8], q: &Affine<C>) -> (Affine<C>, Cho
     let shared = C::mul(&d, q);
     d.zeroize();
     shared
-}
-
-/// [`Curve::mul`] on s2n-bignum's `mul`, which takes and returns words and
-/// gives `(0, 0)` for the identity.
-#[cfg(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(target_os = "linux", target_os = "android"),
-    not(miri)
-))]
-fn s2n_mul<C: Curve, const W: usize>(
-    k: &C::Scalar,
-    point: &Affine<C>,
-    mul: impl Fn(&[u64; W], &crate::s2n_bignum::Affine<W>) -> crate::s2n_bignum::Affine<W>,
-) -> (Affine<C>, Choice) {
-    use crate::platform::zeroize::overwrite;
-    let mut buf = [0; MAX_LEN];
-    let buf = buf.get_mut(..C::Fe::LEN).unwrap_or_default();
-    k.write_be(buf);
-    let mut scalar = crate::field::words_from_be::<W>(buf);
-    point.x.write_be(buf);
-    let x = crate::field::words_from_be::<W>(buf);
-    point.y.write_be(buf);
-    let y = crate::field::words_from_be::<W>(buf);
-
-    let [x, y] = mul(&scalar, &[x, y]);
-    overwrite(&mut scalar, [0; W]);
-    let any = x
-        .iter()
-        .chain(&y)
-        .fold(0, |acc, w| crate::platform::ct::opaque(acc | w));
-    let identity = Choice::is_zero(any);
-
-    // s2n-bignum's outputs are below p; they are secret, so no branch on it.
-    crate::field::words_to_be(&x, buf);
-    let (x, _) = C::Fe::from_be_ct(buf);
-    crate::field::words_to_be(&y, buf);
-    let (y, _) = C::Fe::from_be_ct(buf);
-    buf.zeroize();
-    (Affine { x, y }, identity)
 }
 
 #[cfg(test)]

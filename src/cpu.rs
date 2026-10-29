@@ -166,21 +166,6 @@ pub fn ml_kem() -> Backend {
     }
 }
 
-/// Field arithmetic of X25519, Ed25519, P-384 and P-521.
-#[must_use]
-pub fn curves() -> Backend {
-    s2n_bignum_or!(
-        {
-            #[cfg(target_arch = "x86_64")]
-            if crate::platform::cpu::Adx::get().is_some() {
-                return Backend::new("s2n-bignum (BMI2, ADX)", Accel::Extension);
-            }
-            Backend::new("s2n-bignum", Accel::Software)
-        },
-        Backend::new("portable", Accel::Software),
-    )
-}
-
 /// Whether AES-GCM runs entirely on dedicated instructions: [`aes`] and
 /// [`ghash`] are both [`Accel::Hardware`].
 #[must_use]
@@ -190,7 +175,7 @@ pub fn has_aes_gcm_hardware() -> bool {
 
 /// Every primitive above with its backend, for logs and diagnostics.
 #[must_use]
-pub fn backends() -> [(&'static str, Backend); 9] {
+pub fn backends() -> [(&'static str, Backend); 8] {
     [
         ("AES", aes()),
         ("GHASH/POLYVAL", ghash()),
@@ -200,7 +185,6 @@ pub fn backends() -> [(&'static str, Backend); 9] {
         ("SHA-512", sha512()),
         ("SHA-3", sha3()),
         ("ML-KEM", ml_kem()),
-        ("Curves", curves()),
     ]
 }
 

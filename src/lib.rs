@@ -30,30 +30,6 @@
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
-/// `$asm` where s2n-bignum's assembly is linked (x86-64 and `AArch64` Linux,
-/// outside Miri), else `$rust`. `$rust` compiles on every target, so tests
-/// can compare the two.
-#[cfg(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(target_os = "linux", target_os = "android"),
-    not(miri)
-))]
-macro_rules! s2n_bignum_or {
-    ($asm:expr, $rust:expr $(,)?) => {
-        if true { $asm } else { $rust }
-    };
-}
-#[cfg(not(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(target_os = "linux", target_os = "android"),
-    not(miri)
-)))]
-macro_rules! s2n_bignum_or {
-    ($asm:expr, $rust:expr $(,)?) => {
-        $rust
-    };
-}
-
 // The public API: `ring` / `aws-lc-rs` compatible facades.
 pub mod aead;
 pub mod agreement;
@@ -99,12 +75,6 @@ mod mlkem;
 mod modes;
 mod platform;
 mod polyval;
-#[cfg(all(
-    any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(target_os = "linux", target_os = "android"),
-    not(miri)
-))]
-mod s2n_bignum;
 mod sha1;
 mod sha2;
 mod slhdsa;

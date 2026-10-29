@@ -19,10 +19,8 @@ use core::arch::aarch64::{
     vsha1cq_u32, vsha1h_u32, vsha1mq_u32, vsha1pq_u32, vsha1su0q_u32, vsha1su1q_u32,
 };
 
-pub(super) fn sha1(_: cpu::ArmSha1, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
-    #[allow(unsafe_code, reason = "calls a SHA-1 extension function")]
-    // SAFETY: the token proves the SHA-1 instructions (`sha2`) are available.
-    unsafe {
+cpu::kernel! { ArmSha1 =>
+    pub(super) fn sha1(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
         sha1_arm(state, blocks);
     }
 }

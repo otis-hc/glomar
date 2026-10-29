@@ -1,7 +1,7 @@
-use super::edwards::{self, D, Point, SQRT_M1, decode_affine};
+use super::edwards::{D, Point, SQRT_M1, decode_affine};
 use super::field::Fe;
 use super::scalar::Scalar;
-use super::{base_via_edwards, ladder, x25519, x25519_base};
+use super::{x25519, x25519_base};
 use crate::test_vectors::{hex_array as hex, wycheproof};
 
 fn small(n: u32) -> Fe {
@@ -128,25 +128,6 @@ fn matches_x25519_dalek() {
         assert_eq!(
             x25519_base(&scalar),
             x25519_dalek::x25519(scalar, x25519_dalek::X25519_BASEPOINT_BYTES)
-        );
-    }
-}
-
-/// What runs (s2n-bignum's assembly, where linked) agrees with the Rust code
-/// that runs everywhere else.
-#[test]
-fn dispatch_matches_rust() {
-    for _ in 0..64 {
-        let (scalar, u) = (rand::random(), rand::random());
-        assert_eq!(x25519(&scalar, &u), ladder(&scalar, &u));
-        assert_eq!(x25519_base(&scalar), base_via_edwards(&scalar));
-
-        let (a, b) = (random_scalar(), random_scalar());
-        let q = decode_affine(&Point::mul_base(random_scalar()).encode()).unwrap();
-        assert_eq!(edwards::mul_base_encoded(a), Point::mul_base(a).encode());
-        assert_eq!(
-            edwards::mul_double_base_encoded(a, b, q),
-            Point::vartime_mul_double_base(a, b, &Point::from_affine(q)).encode()
         );
     }
 }

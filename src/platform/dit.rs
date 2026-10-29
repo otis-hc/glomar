@@ -118,33 +118,11 @@ mod imp {
         state == YES
     }
 
-    /// `getauxval(AT_HWCAP) & HWCAP_DIT`, cached.
+    /// `HWCAP_DIT` in `AT_HWCAP`.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn supported() -> bool {
-        use core::sync::atomic::{AtomicU8, Ordering};
-        const AT_HWCAP: core::ffi::c_ulong = 16;
-        const HWCAP_DIT: core::ffi::c_ulong = 1 << 24;
-        const UNKNOWN: u8 = 0;
-        const YES: u8 = 1;
-        const NO: u8 = 2;
-        static CACHE: AtomicU8 = AtomicU8::new(UNKNOWN);
-
-        #[allow(unsafe_code, reason = "declares libc's getauxval")]
-        unsafe extern "C" {
-            /// Any argument is valid; unknown ones return 0.
-            safe fn getauxval(kind: core::ffi::c_ulong) -> core::ffi::c_ulong;
-        }
-
-        let mut state = CACHE.load(Ordering::Relaxed);
-        if state == UNKNOWN {
-            state = if getauxval(AT_HWCAP) & HWCAP_DIT == 0 {
-                NO
-            } else {
-                YES
-            };
-            CACHE.store(state, Ordering::Relaxed);
-        }
-        state == YES
+        const HWCAP_DIT: u64 = 1 << 24;
+        crate::platform::cpu::hwcap() & HWCAP_DIT != 0
     }
 }
 

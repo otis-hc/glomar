@@ -22,98 +22,28 @@ use crate::platform::simd::arch::{
 use crate::platform::simd::{load128, load256, load512, store128};
 use crate::platform::zeroize::overwrite;
 
-/// Proof that PCLMULQDQ and SSSE3 are usable: every tier here implies them.
-#[derive(Clone, Copy)]
-pub(crate) struct Pclmul(());
-
-/// Proof that VPCLMULQDQ on 256-bit registers (with AVX2) is usable.
-#[derive(Clone, Copy)]
-pub(crate) struct Vpclmul256(());
-
-/// Proof that VPCLMULQDQ on 512-bit registers (with AVX-512 F/BW) is usable.
-#[derive(Clone, Copy)]
-pub(crate) struct Vpclmul512(());
-
-impl From<&cpu::Clmul> for Pclmul {
-    fn from(_: &cpu::Clmul) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::Vpclmul256> for Vpclmul256 {
-    fn from(_: &cpu::Vpclmul256) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::Vpclmul512> for Vpclmul512 {
-    fn from(_: &cpu::Vpclmul512) -> Self {
-        Self(())
-    }
-}
-
-/// Its features include PCLMULQDQ and SSSE3.
-impl From<Vpclmul256> for Pclmul {
-    fn from(_: Vpclmul256) -> Self {
-        Self(())
-    }
-}
-
-/// AVX-512 F implies AVX2.
-impl From<Vpclmul512> for Vpclmul256 {
-    fn from(_: Vpclmul512) -> Self {
-        Self(())
-    }
-}
-
-/// `H^1..=H^n`, then zeros up to `N`.
-pub(super) fn powers<const N: usize>(_: Pclmul, h: u128, n: usize) -> [u128; N] {
-    #[allow(unsafe_code, reason = "calls a PCLMULQDQ function")]
-    // SAFETY: `Pclmul` proves PCLMULQDQ and SSSE3 are available.
-    unsafe {
+cpu::kernel! { Clmul =>
+    /// `H^1..=H^n`, then zeros up to `N`.
+    pub(super) fn powers<const N: usize>(h: u128, n: usize) -> [u128; N] {
         powers_of(h, n)
     }
 }
 
-/// `powers` are `H^1..=H^n`; whole groups of eight need `n = 8`.
-pub(super) fn update128(
-    _: Pclmul,
-    powers: &[u128],
-    acc: u128,
-    blocks: &[Block],
-    order: Order,
-) -> u128 {
-    #[allow(unsafe_code, reason = "calls a PCLMULQDQ function")]
-    // SAFETY: `Pclmul` proves PCLMULQDQ and SSSE3 are available.
-    unsafe {
+cpu::kernel! { Clmul =>
+    /// `powers` are `H^1..=H^n`; whole groups of eight need `n = 8`.
+    pub(super) fn update128(powers: &[u128], acc: u128, blocks: &[Block], order: Order) -> u128 {
         update_clmul(powers, acc, blocks, order)
     }
 }
 
-pub(super) fn update256(
-    _: Vpclmul256,
-    powers: &[u128; 16],
-    acc: u128,
-    blocks: &[Block],
-    order: Order,
-) -> u128 {
-    #[allow(unsafe_code, reason = "calls a VPCLMULQDQ function")]
-    // SAFETY: the token proves PCLMULQDQ, AVX2 and VPCLMULQDQ are available.
-    unsafe {
+cpu::kernel! { Vpclmul256 =>
+    pub(super) fn update256(powers: &[u128; 16], acc: u128, blocks: &[Block], order: Order) -> u128 {
         update_vpclmul256(powers, acc, blocks, order)
     }
 }
 
-pub(super) fn update512(
-    _: Vpclmul512,
-    powers: &[u128; 32],
-    acc: u128,
-    blocks: &[Block],
-    order: Order,
-) -> u128 {
-    #[allow(unsafe_code, reason = "calls a VPCLMULQDQ function")]
-    // SAFETY: the token proves PCLMULQDQ, AVX-512 F/BW and VPCLMULQDQ are available.
-    unsafe {
+cpu::kernel! { Vpclmul512 =>
+    pub(super) fn update512(powers: &[u128; 32], acc: u128, blocks: &[Block], order: Order) -> u128 {
         update_vpclmul512(powers, acc, blocks, order)
     }
 }

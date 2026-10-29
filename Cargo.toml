@@ -1,6 +1,6 @@
 [package]
 name = "tachyon-crypto"
-description = "Constant-time cryptography in Rust, with verified assembly for elliptic curves and a ring / aws-lc-rs compatible API"
+description = "Constant-time cryptography in pure Rust, with a ring / aws-lc-rs compatible API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -226,6 +226,10 @@ unnecessary_safety_comment = "forbid"
 unnecessary_safety_doc = "forbid"
 # Contradicts rustc's unreachable_pub, which wants pub(crate) in private modules.
 redundant_pub_crate = "allow"
+
+[workspace.lints.rustdoc]
+all = "deny"
+broken_intra_doc_links = "deny"
 
 [profile.release]
 lto = "fat"

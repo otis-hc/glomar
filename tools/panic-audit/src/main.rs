@@ -1527,7 +1527,6 @@ fn exercise_cpu() {
         cpu::sha512(),
         cpu::sha3(),
         cpu::ml_kem(),
-        cpu::curves(),
     ] {
         black_box(backend);
     }

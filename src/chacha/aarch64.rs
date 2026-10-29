@@ -15,10 +15,8 @@ use core::arch::aarch64::{
 
 type Block = [u8; 16];
 
-pub(super) fn apply_neon(_: cpu::ChaChaNeon, state: &mut [u32; 16], in_out: &mut [u8]) {
-    #[allow(unsafe_code, reason = "calls an Advanced SIMD function")]
-    // SAFETY: the token proves Advanced SIMD is available.
-    unsafe {
+cpu::kernel! { ChaChaNeon =>
+    pub(super) fn apply_neon(state: &mut [u32; 16], in_out: &mut [u8]) {
         apply4(state, in_out);
     }
 }

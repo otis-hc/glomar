@@ -1,19 +1,16 @@
 # Tachyon Crypto
 
-Constant-time cryptography in Rust, with formally verified assembly for
-elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
+Constant-time cryptography in pure Rust, with an API compatible with both
+`ring` and `aws-lc-rs`.
 
 > **Status: unaudited, pre-release.** Do not use it to protect real data yet.
 
 ## Why
 
-- **Rust, plus proven assembly.** No C, no build script. The only assembly is
-  AWS's s2n-bignum for elliptic-curve scalar multiplication on x86-64 and
-  AArch64 Linux, vendored and linked with `global_asm!`; other targets, and
-  Miri, run the Rust implementation. `unsafe` is limited to an empty `asm!`
-  optimisation barrier and one after each wipe (volatile accesses where
-  inline asm is unstable), the declarations of
-  s2n-bignum's functions, on x86 / x86-64 calls into CPU-feature-gated
+- **Pure Rust.** No C, no linked assembly, no build script. `unsafe` is
+  limited to an empty `asm!` optimisation barrier and one after each wipe
+  (volatile accesses where inline asm is unstable), on x86 / x86-64 calls
+  into CPU-feature-gated
   intrinsics, unaligned vector loads and stores, and `XGETBV`, and on AArch64
   calls into CPU-feature-gated intrinsics, Advanced SIMD loads and stores,
   reading and writing `PSTATE.DIT`, declaring libc's `getauxval` and calling
@@ -23,10 +20,6 @@ elliptic curves, and an API compatible with both `ring` and `aws-lc-rs`.
   for every curve (Curve25519, Curve448, P-256, P-384, P-521, secp256k1) is
   fiat-crypto's generated Rust, machine-checked in Coq for functional
   correctness: the rare-carry bugs that test vectors miss.
-  X25519, Ed25519 and P-384/521 scalar multiplication on x86-64 and
-  AArch64 Linux is s2n-bignum's assembly, whose object code is proven in
-  HOL Light correct, memory safe and constant time. Functions without the
-  memory-safety proof are never vendored.
 - **Constant time checked on the machine code.** For eight compiler
   configurations (opt-levels, LTO, codegen units, target CPUs), the gate
   disassembles the binary and requires straight-line kernels and only

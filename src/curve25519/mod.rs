@@ -1,6 +1,5 @@
 //! Curve25519 (RFC 7748) and edwards25519 (RFC 8032) over fiat-crypto's
-//! verified field and scalar arithmetic. Scalar multiplication runs on
-//! s2n-bignum's verified assembly where it is linked.
+//! verified field and scalar arithmetic.
 
 pub(crate) mod ed25519;
 pub(crate) mod edwards;
@@ -17,24 +16,9 @@ use scalar::Scalar;
 /// A projective x-coordinate `X : Z`.
 type Projective = (Fe, Fe);
 
-/// RFC 7748 §5 X25519, without the all-zero output check.
+/// RFC 7748 §5 X25519 by the Montgomery ladder, without the all-zero output
+/// check.
 pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
-    s2n_bignum_or!(
-        crate::s2n_bignum::curve25519::x25519(scalar, point),
-        ladder(scalar, point),
-    )
-}
-
-/// RFC 7748 X25519 with the base point `u = 9`.
-pub(crate) fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
-    s2n_bignum_or!(
-        crate::s2n_bignum::curve25519::x25519_base(scalar),
-        base_via_edwards(scalar),
-    )
-}
-
-/// [`x25519`] by the RFC 7748 §5 Montgomery ladder.
-fn ladder(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
     let mut clamped = *scalar;
     clamped[0] &= 0xf8;
     clamped[31] &= 0x7f;
@@ -59,10 +43,11 @@ fn ladder(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
     (p2.0 * p2.1.invert()).to_bytes()
 }
 
-/// [`x25519_base`] as `[s]B` on edwards25519, whose image is `u = 9`, mapped
-/// to its u-coordinate. `B` has order L, so the clamped scalar may be reduced
-/// mod L; it is never 0 mod L, so the result is never the identity.
-fn base_via_edwards(scalar: &[u8; 32]) -> [u8; 32] {
+/// RFC 7748 X25519 with the base point `u = 9`, as `[s]B` on edwards25519,
+/// whose image is `u = 9`, mapped to its u-coordinate. `B` has order L, so the
+/// clamped scalar may be reduced mod L; it is never 0 mod L, so the result is
+/// never the identity.
+pub(crate) fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
     let mut clamped = *scalar;
     clamped[0] &= 0xf8;
     clamped[31] &= 0x7f;

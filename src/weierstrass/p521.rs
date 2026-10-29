@@ -1,9 +1,7 @@
 //! NIST P-521 (SP 800-186 §3.2.1.5), also SEC 2's secp521r1.
 
-use super::point::Point;
 use super::{Affine, Curve};
 use crate::field::{hex, montgomery};
-use crate::platform::ct::Choice;
 
 mod fe {
     use crate::fiat::p521::{
@@ -192,14 +190,4 @@ impl Curve for P521 {
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
     /// `(p + 1) / 4 = 2^519`.
     const SQRT_EXP: &'static [u64] = &[0, 0, 0, 0, 0, 0, 0, 0, 0x80];
-
-    /// s2n-bignum's result is unspecified for the identity, which no caller
-    /// reaches: they multiply a point of prime order `n` by a scalar in
-    /// `[1, n - 1]`.
-    fn mul(k: &Scalar, p: &Affine<Self>) -> (Affine<Self>, Choice) {
-        s2n_bignum_or!(
-            super::s2n_mul(k, p, crate::s2n_bignum::p521::mul),
-            Point::from_affine(p).mul(k).to_affine(),
-        )
-    }
 }

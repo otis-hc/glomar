@@ -26,18 +26,14 @@ use core::arch::aarch64::{
 #[cfg(not(miri))]
 use core::arch::aarch64::{vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64};
 
-pub(super) fn sha256(_: cpu::ArmSha256, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
-    #[allow(unsafe_code, reason = "calls a SHA-256 extension function")]
-    // SAFETY: the token proves the SHA-256 instructions (`sha2`) are available.
-    unsafe {
+cpu::kernel! { ArmSha256 =>
+    pub(super) fn sha256(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
         sha256_arm(state, blocks);
     }
 }
 
-pub(super) fn sha512(_: cpu::ArmSha512, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
-    #[allow(unsafe_code, reason = "calls a SHA-512 extension function")]
-    // SAFETY: the token proves the SHA-512 instructions (`sha3`) are available.
-    unsafe {
+cpu::kernel! { ArmSha512 =>
+    pub(super) fn sha512(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
         sha512_arm(state, blocks);
     }
 }

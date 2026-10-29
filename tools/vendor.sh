@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuilds vendor/ (fiat-crypto and s2n-bignum code that ships) and vectors/
+# Rebuilds vendor/ (fiat-crypto code that ships) and vectors/
 # (test data that does not) from pinned upstream commits.
 #
 #   tools/vendor.sh          regenerate vendor/ and vectors/
@@ -20,13 +20,6 @@
 # Before it generates anything, it must reproduce every FIAT_FILES file byte
 # for byte, bar the header line naming the binary. It runs in Docker, without
 # network, on Debian sid (it links glibc 2.42).
-#
-# s2n-bignum's assembly is C-preprocessed here, once, for ELF (GCC's cpp), so
-# it links through `global_asm!` with no build script. Every global symbol
-# gains a `tachyon_` prefix, so it cannot clash with another copy of
-# s2n-bignum (e.g. aws-lc's) in the same binary, and `.intel_syntax noprefix`
-# goes: it is `global_asm!`'s default, and rustc rejects the directive.
-# Instructions are untouched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,7 +31,6 @@ HPKE_COMMIT=b1f7cb0cdeab6906c61b3d6574e8bdfdbe1cd3fb
 # draft-ietf-hpke-pq-05's test vectors (post-quantum KEMs, SHA-3 KDFs), from
 # its repository, for HPKE.
 HPKE_PQ_COMMIT=11b5b9541e9976fc9ce25902011d20dacc089066
-S2N_COMMIT=330672965f9ee29eaa27df14c484806d7b8ef0bc
 # PKCS#1 v1.5 implicit-rejection vectors: Appendix B of this draft.
 RSA_GUIDANCE=draft-irtf-cfrg-rsa-guidance-08
 RSA_GUIDANCE_SHA256=e449bac303df7beba4d5f132d1e4ee6458bb183f2c02f44f0cfd1ea083472ae7
@@ -71,19 +63,6 @@ FIAT_GENERATED=(
     "p521_scalar_64 p521_scalar 64 '2^521 - 657877501894328237357444332315020117536923257219387276263472201219398408051703'"
 )
 FIAT_LICENSES=(COPYRIGHT AUTHORS LICENSE-MIT LICENSE-APACHE LICENSE-BSD-1)
-# Only functions whose proofs include a `_SUBROUTINE_SAFE` theorem (memory
-# safety and constant time) on every architecture they are vendored for; s2n_asm
-# enforces it.
-S2N_FUNCTIONS=(
-    curve25519/edwards25519_scalarmulbase curve25519/edwards25519_scalarmuldouble
-    p384/p384_montjscalarmul p384/bignum_tomont_p384 p384/bignum_montinv_p384
-    p384/bignum_montmul_p384 p384/bignum_deamont_p384
-    p521/p521_jscalarmul p521/bignum_inv_p521 p521/bignum_mul_p521
-)
-# X25519's AArch64 word forms have no safety proof; its byte forms, which x86
-# lacks, do.
-S2N_X86_FUNCTIONS=(curve25519/curve25519_x25519 curve25519/curve25519_x25519base)
-S2N_ARM_FUNCTIONS=(curve25519/curve25519_x25519_byte curve25519/curve25519_x25519base_byte)
 WYCHEPROOF_FILES=(
     x25519_test ed25519_test x448_test ed448_test
     ecdh_secp256r1_ecpoint_test ecdh_secp384r1_ecpoint_test ecdh_secp521r1_ecpoint_test
@@ -145,7 +124,7 @@ fetch() {
 }
 
 out="$work/out"
-mkdir -p "$out"/vendor/{fiat-crypto,s2n-bignum/x86_64,s2n-bignum/aarch64} "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq}
+mkdir -p "$out"/vendor/fiat-crypto "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq}
 
 : "${FIAT_GENERATOR:?set it to standalone-sid.zip from https://github.com/mit-plv/fiat-crypto/actions/runs/$FIAT_RUN}"
 echo "$FIAT_GENERATOR_SHA256  $FIAT_GENERATOR" | sha256sum --quiet -c
@@ -191,70 +170,6 @@ done
 for f in "${FIAT_LICENSES[@]}"; do
     cp "$work/src/fiat/$f" "$out/vendor/fiat-crypto/"
 done
-
-fetch awslabs/s2n-bignum "$S2N_COMMIT" s2n '/include/*' '/LICENSE' '/NOTICE' \
-    $(for f in "${S2N_FUNCTIONS[@]}" "${S2N_X86_FUNCTIONS[@]}"; do
-        n=$(basename "$f")
-        echo "/x86/$f.S /x86/${f}_alt.S /x86/proofs/$n.ml /x86/proofs/${n}_alt.ml"
-    done) \
-    $(for f in "${S2N_FUNCTIONS[@]}" "${S2N_ARM_FUNCTIONS[@]}"; do
-        echo "/arm/$f.S /arm/proofs/$(basename "$f").ml"
-    done)
-s2n="$work/src/s2n"
-# s2n_asm <x86|arm> <comment marker> <function path> <output .s>
-# Also writes <output>.sizes: the byte size of each argument's buffer, in
-# order, as the safety proof bounds them; `link_asm!` checks its declaration
-# against it.
-s2n_asm() {
-    local arch=$1 comment=$2 path=$3 dst=$4 name safe args readable arg size sizes=()
-    name=$(basename "$path")
-    # The theorem's statement: from its `let` to the term's closing backquote.
-    safe=$(awk -v t="let ${name^^}_SUBROUTINE_SAFE " \
-        'index($0, t) == 1 { p = 1 } p { sub("//.*", ""); print } p && /`,/ { exit }' \
-        "$s2n/$arch/proofs/$name.ml" | tr '\n' ' ')
-    if [[ -z "$safe" ]]; then
-        echo "vendor: $arch/$path has no memory-safety proof" >&2
-        exit 1
-    fi
-    # The proof bounds every access by `memaccess_inbounds e2 [readable] [writable]`.
-    args=$(rg -o 'C_ARGUMENTS \[([^]]*)\]' -r '$1' <<<"$safe")
-    readable=$(rg -o 'memaccess_inbounds e2\s*\[([^]]*)\]' -r '$1' <<<"$safe" || true)
-    for arg in ${args//;/ }; do
-        size=$(rg -o "(^|;)\s*$arg,\s*([0-9]+( \* [0-9]+)?)\s*(;|$)" -r '$2' <<<"$readable" || true)
-        if [[ -z "$size" ]]; then
-            echo "vendor: $arch/$path: no bound for \`$arg\` in its safety proof" >&2
-            exit 1
-        fi
-        sizes+=($((size)))
-    done
-    (cd "$s2n" && sha256sum "$arch/$path.S") >>"$out/vendor/UPSTREAM.sha256"
-    local asm
-    asm=$(cpp -P -undef -nostdinc -x assembler-with-cpp -D__ELF__ -DS2N_BN_HIDE_SYMBOLS \
-        -I"$s2n/include" "$s2n/$arch/$path.S" | rg -v '^\s*\.intel_syntax noprefix$')
-    for sym in $(rg -o '^\s*\.globl (\w+)$' -r '$1' <<<"$asm"); do
-        asm=$(sed -E "s/\b$sym\b/tachyon_$sym/g" <<<"$asm")
-    done
-    {
-        echo "$comment s2n-bignum $arch/$path.S at $S2N_COMMIT, preprocessed by tools/vendor.sh."
-        echo "$comment SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0"
-        echo "$asm"
-    } >"$dst"
-    {
-        echo "// From the safety proof of s2n-bignum $arch/$path.S at $S2N_COMMIT."
-        echo "[$(IFS=,; echo "${sizes[*]}")]"
-    } >"${dst%.s}.sizes"
-}
-for f in "${S2N_FUNCTIONS[@]}" "${S2N_ARM_FUNCTIONS[@]}"; do
-    s2n_asm arm // "$f" "$out/vendor/s2n-bignum/aarch64/$(basename "$f").s"
-done
-for f in "${S2N_FUNCTIONS[@]}" "${S2N_X86_FUNCTIONS[@]}"; do
-    name=$(basename "$f")
-    s2n_asm x86 '#' "$f" "$out/vendor/s2n-bignum/x86_64/$name.s"
-    if [[ -f "$s2n/x86/${f}_alt.S" ]]; then
-        s2n_asm x86 '#' "${f}_alt" "$out/vendor/s2n-bignum/x86_64/${name}_alt.s"
-    fi
-done
-cp "$s2n/LICENSE" "$s2n/NOTICE" "$out/vendor/s2n-bignum/"
 
 fetch C2SP/wycheproof "$WYCHEPROOF_COMMIT" wycheproof \
     $(printf "/testvectors_v1/%s.json " "${WYCHEPROOF_FILES[@]}") '/LICENSE'

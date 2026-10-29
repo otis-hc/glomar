@@ -13,6 +13,8 @@ mod soft;
 pub(crate) mod x86;
 
 use crate::block::{BLOCK_LEN, Block};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use crate::platform::cpu::Proof;
 use crate::platform::cpu::{self, ClmulTier};
 use crate::platform::ct::Choice;
 
@@ -34,13 +36,13 @@ pub(crate) enum Order {
 enum Key {
     Soft(u128, cpu::SoftClmul),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    Clmul([u128; 8], usize, x86::Pclmul),
+    Clmul([u128; 8], usize, Proof<cpu::Clmul>),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    Vpclmul256([u128; 16], x86::Vpclmul256),
+    Vpclmul256([u128; 16], Proof<cpu::Vpclmul256>),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    Vpclmul512([u128; 32], x86::Vpclmul512),
+    Vpclmul512([u128; 32], cpu::Vpclmul512),
     #[cfg(target_arch = "aarch64")]
-    Pmull(u128, aarch64::Pmull),
+    Pmull(u128, cpu::Pmull),
 }
 
 /// A POLYVAL or GHASH key with its powers, computed once. Wiped on drop
@@ -60,6 +62,10 @@ impl HashKey {
     /// POLYVAL with the 16-byte key `h`, for about `blocks` blocks of input:
     /// a key used once computes only the powers that input can use.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "const only where detection is compiled out; callers must not depend on it"
+    )]
     pub(crate) fn polyval(h: &Block, blocks: usize) -> Self {
         Self::new(
             u128::from_le_bytes(*h),
@@ -111,10 +117,10 @@ impl HashKey {
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
+    const fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
         let key = match tier {
             ClmulTier::SoftClmul(t) => Key::Soft(h, t),
-            ClmulTier::Pmull(t) => Key::Pmull(h, (&t).into()),
+            ClmulTier::Pmull(t) => Key::Pmull(h, t),
         };
         Self { key, order }
     }
@@ -123,21 +129,21 @@ impl HashKey {
     /// is a copy of the widest variant.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn new(h: u128, order: Order, tier: ClmulTier, blocks: usize) -> Self {
-        let clmul = |p: x86::Pclmul| {
+        let clmul = |p: Proof<cpu::Clmul>| {
             let n = blocks.clamp(1, 8);
             Self {
                 key: Key::Clmul(x86::powers(p, h, n), n, p),
                 order,
             }
         };
-        let wide = |p: x86::Vpclmul256| {
+        let wide = |p: Proof<cpu::Vpclmul256>| {
             if blocks >= 16 {
                 Self {
-                    key: Key::Vpclmul256(x86::powers(p.into(), h, 16), p),
+                    key: Key::Vpclmul256(x86::powers(p, h, 16), p),
                     order,
                 }
             } else {
-                clmul(p.into())
+                clmul(Proof::new(p))
             }
         };
         match tier {
@@ -145,22 +151,13 @@ impl HashKey {
                 key: Key::Soft(h, t),
                 order,
             },
-            ClmulTier::Clmul(t) => clmul((&t).into()),
-            ClmulTier::Vpclmul256(t) => wide((&t).into()),
-            ClmulTier::Vpclmul512(t) => {
-                let p = x86::Vpclmul512::from(&t);
-                if blocks >= 32 {
-                    Self {
-                        key: Key::Vpclmul512(
-                            x86::powers(x86::Vpclmul256::from(p).into(), h, 32),
-                            p,
-                        ),
-                        order,
-                    }
-                } else {
-                    wide(p.into())
-                }
-            }
+            ClmulTier::Clmul(t) => clmul(Proof::new(t)),
+            ClmulTier::Vpclmul256(t) => wide(Proof::new(t)),
+            ClmulTier::Vpclmul512(t) if blocks >= 32 => Self {
+                key: Key::Vpclmul512(x86::powers(t, h, 32), t),
+                order,
+            },
+            ClmulTier::Vpclmul512(t) => wide(Proof::new(t)),
         }
     }
 
@@ -175,9 +172,9 @@ impl HashKey {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Clone, Copy)]
 pub(crate) enum Wide<'a> {
-    W128(&'a [u128; 8], x86::Pclmul),
-    W256(&'a [u128; 16], x86::Vpclmul256),
-    W512(&'a [u128; 32], x86::Vpclmul512),
+    W128(&'a [u128; 8], Proof<cpu::Clmul>),
+    W256(&'a [u128; 16], Proof<cpu::Vpclmul256>),
+    W512(&'a [u128; 32], Proof<cpu::Vpclmul512>),
 }
 
 impl Hash<'_> {
@@ -190,13 +187,13 @@ impl Hash<'_> {
         self.acc = match &self.key.key {
             Key::Soft(h, _) => soft::update(*h, acc, blocks, order),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Key::Clmul(p, n, t) => x86::update128(*t, p.get(..*n).unwrap_or(p), acc, blocks, order),
+            Key::Clmul(p, n, t) => x86::update128(t, p.get(..*n).unwrap_or(p), acc, blocks, order),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Key::Vpclmul256(p, t) => x86::update256(*t, p, acc, blocks, order),
+            Key::Vpclmul256(p, t) => x86::update256(t, p, acc, blocks, order),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Key::Vpclmul512(p, t) => x86::update512(*t, p, acc, blocks, order),
+            Key::Vpclmul512(p, t) => x86::update512(t, p, acc, blocks, order),
             #[cfg(target_arch = "aarch64")]
-            Key::Pmull(h, t) => aarch64::update(*t, *h, acc, blocks, order),
+            Key::Pmull(h, t) => aarch64::update(t, *h, acc, blocks, order),
         };
     }
 
@@ -232,7 +229,7 @@ impl<'a> Hash<'a> {
             Key::Clmul(p, 8, t) => Wide::W128(p, *t),
             Key::Soft(..) | Key::Clmul(..) => return None,
             Key::Vpclmul256(p, t) => Wide::W256(p, *t),
-            Key::Vpclmul512(p, t) => Wide::W512(p, *t),
+            Key::Vpclmul512(p, t) => Wide::W512(p, Proof::new(t)),
         };
         Some((wide, self.acc))
     }

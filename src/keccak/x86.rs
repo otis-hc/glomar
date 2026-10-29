@@ -15,10 +15,8 @@ use crate::platform::simd::arch::{
 use crate::platform::simd::{load_u64x4, load_u64x8, store_u64x4, store_u64x8};
 use crate::platform::zeroize::overwrite;
 
-pub(super) fn permute_bmi1(_: cpu::KeccakBmi1, state: &mut [u64; 25]) {
-    #[allow(unsafe_code, reason = "calls a BMI1 function")]
-    // SAFETY: the token proves BMI1 is available.
-    unsafe {
+cpu::kernel! { KeccakBmi1 =>
+    pub(super) fn permute_bmi1(state: &mut [u64; 25]) {
         permute_scalar_bmi1(state);
     }
 }
@@ -51,18 +49,14 @@ macro_rules! rotl64 {
 }
 use rotl64;
 
-pub(super) fn permute_avx2<const N: usize>(_: cpu::KeccakAvx2, lanes: &mut [[u64; N]; 25]) {
-    #[allow(unsafe_code, reason = "calls an AVX2 function")]
-    // SAFETY: the token proves AVX2 is available.
-    unsafe {
+cpu::kernel! { KeccakAvx2 =>
+    pub(super) fn permute_avx2<const N: usize>(lanes: &mut [[u64; N]; 25]) {
         permute4(lanes);
     }
 }
 
-pub(super) fn permute_avx512<const N: usize>(_: cpu::KeccakAvx512, lanes: &mut [[u64; N]; 25]) {
-    #[allow(unsafe_code, reason = "calls an AVX-512 function")]
-    // SAFETY: the token proves AVX-512 F is available, which implies AVX2.
-    unsafe {
+cpu::kernel! { KeccakAvx512 =>
+    pub(super) fn permute_avx512<const N: usize>(lanes: &mut [[u64; N]; 25]) {
         permute8(lanes);
     }
 }

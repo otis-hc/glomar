@@ -12,146 +12,61 @@ use arch::{
     _mm256_storeu_si256, _mm512_loadu_si512, _mm512_storeu_si512,
 };
 
-type Block = [u8; 16];
-
-#[target_feature(enable = "sse2")]
-pub(crate) fn load128(block: &Block) -> __m128i {
-    #[allow(unsafe_code, reason = "unaligned SSE2 load")]
-    // SAFETY: reads the 16 bytes of `block`.
-    unsafe {
-        _mm_loadu_si128(block.as_ptr().cast())
-    }
+/// Defines loads (`load fn: array => vector`) and stores (`store fn:
+/// vector => array`) through one unaligned load or store intrinsic, for
+/// arrays the size of the vector; any other size fails to compile.
+macro_rules! moves {
+    ($(
+        $feature:literal $intrinsic:ident:
+        $(load $load:ident: $from:ty => $vector:ty;)*
+        $(store $store:ident: $v:ty => $to:ty;)*
+    )+) => {$(
+        $(
+            #[target_feature(enable = $feature)]
+            pub(crate) fn $load(array: &$from) -> $vector {
+                const { assert!(size_of::<$from>() == size_of::<$vector>()) };
+                #[allow(unsafe_code, reason = "unaligned vector load")]
+                // SAFETY: reads `size_of::<$vector>()` bytes, all of `array`.
+                unsafe {
+                    $intrinsic(core::ptr::from_ref(array).cast())
+                }
+            }
+        )*
+        $(
+            #[target_feature(enable = $feature)]
+            pub(crate) fn $store(v: $v) -> $to {
+                const { assert!(size_of::<$to>() == size_of::<$v>()) };
+                let mut out = <$to>::default();
+                #[allow(unsafe_code, reason = "unaligned vector store")]
+                // SAFETY: writes `size_of::<$v>()` bytes, all of `out`.
+                unsafe {
+                    $intrinsic(core::ptr::from_mut(&mut out).cast(), v);
+                }
+                out
+            }
+        )*
+    )+};
 }
 
-#[target_feature(enable = "sse2")]
-pub(crate) fn store128(v: __m128i) -> Block {
-    let mut out = [0; 16];
-    #[allow(unsafe_code, reason = "unaligned SSE2 store")]
-    // SAFETY: writes the 16 bytes of `out`.
-    unsafe {
-        _mm_storeu_si128(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "sse2")]
-pub(crate) fn store_u32x4(v: __m128i) -> [u32; 4] {
-    let mut out = [0; 4];
-    #[allow(unsafe_code, reason = "unaligned SSE2 store")]
-    // SAFETY: writes the 16 bytes of `out`.
-    unsafe {
-        _mm_storeu_si128(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "sse2")]
-pub(crate) fn store_u64x2(v: __m128i) -> [u64; 2] {
-    let mut out = [0; 2];
-    #[allow(unsafe_code, reason = "unaligned SSE2 store")]
-    // SAFETY: writes the 16 bytes of `out`.
-    unsafe {
-        _mm_storeu_si128(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "avx")]
-pub(crate) fn load256(blocks: &[Block; 2]) -> __m256i {
-    #[allow(unsafe_code, reason = "unaligned AVX load")]
-    // SAFETY: reads the 32 bytes of `blocks`.
-    unsafe {
-        _mm256_loadu_si256(blocks.as_ptr().cast())
-    }
-}
-
-#[target_feature(enable = "avx")]
-pub(crate) fn store256(v: __m256i) -> [Block; 2] {
-    let mut out = [[0; 16]; 2];
-    #[allow(unsafe_code, reason = "unaligned AVX store")]
-    // SAFETY: writes the 32 bytes of `out`.
-    unsafe {
-        _mm256_storeu_si256(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "avx512f")]
-pub(crate) fn load512(blocks: &[Block; 4]) -> __m512i {
-    #[allow(unsafe_code, reason = "unaligned AVX-512 load")]
-    // SAFETY: reads the 64 bytes of `blocks`.
-    unsafe {
-        _mm512_loadu_si512(blocks.as_ptr().cast())
-    }
-}
-
-#[target_feature(enable = "avx512f")]
-pub(crate) fn store512(v: __m512i) -> [Block; 4] {
-    let mut out = [[0; 16]; 4];
-    #[allow(unsafe_code, reason = "unaligned AVX-512 store")]
-    // SAFETY: writes the 64 bytes of `out`.
-    unsafe {
-        _mm512_storeu_si512(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "avx")]
-pub(crate) fn load_u64x4(lanes: &[u64; 4]) -> __m256i {
-    #[allow(unsafe_code, reason = "unaligned AVX load")]
-    // SAFETY: reads the 32 bytes of `lanes`.
-    unsafe {
-        _mm256_loadu_si256(lanes.as_ptr().cast())
-    }
-}
-
-#[target_feature(enable = "avx")]
-pub(crate) fn store_u64x4(v: __m256i) -> [u64; 4] {
-    let mut out = [0; 4];
-    #[allow(unsafe_code, reason = "unaligned AVX store")]
-    // SAFETY: writes the 32 bytes of `out`.
-    unsafe {
-        _mm256_storeu_si256(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "avx512f")]
-pub(crate) fn load_u64x8(lanes: &[u64; 8]) -> __m512i {
-    #[allow(unsafe_code, reason = "unaligned AVX-512 load")]
-    // SAFETY: reads the 64 bytes of `lanes`.
-    unsafe {
-        _mm512_loadu_si512(lanes.as_ptr().cast())
-    }
-}
-
-#[target_feature(enable = "avx512f")]
-pub(crate) fn store_u64x8(v: __m512i) -> [u64; 8] {
-    let mut out = [0; 8];
-    #[allow(unsafe_code, reason = "unaligned AVX-512 store")]
-    // SAFETY: writes the 64 bytes of `out`.
-    unsafe {
-        _mm512_storeu_si512(out.as_mut_ptr().cast(), v);
-    }
-    out
-}
-
-#[target_feature(enable = "avx")]
-pub(crate) fn load_i16x16(lanes: &[i16; 16]) -> __m256i {
-    #[allow(unsafe_code, reason = "unaligned AVX load")]
-    // SAFETY: reads the 32 bytes of `lanes`.
-    unsafe {
-        _mm256_loadu_si256(lanes.as_ptr().cast())
-    }
-}
-
-#[target_feature(enable = "avx")]
-pub(crate) fn store_i16x16(v: __m256i) -> [i16; 16] {
-    let mut out = [0; 16];
-    #[allow(unsafe_code, reason = "unaligned AVX store")]
-    // SAFETY: writes the 32 bytes of `out`.
-    unsafe {
-        _mm256_storeu_si256(out.as_mut_ptr().cast(), v);
-    }
-    out
+moves! {
+    "sse2" _mm_loadu_si128:
+        load load128: [u8; 16] => __m128i;
+    "sse2" _mm_storeu_si128:
+        store store128: __m128i => [u8; 16];
+        store store_u32x4: __m128i => [u32; 4];
+        store store_u64x2: __m128i => [u64; 2];
+    "avx" _mm256_loadu_si256:
+        load load256: [[u8; 16]; 2] => __m256i;
+        load load_u64x4: [u64; 4] => __m256i;
+        load load_i16x16: [i16; 16] => __m256i;
+    "avx" _mm256_storeu_si256:
+        store store256: __m256i => [[u8; 16]; 2];
+        store store_u64x4: __m256i => [u64; 4];
+        store store_i16x16: __m256i => [i16; 16];
+    "avx512f" _mm512_loadu_si512:
+        load load512: [[u8; 16]; 4] => __m512i;
+        load load_u64x8: [u64; 8] => __m512i;
+    "avx512f" _mm512_storeu_si512:
+        store store512: __m512i => [[u8; 16]; 4];
+        store store_u64x8: __m512i => [u64; 8];
 }

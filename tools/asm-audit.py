@@ -124,7 +124,6 @@ REVIEWED = {
 }
 # Not in Table 1, accepted after review only inside functions whose names
 # start with one of the given prefixes.
-S2N_P521 = ("tachyon_bignum_", "tachyon_p521_", "Lp521_")
 SCOPED = {
     "xchg": (
         ("tachyon_crypto::platform::cpu::", "tachyon_crypto::platform::valgrind::"),
@@ -134,8 +133,6 @@ SCOPED = {
         ("<tachyon_crypto::aead::limits::", "tachyon_crypto::aead::limits::"),
         "an AEAD key's usage counters, charged from public lengths only",
     ),
-    "stc": (S2N_P521, "sets CF, no data operand; covered by s2n-bignum's constant-time proof"),
-    "cmc": (S2N_P521, "complements CF, no data operand; covered by s2n-bignum's constant-time proof"),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
 # String instructions under `rep` (REP_MOVSB etc. in Table 1).

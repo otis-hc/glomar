@@ -1,9 +1,7 @@
 //! NIST P-384 (SP 800-186 §3.2.1.4), also SEC 2's secp384r1.
 
-use super::point::Point;
 use super::{Affine, Curve};
 use crate::field::{hex, montgomery, sqrt_exponent};
-use crate::platform::ct::Choice;
 
 mod fe {
     use super::montgomery;
@@ -58,11 +56,4 @@ impl Curve for P384 {
     const N_BITS: u32 = 384;
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
-
-    fn mul(k: &Scalar, p: &Affine<Self>) -> (Affine<Self>, Choice) {
-        s2n_bignum_or!(
-            super::s2n_mul(k, p, crate::s2n_bignum::p384::mul),
-            Point::from_affine(p).mul(k).to_affine(),
-        )
-    }
 }

@@ -172,7 +172,7 @@ fn rejects_non_canonical_public_key() {
     p_plus_one[31] = 0x7f;
 
     let s: [u8; 32] = core::array::from_fn(|i| if i == 0 { 7 } else { 0 });
-    let r = mul_base_encoded(Scalar::from_bytes_mod_order(&s));
+    let r = Point::mul_base(Scalar::from_bytes_mod_order(&s)).encode();
     let sig: std::vec::Vec<u8> = r.iter().chain(&s).copied().collect();
 
     assert!(ring_verifies(&p_plus_one, b"any", &sig));
@@ -199,7 +199,7 @@ fn hedged_signatures_interoperate() {
     let prefix = &::sha2::Sha512::digest(seed)[32..];
     let hedged = &::sha2::Sha512::digest([prefix, &z].concat())[..32];
     let r = ::sha2::Sha512::digest([hedged, &msg].concat());
-    let r = mul_base_encoded(Scalar::from_bytes_wide(&r.into()));
+    let r = Point::mul_base(Scalar::from_bytes_wide(&r.into())).encode();
     let sig = secret.sign_hedged(&public_key, &msg, &z);
     assert_eq!(sig[..32], r);
 

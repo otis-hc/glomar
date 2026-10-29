@@ -9,7 +9,7 @@ mod kernels;
 
 use super::{Block, MAX_ROUNDS};
 use crate::block::{Counter, Direction};
-use crate::platform::cpu;
+use crate::platform::cpu::{self, Proof};
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_aesdec_si128, _mm_aesdeclast_si128, _mm_aesenc_si128,
     _mm_aesenclast_si128, _mm_aesimc_si128, _mm_cvtsi128_si32, _mm_set_epi8, _mm_set1_epi32,
@@ -21,72 +21,6 @@ use crate::platform::simd::arch::{
 };
 use crate::platform::simd::{load128, load256, load512, store128, store256, store512};
 use crate::platform::zeroize::Zeroize;
-
-/// Proof that AES-NI and SSSE3 are usable: every tier of this module
-/// implies them.
-#[derive(Clone, Copy)]
-pub(super) struct Aesni(());
-
-/// Proof that AES-NI, SSSE3 and AVX are usable.
-#[derive(Clone, Copy)]
-pub(super) struct AesniAvx(());
-
-/// Proof that VAES on 256-bit registers (with AVX2) is usable.
-#[derive(Clone, Copy)]
-pub(super) struct Vaes256(());
-
-/// Proof that VAES on 512-bit registers (with AVX-512 F/BW) is usable.
-#[derive(Clone, Copy)]
-pub(super) struct Vaes512(());
-
-impl From<&cpu::AesNi> for Aesni {
-    fn from(_: &cpu::AesNi) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::AesNiAvx> for Aesni {
-    fn from(_: &cpu::AesNiAvx) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::AesNiAvx> for AesniAvx {
-    fn from(_: &cpu::AesNiAvx) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::Vaes256> for Aesni {
-    fn from(_: &cpu::Vaes256) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::Vaes512> for Aesni {
-    fn from(_: &cpu::Vaes512) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::Vaes256> for Vaes256 {
-    fn from(_: &cpu::Vaes256) -> Self {
-        Self(())
-    }
-}
-
-/// AVX-512 F implies AVX2.
-impl From<&cpu::Vaes512> for Vaes256 {
-    fn from(_: &cpu::Vaes512) -> Self {
-        Self(())
-    }
-}
-
-impl From<&cpu::Vaes512> for Vaes512 {
-    fn from(_: &cpu::Vaes512) -> Self {
-        Self(())
-    }
-}
 
 /// The cipher's round keys and the Equivalent Inverse Cipher's. Aligned so
 /// that the kernels' round-key loads never split a cache line.
@@ -105,18 +39,22 @@ impl RoundKeys {
 
     /// Expands `key` into these zero keys, with the decryption round keys
     /// only if `decrypts`.
-    pub(super) fn expand(&mut self, _: Aesni, key: &[u8], rounds: usize, decrypts: bool) {
-        #[allow(unsafe_code, reason = "calls an AES-NI function")]
-        // SAFETY: `Aesni` proves AES-NI and SSSE3 are available.
-        unsafe {
-            expand_ni(key, &mut self.enc);
-        }
+    pub(super) fn expand(
+        &mut self,
+        token: impl cpu::Proves<cpu::AesNi>,
+        key: &[u8],
+        rounds: usize,
+        decrypts: bool,
+    ) {
+        expand_keys(token, key, rounds, decrypts, self);
+    }
+}
+
+cpu::kernel! { AesNi =>
+    fn expand_keys(key: &[u8], rounds: usize, decrypts: bool, keys: &mut RoundKeys) {
+        expand_ni(key, &mut keys.enc);
         if decrypts {
-            #[allow(unsafe_code, reason = "calls an AES-NI function")]
-            // SAFETY: `Aesni` proves AES-NI is available.
-            unsafe {
-                inverse_keys(&self.enc, rounds, &mut self.dec);
-            }
+            inverse_keys(&keys.enc, rounds, &mut keys.dec);
         }
     }
 }
@@ -130,67 +68,51 @@ impl Drop for RoundKeys {
     }
 }
 
-pub(super) fn encrypt(_: Aesni, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls an AES-NI function")]
-    // SAFETY: `Aesni` proves AES-NI is available.
-    unsafe {
+cpu::kernel! { AesNi =>
+    pub(super) fn encrypt(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         encrypt128(&keys.enc, rounds, blocks);
     }
 }
 
-pub(super) fn decrypt(_: Aesni, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls an AES-NI function")]
-    // SAFETY: `Aesni` proves AES-NI is available.
-    unsafe {
+cpu::kernel! { AesNi =>
+    pub(super) fn decrypt(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         decrypt128(&keys.dec, rounds, blocks);
     }
 }
 
-pub(super) fn encrypt_avx(_: AesniAvx, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
-    // SAFETY: `AesniAvx` proves AES-NI and AVX are available.
-    unsafe {
+cpu::kernel! { AesNiAvx =>
+    pub(super) fn encrypt_avx(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         encrypt128v(&keys.enc, rounds, blocks);
     }
 }
 
-pub(super) fn decrypt_avx(_: AesniAvx, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
-    // SAFETY: `AesniAvx` proves AES-NI and AVX are available.
-    unsafe {
+cpu::kernel! { AesNiAvx =>
+    pub(super) fn decrypt_avx(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         decrypt128v(&keys.dec, rounds, blocks);
     }
 }
 
-pub(super) fn encrypt_vaes256(_: Vaes256, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls a VAES function")]
-    // SAFETY: the token proves AES-NI, AVX2 and VAES are available.
-    unsafe {
-        encrypt_v256(&keys.enc, rounds, blocks);
+cpu::kernel! { Vaes256 =>
+    pub(super) fn encrypt_vaes256(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+        encrypt128(&keys.enc, rounds, encrypt256(&keys.enc, rounds, blocks));
     }
 }
 
-pub(super) fn decrypt_vaes256(_: Vaes256, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls a VAES function")]
-    // SAFETY: the token proves AES-NI, AVX2 and VAES are available.
-    unsafe {
-        decrypt_v256(&keys.dec, rounds, blocks);
+cpu::kernel! { Vaes256 =>
+    pub(super) fn decrypt_vaes256(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+        decrypt128(&keys.dec, rounds, decrypt256(&keys.dec, rounds, blocks));
     }
 }
 
-pub(super) fn encrypt_vaes512(_: Vaes512, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls a VAES function")]
-    // SAFETY: the token proves AES-NI, AVX-512 F/BW and VAES are available.
-    unsafe {
-        encrypt_v512(&keys.enc, rounds, blocks);
+cpu::kernel! { Vaes512 =>
+    pub(super) fn encrypt_vaes512(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+        encrypt128(&keys.enc, rounds, encrypt512(&keys.enc, rounds, blocks));
     }
 }
 
-pub(super) fn decrypt_vaes512(_: Vaes512, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls a VAES function")]
-    // SAFETY: the token proves AES-NI, AVX-512 F/BW and VAES are available.
-    unsafe {
-        decrypt_v512(&keys.dec, rounds, blocks);
+cpu::kernel! { Vaes512 =>
+    pub(super) fn decrypt_vaes512(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+        decrypt128(&keys.dec, rounds, decrypt512(&keys.dec, rounds, blocks));
     }
 }
 
@@ -209,21 +131,10 @@ pub(super) fn block(
         Direction::Decrypt => &keys.dec,
     };
     match width {
-        Width::W128(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI function")]
-            // SAFETY: `Aesni` proves AES-NI.
-            unsafe {
-                one128(keys, rounds, direction, block)
-            }
-        }
-        Width::W128Avx(_) | Width::W256(_) | Width::W512(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
-            // SAFETY: each of these tiers proves AES-NI and AVX (AVX2 and
-            // AVX-512 F imply it).
-            unsafe {
-                one128v(keys, rounds, direction, block)
-            }
-        }
+        Width::W128(t) => one128(t, keys, rounds, direction, block),
+        Width::W128Avx(t) => one128v(t, keys, rounds, direction, block),
+        Width::W256(t) => one128v(t, keys, rounds, direction, block),
+        Width::W512(t) => one128v(t, keys, rounds, direction, block),
     }
 }
 
@@ -238,34 +149,10 @@ pub(super) fn ctr(
 ) -> usize {
     let keys = &keys.enc;
     match width {
-        Width::W128(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
-            // SAFETY: `Aesni` proves AES-NI and SSSE3.
-            unsafe {
-                kernels::ctr128(keys, rounds, counter, kind, blocks)
-            }
-        }
-        Width::W128Avx(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
-            // SAFETY: `AesniAvx` proves AES-NI, SSSE3 and AVX.
-            unsafe {
-                kernels::ctr128v(keys, rounds, counter, kind, blocks)
-            }
-        }
-        Width::W256(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
-            // SAFETY: `Vaes256` proves AES-NI, AVX2 and VAES.
-            unsafe {
-                kernels::ctr256(keys, rounds, counter, kind, blocks)
-            }
-        }
-        Width::W512(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
-            // SAFETY: `Vaes512` proves AES-NI, AVX-512 F/BW and VAES.
-            unsafe {
-                kernels::ctr512(keys, rounds, counter, kind, blocks)
-            }
-        }
+        Width::W128(t) => kernels::ctr128(t, keys, rounds, counter, kind, blocks),
+        Width::W128Avx(t) => kernels::ctr128v(t, keys, rounds, counter, kind, blocks),
+        Width::W256(t) => kernels::ctr256(t, keys, rounds, counter, kind, blocks),
+        Width::W512(t) => kernels::ctr512(t, keys, rounds, counter, kind, blocks),
     }
 }
 
@@ -283,34 +170,10 @@ pub(super) fn xex(
         Direction::Decrypt => &keys.dec,
     };
     match width {
-        Width::W128(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
-            // SAFETY: `Aesni` proves AES-NI and SSSE3.
-            unsafe {
-                kernels::xex128(keys, rounds, direction, tweak, blocks)
-            }
-        }
-        Width::W128Avx(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI and AVX function")]
-            // SAFETY: `AesniAvx` proves AES-NI, SSSE3 and AVX.
-            unsafe {
-                kernels::xex128v(keys, rounds, direction, tweak, blocks)
-            }
-        }
-        Width::W256(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
-            // SAFETY: `Vaes256` proves AES-NI, AVX2 and VAES.
-            unsafe {
-                kernels::xex256(keys, rounds, direction, tweak, blocks)
-            }
-        }
-        Width::W512(_) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI or VAES function")]
-            // SAFETY: `Vaes512` proves AES-NI, AVX-512 F/BW and VAES.
-            unsafe {
-                kernels::xex512(keys, rounds, direction, tweak, blocks)
-            }
-        }
+        Width::W128(t) => kernels::xex128(t, keys, rounds, direction, tweak, blocks),
+        Width::W128Avx(t) => kernels::xex128v(t, keys, rounds, direction, tweak, blocks),
+        Width::W256(t) => kernels::xex256(t, keys, rounds, direction, tweak, blocks),
+        Width::W512(t) => kernels::xex512(t, keys, rounds, direction, tweak, blocks),
     }
 }
 
@@ -327,71 +190,39 @@ pub(super) fn gctr_ghash(
 ) -> (usize, u128) {
     use crate::polyval::Wide;
     let keys = &keys.enc;
-    let first8 = |p: &[u128]| *p.first_chunk::<8>().unwrap_or(&[0; 8]);
+    // The first eight powers, for a 128-bit cipher.
+    let narrow = |ghash| match ghash {
+        Wide::W128(p, c) => (p, c),
+        Wide::W256(p, c) => (p.first_chunk().unwrap_or(&[0; 8]), Proof::new(c)),
+        Wide::W512(p, c) => (p.first_chunk().unwrap_or(&[0; 8]), Proof::new(c)),
+    };
     match (width, ghash) {
-        (Width::W128Avx(_), ghash) => {
-            let p = match ghash {
-                Wide::W128(p, _) => p,
-                Wide::W256(p, _) => p.first_chunk().unwrap_or(&[0; 8]),
-                Wide::W512(p, _) => p.first_chunk().unwrap_or(&[0; 8]),
-            };
-            #[allow(unsafe_code, reason = "calls an AES-NI, AVX and PCLMULQDQ function")]
-            // SAFETY: `AesniAvx` proves AES-NI, SSSE3 and AVX; every `Wide`
-            // proves PCLMULQDQ.
-            unsafe {
-                kernels::gcm128v(keys, rounds, p, acc, counter, blocks, direction)
-            }
+        (Width::W512(a), Wide::W512(p, c)) => {
+            kernels::gcm512((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
-        (Width::W512(_), Wide::W512(p, _)) => {
-            #[allow(unsafe_code, reason = "calls a VAES and VPCLMULQDQ function")]
-            // SAFETY: `Vaes512` and `Vpclmul512` prove AES-NI, AVX-512 F/BW,
-            // VAES and VPCLMULQDQ.
-            unsafe {
-                kernels::gcm512(keys, rounds, p, acc, counter, blocks, direction)
-            }
+        (Width::W512(a), Wide::W256(p, c)) => {
+            kernels::gcm256((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
-        (Width::W256(_) | Width::W512(_), Wide::W256(p, _)) => {
-            #[allow(unsafe_code, reason = "calls a VAES and VPCLMULQDQ function")]
-            // SAFETY: both widths prove AES-NI, AVX2 and VAES; `Vpclmul256`
-            // proves VPCLMULQDQ.
-            unsafe {
-                kernels::gcm256(keys, rounds, p, acc, counter, blocks, direction)
-            }
+        (Width::W256(a), Wide::W256(p, c)) => {
+            kernels::gcm256((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
-        (Width::W256(_), Wide::W512(p, _)) => {
-            let p = *p.first_chunk::<16>().unwrap_or(&[0; 16]);
-            #[allow(unsafe_code, reason = "calls a VAES and VPCLMULQDQ function")]
-            // SAFETY: `Vaes256` proves AES-NI, AVX2 and VAES; `Vpclmul512`
-            // proves VPCLMULQDQ.
-            unsafe {
-                kernels::gcm256(keys, rounds, &p, acc, counter, blocks, direction)
-            }
+        (Width::W256(a), Wide::W512(p, c)) => {
+            let p = p.first_chunk().unwrap_or(&[0; 16]);
+            kernels::gcm256((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
-        (_, Wide::W128(p, _)) => {
-            #[allow(unsafe_code, reason = "calls an AES-NI and PCLMULQDQ function")]
-            // SAFETY: every width proves AES-NI and SSSE3; `Pclmul` proves
-            // PCLMULQDQ.
-            unsafe {
-                kernels::gcm128(keys, rounds, p, acc, counter, blocks, direction)
-            }
+        (Width::W512(a), Wide::W128(p, c)) => {
+            kernels::gcm128((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
-        (Width::W128(_), Wide::W256(p, _)) => {
-            let p = first8(p);
-            #[allow(unsafe_code, reason = "calls an AES-NI and PCLMULQDQ function")]
-            // SAFETY: `Aesni` proves AES-NI and SSSE3; `Vpclmul256` proves
-            // PCLMULQDQ.
-            unsafe {
-                kernels::gcm128(keys, rounds, &p, acc, counter, blocks, direction)
-            }
+        (Width::W256(a), Wide::W128(p, c)) => {
+            kernels::gcm128((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
-        (Width::W128(_), Wide::W512(p, _)) => {
-            let p = first8(p);
-            #[allow(unsafe_code, reason = "calls an AES-NI and PCLMULQDQ function")]
-            // SAFETY: `Aesni` proves AES-NI and SSSE3; `Vpclmul512` proves
-            // PCLMULQDQ.
-            unsafe {
-                kernels::gcm128(keys, rounds, &p, acc, counter, blocks, direction)
-            }
+        (Width::W128Avx(a), ghash) => {
+            let (p, c) = narrow(ghash);
+            kernels::gcm128v((a, c), keys, rounds, (p, acc), counter, blocks, direction)
+        }
+        (Width::W128(a), ghash) => {
+            let (p, c) = narrow(ghash);
+            kernels::gcm128((a, c), keys, rounds, (p, acc), counter, blocks, direction)
         }
     }
 }
@@ -399,30 +230,10 @@ pub(super) fn gctr_ghash(
 /// The register width of a hardware tier, with the proof that it is usable.
 #[derive(Clone, Copy)]
 pub(super) enum Width {
-    W128(Aesni),
-    W128Avx(AesniAvx),
-    W256(Vaes256),
-    W512(Vaes512),
-}
-
-#[target_feature(enable = "aes,avx2,vaes")]
-fn encrypt_v256(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    encrypt128(enc, rounds, encrypt256(enc, rounds, blocks));
-}
-
-#[target_feature(enable = "aes,avx2,vaes")]
-fn decrypt_v256(dec: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    decrypt128(dec, rounds, decrypt256(dec, rounds, blocks));
-}
-
-#[target_feature(enable = "aes,avx512f,avx512bw,vaes")]
-fn encrypt_v512(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    encrypt128(enc, rounds, encrypt512(enc, rounds, blocks));
-}
-
-#[target_feature(enable = "aes,avx512f,avx512bw,vaes")]
-fn decrypt_v512(dec: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    decrypt128(dec, rounds, decrypt512(dec, rounds, blocks));
+    W128(Proof<cpu::AesNi>),
+    W128Avx(Proof<cpu::AesNiAvx>),
+    W256(Proof<cpu::Vaes256>),
+    W512(Proof<cpu::Vaes512>),
 }
 
 /// `KeyExpansion` (FIPS 197 §5.2) four words at a time for AES-128 and
@@ -547,38 +358,39 @@ fn store1(v: __m128i) -> [Block; 1] {
 /// Defines a function for [`block`]: one block through every round, by the
 /// decryption round keys when decrypting.
 macro_rules! one {
-    ($name:ident, $features:literal) => {
-        #[target_feature(enable = $features)]
-        fn $name(
-            keys: &[Block; MAX_ROUNDS + 1],
-            rounds: usize,
-            direction: Direction,
-            block: Block,
-        ) -> Block {
-            let [first, ..] = keys;
-            let middle = keys.get(1..rounds).unwrap_or_default();
-            let last = load128(keys.get(rounds).unwrap_or(first));
-            let mut s = _mm_xor_si128(load128(&block), load128(first));
-            match direction {
-                Direction::Encrypt => {
-                    for key in middle {
-                        s = _mm_aesenc_si128(s, load128(key));
+    ($name:ident, $tier:ident) => {
+        cpu::kernel! { $tier =>
+            fn $name(
+                keys: &[Block; MAX_ROUNDS + 1],
+                rounds: usize,
+                direction: Direction,
+                block: Block,
+            ) -> Block {
+                let [first, ..] = keys;
+                let middle = keys.get(1..rounds).unwrap_or_default();
+                let last = load128(keys.get(rounds).unwrap_or(first));
+                let mut s = _mm_xor_si128(load128(&block), load128(first));
+                match direction {
+                    Direction::Encrypt => {
+                        for key in middle {
+                            s = _mm_aesenc_si128(s, load128(key));
+                        }
+                        store128(_mm_aesenclast_si128(s, last))
                     }
-                    store128(_mm_aesenclast_si128(s, last))
-                }
-                Direction::Decrypt => {
-                    for key in middle {
-                        s = _mm_aesdec_si128(s, load128(key));
+                    Direction::Decrypt => {
+                        for key in middle {
+                            s = _mm_aesdec_si128(s, load128(key));
+                        }
+                        store128(_mm_aesdeclast_si128(s, last))
                     }
-                    store128(_mm_aesdeclast_si128(s, last))
                 }
             }
         }
     };
 }
 
-one!(one128, "aes");
-one!(one128v, "aes,avx");
+one!(one128, AesNi);
+one!(one128v, AesNiAvx);
 
 /// Defines a function that runs whole groups of `$lanes` blocks through the
 /// cipher, eight registers at a time, then the rest as one [`batch`], and

@@ -1,6 +1,6 @@
 //! Ed25519 (RFC 8032 §5.1), pure `EdDSA` without context or prehash.
 
-use super::edwards::{decode_affine, mul_base_encoded, mul_double_base_encoded};
+use super::edwards::{Point, decode_affine};
 use super::scalar::Scalar;
 use crate::platform::zeroize::Zeroize;
 use crate::sha2::sha512;
@@ -29,7 +29,7 @@ impl ExpandedSecret {
 
     /// RFC 8032 §5.1.5 step 4: `A = [s]B`, encoded.
     pub(crate) fn public_key(&self) -> [u8; 32] {
-        mul_base_encoded(self.scalar)
+        Point::mul_base(self.scalar).encode()
     }
 
     /// RFC 8032 §5.1.6, deterministic: `r = SHA-512(prefix || M)`.
@@ -57,7 +57,7 @@ impl ExpandedSecret {
         let mut r_wide = sha512(&[prefix, msg]);
         let mut r = Scalar::from_bytes_wide(&r_wide);
         r_wide.zeroize();
-        let big_r = mul_base_encoded(r);
+        let big_r = Point::mul_base(r).encode();
         let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
         let s = k * self.scalar + r;
         r.zeroize();
@@ -87,7 +87,7 @@ pub(crate) fn verify(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) ->
         return false;
     };
     let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
-    mul_double_base_encoded(s, k, (x.negate(), y)) == big_r
+    Point::vartime_mul_double_base(s, k, &Point::from_affine((x.negate(), y))).encode() == big_r
 }
 
 pub(crate) fn halves(bytes: &[u8; 64]) -> [[u8; 32]; 2] {

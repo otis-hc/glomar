@@ -23,26 +23,20 @@ use crate::platform::zeroize::overwrite;
 
 type Block = [u8; 16];
 
-pub(super) fn apply_avx512(_: cpu::ChaChaAvx512, state: &mut [u32; 16], in_out: &mut [u8]) {
-    #[allow(unsafe_code, reason = "calls an AVX-512 function")]
-    // SAFETY: the token proves AVX-512 F is available, which implies AVX2.
-    unsafe {
+cpu::kernel! { ChaChaAvx512 =>
+    pub(super) fn apply_avx512(state: &mut [u32; 16], in_out: &mut [u8]) {
         apply16(state, in_out);
     }
 }
 
-pub(super) fn apply_avx2(_: cpu::ChaChaAvx2, state: &mut [u32; 16], in_out: &mut [u8]) {
-    #[allow(unsafe_code, reason = "calls an AVX2 function")]
-    // SAFETY: the token proves AVX2 is available, which implies SSSE3.
-    unsafe {
+cpu::kernel! { ChaChaAvx2 =>
+    pub(super) fn apply_avx2(state: &mut [u32; 16], in_out: &mut [u8]) {
         apply8(state, in_out);
     }
 }
 
-pub(super) fn apply_ssse3(_: cpu::ChaChaSsse3, state: &mut [u32; 16], in_out: &mut [u8]) {
-    #[allow(unsafe_code, reason = "calls an SSSE3 function")]
-    // SAFETY: the token proves SSSE3 is available.
-    unsafe {
+cpu::kernel! { ChaChaSsse3 =>
+    pub(super) fn apply_ssse3(state: &mut [u32; 16], in_out: &mut [u8]) {
         apply4(state, in_out);
     }
 }

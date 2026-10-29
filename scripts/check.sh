@@ -26,14 +26,13 @@ cargo test --workspace --exclude panic-audit --exclude ct-audit --exclude jitter
 
 # Software only (the hardware paths compiled out), and 32-bit x86, which
 # shares the SIMD code. The CPU running this picks hardware where it can, so
-# the software AES, GHASH and POLYVAL, and s2n-bignum's `_alt` forms (no BMI2
-# or ADX), are tested separately: every module with a `family!` tier in
-# src/platform/cpu.rs, and those built on them.
+# the software AES, GHASH and POLYVAL are tested separately: every module
+# with a tier in src/platform/cpu/mod.rs, and those built on them.
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
     cargo clippy -p tachyon-crypto --all-targets
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg tachyon_static_dispatch" \
     cargo test -p tachyon-crypto --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap:: \
-    curve25519:: curve448:: weierstrass:: signature:: agreement:: s2n_bignum:: keccak:: digest:: \
+    curve25519:: curve448:: weierstrass:: signature:: agreement:: keccak:: digest:: \
     hmac:: hkdf:: sha1:: sha2:: chacha:: poly1305:: mlkem:: kem::
 cargo clippy -p tachyon-crypto --lib --target i686-unknown-linux-gnu
 # `SystemRandom`'s other sources (src/rand.rs): without `std`, and each
@@ -79,9 +78,7 @@ for arch in s390x powerpc64; do
     CARGO_TARGET_DIR="$(target_dir)/$arch" cargo clippy -p tachyon-crypto --all-targets --target "$arch-unknown-linux-gnu"
     CARGO_TARGET_DIR="$(target_dir)/$arch" cargo test -p tachyon-crypto --lib --release --target "$arch-unknown-linux-gnu"
 done
-# AArch64: built, not just checked, so s2n-bignum's ARM assembly is assembled.
 cargo clippy -p tachyon-crypto --lib --target aarch64-linux-android
-cargo build -p tachyon-crypto --lib --target aarch64-linux-android
 # AArch64 Linux under QEMU: every Arm tier (`max`), a CPU without SHA-3 and
 # SHA-512 (Cortex-A53), and software only.
 aarch64_env

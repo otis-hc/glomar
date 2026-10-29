@@ -18,34 +18,26 @@ use crate::platform::zeroize::overwrite;
 
 type Rows = [__m256i; 16];
 
-pub(super) fn ntt(_: cpu::MlKemAvx2, f: &mut Poly) {
-    #[allow(unsafe_code, reason = "calls an AVX2 function")]
-    // SAFETY: the token proves AVX2 is available.
-    unsafe {
+cpu::kernel! { MlKemAvx2 =>
+    pub(super) fn ntt(f: &mut Poly) {
         ntt_avx2(f);
     }
 }
 
-pub(super) fn inverse_ntt(_: cpu::MlKemAvx2, f: &mut Poly) {
-    #[allow(unsafe_code, reason = "calls an AVX2 function")]
-    // SAFETY: the token proves AVX2 is available.
-    unsafe {
+cpu::kernel! { MlKemAvx2 =>
+    pub(super) fn inverse_ntt(f: &mut Poly) {
         inverse_ntt_avx2(f);
     }
 }
 
-pub(super) fn transpose(_: cpu::MlKemAvx2, f: &mut Poly) {
-    #[allow(unsafe_code, reason = "calls an AVX2 function")]
-    // SAFETY: the token proves AVX2 is available.
-    unsafe {
+cpu::kernel! { MlKemAvx2 =>
+    pub(super) fn transpose(f: &mut Poly) {
         transpose_avx2(f);
     }
 }
 
-pub(super) fn inner_product(_: cpu::MlKemAvx2, a: &[Poly], b: &[Poly]) -> Poly {
-    #[allow(unsafe_code, reason = "calls an AVX2 function")]
-    // SAFETY: the token proves AVX2 is available.
-    unsafe {
+cpu::kernel! { MlKemAvx2 =>
+    pub(super) fn inner_product(a: &[Poly], b: &[Poly]) -> Poly {
         inner_product_avx2(a, b)
     }
 }

@@ -12,10 +12,8 @@ use core::arch::aarch64::{uint64x2_t, vdupq_n_u64, veorq_u64};
 #[cfg(not(miri))]
 use core::arch::aarch64::{vbcaxq_u64, veor3q_u64, vrax1q_u64, vxarq_u64};
 
-pub(super) fn permute_sha3<const N: usize>(_: cpu::KeccakSha3, lanes: &mut [[u64; N]; 25]) {
-    #[allow(unsafe_code, reason = "calls a SHA-3 extension function")]
-    // SAFETY: the token proves `FEAT_SHA3` (the `sha3` feature) is available.
-    unsafe {
+cpu::kernel! { KeccakSha3 =>
+    pub(super) fn permute_sha3<const N: usize>(lanes: &mut [[u64; N]; 25]) {
         permute2(lanes);
     }
 }

@@ -235,31 +235,6 @@ pub(crate) fn decode_affine(encoded: &[u8; 32]) -> Option<Affine> {
     Some((x, y))
 }
 
-/// `[s]B`, encoded. Constant time in `s`.
-pub(crate) fn mul_base_encoded(s: Scalar) -> [u8; 32] {
-    s2n_bignum_or!(
-        {
-            let mut bytes = s.to_bytes();
-            let encoded = crate::s2n_bignum::curve25519::edwards25519_mul_base(&bytes);
-            bytes.zeroize();
-            encoded
-        },
-        Point::mul_base(s).encode(),
-    )
-}
-
-/// `[a]B + [b]Q`, encoded. Variable time: public inputs only.
-pub(crate) fn mul_double_base_encoded(a: Scalar, b: Scalar, q: Affine) -> [u8; 32] {
-    s2n_bignum_or!(
-        crate::s2n_bignum::curve25519::edwards25519_mul_double_base(
-            &a.to_bytes(),
-            &b.to_bytes(),
-            &[q.0.to_bytes(), q.1.to_bytes()],
-        ),
-        Point::vartime_mul_double_base(a, b, &Point::from_affine(q)).encode(),
-    )
-}
-
 impl Add for Point {
     type Output = Self;
 

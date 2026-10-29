@@ -24,18 +24,14 @@ use crate::platform::simd::arch::{
 };
 use crate::platform::simd::{load128, load256, store128, store256};
 
-pub(super) fn sha256(_: cpu::ShaNi, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
-    #[allow(unsafe_code, reason = "calls a SHA-NI function")]
-    // SAFETY: the token proves SHA-NI and SSE4.1 are available.
-    unsafe {
+cpu::kernel! { ShaNi =>
+    pub(super) fn sha256(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
         sha256_ni(state, blocks);
     }
 }
 
-pub(super) fn sha512(_: cpu::Sha512Ni, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
-    #[allow(unsafe_code, reason = "calls a SHA512-extension function")]
-    // SAFETY: the token proves the SHA512 extension and AVX2 are available.
-    unsafe {
+cpu::kernel! { Sha512Ni =>
+    pub(super) fn sha512(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
         sha512_ni(state, blocks);
     }
 }

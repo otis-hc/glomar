@@ -21,27 +21,23 @@ has no undefined behaviour, never panics and never reads out of bounds.
 - Safe Rust: `unsafe` is denied crate-wide and allowed per item, with a
   reason, only for the optimiser barriers under `ct` and `zeroize`
   (`src/platform/barrier.rs`: empty `asm!` blocks, or volatile accesses on
-  targets without stable inline asm), and on x86 / x86-64: calls into `#[target_feature]` functions,
-  each behind a token that exists only once the feature is known present
-  (enabled by the target or reported by CPUID); unaligned vector loads and
-  stores of whole arrays (`src/platform/simd.rs`); and `XGETBV` after CPUID
-  reports OSXSAVE. On AArch64: calls into `#[target_feature]` functions
-  behind the same kind of token (enabled by the target or reported in the
-  kernel's `AT_HWCAP`); Advanced SIMD loads and stores of whole arrays
-  (`src/platform/neon.rs`); reading and writing `PSTATE.DIT` once the OS
+  targets without stable inline asm), and the entry into `#[target_feature]`
+  functions: one `unsafe` call inside the `kernel!` macro
+  (`src/platform/cpu/mod.rs`), behind a tier token that exists only once
+  every feature of the tier is known present (enabled by the target, or
+  reported by CPUID on x86 / x86-64 and by the kernel's `AT_HWCAP` on
+  AArch64). Each tier's features are listed once, and `kernel!` enables
+  exactly those; the compiler checks that a tier implies the tiers it claims
+  to, and a test checks each detected tier against `std`'s detection. Also:
+  unaligned vector loads and stores of whole arrays, their sizes checked at
+  compile time (`src/platform/simd.rs`, `src/platform/neon.rs`); `XGETBV`
+  after CPUID reports OSXSAVE; reading and writing `PSTATE.DIT` once the OS
   reports `FEAT_DIT`; and declaring libc's `getauxval` and, on Apple
-  platforms, calling `sysctlbyname` (`src/platform/dit.rs`,
-  `src/platform/cpu.rs`). A token for a 512-bit
-  x86 tier also stands for AVX2, which its tails use, so AVX-512 counts as
-  present only with AVX2. On x86-64 and AArch64 Linux, also the declarations of s2n-bignum's
-  assembly (`src/s2n_bignum/`): every argument is a reference to a
-  fixed-size array and the output a fresh local, which are the buffer sizes
-  and non-aliasing its proofs assume of the caller. Those sizes are checked at
-  compile time against the bounds in each proof, which `tools/vendor.sh`
-  extracts. Under those assumptions
-  each linked function is proven to access only its buffers and stack frame
-  (its `_SUBROUTINE_SAFE` theorem); `tools/vendor.sh` refuses any function
-  without one, which is why P-256 and secp256k1 run on fiat-crypto's Rust only.
+  platforms, calling `sysctlbyname` (`src/platform/cpu/detect.rs`,
+  `src/platform/dit.rs`). A token for a 512-bit x86 tier also stands for
+  AVX2, which its tails use, so AVX-512 counts as present only with AVX2. No assembly is linked: inline `asm!` is limited
+  to the optimisation barriers, `PSTATE.DIT`, Valgrind client requests and
+  the jitter source's AArch64 counter read.
 - Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts
   and integer division. Only the vendored fiat-crypto modules may use `as`.
 - `tools/panic-audit` links the whole public API only if no panic path survives
@@ -67,10 +63,7 @@ flow, memory addresses, or operands of variable-latency instructions.
   operation on secrets sets. The fused
   kernels' counters and tweaks are vector arithmetic, never branches.
   Which implementation runs depends only on CPUID, never on data.
-  s2n-bignum's assembly is proven, by the same theorems, to take branches and
-  memory addresses only from public values (pointers and sizes), assuming
-  every other instruction's timing is data independent, and is checked
-  below like the Rust code. Signature verification (Ed25519, Ed448, ECDSA,
+  Signature verification (Ed25519, Ed448, ECDSA,
   RSA) may be variable time (the Rust paths are): every input to it (key,
   message, signature) is public.
 - RSA signing and decryption share one constant-time core, blinded as in
@@ -170,12 +163,7 @@ flow, memory addresses, or operands of variable-latency instructions.
   for the P-521 and edwards448 scalars; `tools/vendor.sh` generates them
   with fiat's generator, built by the CI run that checked fiat's proofs at
   the pinned commit, after requiring that binary to reproduce every
-  published file it vendors byte for byte. On x86-64 and AArch64 Linux,
-  X25519 and edwards25519 base and double-base scalar multiplication, and
-  P-384/521 scalar multiplication (ECDH and ECDSA signing), are s2n-bignum's
-  assembly, whose object code is machine-checked in HOL Light against a
-  model of the instruction set. The Rust implementations, which run
-  elsewhere and under Miri, are tested against it.
+  published file it vendors byte for byte.
 - Tested: the hand-written code on top (Edwards and Weierstrass points, the
   X25519 and X448 ladders, Ed25519, Ed448, ECDSA, ECDH, RSA and its
   Montgomery arithmetic, SHA-1, SHA-2, Keccak, HMAC, HKDF, AES and its
@@ -283,12 +271,9 @@ flow, memory addresses, or operands of variable-latency instructions.
 
 **Supply chain.** The only runtime dependency is `getrandom` (with the opt-in
 `wasm-js` feature, its wasm-bindgen backend on `wasm32-unknown-unknown`). The fiat-crypto
-and s2n-bignum code is vendored from pinned commits, hash-checked on every
-gate run and reproducible with `tools/vendor.sh --check`. fiat's one
-transformation deletes attribute lines; s2n-bignum's sources are
-C-preprocessed for ELF, their global symbols gain a `tachyon_` prefix, and the
-`.intel_syntax noprefix` directive (`global_asm!`'s default) goes. No
-instruction changes. Oracle crates are dev- and fuzz-only and never ship.
+code is vendored from a pinned commit, hash-checked on every gate run and
+reproducible with `tools/vendor.sh --check`. Its one transformation deletes
+attribute lines. Oracle crates are dev- and fuzz-only and never ship.
 
 ### Requirements on your build
 
@@ -339,10 +324,8 @@ instruction changes. Oracle crates are dev- and fuzz-only and never ship.
   every public operation on secrets sets `PSTATE.DIT` (Data Independent
   Timing) for its duration where the CPU has `FEAT_DIT` (Linux and Android:
   `HWCAP_DIT`; Apple platforms: `hw.optional.arm.FEAT_DIT`, and every
-  Apple silicon Mac), and restores the caller's value; s2n-bignum's
-  AArch64 constant time relies on it. Elsewhere (Windows, the BSDs) DIT is
-  not set. The gate assembles s2n-bignum's AArch64 code but does not run
-  it.
+  Apple silicon Mac), and restores the caller's value. Elsewhere (Windows,
+  the BSDs) DIT is not set.
 
 ### Out of scope
 

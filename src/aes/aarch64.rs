@@ -27,49 +27,28 @@ impl RoundKeys {
     }
 }
 
-/// Proof that the AES extension is usable.
-#[derive(Clone, Copy)]
-pub(super) struct ArmAes(());
-
-impl From<&cpu::ArmAes> for ArmAes {
-    fn from(_: &cpu::ArmAes) -> Self {
-        Self(())
-    }
-}
-
 impl Drop for RoundKeys {
     fn drop(&mut self) {
         overwrite(&mut self.0, [[0; 16]; MAX_ROUNDS + 1]);
     }
 }
 
-pub(super) fn encrypt(_: ArmAes, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls an AES-extension function")]
-    // SAFETY: the token proves the AES extension is available.
-    unsafe {
+cpu::kernel! { ArmAes =>
+    pub(super) fn encrypt(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         crypt(&keys.0, rounds, blocks, true);
     }
 }
 
-pub(super) fn decrypt(_: ArmAes, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
-    #[allow(unsafe_code, reason = "calls an AES-extension function")]
-    // SAFETY: the token proves the AES extension is available.
-    unsafe {
-        decrypt_inverse(&keys.0, rounds, blocks);
+cpu::kernel! { ArmAes =>
+    pub(super) fn decrypt(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+        let mut dec = inverse_keys(&keys.0, rounds);
+        crypt(&dec, rounds, blocks, false);
+        overwrite(&mut dec, [[0; 16]; MAX_ROUNDS + 1]);
     }
 }
 
-#[target_feature(enable = "aes")]
-fn decrypt_inverse(enc: &[Block; MAX_ROUNDS + 1], rounds: usize, blocks: &mut [Block]) {
-    let mut dec = inverse_keys(enc, rounds);
-    crypt(&dec, rounds, blocks, false);
-    overwrite(&mut dec, [[0; 16]; MAX_ROUNDS + 1]);
-}
-
-fn sub_word(_: cpu::ArmAes, word: u32) -> u32 {
-    #[allow(unsafe_code, reason = "calls an AES-extension function")]
-    // SAFETY: the token proves the AES extension is available.
-    unsafe {
+cpu::kernel! { ArmAes =>
+    fn sub_word(word: u32) -> u32 {
         sub_word_aese(word)
     }
 }

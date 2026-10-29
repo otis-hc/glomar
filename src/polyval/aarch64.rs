@@ -8,20 +8,8 @@ use crate::block::Block;
 use crate::platform::cpu;
 use core::arch::aarch64::vmull_p64;
 
-/// Proof that PMULL is usable.
-#[derive(Clone, Copy)]
-pub(crate) struct Pmull(());
-
-impl From<&cpu::Pmull> for Pmull {
-    fn from(_: &cpu::Pmull) -> Self {
-        Self(())
-    }
-}
-
-pub(super) fn update(_: Pmull, h: u128, acc: u128, blocks: &[Block], order: Order) -> u128 {
-    #[allow(unsafe_code, reason = "calls a PMULL function")]
-    // SAFETY: the token proves PMULL (the `aes` feature) is available.
-    unsafe {
+cpu::kernel! { Pmull =>
+    pub(super) fn update(h: u128, acc: u128, blocks: &[Block], order: Order) -> u128 {
         update_pmull(h, acc, blocks, order)
     }
 }

@@ -33,8 +33,8 @@ fn affine<C: Curve>(p: &Point<C>) -> Option<Vec<u8>> {
 }
 
 /// `G` is on the curve with order `n`; doubling, adding and both scalar
-/// multiplications agree; `C::mul` (s2n-bignum's where linked) matches
-/// the Rust ladder; and every SEC 1 form of a point decodes to it.
+/// multiplications agree; `C::mul` matches `Point::mul`; and every SEC 1
+/// form of a point decodes to it.
 fn group_laws<C: Curve>() {
     let g = Point::from_affine(&C::G);
     assert!(Affine::<C>::decode(&encoded(&C::G)).is_some());

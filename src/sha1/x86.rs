@@ -21,10 +21,8 @@ use crate::platform::simd::arch::{
 };
 use crate::platform::simd::{load128, store128};
 
-pub(super) fn sha1(_: cpu::Sha1Ni, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
-    #[allow(unsafe_code, reason = "calls a SHA-NI function")]
-    // SAFETY: the token proves SHA-NI and SSE4.1 are available.
-    unsafe {
+cpu::kernel! { Sha1Ni =>
+    pub(super) fn sha1(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
         sha1_ni(state, blocks);
     }
 }
