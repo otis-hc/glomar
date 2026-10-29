@@ -4,6 +4,7 @@
 //! secret amounts. The GCD follows `aws-lc`'s `bn_gcd_consttime`.
 
 use super::{MAX_LIMBS, add_masked, borrow, mask, shl1, sub_masked};
+use crate::platform::array::copy;
 
 /// A public divisor `1 < d < 2^18` and `floor(2^50 / d)`.
 #[derive(Clone, Copy)]
@@ -169,10 +170,6 @@ pub(crate) fn abs_diff(x: &[u64], y: &[u64], out: &mut [u64]) {
 
 fn low_bit(x: &[u64]) -> u64 {
     x.first().copied().unwrap_or(0) & 1
-}
-
-fn copy(dst: &mut [u64], src: &[u64]) {
-    dst.iter_mut().zip(src).for_each(|(d, &s)| *d = s);
 }
 
 /// `x = y` if `bit` is 1.

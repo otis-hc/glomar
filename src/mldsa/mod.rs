@@ -7,7 +7,9 @@ mod poly;
 #[cfg(test)]
 mod tests;
 
+use crate::bits::poly_len;
 use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge, shake256_into};
+use crate::platform::array::copy;
 use crate::platform::ct::{Choice, bytes_equal, declassify};
 use crate::platform::zeroize::{Zeroize, overwrite};
 use poly::{D, GAMMA2_32, GAMMA2_88, N, Poly, Q};
@@ -104,27 +106,15 @@ impl ParameterSet {
     }
 
     pub(crate) const fn pk_len(self) -> usize {
-        match self {
-            Self::MlDsa44 => 1312,
-            Self::MlDsa65 => 1952,
-            Self::MlDsa87 => 2592,
-        }
+        dispatch!(self, pk_len())
     }
 
     pub(crate) const fn sk_len(self) -> usize {
-        match self {
-            Self::MlDsa44 => 2560,
-            Self::MlDsa65 => 4032,
-            Self::MlDsa87 => 4896,
-        }
+        dispatch!(self, sk_len())
     }
 
     pub(crate) const fn sig_len(self) -> usize {
-        match self {
-            Self::MlDsa44 => 2420,
-            Self::MlDsa65 => 3309,
-            Self::MlDsa87 => 4627,
-        }
+        dispatch!(self, sig_len())
     }
 
     /// `ML-DSA.KeyGen_internal(ξ)` (Algorithm 6), writing `pk_len` and
@@ -331,7 +321,7 @@ fn sign<const K: usize, const L: usize>(
         // Algorithm 34, `ExpandMask`.
         y = core::array::from_fn(|i| {
             let nonce = kappa.wrapping_add(u16::try_from(i).unwrap_or(0));
-            let mut bytes = [0; const_poly_len(MAX_Z_BITS)];
+            let mut bytes = [0; poly_len(MAX_Z_BITS)];
             let bytes = bytes.get_mut(..poly_len(z_bits)).unwrap_or_default();
             shake256_into(&[&rho2, &nonce.to_le_bytes()], bytes);
             let f = encode::unpack(bytes, gamma1.wrapping_sub(1), gamma1, z_bits).0;
@@ -477,7 +467,7 @@ fn public_key<const K: usize, const L: usize>(p: &Params, sk: &[u8], pk: &mut [u
 fn commitment_hash<const K: usize>(p: &Params, mu: &[u8; 64], w1: &[Poly; K]) -> [u8; 64] {
     let mut sponge = Sponge::<RATE_256>::new();
     sponge.update(mu);
-    let mut bytes = [0; const_poly_len(MAX_W1_BITS)];
+    let mut bytes = [0; poly_len(MAX_W1_BITS)];
     let bytes = bytes.get_mut(..poly_len(p.w1_bits)).unwrap_or_default();
     for w1 in w1 {
         encode::simple_pack(w1, p.w1_bits, bytes);
@@ -515,20 +505,25 @@ fn zip_map<T, const M: usize>(
     core::array::from_fn(|_| out.next().unwrap_or([0; N]))
 }
 
-/// The bytes of one polynomial packed at `bits` bits a coefficient.
-fn poly_len(bits: u32) -> usize {
-    usize::try_from(bits).unwrap_or(0).wrapping_mul(32)
+/// `pkEncode` (Algorithm 22): `ρ`, then `t1`.
+const fn pk_len<const K: usize, const L: usize>(_: &Params) -> usize {
+    K.wrapping_mul(T1_BYTES).wrapping_add(32)
 }
 
-/// [`poly_len`] for array lengths, summed: `u32` has no const conversion
-/// to `usize`.
-const fn const_poly_len(bits: u32) -> usize {
-    let (mut len, mut left) = (0usize, bits);
-    while left > 0 {
-        len = len.wrapping_add(32);
-        left = left.wrapping_sub(1);
-    }
-    len
+/// `skEncode` (Algorithm 24): `ρ`, `K`, `tr`, then `s1`, `s2` and `t0`.
+const fn sk_len<const K: usize, const L: usize>(p: &Params) -> usize {
+    let s = K.wrapping_add(L).wrapping_mul(poly_len(p.eta_bits));
+    s.wrapping_add(K.wrapping_mul(T0_BYTES)).wrapping_add(128)
+}
+
+/// `sigEncode` (Algorithm 26): `c̃`, `z` at `bitlen(γ1 - 1) + 1` bits, then
+/// the hint's `ω + K` bytes.
+const fn sig_len<const K: usize, const L: usize>(p: &Params) -> usize {
+    let z = L.wrapping_mul(poly_len(p.gamma1_bits.wrapping_add(1)));
+    p.c_tilde_len
+        .wrapping_add(z)
+        .wrapping_add(p.omega)
+        .wrapping_add(K)
 }
 
 /// [`ParameterSet::fits`] for one set's parameters.
@@ -554,10 +549,6 @@ impl<'a> Cursor<'a> {
         self.0 = tail;
         head
     }
-}
-
-fn copy(dst: &mut [u8], src: &[u8]) {
-    dst.iter_mut().zip(src).for_each(|(d, &s)| *d = s);
 }
 
 fn array<const M: usize>(src: &[u8]) -> [u8; M] {

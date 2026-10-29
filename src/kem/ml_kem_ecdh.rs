@@ -10,6 +10,7 @@ use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
 use crate::keccak::sponge::{sha3_256, shake256_into};
 use crate::mlkem::ParameterSet;
+use crate::platform::array::copy;
 use crate::platform::zeroize::Zeroize;
 use crate::weierstrass::p256::P256;
 use crate::weierstrass::p384::P384;
@@ -294,8 +295,4 @@ impl Encapsulate for EncapsulationKey {
         }
         Ok(kem.combiner(&mut ss_pq, &mut ss_t, ct_t, self.ek_t()))
     }
-}
-
-fn copy(out: &mut [u8], bytes: &[u8]) {
-    out.iter_mut().zip(bytes).for_each(|(o, &b)| *o = b);
 }

@@ -6,6 +6,7 @@ use crate::encoding::{
     AsBigEndian, AsDer, Curve448SeedBin, Curve25519SeedBin, Pkcs8V1Der, Pkcs8V2Der,
 };
 use crate::error::{KeyRejected, Unspecified};
+use crate::platform::array::ArrayBuf;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::{curve448, curve25519, pkcs8};
@@ -218,10 +219,7 @@ macro_rules! key_pair {
                     self.secret.sign(public_key, msg)
                 };
                 z.zeroize();
-                Signature::new(|out| {
-                    out.iter_mut().zip(bytes).for_each(|(o, b)| *o = b);
-                    bytes.len()
-                })
+                Signature(ArrayBuf::from_array(bytes))
             }
 
             /// [`Self::sign`], in `aws-lc-rs`'s fallible form.
@@ -243,7 +241,7 @@ macro_rules! key_pair {
             fn from_seed(seed: &[u8; $len]) -> Self {
                 let _dit = crate::platform::dit::enable();
                 let secret = <$secret>::from_seed(seed);
-                let public_key = PublicKey::new($algorithm, &secret.public_key());
+                let public_key = PublicKey::new($algorithm, ArrayBuf::from_array(secret.public_key()));
                 Self {
                     seed: *seed,
                     secret,

@@ -11,6 +11,7 @@ use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction};
 use crate::error::Unspecified;
 use crate::modes::{pkcs7, sp800_38a as modes};
+use crate::platform::array::copy;
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
 
@@ -301,10 +302,6 @@ const fn aes(inner: &Bound) -> Result<&Aes, Unspecified> {
         Key::Aes(aes) => Ok(aes),
         Key::Xts(_) | Key::Unusable => Err(Unspecified),
     }
-}
-
-fn copy(out: &mut [u8], src: &[u8]) {
-    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 /// A key for encrypting a stream: CTR, CFB128, or CBC or ECB with PKCS#7

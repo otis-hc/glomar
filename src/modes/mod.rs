@@ -17,6 +17,7 @@ pub(crate) mod sp800_38a;
 pub(crate) mod xts;
 
 use crate::block::Block;
+use crate::platform::array::copy;
 use crate::platform::ct::Choice;
 
 /// Authenticated encryption under one key.
@@ -24,6 +25,9 @@ use crate::platform::ct::Choice;
 /// Callers check nonce, tag and input lengths against the algorithm before
 /// calling; implementations need not repeat it.
 pub(crate) trait Aead: Sized {
+    /// Whether [`Self::seal_split`] seals a non-empty `extra`.
+    const SPLITS: bool = false;
+
     /// `None` if the key or tag length does not suit the mode.
     fn new(key: &[u8], tag_len: usize) -> Option<Self>;
 
@@ -36,7 +40,7 @@ pub(crate) trait Aead: Sized {
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice;
 
     /// Seals `in_out || extra` as one message, each part in place. `None`
-    /// for a non-empty `extra` unless the mode can split its input.
+    /// for a non-empty `extra` unless [`Self::SPLITS`].
     fn seal_split(
         &self,
         nonce: &[u8],
@@ -86,10 +90,6 @@ fn split_blocks<const B: usize>(first: &mut [u8], second: &mut [u8], mut f: impl
     if !tail.is_empty() {
         f(tail);
     }
-}
-
-fn copy(out: &mut [u8], src: &[u8]) {
-    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 /// The computed tag, cut to the given tag's length, compared in constant

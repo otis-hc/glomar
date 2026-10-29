@@ -106,11 +106,8 @@ impl Key {
     }
 
     fn tag(&self, nonce: Nonce, data: &[u8]) -> Result<[u8; TAG_LEN], Unspecified> {
-        let (bytes, len) = nonce.into_parts();
-        let iv = bytes
-            .first_chunk::<NONCE_LEN>()
-            .filter(|_| len == NONCE_LEN)
-            .ok_or(Unspecified)?;
+        let nonce = nonce.into_inner();
+        let iv = <&[u8; NONCE_LEN]>::try_from(nonce.as_ref()).map_err(|_| Unspecified)?;
         if u64::try_from(data.len()).map_err(|_| Unspecified)? > MAX_DATA_LEN {
             return Err(Unspecified);
         }

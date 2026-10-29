@@ -44,6 +44,7 @@ use crate::encoding::{
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
 use crate::pkcs8;
+use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct;
 use crate::platform::hex::Hex;
 use crate::platform::zeroize::Zeroize;
@@ -283,11 +284,10 @@ impl PrivateKey {
     pub fn compute_public_key(&self) -> Result<PublicKey, Unspecified> {
         let _dit = crate::platform::dit::enable();
         let mut public = PublicKey {
-            bytes: [0; MAX_POINT_LEN],
-            len: self.algorithm.id.public_key_len(),
+            bytes: ArrayBuf::zeroed(self.algorithm.id.public_key_len()).ok_or(Unspecified)?,
             algorithm: self.algorithm,
         };
-        let (d, out) = (&self.scalar, &mut public.bytes);
+        let (d, out) = (&self.scalar, public.bytes.as_mut());
         match self.algorithm.id {
             Id::X25519 => copy(out, &curve25519::x25519_base(prefix(d))),
             Id::X448 => copy(out, &curve448::x448_base(prefix(d))),
@@ -487,15 +487,10 @@ fn prefix<const N: usize>(bytes: &[u8; MAX_LEN]) -> &[u8; N] {
     bytes.first_chunk::<N>().unwrap_or(&[0; N])
 }
 
-fn copy(out: &mut [u8], src: &[u8]) {
-    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
-}
-
 /// A public key computed from a private key.
 #[derive(Clone)]
 pub struct PublicKey {
-    bytes: [u8; MAX_POINT_LEN],
-    len: usize,
+    bytes: ArrayBuf<MAX_POINT_LEN>,
     algorithm: &'static Algorithm,
 }
 
@@ -509,7 +504,7 @@ impl PublicKey {
 
 impl AsRef<[u8]> for PublicKey {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.bytes.as_ref()
     }
 }
 

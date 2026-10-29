@@ -27,6 +27,7 @@ pub use parallel::{ParallelXofContext, ParallelXofReader};
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
 use crate::keccak::sponge::{SHA3_SUFFIX, Sponge, rate};
+use crate::platform::array::copy;
 use crate::sha1::Sha1;
 use crate::sha2::{self, Sha256, Sha512};
 use core::fmt;
@@ -224,9 +225,9 @@ impl Context {
         let _dit = crate::platform::dit::enable();
         let mut value = [0; MAX_OUTPUT_LEN];
         match self.state {
-            State::Sha1(s) => copy_prefix(&mut value, &s.finish()),
-            State::Sha256(s) => copy_prefix(&mut value, &s.finish()),
-            State::Sha512(s) => copy_prefix(&mut value, &s.finish()),
+            State::Sha1(s) => copy(&mut value, &s.finish()),
+            State::Sha256(s) => copy(&mut value, &s.finish()),
+            State::Sha512(s) => copy(&mut value, &s.finish()),
             State::Sha3_224(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
             State::Sha3_256(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
             State::Sha3_384(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
@@ -259,10 +260,6 @@ impl fmt::Debug for Context {
     }
 }
 
-fn copy_prefix(dst: &mut [u8], src: &[u8]) {
-    dst.iter_mut().zip(src).for_each(|(d, &s)| *d = s);
-}
-
 /// A computed digest.
 #[derive(Clone, Copy)]
 pub struct Digest {
@@ -286,7 +283,7 @@ impl Digest {
             return Err(crate::error::Unspecified);
         }
         let mut value = [0; MAX_OUTPUT_LEN];
-        copy_prefix(&mut value, digest);
+        copy(&mut value, digest);
         Ok(Self { value, algorithm })
     }
 

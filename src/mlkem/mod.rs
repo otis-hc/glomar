@@ -9,6 +9,7 @@ mod tests;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
+use crate::bits::poly_len;
 use crate::keccak::parallel::Sponge;
 use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
 use crate::platform::buffer::{blocks, blocks_mut};
@@ -70,27 +71,15 @@ macro_rules! dispatch {
 
 impl ParameterSet {
     pub(crate) const fn ek_len(self) -> usize {
-        match self {
-            Self::MlKem512 => 800,
-            Self::MlKem768 => 1184,
-            Self::MlKem1024 => 1568,
-        }
+        dispatch!(self, ek_len())
     }
 
     pub(crate) const fn dk_len(self) -> usize {
-        match self {
-            Self::MlKem512 => 1632,
-            Self::MlKem768 => 2400,
-            Self::MlKem1024 => 3168,
-        }
+        dispatch!(self, dk_len())
     }
 
     pub(crate) const fn ct_len(self) -> usize {
-        match self {
-            Self::MlKem512 => 768,
-            Self::MlKem768 => 1088,
-            Self::MlKem1024 => 1568,
-        }
+        dispatch!(self, ct_len())
     }
 
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16), writing `dk`, which
@@ -415,9 +404,21 @@ fn decaps<const K: usize>(p: &Params, dk: &[u8], ek: &PublicKey, c: &[u8]) -> [u
     out
 }
 
-/// The bytes of one polynomial compressed to `d` bits a coefficient.
-fn poly_len(d: u32) -> usize {
-    usize::try_from(d).unwrap_or(0).wrapping_mul(32)
+/// `ek`: `K` encoded polynomials, then `ρ` (Algorithm 13).
+const fn ek_len<const K: usize>(_: &Params) -> usize {
+    K.wrapping_mul(POLY_BYTES).wrapping_add(32)
+}
+
+/// `dk`: the K-PKE key, `ek`, `H(ek)` and `z` (Algorithm 16).
+const fn dk_len<const K: usize>(p: &Params) -> usize {
+    K.wrapping_mul(POLY_BYTES)
+        .wrapping_add(ek_len::<K>(p))
+        .wrapping_add(64)
+}
+
+/// `c`: `u` at `du` bits, then `v` at `dv` bits (Algorithm 14).
+const fn ct_len<const K: usize>(p: &Params) -> usize {
+    K.wrapping_mul(poly_len(p.du)).wrapping_add(poly_len(p.dv))
 }
 
 /// `i`, which is below 256, as a byte.

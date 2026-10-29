@@ -41,6 +41,17 @@ pub(crate) fn unpack(input: &[u8], bits: u32) -> impl Iterator<Item = u32> + '_ 
     })
 }
 
+/// The bytes of 256 values packed at `bits` bits each: `32 * bits`, by
+/// repeated addition, as `u32` has no const conversion to `usize`.
+pub(crate) const fn poly_len(bits: u32) -> usize {
+    let (mut len, mut left) = (0usize, bits);
+    while left > 0 {
+        len = len.wrapping_add(32);
+        left = left.wrapping_sub(1);
+    }
+    len
+}
+
 const fn mask(bits: u32) -> u32 {
     u32::MAX.wrapping_shr(32u32.wrapping_sub(bits))
 }

@@ -15,6 +15,8 @@ pub(crate) struct Key<C> {
 }
 
 impl<C: BlockCipher> Aead for Key<C> {
+    const SPLITS: bool = true;
+
     fn new(key: &[u8], _tag_len: usize) -> Option<Self> {
         let cipher = C::new(key)?;
         let mut h = cipher.encrypt_block([0; BLOCK_LEN]);

@@ -39,14 +39,8 @@ impl RoundKeys {
 
     /// Expands `key` into these zero keys, with the decryption round keys
     /// only if `decrypts`.
-    pub(super) fn expand(
-        &mut self,
-        token: impl cpu::Proves<cpu::AesNi>,
-        key: &[u8],
-        rounds: usize,
-        decrypts: bool,
-    ) {
-        expand_keys(token, key, rounds, decrypts, self);
+    pub(super) fn expand(&mut self, width: Width, key: &[u8], rounds: usize, decrypts: bool) {
+        expand_keys(width.aes_ni(), key, rounds, decrypts, self);
     }
 }
 
@@ -68,50 +62,70 @@ impl Drop for RoundKeys {
     }
 }
 
+/// ECB encryption of `blocks`.
+pub(super) fn encrypt(width: Width, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    match width {
+        Width::W128(t) => encrypt_ni(t, keys, rounds, blocks),
+        Width::W128Avx(t) => encrypt_avx(t, keys, rounds, blocks),
+        Width::W256(t) => encrypt_vaes256(t, keys, rounds, blocks),
+        Width::W512(t) => encrypt_vaes512(t, keys, rounds, blocks),
+    }
+}
+
+/// ECB decryption of `blocks`.
+pub(super) fn decrypt(width: Width, keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    match width {
+        Width::W128(t) => decrypt_ni(t, keys, rounds, blocks),
+        Width::W128Avx(t) => decrypt_avx(t, keys, rounds, blocks),
+        Width::W256(t) => decrypt_vaes256(t, keys, rounds, blocks),
+        Width::W512(t) => decrypt_vaes512(t, keys, rounds, blocks),
+    }
+}
+
 cpu::kernel! { AesNi =>
-    pub(super) fn encrypt(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn encrypt_ni(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         encrypt128(&keys.enc, rounds, blocks);
     }
 }
 
 cpu::kernel! { AesNi =>
-    pub(super) fn decrypt(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn decrypt_ni(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         decrypt128(&keys.dec, rounds, blocks);
     }
 }
 
 cpu::kernel! { AesNiAvx =>
-    pub(super) fn encrypt_avx(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn encrypt_avx(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         encrypt128v(&keys.enc, rounds, blocks);
     }
 }
 
 cpu::kernel! { AesNiAvx =>
-    pub(super) fn decrypt_avx(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn decrypt_avx(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         decrypt128v(&keys.dec, rounds, blocks);
     }
 }
 
 cpu::kernel! { Vaes256 =>
-    pub(super) fn encrypt_vaes256(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn encrypt_vaes256(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         encrypt128(&keys.enc, rounds, encrypt256(&keys.enc, rounds, blocks));
     }
 }
 
 cpu::kernel! { Vaes256 =>
-    pub(super) fn decrypt_vaes256(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn decrypt_vaes256(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         decrypt128(&keys.dec, rounds, decrypt256(&keys.dec, rounds, blocks));
     }
 }
 
 cpu::kernel! { Vaes512 =>
-    pub(super) fn encrypt_vaes512(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn encrypt_vaes512(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         encrypt128(&keys.enc, rounds, encrypt512(&keys.enc, rounds, blocks));
     }
 }
 
 cpu::kernel! { Vaes512 =>
-    pub(super) fn decrypt_vaes512(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
+    fn decrypt_vaes512(keys: &RoundKeys, rounds: usize, blocks: &mut [Block]) {
         decrypt128(&keys.dec, rounds, decrypt512(&keys.dec, rounds, blocks));
     }
 }
@@ -234,6 +248,18 @@ pub(super) enum Width {
     W128Avx(Proof<cpu::AesNiAvx>),
     W256(Proof<cpu::Vaes256>),
     W512(Proof<cpu::Vaes512>),
+}
+
+impl Width {
+    /// AES-NI, which every width implies: for the key schedule.
+    const fn aes_ni(self) -> Proof<cpu::AesNi> {
+        match self {
+            Self::W128(t) => Proof::new(t),
+            Self::W128Avx(t) => Proof::new(t),
+            Self::W256(t) => Proof::new(t),
+            Self::W512(t) => Proof::new(t),
+        }
+    }
 }
 
 /// `KeyExpansion` (FIPS 197 §5.2) four words at a time for AES-128 and

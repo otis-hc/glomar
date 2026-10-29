@@ -4,6 +4,7 @@ use super::scheme::{Decapsulate, Encapsulate, Kem, Lengths};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
 use crate::mlkem::{MAX_DK_LEN, MAX_EK_LEN, ParameterSet, PublicKey};
+use crate::platform::array::copy;
 use crate::platform::zeroize::Zeroize;
 
 /// `d || z`.
@@ -158,8 +159,4 @@ impl Encapsulate for EncapsulationKey {
         let m = m.first_chunk().unwrap_or(&[0; 32]);
         Ok(self.set.encaps(&self.public, m, ct))
     }
-}
-
-fn copy(out: &mut [u8], bytes: &[u8]) {
-    out.iter_mut().zip(bytes).for_each(|(o, &b)| *o = b);
 }

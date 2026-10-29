@@ -13,6 +13,8 @@ use crate::poly1305::{Poly1305, TAG_LEN};
 pub(crate) struct Key<const N: usize>([u8; KEY_LEN]);
 
 impl<const N: usize> Aead for Key<N> {
+    const SPLITS: bool = true;
+
     fn new(key: &[u8], tag_len: usize) -> Option<Self> {
         let key = <[u8; KEY_LEN]>::try_from(key).ok()?;
         (tag_len == TAG_LEN).then_some(Self(key))

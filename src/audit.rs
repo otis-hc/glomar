@@ -15,11 +15,12 @@ use crate::curve25519::ed25519::{ExpandedSecret, halves};
 use crate::curve25519::edwards::{self, Point};
 use crate::curve25519::field::Fe;
 use crate::curve25519::scalar::Scalar;
-use crate::curve25519::{ladder_step, x25519, x25519_base};
+use crate::curve25519::{x25519, x25519_base};
 use crate::digest::{
     self, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
 };
 use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
+use crate::montgomery::ladder_step;
 use crate::platform::ct::{Choice, Select, declassify};
 #[cfg(target_arch = "x86_64")]
 pub use crate::platform::valgrind::{poison, running_on_valgrind, unpoison};
@@ -603,7 +604,7 @@ fn kernel_p448_ladder_step(
     p2: (Fe448, Fe448),
     p3: (Fe448, Fe448),
 ) -> ((Fe448, Fe448), (Fe448, Fe448)) {
-    curve448::ladder_step(x1, p2, p3)
+    ladder_step(x1, p2, p3)
 }
 
 #[inline(never)]

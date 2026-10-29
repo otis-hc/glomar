@@ -12,6 +12,7 @@
 use crate::der::{self, Reader, Writer};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::MAX_LEN;
+use crate::platform::array::ArrayBuf;
 use crate::platform::zeroize::Zeroize;
 use crate::weierstrass::MAX_POINT_LEN;
 
@@ -24,24 +25,17 @@ pub(crate) const MAX_EDDSA_LEN: usize = 57;
 ///
 /// Contains the secret key: store it as securely as the key itself.
 #[derive(Clone)]
-pub struct Document {
-    bytes: [u8; MAX_DOCUMENT_LEN],
-    len: usize,
-}
+pub struct Document(ArrayBuf<MAX_DOCUMENT_LEN>);
 
 impl Document {
     pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Result<Self, Unspecified> {
-        let mut bytes = [0; MAX_DOCUMENT_LEN];
-        let mut w = Writer::new(&mut bytes);
-        write(&mut w);
-        let len = w.finish().ok_or(Unspecified)?;
-        Ok(Self { bytes, len })
+        Writer::collect(write).map(Self).ok_or(Unspecified)
     }
 }
 
 impl AsRef<[u8]> for Document {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.0.as_ref()
     }
 }
 
@@ -53,7 +47,7 @@ impl core::fmt::Debug for Document {
 
 impl Drop for Document {
     fn drop(&mut self) {
-        self.bytes.zeroize();
+        self.0.zeroize();
     }
 }
 
@@ -121,7 +115,7 @@ impl EdTemplate {
         let take = |prefix| input.strip_prefix(prefix)?.split_at_checked(self.key_len);
         if let Some((seed, [])) = take(self.v1_prefix) {
             return if allow_v1 {
-                Ok(EdParsed::new(seed, None))
+                EdParsed::new(seed, None)
             } else {
                 Err(KeyRejected::version_not_supported())
             };
@@ -131,40 +125,34 @@ impl EdTemplate {
             .strip_prefix(&self.public_key_tag)
             .filter(|key| key.len() == self.key_len)
             .ok_or_else(KeyRejected::invalid_encoding)?;
-        Ok(EdParsed::new(seed, Some(public_key)))
+        EdParsed::new(seed, Some(public_key))
     }
 }
 
 /// The parts of a parsed `EdDSA` document.
 pub(crate) struct EdParsed {
-    seed: [u8; MAX_EDDSA_LEN],
-    public_key: Option<[u8; MAX_EDDSA_LEN]>,
-    len: usize,
+    seed: ArrayBuf<MAX_EDDSA_LEN>,
+    public_key: Option<ArrayBuf<MAX_EDDSA_LEN>>,
 }
 
 impl EdParsed {
-    fn new(seed: &[u8], public_key: Option<&[u8]>) -> Self {
-        let copy = |src: &[u8]| {
-            let mut out = [0; MAX_EDDSA_LEN];
-            out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
-            out
-        };
-        Self {
-            seed: copy(seed),
-            public_key: public_key.map(copy),
-            len: seed.len(),
-        }
+    fn new(seed: &[u8], public_key: Option<&[u8]>) -> Result<Self, KeyRejected> {
+        let copy = |src| ArrayBuf::from_slice(src).ok_or_else(KeyRejected::invalid_encoding);
+        // The public key first: a seed copied before a failure would not be wiped.
+        let public_key = public_key.map(copy).transpose()?;
+        Ok(Self {
+            seed: copy(seed)?,
+            public_key,
+        })
     }
 
     pub(crate) fn seed(&self) -> &[u8] {
-        self.seed.get(..self.len).unwrap_or_default()
+        self.seed.as_ref()
     }
 
     /// Present in v2 documents only.
     pub(crate) fn public_key(&self) -> Option<&[u8]> {
-        self.public_key
-            .as_ref()
-            .map(|key| key.get(..self.len).unwrap_or_default())
+        self.public_key.as_ref().map(AsRef::as_ref)
     }
 }
 

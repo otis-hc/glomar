@@ -8,6 +8,7 @@ use crate::encoding::{AsBigEndian, AsDer, EcPrivateKeyBin, EcPrivateKeyRfc5915De
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
 use crate::pkcs8;
+use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::zeroize::Zeroize;
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::weierstrass::p256::P256;
@@ -407,7 +408,7 @@ impl EcdsaKeyPair {
         let mut key = Self {
             algorithm: alg,
             private_key: [0; MAX_LEN],
-            public_key: PublicKey::new(alg.0, &[]),
+            public_key: PublicKey::new(alg.0, ArrayBuf::from_array([])),
         };
         if private_key.len() != alg.curve.len() {
             return Err(KeyRejected::invalid_encoding());
@@ -416,16 +417,14 @@ impl EcdsaKeyPair {
             .iter_mut()
             .zip(private_key)
             .for_each(|(o, &b)| *o = b);
-        let mut computed = [0; MAX_POINT_LEN];
-        let computed_len = match alg.curve {
-            CurveId::P256 => public_from::<P256>(private_key, &mut computed),
-            CurveId::P384 => public_from::<P384>(private_key, &mut computed),
-            CurveId::P521 => public_from::<P521>(private_key, &mut computed),
-            CurveId::P256K1 => public_from::<Secp256k1>(private_key, &mut computed),
-        }
+        let computed = ArrayBuf::from_fn(|out| match alg.curve {
+            CurveId::P256 => public_from::<P256>(private_key, out),
+            CurveId::P384 => public_from::<P384>(private_key, out),
+            CurveId::P521 => public_from::<P521>(private_key, out),
+            CurveId::P256K1 => public_from::<Secp256k1>(private_key, out),
+        })
         .ok_or_else(KeyRejected::invalid_component)?;
-        let computed = computed.get(..computed_len).unwrap_or_default();
-        if public_key.is_some_and(|public_key| computed != public_key) {
+        if public_key.is_some_and(|public_key| computed.as_ref() != public_key) {
             return Err(KeyRejected::inconsistent_components());
         }
         key.public_key = PublicKey::new(alg.0, computed);
@@ -509,14 +508,14 @@ impl EcdsaKeyPair {
         };
         noise.zeroize();
         signed.ok_or(Unspecified)?;
-        Ok(match self.algorithm.format {
-            Format::Fixed => Signature::new(|out| {
-                out.iter_mut()
-                    .zip(r.iter().chain(&*s))
-                    .for_each(|(o, &b)| *o = b);
-                len.saturating_mul(2)
-            }),
-            Format::Asn1 => Signature::try_new(|out| {
+        let encoded = ArrayBuf::from_fn(|out| match self.algorithm.format {
+            Format::Fixed => {
+                let (r_out, s_out) = out.split_at_mut_checked(len)?;
+                copy(r_out, r);
+                copy(s_out, s);
+                len.checked_mul(2)
+            }
+            Format::Asn1 => {
                 let mut pair = [0; super::MAX_LEN];
                 let mut w = Writer::new(&mut pair);
                 w.unsigned(r);
@@ -526,9 +525,9 @@ impl EcdsaKeyPair {
                 w.header(der::SEQUENCE, pair_len);
                 w.bytes(pair.get(..pair_len).unwrap_or_default());
                 w.finish()
-            })
-            .ok_or(Unspecified)?,
-        })
+            }
+        });
+        encoded.map(Signature).ok_or(Unspecified)
     }
 
     /// The algorithm of this key pair.

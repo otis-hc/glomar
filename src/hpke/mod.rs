@@ -48,6 +48,7 @@ mod tests;
 
 use crate::aead;
 use crate::error::Unspecified;
+use crate::platform::array::ArrayBuf;
 use crate::platform::hex::Hex;
 use crate::platform::zeroize::Zeroize;
 use crate::weierstrass::MAX_POINT_LEN;
@@ -302,42 +303,34 @@ impl fmt::Debug for Psk<'_> {
 
 /// Up to `N` bytes. Wiped on drop (best effort).
 #[derive(Clone)]
-struct Bytes<const N: usize> {
-    bytes: [u8; N],
-    len: usize,
-}
+struct Bytes<const N: usize>(ArrayBuf<N>);
 
 impl<const N: usize> Bytes<N> {
     /// `len` zero bytes.
-    const fn zeroed(len: usize) -> Result<Self, Unspecified> {
-        if len > N {
-            return Err(Unspecified);
-        }
-        Ok(Self { bytes: [0; N], len })
+    fn zeroed(len: usize) -> Result<Self, Unspecified> {
+        ArrayBuf::zeroed(len).map(Self).ok_or(Unspecified)
     }
 
     fn from_slice(bytes: &[u8]) -> Result<Self, Unspecified> {
-        let mut copy = Self::zeroed(bytes.len())?;
-        copy.as_mut().copy_from_slice(bytes);
-        Ok(copy)
+        ArrayBuf::from_slice(bytes).map(Self).ok_or(Unspecified)
     }
 }
 
 impl<const N: usize> AsRef<[u8]> for Bytes<N> {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.0.as_ref()
     }
 }
 
 impl<const N: usize> AsMut<[u8]> for Bytes<N> {
     fn as_mut(&mut self) -> &mut [u8] {
-        self.bytes.get_mut(..self.len).unwrap_or_default()
+        self.0.as_mut()
     }
 }
 
 impl<const N: usize> Drop for Bytes<N> {
     fn drop(&mut self) {
-        self.bytes.zeroize();
+        self.0.zeroize();
     }
 }
 

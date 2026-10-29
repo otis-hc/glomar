@@ -56,6 +56,7 @@ use crate::block::{BLOCK_LEN, Block};
 use crate::error::Unspecified;
 use crate::hkdf;
 use crate::modes::{Aead, ccm, chacha20_poly1305, gcm, gcm_siv, ocb, siv};
+use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
@@ -122,6 +123,17 @@ macro_rules! modes {
             /// Fails closed. Only for infallible conversions, which never
             /// build it from a valid algorithm and key length.
             Unusable,
+        }
+
+        impl Id {
+            /// Whether the mode seals a message split across two buffers,
+            /// as `LessSafeKey`'s scatter seals need for a non-empty
+            /// `extra_in`.
+            const fn splits(self) -> bool {
+                match self {
+                    $(Self::$id => <$key as Aead>::SPLITS,)+
+                }
+            }
         }
 
         impl Inner {
@@ -199,15 +211,6 @@ impl Id {
             Self::Ocb => limits::ocb(tag_len),
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => limits::chacha20_poly1305(tag_len),
         }
-    }
-
-    /// Whether the mode seals a message split across two buffers, as
-    /// `LessSafeKey`'s scatter seals need for a non-empty `extra_in`.
-    const fn splits(self) -> bool {
-        matches!(
-            self,
-            Self::Gcm | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305
-        )
     }
 }
 
@@ -369,10 +372,7 @@ algorithms! {
 }
 
 /// A nonce for a single seal or open, of up to [`MAX_NONCE_LEN`] bytes.
-pub struct Nonce {
-    bytes: [u8; MAX_NONCE_LEN],
-    len: usize,
-}
+pub struct Nonce(ArrayBuf<MAX_NONCE_LEN>);
 
 impl Nonce {
     /// A nonce from bytes the caller promises are unique for the key. Its
@@ -382,32 +382,16 @@ impl Nonce {
     ///
     /// [`Unspecified`] if `value` is empty or longer than [`MAX_NONCE_LEN`].
     pub fn try_assume_unique_for_key(value: &[u8]) -> Result<Self, Unspecified> {
-        if value.is_empty() || value.len() > MAX_NONCE_LEN {
+        if value.is_empty() {
             return Err(Unspecified);
         }
-        let mut bytes = [0; MAX_NONCE_LEN];
-        bytes.iter_mut().zip(value).for_each(|(b, v)| *b = *v);
-        Ok(Self {
-            bytes,
-            len: value.len(),
-        })
+        ArrayBuf::from_slice(value).map(Self).ok_or(Unspecified)
     }
 
     /// A [`NONCE_LEN`]-byte nonce the caller promises is unique for the key.
     #[must_use]
     pub fn assume_unique_for_key(value: [u8; NONCE_LEN]) -> Self {
-        let mut bytes = [0; MAX_NONCE_LEN];
-        bytes.iter_mut().zip(value).for_each(|(b, v)| *b = v);
-        Self {
-            bytes,
-            len: NONCE_LEN,
-        }
-    }
-}
-
-impl Nonce {
-    pub(crate) const fn into_parts(self) -> ([u8; MAX_NONCE_LEN], usize) {
-        (self.bytes, self.len)
+        Self(ArrayBuf::from_array(value))
     }
 }
 
@@ -421,7 +405,7 @@ impl From<&[u8; NONCE_LEN]> for Nonce {
 impl From<&[u8; 16]> for Nonce {
     fn from(iv: &[u8; 16]) -> Self {
         let mut bytes = [0; NONCE_LEN];
-        bytes.iter_mut().zip(iv).for_each(|(b, v)| *b = *v);
+        copy(&mut bytes, iv);
         Self::assume_unique_for_key(bytes)
     }
 }
@@ -439,9 +423,16 @@ impl From<&[u32; 3]> for Nonce {
     }
 }
 
+impl Nonce {
+    /// The bytes, consuming the nonce: it is for one seal or open.
+    pub(crate) const fn into_inner(self) -> ArrayBuf<MAX_NONCE_LEN> {
+        self.0
+    }
+}
+
 impl AsRef<[u8]> for Nonce {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.0.as_ref()
     }
 }
 
@@ -496,35 +487,17 @@ impl<A: AsRef<[u8]>> AsRef<[u8]> for Aad<A> {
 
 /// An authentication tag of up to [`MAX_TAG_LEN`] bytes.
 #[derive(Clone, Copy)]
-pub struct Tag {
-    bytes: [u8; MAX_TAG_LEN],
-    len: usize,
-}
-
-impl Tag {
-    fn truncate(full: Block, len: usize) -> Self {
-        let mut bytes = [0; MAX_TAG_LEN];
-        bytes
-            .iter_mut()
-            .zip(full)
-            .take(len)
-            .for_each(|(b, f)| *b = f);
-        Self { bytes, len }
-    }
-}
+pub struct Tag(ArrayBuf<MAX_TAG_LEN>);
 
 impl AsRef<[u8]> for Tag {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.0.as_ref()
     }
 }
 
 impl From<[u8; MAX_TAG_LEN]> for Tag {
     fn from(value: [u8; MAX_TAG_LEN]) -> Self {
-        Self {
-            bytes: value,
-            len: MAX_TAG_LEN,
-        }
+        Self(ArrayBuf::from_array(value))
     }
 }
 
@@ -533,15 +506,10 @@ impl TryFrom<&[u8]> for Tag {
 
     /// Its length is checked against the algorithm when used.
     fn try_from(value: &[u8]) -> Result<Self, Unspecified> {
-        if value.is_empty() || value.len() > MAX_TAG_LEN {
+        if value.is_empty() {
             return Err(Unspecified);
         }
-        let mut bytes = [0; MAX_TAG_LEN];
-        bytes.iter_mut().zip(value).for_each(|(b, v)| *b = *v);
-        Ok(Self {
-            bytes,
-            len: value.len(),
-        })
+        ArrayBuf::from_slice(value).map(Self).ok_or(Unspecified)
     }
 }
 
@@ -618,8 +586,8 @@ impl UnboundKey {
         extra: &mut [u8],
     ) -> Result<Tag, Unspecified> {
         let _dit = crate::platform::dit::enable();
-        let (bytes, len) = nonce.into_parts();
-        let nonce = bytes.get(..len).unwrap_or_default();
+        let nonce = nonce.into_inner();
+        let nonce = nonce.as_ref();
         let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
         self.check(nonce, aad, total)?;
         if !(extra.is_empty() || self.algorithm.id.splits())
@@ -631,7 +599,8 @@ impl UnboundKey {
             .inner
             .seal(nonce, aad, in_out, extra)
             .ok_or(Unspecified)?;
-        Ok(Tag::truncate(full, self.algorithm.tag_len))
+        let tag = full.get(..self.algorithm.tag_len).ok_or(Unspecified)?;
+        Tag::try_from(tag)
     }
 
     /// Seals `in_out || extra_in` as one message: `in_out` in place, and
@@ -727,8 +696,8 @@ impl UnboundKey {
         tag: &Tag,
     ) -> Choice {
         let _dit = crate::platform::dit::enable();
-        let (bytes, len) = nonce.into_parts();
-        let nonce = bytes.get(..len).unwrap_or_default();
+        let nonce = nonce.into_inner();
+        let nonce = nonce.as_ref();
         let tag = tag.as_ref();
         let limits = &self.algorithm.limits;
         if self.check(nonce, aad, in_out.len()).is_err()
@@ -1043,10 +1012,6 @@ impl fmt::Debug for LessSafeKey {
             .field("algorithm", self.key.algorithm)
             .finish_non_exhaustive()
     }
-}
-
-fn copy(out: &mut [u8], src: &[u8]) {
-    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 #[cfg(test)]

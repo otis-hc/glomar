@@ -23,6 +23,7 @@
 //! ```
 
 use crate::error::Unspecified;
+use crate::platform::array::copy;
 use crate::platform::zeroize::Zeroize;
 use crate::{digest, hmac};
 use core::fmt;
@@ -243,10 +244,6 @@ fn counter_mode(
         block(counter.to_be_bytes(), out);
     }
     Ok(())
-}
-
-fn copy(out: &mut [u8], src: &[u8]) {
-    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 #[cfg(test)]

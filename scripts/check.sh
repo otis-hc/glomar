@@ -100,7 +100,7 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="$(aarch64_runner max)" CARGO_TARG
 # every type's function of that name.
 uncovered=()
 while read -r name; do
-    rg -qw "$name" tools/panic-audit/src/main.rs || uncovered+=("$name")
+    rg -qw "$name" tools/panic-audit/src || uncovered+=("$name")
 done < <(rg -o --no-filename '^\s*pub (const )?(unsafe )?fn (\w+)' -r '$3' src \
     -g '!**/tests.rs' -g '!src/audit.rs' -g '!src/platform/valgrind.rs' -g '!src/fuzzing.rs' -g '!src/test_vectors.rs' | sort -u)
 if ((${#uncovered[@]})); then

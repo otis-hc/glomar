@@ -96,6 +96,7 @@ use crate::encoding::{
     PublicKeyX509Der,
 };
 use crate::error::{KeyRejected, Unspecified};
+use crate::platform::array::ArrayBuf;
 use crate::platform::hex::Hex;
 use crate::weierstrass::MAX_POINT_LEN;
 use core::fmt;
@@ -157,29 +158,11 @@ const _: () = assert!(crate::pkcs8::MAX_EDDSA_LEN.saturating_mul(2) <= MAX_LEN);
 
 /// A signature.
 #[derive(Clone, Copy)]
-pub struct Signature {
-    bytes: [u8; MAX_LEN],
-    len: usize,
-}
-
-impl Signature {
-    fn new(write: impl FnOnce(&mut [u8; MAX_LEN]) -> usize) -> Self {
-        let mut bytes = [0; MAX_LEN];
-        let len = write(&mut bytes);
-        Self { bytes, len }
-    }
-
-    /// As [`Self::new`], for an encoding that can fail.
-    fn try_new(write: impl FnOnce(&mut [u8; MAX_LEN]) -> Option<usize>) -> Option<Self> {
-        let mut bytes = [0; MAX_LEN];
-        let len = write(&mut bytes)?;
-        Some(Self { bytes, len })
-    }
-}
+pub struct Signature(ArrayBuf<MAX_LEN>);
 
 impl AsRef<[u8]> for Signature {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.0.as_ref()
     }
 }
 
@@ -197,19 +180,15 @@ impl fmt::Debug for Signature {
 #[derive(Clone, Copy)]
 pub struct PublicKey {
     algorithm: &'static dyn VerificationAlgorithm,
-    bytes: [u8; MAX_POINT_LEN],
-    len: usize,
+    bytes: ArrayBuf<MAX_POINT_LEN>,
 }
 
 impl PublicKey {
-    fn new(algorithm: &'static dyn VerificationAlgorithm, key: &[u8]) -> Self {
-        let mut bytes = [0; MAX_POINT_LEN];
-        bytes.iter_mut().zip(key).for_each(|(o, &b)| *o = b);
-        Self {
-            algorithm,
-            bytes,
-            len: key.len().min(MAX_POINT_LEN),
-        }
+    const fn new(
+        algorithm: &'static dyn VerificationAlgorithm,
+        bytes: ArrayBuf<MAX_POINT_LEN>,
+    ) -> Self {
+        Self { algorithm, bytes }
     }
 
     /// `x` and `y` of an ECDSA key, else `None`.
@@ -260,7 +239,7 @@ impl AsBigEndian<EcPublicKeyCompressedBin<'static>> for PublicKey {
 
 impl AsRef<[u8]> for PublicKey {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.bytes.as_ref()
     }
 }
 
@@ -371,8 +350,7 @@ impl<B: AsRef<[u8]>> fmt::Debug for UnparsedPublicKey<B> {
 #[derive(Clone)]
 pub struct ParsedPublicKey {
     algorithm: &'static dyn VerificationAlgorithm,
-    bytes: [u8; MAX_SPKI_LEN],
-    len: usize,
+    bytes: ArrayBuf<MAX_SPKI_LEN>,
 }
 
 impl ParsedPublicKey {
@@ -388,18 +366,8 @@ impl ParsedPublicKey {
     ) -> Result<Self, KeyRejected> {
         let input = bytes.as_ref();
         algorithm.parse(input)?;
-        let mut bytes = [0; MAX_SPKI_LEN];
-        bytes
-            .get_mut(..input.len())
-            .ok_or_else(KeyRejected::too_large)?
-            .iter_mut()
-            .zip(input)
-            .for_each(|(b, &i)| *b = i);
-        Ok(Self {
-            algorithm,
-            bytes,
-            len: input.len(),
-        })
+        let bytes = ArrayBuf::from_slice(input).ok_or_else(KeyRejected::too_large)?;
+        Ok(Self { algorithm, bytes })
     }
 
     /// The algorithm this key is for.
@@ -447,7 +415,7 @@ impl AsDer<PublicKeyX509Der<'static>> for ParsedPublicKey {
 
 impl AsRef<[u8]> for ParsedPublicKey {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.bytes.as_ref()
     }
 }
 

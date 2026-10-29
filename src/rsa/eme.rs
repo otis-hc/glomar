@@ -12,6 +12,7 @@ use super::padding::mgf1;
 use crate::digest::{self, Algorithm};
 use crate::error::Unspecified;
 use crate::hmac;
+use crate::platform::array::copy;
 use crate::platform::ct::{self, Choice};
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
@@ -213,8 +214,4 @@ pub(crate) fn pkcs1_decode_session_key(em: &[u8], key: &mut [u8]) {
 /// All ones if `bit` is 1.
 fn usize_mask(bit: u8) -> usize {
     0usize.wrapping_sub(usize::from(Choice::from_bit(bit).bit()))
-}
-
-fn copy(dst: &mut [u8], src: &[u8]) {
-    dst.iter_mut().zip(src).for_each(|(d, &s)| *d = s);
 }

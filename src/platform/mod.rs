@@ -1,6 +1,7 @@
 //! What every algorithm stands on: CPU dispatch, constant-time selection,
 //! wiping, and the SIMD loads and stores.
 
+pub(crate) mod array;
 #[cfg(all(target_arch = "aarch64", miri))]
 pub(crate) mod asl;
 mod barrier;

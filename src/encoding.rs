@@ -7,6 +7,7 @@
 use crate::der::Writer;
 use crate::error::Unspecified;
 use crate::field;
+use crate::platform::array::ArrayBuf;
 use crate::platform::hex::Hex;
 use crate::platform::zeroize::Zeroize;
 use crate::weierstrass::MAX_POINT_LEN;
@@ -53,8 +54,7 @@ macro_rules! encodings {
         $(#[$doc])*
         #[derive(Clone)]
         pub struct $name<'a> {
-            bytes: [u8; $max],
-            len: usize,
+            bytes: ArrayBuf<{ $max }>,
             lifetime: PhantomData<&'a [u8]>,
         }
 
@@ -62,13 +62,9 @@ macro_rules! encodings {
             pub(crate) fn from_writer(
                 write: impl FnOnce(&mut Writer<'_>),
             ) -> Result<Self, Unspecified> {
-                let mut bytes = [0; $max];
-                let mut w = Writer::new(&mut bytes);
-                write(&mut w);
-                let len = w.finish().ok_or(Unspecified)?;
+                let bytes = Writer::collect(write).ok_or(Unspecified)?;
                 Ok(Self {
                     bytes,
-                    len,
                     lifetime: PhantomData,
                 })
             }
@@ -76,7 +72,7 @@ macro_rules! encodings {
 
         impl AsRef<[u8]> for $name<'_> {
             fn as_ref(&self) -> &[u8] {
-                self.bytes.get(..self.len).unwrap_or_default()
+                self.bytes.as_ref()
             }
         }
 

@@ -21,6 +21,7 @@
 
 use crate::error::Unspecified;
 use crate::hmac;
+use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
 
@@ -47,8 +48,7 @@ pub static P_SHA512: Algorithm = Algorithm(&hmac::HMAC_SHA512);
 /// A secret for the PRF, or its output. Wiped on drop (best effort).
 pub struct Secret {
     algorithm: &'static Algorithm,
-    bytes: [u8; MAX_SECRET_LEN],
-    len: usize,
+    bytes: ArrayBuf<MAX_SECRET_LEN>,
 }
 
 impl Secret {
@@ -60,19 +60,18 @@ impl Secret {
     /// [`MAX_SECRET_LEN`].
     pub fn new(algorithm: &'static Algorithm, secret: &[u8]) -> Result<Self, Unspecified> {
         let mut new = Self::empty(algorithm, secret.len())?;
-        copy(&mut new.bytes, secret);
+        copy(new.bytes.as_mut(), secret);
         Ok(new)
     }
 
     const fn empty(algorithm: &'static Algorithm, len: usize) -> Result<Self, Unspecified> {
-        if len == 0 || len > MAX_SECRET_LEN {
+        if len == 0 {
             return Err(Unspecified);
         }
-        Ok(Self {
-            algorithm,
-            bytes: [0; MAX_SECRET_LEN],
-            len,
-        })
+        match ArrayBuf::zeroed(len) {
+            Some(bytes) => Ok(Self { algorithm, bytes }),
+            None => Err(Unspecified),
+        }
     }
 
     /// `PRF(secret, label, seed)`, `len` bytes of it, as a secret for the
@@ -116,12 +115,7 @@ impl Secret {
         let [label, seed1, seed2] = label_and_seed;
         let mut a = sign(&label_and_seed);
         let tag_len = self.algorithm.0.tag_len().max(1);
-        for chunk in out
-            .bytes
-            .get_mut(..len)
-            .unwrap_or_default()
-            .chunks_mut(tag_len)
-        {
+        for chunk in out.bytes.as_mut().chunks_mut(tag_len) {
             let mut block = sign(&[a.as_ref(), label, seed1, seed2]);
             copy(chunk, block.as_ref());
             block.zeroize();
@@ -136,7 +130,7 @@ impl Secret {
 
 impl AsRef<[u8]> for Secret {
     fn as_ref(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
+        self.bytes.as_ref()
     }
 }
 
@@ -161,10 +155,6 @@ impl fmt::Debug for Secret {
             .field("algorithm", self.algorithm)
             .finish_non_exhaustive()
     }
-}
-
-fn copy(out: &mut [u8], src: &[u8]) {
-    out.iter_mut().zip(src).for_each(|(o, &b)| *o = b);
 }
 
 #[cfg(test)]

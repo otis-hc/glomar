@@ -3,6 +3,7 @@
 //! else.
 
 use crate::error::KeyRejected;
+use crate::platform::array::ArrayBuf;
 
 pub(crate) const INTEGER: u8 = 0x02;
 pub(crate) const BIT_STRING: u8 = 0x03;
@@ -83,6 +84,17 @@ impl<'a> Writer<'a> {
             len: 0,
             overflowed: false,
         }
+    }
+
+    /// What `write` writes, into at most `N` bytes.
+    pub(crate) fn collect<const N: usize>(
+        write: impl FnOnce(&mut Writer<'_>),
+    ) -> Option<ArrayBuf<N>> {
+        ArrayBuf::from_fn(|out| {
+            let mut w = Writer::new(out);
+            write(&mut w);
+            w.finish()
+        })
     }
 
     /// The length written, or `None` if any write did not fit.

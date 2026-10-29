@@ -73,6 +73,7 @@ mod keccak;
 mod mldsa;
 mod mlkem;
 mod modes;
+mod montgomery;
 mod platform;
 mod polyval;
 mod sha1;
