@@ -8,7 +8,8 @@ source scripts/lib.sh
 # with no file the manifest does not list.
 for d in vendor vectors; do
     (cd "$d" && sha256sum --quiet -c "$d.sha256" \
-        && diff <(find . -type f ! -name '*.sha256' | sort) <(awk '{print $2}' "$d.sha256"))
+        && diff <(find . -type f ! -name '*.sha256' | LC_ALL=C sort) \
+            <(awk '{print $2}' "$d.sha256" | LC_ALL=C sort))
 done
 
 cargo fmt --all --check

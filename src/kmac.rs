@@ -21,7 +21,7 @@
 use crate::digest::{SHAKE128, SHAKE256, XofReader};
 use crate::error::Unspecified;
 use crate::keccak::sp800_185::{CSHAKE_SUFFIX, bytepad_strings, cshake, right_encode};
-use crate::keccak::sponge::Sponge;
+use crate::keccak::sponge::{RATE_128, RATE_256, Sponge};
 use crate::platform::ct::Choice;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
@@ -75,8 +75,8 @@ pub static KMAC256: Algorithm = Algorithm {
 
 #[derive(Clone)]
 enum State {
-    Kmac128(Sponge<168>),
-    Kmac256(Sponge<136>),
+    Kmac128(Sponge<RATE_128>),
+    Kmac256(Sponge<RATE_256>),
 }
 
 impl State {

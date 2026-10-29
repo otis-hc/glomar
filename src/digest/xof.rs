@@ -4,7 +4,7 @@
 
 use crate::error::Unspecified;
 use crate::keccak::sp800_185::{self, CSHAKE_SUFFIX};
-use crate::keccak::sponge::{SHAKE_SUFFIX, Sponge, Squeeze};
+use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, Sponge, Squeeze};
 use core::fmt;
 
 /// An extendable-output function.
@@ -47,10 +47,10 @@ pub static SHAKE256: XofAlgorithm = XofAlgorithm {
 
 #[derive(Clone)]
 enum Absorb {
-    Shake128(Sponge<168>),
-    Shake256(Sponge<136>),
-    TurboShake128(Sponge<168, 12>),
-    TurboShake256(Sponge<136, 12>),
+    Shake128(Sponge<RATE_128>),
+    Shake256(Sponge<RATE_256>),
+    TurboShake128(Sponge<RATE_128, 12>),
+    TurboShake256(Sponge<RATE_256, 12>),
 }
 
 /// An in-progress SHAKE computation, absorbing input.
@@ -209,10 +209,10 @@ impl fmt::Debug for XofContext {
 
 #[derive(Clone)]
 enum Output {
-    Shake128(Squeeze<168>),
-    Shake256(Squeeze<136>),
-    TurboShake128(Squeeze<168, 12>),
-    TurboShake256(Squeeze<136, 12>),
+    Shake128(Squeeze<RATE_128>),
+    Shake256(Squeeze<RATE_256>),
+    TurboShake128(Squeeze<RATE_128, 12>),
+    TurboShake256(Squeeze<RATE_256, 12>),
 }
 
 /// The output stream of a finished [`XofContext`].
@@ -223,14 +223,20 @@ pub struct XofReader {
 }
 
 impl XofReader {
-    pub(crate) const fn shake128(algorithm: &'static XofAlgorithm, squeeze: Squeeze<168>) -> Self {
+    pub(crate) const fn shake128(
+        algorithm: &'static XofAlgorithm,
+        squeeze: Squeeze<RATE_128>,
+    ) -> Self {
         Self {
             algorithm,
             state: Output::Shake128(squeeze),
         }
     }
 
-    pub(crate) const fn shake256(algorithm: &'static XofAlgorithm, squeeze: Squeeze<136>) -> Self {
+    pub(crate) const fn shake256(
+        algorithm: &'static XofAlgorithm,
+        squeeze: Squeeze<RATE_256>,
+    ) -> Self {
         Self {
             algorithm,
             state: Output::Shake256(squeeze),

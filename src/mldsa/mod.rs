@@ -7,7 +7,7 @@ mod poly;
 #[cfg(test)]
 mod tests;
 
-use crate::keccak::sponge::{SHAKE_SUFFIX, Sponge, shake256_into};
+use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge, shake256_into};
 use crate::platform::ct::{Choice, bytes_equal, declassify};
 use crate::platform::zeroize::{Zeroize, overwrite};
 use poly::{D, GAMMA2_32, GAMMA2_88, N, Poly, Q};
@@ -72,8 +72,12 @@ const P87: Params = Params {
 };
 
 pub(crate) const SEED_LEN: usize = 32;
-pub(crate) const MAX_PK_LEN: usize = 2592;
-pub(crate) const MAX_SK_LEN: usize = 4896;
+pub(crate) const MAX_PK_LEN: usize = ParameterSet::MlDsa87.pk_len();
+pub(crate) const MAX_SK_LEN: usize = ParameterSet::MlDsa87.sk_len();
+/// The widest `z` (`γ1 = 2^19`) and `w1` (ML-DSA-44's) coefficients, in
+/// bits.
+const MAX_Z_BITS: u32 = 20;
+const MAX_W1_BITS: u32 = 6;
 /// `t1` takes `bitlen(q - 1) - d = 10` bits a coefficient.
 const T1_BYTES: usize = 320;
 const T0_BYTES: usize = 416;
@@ -92,6 +96,13 @@ macro_rules! dispatch {
 }
 
 impl ParameterSet {
+    /// Whether the set fits the fixed buffers here. One that did not would
+    /// be cut short silently, so every exposed set is asserted at compile
+    /// time.
+    pub(crate) const fn fits(self) -> bool {
+        dispatch!(self, params_fit())
+    }
+
     pub(crate) const fn pk_len(self) -> usize {
         match self {
             Self::MlDsa44 => 1312,
@@ -320,7 +331,7 @@ fn sign<const K: usize, const L: usize>(
         // Algorithm 34, `ExpandMask`.
         y = core::array::from_fn(|i| {
             let nonce = kappa.wrapping_add(u16::try_from(i).unwrap_or(0));
-            let mut bytes = [0; 32 * 20];
+            let mut bytes = [0; const_poly_len(MAX_Z_BITS)];
             let bytes = bytes.get_mut(..poly_len(z_bits)).unwrap_or_default();
             shake256_into(&[&rho2, &nonce.to_le_bytes()], bytes);
             let f = encode::unpack(bytes, gamma1.wrapping_sub(1), gamma1, z_bits).0;
@@ -464,9 +475,9 @@ fn public_key<const K: usize, const L: usize>(p: &Params, sk: &[u8], pk: &mut [u
 
 /// `H(μ || w1Encode(w1), λ/4)` (Algorithm 28), in a 64-byte buffer.
 fn commitment_hash<const K: usize>(p: &Params, mu: &[u8; 64], w1: &[Poly; K]) -> [u8; 64] {
-    let mut sponge = Sponge::<136>::new();
+    let mut sponge = Sponge::<RATE_256>::new();
     sponge.update(mu);
-    let mut bytes = [0; 32 * 6];
+    let mut bytes = [0; const_poly_len(MAX_W1_BITS)];
     let bytes = bytes.get_mut(..poly_len(p.w1_bits)).unwrap_or_default();
     for w1 in w1 {
         encode::simple_pack(w1, p.w1_bits, bytes);
@@ -507,6 +518,22 @@ fn zip_map<T, const M: usize>(
 /// The bytes of one polynomial packed at `bits` bits a coefficient.
 fn poly_len(bits: u32) -> usize {
     usize::try_from(bits).unwrap_or(0).wrapping_mul(32)
+}
+
+/// [`poly_len`] for array lengths, summed: `u32` has no const conversion
+/// to `usize`.
+const fn const_poly_len(bits: u32) -> usize {
+    let (mut len, mut left) = (0usize, bits);
+    while left > 0 {
+        len = len.wrapping_add(32);
+        left = left.wrapping_sub(1);
+    }
+    len
+}
+
+/// [`ParameterSet::fits`] for one set's parameters.
+const fn params_fit<const K: usize, const L: usize>(p: &Params) -> bool {
+    p.gamma1_bits < MAX_Z_BITS && p.w1_bits <= MAX_W1_BITS
 }
 
 /// The next `n` bytes of `rest` (fewer if it runs out).

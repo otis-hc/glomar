@@ -169,7 +169,13 @@ GPR = {
     }.items()
     for name in [full, *parts.split()]
 }
+# The dataflow's key for `rsp`'s offset from its value at entry.
+SP = "@sp"
+# The 32-bit names, whose writes zero the upper half.
+DWORD = {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", *(f"r{i}d" for i in range(8, 16))}
 NO_FALLTHROUGH = {"jmp", "ret", "ud2"}
+# Leave the flags as they are.
+FLAGLESS = {"lea", "mov", "movabs", "movzx", "movsx", "movsxd"}
 CALLER_SAVED = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"}
 # Read their first operand without writing it.
 READ_ONLY = {"cmp", "test", "push", "bt", "ptest", "vptest", "ucomiss", "ucomisd", "comiss", "comisd"}
@@ -245,21 +251,72 @@ def roots_in(sources):
     return sorted(names)
 
 
-def table_sizes(function):
-    """Jump table address -> entry count, where known from the bounds check
-    LLVM puts before each: the last `cmp idx, N` on the index register (any
-    of its names) before the table is read gives N + 1 entries. Every table
-    read is a key; a check-free one (an enum's match) maps to None."""
-    sizes, bases, bounds = {}, {}, {}
-    for _, mnemonic, operands, text in function.instructions:
+def writes(mnemonic, operands):
+    """The general-purpose registers, by full name, an instruction writes."""
+    destination, _, source = operands.partition(",")
+    written = set(IMPLICIT.get(mnemonic, ()))
+    if mnemonic == "imul" and not source:
+        written |= {"rax", "rdx"}
+    if mnemonic in TWO_WRITES and (second := GPR.get(source.split(",")[0])):
+        written.add(second)
+    if mnemonic not in READ_ONLY and not mnemonic.startswith("j") and (first := GPR.get(destination)):
+        written.add(first)
+    if mnemonic in {"push", "pop", "call", "ret", "leave"}:
+        written.add("rsp")
+    return written
+
+
+def table_sizes(function, entered=frozenset()):
+    """Jump table address -> entry count where a bounds check proves it, else
+    None, and the table is read to its end: that can only add targets. Every
+    table read is a key, and one unproven read makes its table's count None.
+
+    A bound comes from `cmp r, N` then `ja` (N + 1 entries) or `jae` (N),
+    with only moves that keep the flags and `r` between, or from `and r, N`
+    (N + 1), on that exact register name; a 32-bit write also bounds the
+    full register, which it zero-extends. It follows `mov` and `movzx`
+    copies. Any other write to the register drops it, and so does every
+    point another path can enter: a jump target, a table target (`entered`,
+    by address), and after a call or an instruction that does not fall
+    through."""
+    code = function.instructions
+    targets = set(entered) | {
+        int(t[1], 16) for _, m, ops, _ in code if m.startswith("j") and (t := TARGET.match(ops))
+    }
+    sizes, bases, bounds, pending = {}, {}, {}, None
+
+    def bound(register, count):
+        bounds[register] = count
+        if register in DWORD:
+            bounds[GPR[register]] = count
+
+    for i, (address, mnemonic, operands, text) in enumerate(code):
+        if address in targets:
+            bounds, pending = {}, None
         destination, _, source = operands.partition(",")
-        reference = REFERENCE.search(text)
-        if mnemonic == "lea" and reference:
+        if pending and mnemonic in {"ja", "jae"}:
+            register, limit = pending
+            bounds[register] = limit + (mnemonic == "ja")
+        if mnemonic not in FLAGLESS or (pending and GPR[pending[0]] in writes(mnemonic, operands)):
+            pending = None
+        if mnemonic == "movsxd" and (m := TABLE_ENTRY.match(source)) and m[1] in bases:
+            table, count = bases[m[1]], bounds.get(m[2])
+            known = sizes.get(table, count)
+            sizes[table] = None if known is None or count is None else max(known, count)
+        copied = bounds.get(source)
+        written = writes(mnemonic, operands)
+        bounds = {r: n for r, n in bounds.items() if GPR[r] not in written}
+        bases = {r: a for r, a in bases.items() if GPR[r] not in written}
+        if mnemonic == "lea" and (reference := REFERENCE.search(text)) and destination in GPR:
             bases[destination] = int(reference[1], 16)
-        elif mnemonic == "cmp" and GPR.get(destination) and source.startswith("0x"):
-            bounds[GPR[destination]] = int(source, 16) + 1
-        elif mnemonic == "movsxd" and (m := TABLE_ENTRY.match(source)) and m[1] in bases:
-            sizes.setdefault(bases[m[1]], bounds.get(GPR.get(m[2])))
+        elif mnemonic == "cmp" and destination in GPR and source.startswith("0x"):
+            pending = (destination, int(source, 16))
+        elif mnemonic == "and" and destination in GPR and source.startswith("0x"):
+            bound(destination, int(source, 16) + 1)
+        elif mnemonic in {"mov", "movzx"} and destination in GPR and copied is not None:
+            bound(destination, copied)
+        if mnemonic == "call" or mnemonic in NO_FALLTHROUGH:
+            bounds, pending = {}, None
     return sizes
 
 
@@ -285,7 +342,9 @@ def code_pointers(function, functions, slots, table):
     that the dataflow loses (other memory writes clear the slots) takes
     every value `mov`ed into that slot, if nothing else writes it: LLVM
     spills pointers so, and a slot is written otherwise only through an
-    alias.
+    alias. Slots are told apart by their offset from `rsp` at entry, which
+    the dataflow tracks (`SP`); a store whose offset is unknown, or in code
+    it never reaches, disables this.
     ct-audit is built with `panic = "abort"`, so there are no landing pads
     to enter."""
     code = function.instructions
@@ -307,20 +366,21 @@ def code_pointers(function, functions, slots, table):
                 return v[1]
         return None
 
-    stored, overwritten = collections.defaultdict(set), set()
-
     def step(state, mnemonic, operands, text):
+        delta, change = stack_delta(state), stack_change(mnemonic, operands)
+        out = transfer(state, mnemonic, operands, text)
+        out.pop(SP, None)
+        if delta is not None and change is not None:
+            out[SP] = frozenset([delta + change])
+        return out
+
+    def transfer(state, mnemonic, operands, text):
         state = dict(state)
         destination, _, source = operands.partition(",")
         written, read = location(destination), location(source)
         # `xchg rbx, rbx`, a Valgrind client request's marker, is a no-op.
         if mnemonic == "xchg" and written == read:
             return state
-        if written and SLOT.match(written):
-            if mnemonic == "mov" and read in state:
-                stored[written] |= state[read]
-            elif mnemonic not in READ_ONLY and not mnemonic.startswith(("j", "call")):
-                overwritten.add(written)
         reference = REFERENCE.search(text)
         address = int(reference[1], 16) if reference else None
         if mnemonic == "call":
@@ -365,7 +425,7 @@ def code_pointers(function, functions, slots, table):
         key = location(operands)
         return state.get(key) if key else None
 
-    states, todo = {0: {}}, [0]
+    states, todo = {0: {SP: frozenset([0])}}, [0]
     while todo:
         i = todo.pop()
         _, mnemonic, operands, text = code[i]
@@ -381,14 +441,65 @@ def code_pointers(function, functions, slots, table):
             if states.get(n) != merged:
                 states[n] = merged
                 todo.append(n)
+    # Every store to a stack slot, by its offset from `rsp` at entry.
+    stored, overwritten, lost = collections.defaultdict(set), set(), False
+    for i, (_, mnemonic, operands, _) in enumerate(code):
+        destination, _, source = operands.partition(",")
+        state = states.get(i, {})
+        if mnemonic in {"push", "call"}:
+            offset, values = -8, None
+        elif SLOT.match(destination) and mnemonic not in READ_ONLY and not mnemonic.startswith("j"):
+            offset = slot_offset(destination)
+            values = state.get(location(source)) if mnemonic == "mov" else None
+        else:
+            continue
+        delta = stack_delta(state)
+        if delta is None:
+            lost = True
+        elif values:
+            stored[delta + offset] |= values
+        else:
+            overwritten.add(delta + offset)
+
     pointers = {}
     for i, (_, mnemonic, operands, _) in enumerate(code):
         if mnemonic in {"call", "jmp"} and not TARGET.match(operands):
             pointers[i] = value(states[i], operands) if i in states else None
-            spills = stored.get(operands)
-            if pointers[i] is None and spills and operands not in overwritten:
-                pointers[i] = frozenset(spills)
+            delta = stack_delta(states.get(i, {}))
+            if pointers[i] is None and not lost and delta is not None and SLOT.match(operands):
+                slot = delta + slot_offset(operands)
+                if stored.get(slot) and slot not in overwritten:
+                    pointers[i] = frozenset(stored[slot])
     return pointers
+
+
+def stack_delta(state):
+    """`rsp` less its value at entry, if every path agrees, else None."""
+    deltas = state.get(SP)
+    return next(iter(deltas)) if deltas and len(deltas) == 1 else None
+
+
+def stack_change(mnemonic, operands):
+    """What an instruction adds to `rsp` (a call returns it as it was), or
+    None if that is not a known constant."""
+    destination, _, source = operands.partition(",")
+    if mnemonic == "push":
+        return -8
+    if mnemonic == "pop" and GPR.get(destination) != "rsp":
+        return 8
+    if mnemonic in {"add", "sub"} and GPR.get(destination) == "rsp" and source.startswith("0x"):
+        immediate = int(source, 16)
+        immediate -= 1 << 64 if immediate >> 63 else 0
+        return immediate * (1 if mnemonic == "add" else -1)
+    if mnemonic == "call" or "rsp" not in writes(mnemonic, operands):
+        return 0
+    return None
+
+
+def slot_offset(operand):
+    """The displacement of a stack slot `[rsp+d]`."""
+    displacement = SLOT.match(operand)[1]
+    return int(displacement[1:], 16) if displacement else 0
 
 
 def is_noop_xchg(mnemonic, operands):
@@ -470,7 +581,13 @@ class Audit:
             if f.name.endswith("@plt"):
                 follow(f, f.name.removesuffix("@plt"))
                 continue
-            sizes = table_sizes(f)
+            # Every possible table target, from tables read to their ends,
+            # can enter between a bounds check and its table read.
+            entered = {
+                f.instructions[t][0] for table in table_sizes(f)
+                for t in self.table_targets(f, table, None)
+            }
+            sizes = table_sizes(f, entered)
             pointers = code_pointers(
                 f, self.functions, self.slots,
                 lambda table, f=f: self.table_targets(f, table, sizes.get(table)),

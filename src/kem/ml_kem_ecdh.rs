@@ -4,7 +4,7 @@
 //! SHA3-256 combines the secrets. Function names follow the drafts.
 
 use super::ml_kem::{self, MlKem};
-use super::scheme::{Decapsulate, Encapsulate, Kem};
+use super::scheme::{Decapsulate, Encapsulate, Kem, Lengths};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
@@ -137,28 +137,25 @@ impl MlKemEcdh {
     }
 }
 
+impl MlKemEcdh {
+    /// The encapsulation randomness is ML-KEM's `m`, then `RandomScalar`'s
+    /// seed.
+    pub(super) const fn lengths(self) -> Lengths {
+        let ml_kem = self.ml_kem().lengths();
+        Lengths {
+            seed: SEED_LEN,
+            ek: ml_kem.ek.saturating_add(self.point_len()),
+            ct: ml_kem.ct.saturating_add(self.point_len()),
+            encapsulation_seed: ml_kem
+                .encapsulation_seed
+                .saturating_add(self.group_seed_len()),
+        }
+    }
+}
+
 impl Kem for MlKemEcdh {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
-
-    fn seed_len(self) -> usize {
-        SEED_LEN
-    }
-
-    fn ek_len(self) -> usize {
-        self.ml_kem().ek_len().saturating_add(self.point_len())
-    }
-
-    fn ct_len(self) -> usize {
-        self.ml_kem().ct_len().saturating_add(self.point_len())
-    }
-
-    /// ML-KEM's `m`, then `RandomScalar`'s seed.
-    fn encapsulation_seed_len(self) -> usize {
-        self.ml_kem()
-            .encapsulation_seed_len()
-            .saturating_add(self.group_seed_len())
-    }
 
     /// `expandDecapsKeyG(seed)`, keeping the expansion as X-Wing does.
     fn keygen(self, seed: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
@@ -181,9 +178,9 @@ impl Kem for MlKemEcdh {
     /// `ek_PQ || ek_T`, with ML-KEM's checks on `ek_PQ` and full point
     /// validation of `ek_T`.
     fn encapsulation_key(self, bytes: &[u8]) -> Result<EncapsulationKey, KeyRejected> {
-        KeyRejected::check_len(bytes.len(), self.ek_len())?;
+        KeyRejected::check_len(bytes.len(), self.lengths().ek)?;
         let (ek_pq, ek_t) = bytes
-            .split_at_checked(self.ml_kem().ek_len())
+            .split_at_checked(self.ml_kem().lengths().ek)
             .unwrap_or_default();
         if !with_curve!(self, C => Affine::<C>::decode(ek_t).is_some()) {
             return Err(KeyRejected::invalid_encoding());
@@ -238,7 +235,7 @@ impl Decapsulate for DecapsulationKey {
     /// `Decaps(dk, ct)`: an invalid `ct_T` is an error, as it is public.
     fn decapsulate(&self, ct: &[u8]) -> Result<[u8; 32], Unspecified> {
         let (ct_pq, ct_t) = ct
-            .split_at_checked(self.kem.ml_kem().ct_len())
+            .split_at_checked(self.kem.ml_kem().lengths().ct)
             .ok_or(Unspecified)?;
         let mut ss_pq = self.ml_kem.decapsulate(ct_pq)?;
         let mut ss_t = [0; MAX_LEN];
@@ -282,10 +279,10 @@ impl Encapsulate for EncapsulationKey {
     fn encapsulate(&self, randomness: &[u8], ct: &mut [u8]) -> Result<[u8; 32], Unspecified> {
         let kem = self.kem;
         let (m, seed_t) = randomness
-            .split_at_checked(kem.ml_kem().encapsulation_seed_len())
+            .split_at_checked(kem.ml_kem().lengths().encapsulation_seed)
             .ok_or(Unspecified)?;
         let (ct_pq, ct_t) = ct
-            .split_at_mut_checked(kem.ml_kem().ct_len())
+            .split_at_mut_checked(kem.ml_kem().lengths().ct)
             .ok_or(Unspecified)?;
         let sk_e = kem.random_scalar(seed_t).ok_or(Unspecified)?;
         kem.public_key(sk_e, ct_t)?;

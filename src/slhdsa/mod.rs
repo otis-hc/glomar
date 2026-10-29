@@ -48,6 +48,9 @@ struct Params {
 
 pub(crate) const MAX_SEED_LEN: usize = 96;
 const MAX_M: usize = 49;
+/// The longest `len = 2n + len2`.
+const MAX_WOTS_LEN: usize = 67;
+const MAX_K: usize = 35;
 /// `w - 1`, the longest chain.
 const W_MAX: u32 = 15;
 const LEN2: usize = 3;
@@ -86,6 +89,18 @@ impl ParameterSet {
 
     pub(crate) const fn n(self) -> usize {
         self.params().n
+    }
+
+    /// Whether the set fits the fixed buffers here. One that did not would
+    /// be cut short silently, so every exposed set is asserted at compile
+    /// time.
+    pub(crate) const fn fits(self) -> bool {
+        let p = self.params();
+        p.n <= size_of::<Node>()
+            && p.m <= MAX_M
+            && p.n.wrapping_mul(2).wrapping_add(LEN2) <= MAX_WOTS_LEN
+            && p.k <= MAX_K
+            && self.seed_len() <= MAX_SEED_LEN
     }
 
     pub(crate) const fn seed_len(self) -> usize {
@@ -237,10 +252,10 @@ fn base_2b(x: &[u8], b: u32, out: &mut [u32]) {
 
 /// `len` WOTS+ digits of `M`: `len1 = 2n` base-16 digits, then the
 /// checksum's `len2 = 3` (Algorithm 7, steps 1 to 9).
-fn wots_digits(n: usize, m: &Node) -> ([u32; 67], usize) {
+fn wots_digits(n: usize, m: &Node) -> ([u32; MAX_WOTS_LEN], usize) {
     let len1 = n.wrapping_mul(2);
-    let mut digits = [0; 67];
-    let (msg, checksum) = digits.split_at_mut(len1.min(67));
+    let mut digits = [0; MAX_WOTS_LEN];
+    let (msg, checksum) = digits.split_at_mut(len1.min(MAX_WOTS_LEN));
     base_2b(m.get(..n).unwrap_or_default(), 4, msg);
     let csum = msg
         .iter()
@@ -474,8 +489,8 @@ fn fors_node(hs: &Hasher<'_>, sk_seed: &[u8], i: u32, z: u32, adrs: &mut Adrs) -
 }
 
 /// `k` base-`2^a` indices of `md` (Algorithms 16, 17, step 1).
-fn fors_indices(p: &Params, md: &[u8]) -> [u32; 35] {
-    let mut indices = [0; 35];
+fn fors_indices(p: &Params, md: &[u8]) -> [u32; MAX_K] {
+    let mut indices = [0; MAX_K];
     base_2b(md, p.a, indices.get_mut(..p.k).unwrap_or_default());
     indices
 }

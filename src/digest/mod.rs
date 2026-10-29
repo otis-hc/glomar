@@ -26,7 +26,7 @@ pub(crate) mod xof;
 pub use parallel::{ParallelXofContext, ParallelXofReader};
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
-use crate::keccak::sponge::{SHA3_SUFFIX, Sponge};
+use crate::keccak::sponge::{SHA3_SUFFIX, Sponge, rate};
 use crate::sha1::Sha1;
 use crate::sha2::{self, Sha256, Sha512};
 use core::fmt;
@@ -35,7 +35,7 @@ use core::fmt;
 pub const MAX_OUTPUT_LEN: usize = 64;
 
 /// The longest block of any [`Algorithm`] (the SHA3-224 rate), in bytes.
-pub const MAX_BLOCK_LEN: usize = 144;
+pub const MAX_BLOCK_LEN: usize = SHA3_224_RATE;
 
 /// The longest [`Algorithm::chaining_len`], in bytes.
 pub const MAX_CHAINING_LEN: usize = MAX_OUTPUT_LEN;
@@ -60,6 +60,11 @@ pub const SHA3_256_OUTPUT_LEN: usize = 32;
 pub const SHA3_384_OUTPUT_LEN: usize = 48;
 /// The output length of [`SHA3_512`], in bytes.
 pub const SHA3_512_OUTPUT_LEN: usize = 64;
+
+const SHA3_224_RATE: usize = rate(SHA3_224_OUTPUT_LEN);
+const SHA3_256_RATE: usize = rate(SHA3_256_OUTPUT_LEN);
+const SHA3_384_RATE: usize = rate(SHA3_384_OUTPUT_LEN);
+const SHA3_512_RATE: usize = rate(SHA3_512_OUTPUT_LEN);
 
 /// A hash algorithm.
 pub struct Algorithm {
@@ -124,7 +129,7 @@ impl fmt::Debug for Algorithm {
 }
 
 macro_rules! algorithm {
-    ($(#[$doc:meta])* $name:ident, $id:ident, $output:expr, $block:literal) => {
+    ($(#[$doc:meta])* $name:ident, $id:ident, $output:expr, $block:expr) => {
         $(#[$doc])*
         pub static $name: Algorithm = Algorithm {
             id: Id::$id,
@@ -132,6 +137,8 @@ macro_rules! algorithm {
             output_len: $output,
             block_len: $block,
         };
+
+        const _: () = assert!($output <= MAX_OUTPUT_LEN && $block <= MAX_BLOCK_LEN);
     };
 }
 
@@ -151,23 +158,23 @@ algorithm!(/// SHA-512/224 (FIPS 180-4).
 algorithm!(/// SHA-512/256 (FIPS 180-4).
     SHA512_256, Sha512_256, SHA512_256_OUTPUT_LEN, 128);
 algorithm!(/// SHA3-224 (FIPS 202).
-    SHA3_224, Sha3_224, SHA3_224_OUTPUT_LEN, 144);
+    SHA3_224, Sha3_224, SHA3_224_OUTPUT_LEN, SHA3_224_RATE);
 algorithm!(/// SHA3-256 (FIPS 202).
-    SHA3_256, Sha3_256, SHA3_256_OUTPUT_LEN, 136);
+    SHA3_256, Sha3_256, SHA3_256_OUTPUT_LEN, SHA3_256_RATE);
 algorithm!(/// SHA3-384 (FIPS 202).
-    SHA3_384, Sha3_384, SHA3_384_OUTPUT_LEN, 104);
+    SHA3_384, Sha3_384, SHA3_384_OUTPUT_LEN, SHA3_384_RATE);
 algorithm!(/// SHA3-512 (FIPS 202).
-    SHA3_512, Sha3_512, SHA3_512_OUTPUT_LEN, 72);
+    SHA3_512, Sha3_512, SHA3_512_OUTPUT_LEN, SHA3_512_RATE);
 
 #[derive(Clone)]
 enum State {
     Sha1(Sha1),
     Sha256(Sha256),
     Sha512(Sha512),
-    Sha3_224(Sponge<144>),
-    Sha3_256(Sponge<136>),
-    Sha3_384(Sponge<104>),
-    Sha3_512(Sponge<72>),
+    Sha3_224(Sponge<SHA3_224_RATE>),
+    Sha3_256(Sponge<SHA3_256_RATE>),
+    Sha3_384(Sponge<SHA3_384_RATE>),
+    Sha3_512(Sponge<SHA3_512_RATE>),
 }
 
 /// An in-progress hash computation.

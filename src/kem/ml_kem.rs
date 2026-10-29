@@ -1,6 +1,6 @@
 //! ML-KEM (FIPS 203), over `crate::mlkem`.
 
-use super::scheme::{Decapsulate, Encapsulate, Kem};
+use super::scheme::{Decapsulate, Encapsulate, Kem, Lengths};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
 use crate::mlkem::{MAX_DK_LEN, MAX_EK_LEN, ParameterSet, PublicKey};
@@ -12,26 +12,21 @@ pub(super) const SEED_LEN: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct MlKem(pub(super) ParameterSet);
 
+impl MlKem {
+    /// The encapsulation randomness is `m`.
+    pub(super) const fn lengths(self) -> Lengths {
+        Lengths {
+            seed: SEED_LEN,
+            ek: self.0.ek_len(),
+            ct: self.0.ct_len(),
+            encapsulation_seed: 32,
+        }
+    }
+}
+
 impl Kem for MlKem {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
-
-    fn seed_len(self) -> usize {
-        SEED_LEN
-    }
-
-    fn ek_len(self) -> usize {
-        self.0.ek_len()
-    }
-
-    fn ct_len(self) -> usize {
-        self.0.ct_len()
-    }
-
-    /// `m`.
-    fn encapsulation_seed_len(self) -> usize {
-        32
-    }
 
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16).
     fn keygen(self, seed: &[u8]) -> Result<DecapsulationKey, KeyRejected> {

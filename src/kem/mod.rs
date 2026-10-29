@@ -58,87 +58,90 @@ use ml_kem_ecdh::MlKemEcdh;
 use scheme::{AnyDecapsulationKey, AnyEncapsulationKey, Decapsulate, Encapsulate, Kem, Scheme};
 use x_wing::XWing;
 
-/// Buffer sizes across every scheme; `tests::buffers_fit_every_algorithm`
-/// checks them. MLKEM1024-P384's keys and ciphertexts are the longest, and
-/// MLKEM768-P256's encapsulation randomness (its four scalar candidates).
-pub(crate) const MAX_EK_LEN: usize = 1665;
+/// The algorithms, one per line: each `pub const`, its [`AlgorithmId`]
+/// variant, and its place in [`ALL`], from which the API's buffers are
+/// sized.
+macro_rules! algorithms {
+    ($($(#[$doc:meta])* $name:ident: $id:ident($id_doc:literal) = $scheme:expr;)+) => {
+        $(
+            $(#[$doc])*
+            pub const $name: Algorithm<AlgorithmId> = Algorithm {
+                id: AlgorithmId::$id,
+                scheme: $scheme,
+            };
+        )+
+
+        /// Identifier for a KEM algorithm.
+        #[non_exhaustive]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum AlgorithmId {
+            $(
+                #[doc = $id_doc]
+                $id,
+            )+
+        }
+
+        /// Every algorithm, in declaration order.
+        const ALL: [&Algorithm; [$(stringify!($name)),+].len()] = [$(&$name),+];
+    };
+}
+
+algorithms! {
+    /// ML-KEM-512 (FIPS 203): NIST security category 1.
+    ML_KEM_512: MlKem512("ML-KEM-512 (FIPS 203).") = Scheme::MlKem(MlKem(ParameterSet::MlKem512));
+    /// ML-KEM-768 (FIPS 203): NIST security category 3.
+    ML_KEM_768: MlKem768("ML-KEM-768 (FIPS 203).") = Scheme::MlKem(MlKem(ParameterSet::MlKem768));
+    /// ML-KEM-1024 (FIPS 203): NIST security category 5.
+    ML_KEM_1024: MlKem1024("ML-KEM-1024 (FIPS 203).") =
+        Scheme::MlKem(MlKem(ParameterSet::MlKem1024));
+    /// X-Wing (draft-connolly-cfrg-xwing-kem-11): ML-KEM-768 and X25519,
+    /// combined with SHA3-256, secure while either one holds.
+    ///
+    /// Its decapsulation key is its 32-byte seed, its encapsulation key 1216
+    /// bytes, its ciphertext 1120. Not in `aws-lc-rs`.
+    X_WING: XWing("X-Wing (draft-connolly-cfrg-xwing-kem-11).") = Scheme::XWing(XWing);
+    /// MLKEM768-P256 (draft-irtf-cfrg-concrete-hybrid-kems-03): ML-KEM-768 and
+    /// P-256, combined with SHA3-256 as X-Wing combines ML-KEM-768 and X25519.
+    ///
+    /// Its decapsulation key is its 32-byte seed, its encapsulation key 1249
+    /// bytes, its ciphertext 1153. A ciphertext whose P-256 point is invalid
+    /// fails to decapsulate (explicit rejection: the point is public). Not in
+    /// `aws-lc-rs`.
+    ML_KEM_768_P256: MlKem768P256("MLKEM768-P256 (draft-irtf-cfrg-concrete-hybrid-kems-03).") =
+        Scheme::MlKemEcdh(MlKemEcdh::MlKem768P256);
+    /// MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03): ML-KEM-1024
+    /// and P-384, as [`ML_KEM_768_P256`].
+    ///
+    /// Its decapsulation key is its 32-byte seed, its encapsulation key and
+    /// ciphertext 1665 bytes. Not in `aws-lc-rs`.
+    ML_KEM_1024_P384: MlKem1024P384("MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03).") =
+        Scheme::MlKemEcdh(MlKemEcdh::MlKem1024P384);
+}
+
+/// The largest of [`ALL`]'s `Lengths::$len`.
+macro_rules! max_len {
+    ($len:ident) => {{
+        let (mut max, mut rest): (usize, &[&Algorithm]) = (0, &ALL);
+        while let [alg, more @ ..] = rest {
+            if alg.scheme.lengths().$len > max {
+                max = alg.scheme.lengths().$len;
+            }
+            rest = more;
+        }
+        max
+    }};
+}
+
+pub(crate) const MAX_EK_LEN: usize = max_len!(ek);
 pub(crate) const MAX_DK_LEN: usize = mlkem::MAX_DK_LEN;
-pub(crate) const MAX_SEED_LEN: usize = ml_kem::SEED_LEN;
-pub(crate) const MAX_CT_LEN: usize = 1665;
-const MAX_ENCAPSULATION_SEED_LEN: usize = 160;
-
-/// ML-KEM-512 (FIPS 203): NIST security category 1.
-pub const ML_KEM_512: Algorithm<AlgorithmId> = Algorithm {
-    id: AlgorithmId::MlKem512,
-    scheme: Scheme::MlKem(MlKem(ParameterSet::MlKem512)),
-};
-
-/// ML-KEM-768 (FIPS 203): NIST security category 3.
-pub const ML_KEM_768: Algorithm<AlgorithmId> = Algorithm {
-    id: AlgorithmId::MlKem768,
-    scheme: Scheme::MlKem(MlKem(ParameterSet::MlKem768)),
-};
-
-/// ML-KEM-1024 (FIPS 203): NIST security category 5.
-pub const ML_KEM_1024: Algorithm<AlgorithmId> = Algorithm {
-    id: AlgorithmId::MlKem1024,
-    scheme: Scheme::MlKem(MlKem(ParameterSet::MlKem1024)),
-};
-
-/// X-Wing (draft-connolly-cfrg-xwing-kem-11): ML-KEM-768 and X25519,
-/// combined with SHA3-256, secure while either one holds.
-///
-/// Its decapsulation key is its 32-byte seed, its encapsulation key 1216
-/// bytes, its ciphertext 1120. Not in `aws-lc-rs`.
-pub const X_WING: Algorithm<AlgorithmId> = Algorithm {
-    id: AlgorithmId::XWing,
-    scheme: Scheme::XWing(XWing),
-};
-
-/// MLKEM768-P256 (draft-irtf-cfrg-concrete-hybrid-kems-03): ML-KEM-768 and
-/// P-256, combined with SHA3-256 as X-Wing combines ML-KEM-768 and X25519.
-///
-/// Its decapsulation key is its 32-byte seed, its encapsulation key 1249
-/// bytes, its ciphertext 1153. A ciphertext whose P-256 point is invalid
-/// fails to decapsulate (explicit rejection: the point is public). Not in
-/// `aws-lc-rs`.
-pub const ML_KEM_768_P256: Algorithm<AlgorithmId> = Algorithm {
-    id: AlgorithmId::MlKem768P256,
-    scheme: Scheme::MlKemEcdh(MlKemEcdh::MlKem768P256),
-};
-
-/// MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03): ML-KEM-1024
-/// and P-384, as [`ML_KEM_768_P256`].
-///
-/// Its decapsulation key is its 32-byte seed, its encapsulation key and
-/// ciphertext 1665 bytes. Not in `aws-lc-rs`.
-pub const ML_KEM_1024_P384: Algorithm<AlgorithmId> = Algorithm {
-    id: AlgorithmId::MlKem1024P384,
-    scheme: Scheme::MlKemEcdh(MlKemEcdh::MlKem1024P384),
-};
+pub(crate) const MAX_SEED_LEN: usize = max_len!(seed);
+pub(crate) const MAX_CT_LEN: usize = max_len!(ct);
+const MAX_ENCAPSULATION_SEED_LEN: usize = max_len!(encapsulation_seed);
 
 /// An identifier for a KEM algorithm. Sealed.
 pub trait AlgorithmIdentifier:
     Copy + Clone + fmt::Debug + PartialEq + sealed::Sealed + 'static
 {
-}
-
-/// Identifier for a KEM algorithm.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AlgorithmId {
-    /// ML-KEM-512 (FIPS 203).
-    MlKem512,
-    /// ML-KEM-768 (FIPS 203).
-    MlKem768,
-    /// ML-KEM-1024 (FIPS 203).
-    MlKem1024,
-    /// X-Wing (draft-connolly-cfrg-xwing-kem-11).
-    XWing,
-    /// MLKEM768-P256 (draft-irtf-cfrg-concrete-hybrid-kems-03).
-    MlKem768P256,
-    /// MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03).
-    MlKem1024P384,
 }
 
 impl AlgorithmIdentifier for AlgorithmId {}
@@ -165,8 +168,8 @@ impl<Id: AlgorithmIdentifier> Algorithm<Id> {
     /// The length of the seed [`DecapsulationKey::from_seed`] takes:
     /// 64 bytes for ML-KEM's `d || z`, 32 for a hybrid's.
     #[must_use]
-    pub fn seed_len(&self) -> usize {
-        self.scheme.seed_len()
+    pub const fn seed_len(&self) -> usize {
+        self.scheme.lengths().seed
     }
 }
 
@@ -312,7 +315,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     )]
     pub fn decapsulate(&self, ciphertext: Ciphertext<'_>) -> Result<SharedSecret, Unspecified> {
         let ct = ciphertext.as_ref();
-        if ct.len() != self.algorithm.scheme.ct_len() {
+        if ct.len() != self.algorithm.scheme.lengths().ct {
             return Err(Unspecified);
         }
         let _dit = crate::platform::dit::enable();
@@ -376,7 +379,7 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     /// scalar candidate.
     pub fn encapsulate(&self) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
         let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
-        let len = self.algorithm.scheme.encapsulation_seed_len();
+        let len = self.algorithm.scheme.lengths().encapsulation_seed;
         let seed = buffer.get_mut(..len).ok_or(Unspecified)?;
         let encapsulated = crate::rand::fill(seed).and_then(|()| self.encapsulate_with(seed));
         buffer.zeroize();
@@ -392,7 +395,7 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
         seed: &[u8],
     ) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
         let _dit = crate::platform::dit::enable();
-        let len = self.algorithm.scheme.ct_len();
+        let len = self.algorithm.scheme.lengths().ct;
         let mut owned = [0; MAX_CT_LEN];
         let secret = self
             .key

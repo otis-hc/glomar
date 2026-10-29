@@ -71,6 +71,16 @@ enum Id {
     P256K1,
 }
 
+impl Algorithm {
+    /// The length of a public key as [`PrivateKey::compute_public_key`]
+    /// gives it: a u-coordinate for X25519 and X448, an uncompressed point
+    /// for ECDH. Not in `ring` or `aws-lc-rs`.
+    #[must_use]
+    pub const fn public_key_len(&self) -> usize {
+        self.id.public_key_len()
+    }
+}
+
 impl fmt::Debug for Algorithm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name)
@@ -296,7 +306,7 @@ impl PrivateKey {
     }
 
     /// The raw private key: as [`Self::from_private_key`] takes it.
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         self.scalar
             .get(..self.algorithm.id.private_key_len())
             .unwrap_or_default()

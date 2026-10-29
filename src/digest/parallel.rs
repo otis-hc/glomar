@@ -24,13 +24,13 @@ use super::XofAlgorithm;
 use super::xof::Rate;
 use crate::error::Unspecified;
 use crate::keccak::parallel::{Sponge, Squeeze};
-use crate::keccak::sponge::SHAKE_SUFFIX;
+use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX};
 use core::fmt;
 
 #[derive(Clone)]
 enum Absorb<const N: usize> {
-    Shake128(Sponge<N, 168>),
-    Shake256(Sponge<N, 136>),
+    Shake128(Sponge<N, RATE_128>),
+    Shake256(Sponge<N, RATE_256>),
 }
 
 /// `N` SHAKE computations absorbing input; `N` is 4 or 8.
@@ -98,8 +98,8 @@ impl<const N: usize> fmt::Debug for ParallelXofContext<N> {
 
 #[derive(Clone)]
 enum Output<const N: usize> {
-    Shake128(Squeeze<N, 168>),
-    Shake256(Squeeze<N, 136>),
+    Shake128(Squeeze<N, RATE_128>),
+    Shake256(Squeeze<N, RATE_256>),
 }
 
 /// The `N` output streams of a finished [`ParallelXofContext`].

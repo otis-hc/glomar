@@ -1,15 +1,6 @@
 use super::*;
 use std::vec::Vec;
 
-const ALL: [&Algorithm; 6] = [
-    &ML_KEM_512,
-    &ML_KEM_768,
-    &ML_KEM_1024,
-    &X_WING,
-    &ML_KEM_768_P256,
-    &ML_KEM_1024_P384,
-];
-
 /// Whether the decapsulation key is the seed: every hybrid's is.
 fn is_hybrid(alg: &Algorithm) -> bool {
     !matches!(
@@ -18,19 +9,11 @@ fn is_hybrid(alg: &Algorithm) -> bool {
     )
 }
 
-/// The API's fixed buffers hold every scheme's keys, seeds and ciphertexts
-/// (key encodings fail to write if they overflow).
+/// Every algorithm's keys serialize: the encoding buffers are sized from
+/// [`ALL`], so this fails if an algorithm is missing from it.
 #[test]
-fn buffers_fit_every_algorithm() {
+fn every_algorithm_serializes() {
     for alg in ALL {
-        let s = alg.scheme;
-        assert!(s.seed_len() <= MAX_SEED_LEN, "{alg:?}");
-        assert!(s.ek_len() <= MAX_EK_LEN, "{alg:?}");
-        assert!(s.ct_len() <= MAX_CT_LEN, "{alg:?}");
-        assert!(
-            s.encapsulation_seed_len() <= MAX_ENCAPSULATION_SEED_LEN,
-            "{alg:?}"
-        );
         let dk = DecapsulationKey::generate(alg).unwrap();
         assert!(dk.key_bytes().is_ok(), "{alg:?}");
         assert!(

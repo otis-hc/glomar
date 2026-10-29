@@ -9,8 +9,7 @@ use crate::{kx, mlkem};
 /// X25519 with ML-KEM-768 (RFC 10024).
 pub static X25519MLKEM768: &dyn SupportedKxGroup = &Hybrid {
     name: NamedGroup::X25519MLKEM768,
-    classical: kx::X25519,
-    classical_share_len: 32,
+    classical: &kx::X25519_GROUP,
     post_quantum: mlkem::MLKEM768,
     post_quantum_first: true,
 };
@@ -18,8 +17,7 @@ pub static X25519MLKEM768: &dyn SupportedKxGroup = &Hybrid {
 /// P-256 with ML-KEM-768 (RFC 10024).
 pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
     name: NamedGroup::secp256r1MLKEM768,
-    classical: kx::SECP256R1,
-    classical_share_len: 65,
+    classical: &kx::SECP256R1_GROUP,
     post_quantum: mlkem::MLKEM768,
     post_quantum_first: false,
 };
@@ -27,8 +25,7 @@ pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
 /// P-384 with ML-KEM-1024 (RFC 10024).
 pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
     name: NamedGroup::Unknown(0x11ed),
-    classical: kx::SECP384R1,
-    classical_share_len: 97,
+    classical: &kx::SECP384R1_GROUP,
     post_quantum: mlkem::MLKEM1024,
     post_quantum_first: false,
 };
@@ -36,8 +33,7 @@ pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
 /// P-256 with ML-KEM-512 (draft-rosomakho-tls-ecdhe-mlkem512).
 pub static SECP256R1MLKEM512: &dyn SupportedKxGroup = &Hybrid {
     name: NamedGroup::Unknown(0x11e9),
-    classical: kx::SECP256R1,
-    classical_share_len: 65,
+    classical: &kx::SECP256R1_GROUP,
     post_quantum: mlkem::MLKEM512,
     post_quantum_first: false,
 };
@@ -45,8 +41,7 @@ pub static SECP256R1MLKEM512: &dyn SupportedKxGroup = &Hybrid {
 /// ML-KEM-512 with X25519 (draft-rosomakho-tls-ecdhe-mlkem512).
 pub static MLKEM512X25519: &dyn SupportedKxGroup = &Hybrid {
     name: NamedGroup::Unknown(0x11ea),
-    classical: kx::X25519,
-    classical_share_len: 32,
+    classical: &kx::X25519_GROUP,
     post_quantum: mlkem::MLKEM512,
     post_quantum_first: true,
 };
@@ -54,8 +49,7 @@ pub static MLKEM512X25519: &dyn SupportedKxGroup = &Hybrid {
 /// ML-KEM-1024 with X448 (draft-preussmattsson-tls-mlkem1024-x448).
 pub static MLKEM1024X448: &dyn SupportedKxGroup = &Hybrid {
     name: NamedGroup::Unknown(0x11ef),
-    classical: kx::X448,
-    classical_share_len: 56,
+    classical: &kx::X448_GROUP,
     post_quantum: mlkem::MLKEM1024,
     post_quantum_first: true,
 };
@@ -66,8 +60,7 @@ pub static MLKEM1024X448: &dyn SupportedKxGroup = &Hybrid {
 #[derive(Clone, Copy)]
 struct Hybrid {
     name: NamedGroup,
-    classical: &'static dyn SupportedKxGroup,
-    classical_share_len: usize,
+    classical: &'static kx::KxGroup,
     post_quantum: &'static dyn SupportedKxGroup,
     post_quantum_first: bool,
 }
@@ -78,11 +71,11 @@ impl Hybrid {
         let split = if self.post_quantum_first {
             share
                 .len()
-                .checked_sub(self.classical_share_len)
+                .checked_sub(self.classical.share_len())
                 .and_then(|mid| share.split_at_checked(mid))
                 .map(|(post_quantum, classical)| (classical, post_quantum))
         } else {
-            share.split_at_checked(self.classical_share_len)
+            share.split_at_checked(self.classical.share_len())
         };
         split.ok_or_else(|| PeerMisbehaved::InvalidKeyShare.into())
     }

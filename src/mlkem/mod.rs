@@ -10,7 +10,7 @@ mod tests;
 mod x86;
 
 use crate::keccak::parallel::Sponge;
-use crate::keccak::sponge::{SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
+use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
 use crate::platform::buffer::{blocks, blocks_mut};
 use crate::platform::ct::{bytes_equal, declassify};
 use crate::platform::zeroize::{Zeroize, overwrite};
@@ -51,9 +51,9 @@ const P1024: Params = Params {
     dv: 5,
 };
 
-pub(crate) const MAX_EK_LEN: usize = 1568;
-pub(crate) const MAX_DK_LEN: usize = 3168;
-pub(crate) const MAX_CT_LEN: usize = 1568;
+pub(crate) const MAX_EK_LEN: usize = ParameterSet::MlKem1024.ek_len();
+pub(crate) const MAX_DK_LEN: usize = ParameterSet::MlKem1024.dk_len();
+pub(crate) const MAX_CT_LEN: usize = ParameterSet::MlKem1024.ct_len();
 
 /// One encoded polynomial: `ByteEncode_12`.
 const POLY_BYTES: usize = 384;
@@ -197,17 +197,16 @@ fn matrix<const K: usize>(rho: &[u8], transpose: bool, a: &mut [Poly]) {
 /// lane each, a block at a time. Spare lanes repeat the first seed and are
 /// not sampled.
 fn sample_ntt_x4(seeds: &[[u8; 34]], f: &mut [Poly]) {
-    const RATE: usize = 168;
     let first = seeds.first().map_or(&[][..], <[u8; 34]>::as_slice);
-    let mut xof = Sponge::<4, RATE>::new();
+    let mut xof = Sponge::<4, RATE_128>::new();
     xof.update(core::array::from_fn(|lane| {
         seeds.get(lane).map_or(first, <[u8; 34]>::as_slice)
     }));
     let mut xof = xof.finish(SHAKE_SUFFIX);
-    let mut blocks = [[0; RATE]; 4];
+    let mut blocks = [[0; RATE_128]; 4];
     let mut filled = [0; 4];
     while filled.iter().zip(&*f).any(|(&n, _)| n < N) {
-        xof.squeeze(blocks.each_mut().map(<[u8; RATE]>::as_mut_slice));
+        xof.squeeze(blocks.each_mut().map(<[u8; RATE_128]>::as_mut_slice));
         for ((f, filled), bytes) in f.iter_mut().zip(&mut filled).zip(&blocks) {
             *filled = poly::sample_ntt(f, *filled, bytes);
         }
@@ -229,7 +228,7 @@ fn sample_noise(seed: &[u8], f: &mut [Poly], eta: impl Fn(usize) -> usize) {
         }
         let eta_max = (0..f.len()).map(|lane| eta(nonce(lane))).max();
         let len = eta_max.unwrap_or(0).wrapping_mul(64);
-        let mut prf = Sponge::<4, 136>::new();
+        let mut prf = Sponge::<4, RATE_256>::new();
         prf.update(inputs.each_ref().map(<[u8; 33]>::as_slice));
         let mut bytes = [[0; 64 * 3]; 4];
         prf.finish(SHAKE_SUFFIX).squeeze(

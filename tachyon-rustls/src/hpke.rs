@@ -40,22 +40,31 @@ pub use tachyon_crypto::hpke::{Aead, Kdf, Kem};
 /// use rustls::crypto::hpke::Hpke as _;
 /// use tachyon_rustls::hpke::{Aead, Kdf, Kem, Suite};
 ///
-/// static SUITE: Suite = Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::Aes128Gcm);
+/// static SUITE: Suite =
+///     Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::Aes128Gcm).unwrap();
 ///
 /// let (public_key, private_key) = SUITE.generate_key_pair()?;
 /// let (enc, ciphertext) = SUITE.seal(b"info", b"aad", b"hello", &public_key)?;
 /// let plaintext = SUITE.open(&enc, b"info", b"aad", &ciphertext, &private_key)?;
 /// assert_eq!(plaintext, b"hello");
+///
+/// // rustls's HPKE has no exporter.
+/// assert!(Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::ExportOnly).is_none());
 /// # Ok::<(), rustls::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Suite(hpke::Suite);
 
 impl Suite {
-    /// The suite of `kem`, `kdf` and `aead`.
+    /// The suite of `kem`, `kdf` and `aead`, or `None` if `aead` is
+    /// export-only.
     #[must_use]
-    pub const fn new(kem: Kem, kdf: Kdf, aead: Aead) -> Self {
-        Self(hpke::Suite::new(kem, kdf, aead))
+    pub const fn new(kem: Kem, kdf: Kdf, aead: Aead) -> Option<Self> {
+        if seals(aead) {
+            Some(Self(hpke::Suite::new(kem, kdf, aead)))
+        } else {
+            None
+        }
     }
 }
 
@@ -174,7 +183,8 @@ const SUITE_COUNT: usize = Kem::ALL.len() * Kdf::ALL.len() * AEADS.len();
 /// Every combination, by KEM, then KDF, then AEAD: an odometer over the
 /// three lists, without indexing.
 static SUITES: [Suite; SUITE_COUNT] = {
-    let mut suites = [Suite::new(Kem::DhKemP256, Kdf::HkdfSha256, Aead::Aes128Gcm); SUITE_COUNT];
+    let first = hpke::Suite::new(Kem::DhKemP256, Kdf::HkdfSha256, Aead::Aes128Gcm);
+    let mut suites = [Suite(first); SUITE_COUNT];
     let mut slots: &mut [Suite] = &mut suites;
     let (mut kems, mut kdfs, mut aeads): (&[Kem], &[Kdf], &[Aead]) = (&Kem::ALL, &Kdf::ALL, &AEADS);
     while let (
@@ -184,7 +194,7 @@ static SUITES: [Suite; SUITE_COUNT] = {
         [aead, more_aeads @ ..],
     ) = (slots, kems, kdfs, aeads)
     {
-        *slot = Suite::new(*kem, *kdf, *aead);
+        *slot = Suite(hpke::Suite::new(*kem, *kdf, *aead));
         slots = more_slots;
         (kems, kdfs, aeads) = match (more_aeads, more_kdfs) {
             ([_, ..], _) => (kems, kdfs, more_aeads),
@@ -213,7 +223,10 @@ pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &{
 macro_rules! named {
     ($name:ident, $kem:ident, $kdf:ident, $aead:ident) => {
         #[doc = concat!("`", stringify!($name), "`, as in rustls's AWS-LC provider.")]
-        pub static $name: &dyn Hpke = &Suite::new(Kem::$kem, Kdf::$kdf, Aead::$aead);
+        pub static $name: &dyn Hpke = &{
+            assert!(seals(Aead::$aead));
+            Suite(hpke::Suite::new(Kem::$kem, Kdf::$kdf, Aead::$aead))
+        };
     };
 }
 

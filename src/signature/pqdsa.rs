@@ -27,6 +27,16 @@ enum Id {
     SlhDsa(slhdsa::ParameterSet),
 }
 
+impl Id {
+    /// Whether the set fits its module's fixed buffers.
+    const fn fits(self) -> bool {
+        match self {
+            Self::MlDsa(set) => set.fits(),
+            Self::SlhDsa(set) => set.fits(),
+        }
+    }
+}
+
 /// A post-quantum signing algorithm.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PqdsaSigningAlgorithm(&'static PqdsaVerificationAlgorithm);
@@ -71,6 +81,14 @@ macro_rules! algorithms {
         pub const $verify: PqdsaVerificationAlgorithm = PqdsaVerificationAlgorithm { id: $id };
         $(#[$doc])*
         pub const $sign: PqdsaSigningAlgorithm = PqdsaSigningAlgorithm(&$verify);
+
+        // Keys and seeds are copied into buffers of these sizes.
+        const _: () = assert!(
+            $verify.id.fits()
+                && $sign.public_key_len() <= MAX_PK_LEN
+                && $sign.private_key_len() <= mldsa::MAX_SK_LEN
+                && $sign.seed_len() <= MAX_SEED_LEN
+        );
     )+};
 }
 

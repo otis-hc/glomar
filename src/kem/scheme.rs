@@ -2,8 +2,9 @@
 //! them for the public API.
 //!
 //! To add a KEM: implement [`Kem`], [`Decapsulate`] and [`Encapsulate`] in
-//! its own module, then give it a variant in each enum here, its `From`
-//! impls, and an arm in `dispatch!`. The compiler flags any one missed.
+//! its own module, and its [`Lengths`], then give it a variant in each enum
+//! here, its `From` impls, and an arm in `dispatch!` and
+//! [`Scheme::lengths`]. The compiler flags any one missed.
 
 use super::ml_kem::{self, MlKem};
 use super::ml_kem_ecdh::{self, MlKemEcdh};
@@ -11,18 +12,23 @@ use super::x_wing::{self, XWing};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
 
-/// A KEM: its sizes, and how it makes and parses its keys. Implemented by
-/// the scheme's parameters.
+/// A KEM's sizes in bytes, known at compile time so that the API's buffers
+/// are sized from them.
+#[derive(Clone, Copy)]
+pub(super) struct Lengths {
+    /// [`Kem::keygen`]'s seed.
+    pub(super) seed: usize,
+    pub(super) ek: usize,
+    pub(super) ct: usize,
+    /// [`Encapsulate::encapsulate`]'s randomness.
+    pub(super) encapsulation_seed: usize,
+}
+
+/// A KEM: how it makes and parses its keys. Implemented by the scheme's
+/// parameters.
 pub(super) trait Kem: Copy {
     type DecapsulationKey: Decapsulate<EncapsulationKey = Self::EncapsulationKey>;
     type EncapsulationKey: Encapsulate;
-
-    /// The length of [`Self::keygen`]'s seed.
-    fn seed_len(self) -> usize;
-    fn ek_len(self) -> usize;
-    fn ct_len(self) -> usize;
-    /// The length of [`Encapsulate::encapsulate`]'s randomness.
-    fn encapsulation_seed_len(self) -> usize;
 
     /// Deterministic key generation from a `seed_len`-byte seed. Fails only
     /// where a NIST curve rejects every scalar candidate (below `2^-128`).
@@ -126,25 +132,19 @@ macro_rules! dispatch {
     };
 }
 
+impl Scheme {
+    pub(super) const fn lengths(self) -> Lengths {
+        match self {
+            Self::MlKem(s) => s.lengths(),
+            Self::XWing(_) => x_wing::LENGTHS,
+            Self::MlKemEcdh(s) => s.lengths(),
+        }
+    }
+}
+
 impl Kem for Scheme {
     type DecapsulationKey = AnyDecapsulationKey;
     type EncapsulationKey = AnyEncapsulationKey;
-
-    fn seed_len(self) -> usize {
-        dispatch!(self, s => s.seed_len())
-    }
-
-    fn ek_len(self) -> usize {
-        dispatch!(self, s => s.ek_len())
-    }
-
-    fn ct_len(self) -> usize {
-        dispatch!(self, s => s.ct_len())
-    }
-
-    fn encapsulation_seed_len(self) -> usize {
-        dispatch!(self, s => s.encapsulation_seed_len())
-    }
 
     fn keygen(self, seed: &[u8]) -> Result<AnyDecapsulationKey, KeyRejected> {
         dispatch!(self, s => s.keygen(seed).map(Into::into))

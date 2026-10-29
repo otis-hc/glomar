@@ -7,51 +7,50 @@ use tachyon_crypto::agreement;
 use tachyon_crypto::rand::SystemRandom;
 
 /// Ephemeral X25519 (RFC 7748).
-pub static X25519: &dyn SupportedKxGroup = &KxGroup {
-    name: NamedGroup::X25519,
-    alg: &agreement::X25519,
-    peer_key_shape_ok: |key| key.len() == 32,
-};
+pub static X25519: &dyn SupportedKxGroup = &X25519_GROUP;
+pub(crate) static X25519_GROUP: KxGroup = KxGroup::new(NamedGroup::X25519, &agreement::X25519);
 
 /// Ephemeral X448 (RFC 7748).
-pub static X448: &dyn SupportedKxGroup = &KxGroup {
-    name: NamedGroup::X448,
-    alg: &agreement::X448,
-    peer_key_shape_ok: |key| key.len() == 56,
-};
+pub static X448: &dyn SupportedKxGroup = &X448_GROUP;
+pub(crate) static X448_GROUP: KxGroup = KxGroup::new(NamedGroup::X448, &agreement::X448);
 
 /// Ephemeral ECDH on P-256.
-pub static SECP256R1: &dyn SupportedKxGroup = &KxGroup {
-    name: NamedGroup::secp256r1,
-    alg: &agreement::ECDH_P256,
-    peer_key_shape_ok: uncompressed_point,
-};
+pub static SECP256R1: &dyn SupportedKxGroup = &SECP256R1_GROUP;
+pub(crate) static SECP256R1_GROUP: KxGroup =
+    KxGroup::new(NamedGroup::secp256r1, &agreement::ECDH_P256);
 
 /// Ephemeral ECDH on P-384.
-pub static SECP384R1: &dyn SupportedKxGroup = &KxGroup {
-    name: NamedGroup::secp384r1,
-    alg: &agreement::ECDH_P384,
-    peer_key_shape_ok: uncompressed_point,
-};
+pub static SECP384R1: &dyn SupportedKxGroup = &SECP384R1_GROUP;
+pub(crate) static SECP384R1_GROUP: KxGroup =
+    KxGroup::new(NamedGroup::secp384r1, &agreement::ECDH_P384);
 
 /// Ephemeral ECDH on P-521.
-pub static SECP521R1: &dyn SupportedKxGroup = &KxGroup {
-    name: NamedGroup::secp521r1,
-    alg: &agreement::ECDH_P521,
-    peer_key_shape_ok: uncompressed_point,
-};
-
-/// TLS 1.3 allows only the uncompressed form (RFC 8446 section 4.2.8.2);
-/// the curve check is tachyon's.
-fn uncompressed_point(key: &[u8]) -> bool {
-    key.first() == Some(&0x04)
-}
+pub static SECP521R1: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::secp521r1, &agreement::ECDH_P521);
 
 #[derive(Clone, Copy)]
-struct KxGroup {
+pub(crate) struct KxGroup {
     name: NamedGroup,
     alg: &'static agreement::Algorithm,
-    peer_key_shape_ok: fn(&[u8]) -> bool,
+}
+
+impl KxGroup {
+    const fn new(name: NamedGroup, alg: &'static agreement::Algorithm) -> Self {
+        Self { name, alg }
+    }
+
+    /// The length of a key share, ours or the peer's.
+    pub(crate) const fn share_len(&self) -> usize {
+        self.alg.public_key_len()
+    }
+
+    /// A u-coordinate, or a point in the uncompressed form, the only one
+    /// TLS 1.3 allows (RFC 8446 section 4.2.8.2); the curve check is
+    /// tachyon's.
+    fn peer_key_shape_ok(&self, key: &[u8]) -> bool {
+        let u_coordinate = matches!(self.name, NamedGroup::X25519 | NamedGroup::X448);
+        key.len() == self.share_len() && (u_coordinate || key.first() == Some(&0x04))
+    }
 }
 
 impl fmt::Debug for KxGroup {
@@ -89,7 +88,7 @@ struct KeyExchange {
 
 impl ActiveKeyExchange for KeyExchange {
     fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
-        if !(self.group.peer_key_shape_ok)(peer) {
+        if !self.group.peer_key_shape_ok(peer) {
             return Err(PeerMisbehaved::InvalidKeyShare.into());
         }
         let peer = agreement::UnparsedPublicKey::new(self.group.alg, peer);

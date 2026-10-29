@@ -535,6 +535,25 @@ fn ml_dsa_pkcs8_forms() {
     assert!(from_raw.to_pkcs8v1().is_err());
 }
 
+/// An expanded ML-DSA key is checked against itself: a change to any byte
+/// after `K` (`tr`, `s1`, `s2` or `t0`) is rejected. `K` only seeds
+/// signing, so nothing can check it.
+#[test]
+fn ml_dsa_rejects_inconsistent_expanded_keys() {
+    use crate::encoding::{AsRawBytes, PqdsaPrivateKeyRaw};
+    for alg in [&ML_DSA_44_SIGNING, &ML_DSA_65_SIGNING, &ML_DSA_87_SIGNING] {
+        let key = PqdsaKeyPair::generate(alg).unwrap();
+        let expanded: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+        let mut tampered = expanded.as_ref().to_vec();
+        let i = rand::random_range(64..tampered.len());
+        tampered[i] ^= rand::random_range(1..=u8::MAX);
+        assert!(
+            PqdsaKeyPair::from_raw_private_key(alg, &tampered).is_err(),
+            "{alg:?} byte {i}"
+        );
+    }
+}
+
 /// Wycheproof's ML-DSA keys parse from SPKI as from raw bytes, and their
 /// empty-context cases verify through [`ParsedPublicKey`] as the vectors
 /// say.

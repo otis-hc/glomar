@@ -11,6 +11,18 @@ pub(crate) const SHA3_SUFFIX: u8 = 0x06;
 /// SHAKE domain separation and the first padding bit (FIPS 202 §6.2).
 pub(crate) const SHAKE_SUFFIX: u8 = 0x1f;
 
+/// The rate in bytes of Keccak[c] with capacity `c = 2 * strength` bytes:
+/// `200 - c` (FIPS 202 §6). SHA3-d's strength is its output length.
+pub(crate) const fn rate(strength: usize) -> usize {
+    200usize.saturating_sub(strength.saturating_mul(2))
+}
+
+/// The rate of SHAKE128, and of cSHAKE128, KMAC128 and `TurboSHAKE128`.
+pub(crate) const RATE_128: usize = rate(16);
+/// The rate of SHAKE256 and SHA3-256, and of cSHAKE256, KMAC256 and
+/// `TurboSHAKE256`.
+pub(crate) const RATE_256: usize = rate(32);
+
 /// The absorbing phase; `RATE` is in bytes. Wiped on drop (best effort).
 #[derive(Clone)]
 pub(crate) struct Sponge<const RATE: usize, const ROUNDS: usize = 24> {
@@ -121,13 +133,13 @@ fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
 }
 
 /// SHAKE128 of the concatenated `parts`, ready to squeeze.
-pub(crate) fn shake128(parts: &[&[u8]]) -> Squeeze<168> {
-    absorb_all::<168>(parts).finish(SHAKE_SUFFIX)
+pub(crate) fn shake128(parts: &[&[u8]]) -> Squeeze<RATE_128> {
+    absorb_all::<RATE_128>(parts).finish(SHAKE_SUFFIX)
 }
 
 /// SHAKE256 of the concatenated `parts`, ready to squeeze.
-pub(crate) fn shake256(parts: &[&[u8]]) -> Squeeze<136> {
-    absorb_all::<136>(parts).finish(SHAKE_SUFFIX)
+pub(crate) fn shake256(parts: &[&[u8]]) -> Squeeze<RATE_256> {
+    absorb_all::<RATE_256>(parts).finish(SHAKE_SUFFIX)
 }
 
 /// SHAKE256 of the concatenated `parts`, filling `out`.
@@ -138,7 +150,7 @@ pub(crate) fn shake256_into(parts: &[&[u8]], out: &mut [u8]) {
 /// SHA3-256 of the concatenated `parts`.
 pub(crate) fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
     let mut out = [0; 32];
-    absorb_all::<136>(parts)
+    absorb_all::<RATE_256>(parts)
         .finish(SHA3_SUFFIX)
         .squeeze(&mut out);
     out
@@ -147,7 +159,7 @@ pub(crate) fn sha3_256(parts: &[&[u8]]) -> [u8; 32] {
 /// SHA3-512 of the concatenated `parts`.
 pub(crate) fn sha3_512(parts: &[&[u8]]) -> [u8; 64] {
     let mut out = [0; 64];
-    absorb_all::<72>(parts)
+    absorb_all::<{ rate(64) }>(parts)
         .finish(SHA3_SUFFIX)
         .squeeze(&mut out);
     out

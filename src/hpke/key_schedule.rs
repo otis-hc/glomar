@@ -17,7 +17,7 @@ const MODE_PSK: u8 = 0x01;
 const TURBOSHAKE_DOMAIN: u8 = 0x1f;
 
 /// `Nk + Nn + Nh`, at most.
-const MAX_SECRET_LEN: usize = 32 + aead::NONCE_LEN + MAX_NH;
+const MAX_SECRET_LEN: usize = aead::MAX_KEY_LEN + aead::NONCE_LEN + MAX_NH;
 
 enum Stages {
     Two(hkdf::Algorithm),
@@ -65,12 +65,13 @@ pub(super) fn key_schedule(
     let algorithm = suite.aead.algorithm();
     let nk = algorithm.map_or(0, aead::Algorithm::key_len);
     let nn = algorithm.map_or(0, |_| aead::NONCE_LEN);
-    let nh = match suite.kdf.stages() {
+    let stages = suite.kdf.stages();
+    let nh = match &stages {
         Stages::Two(hkdf) => hkdf.len(),
-        Stages::One(ref xof) => xof.nh,
+        Stages::One(xof) => xof.nh,
     };
     let mut secret = Bytes::<MAX_SECRET_LEN>::zeroed(nk.saturating_add(nn).saturating_add(nh))?;
-    match suite.kdf.stages() {
+    match stages {
         Stages::Two(hkdf) => {
             // `CombineSecrets_TwoStage`.
             let psk_id_hash = labeled_extract(hkdf, &[], &suite_id, b"psk_id_hash", psk_id);

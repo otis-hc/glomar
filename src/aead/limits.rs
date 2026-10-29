@@ -64,8 +64,8 @@ pub(super) struct Limits {
 
 const UNLIMITED: u64 = u64::MAX;
 
-/// §6.2: `q + s <= p^(1/2) 2^(129/2)`; IA's `v <= p 2^127 / (L + 1)` is
-/// past `2^64` for every allowed `L`.
+/// §6.2: `q + s <= p^(1/2) 2^(129/2)`. IA's `v (L + 1) <= p 2^127 = 2^70`
+/// takes `2^70` blocks of forgeries, past what the counters can count.
 pub(super) const fn gcm(tag_len: usize) -> Limits {
     Limits {
         seal: Charge::BlocksPlusOne,
@@ -108,16 +108,17 @@ pub(super) const fn ccm(tag_len: usize) -> Limits {
 }
 
 /// Not in the draft. OCB3 (Krovetz and Rogaway, FSE 2011, Thm. 1):
-/// `6σ² / 2^128` over every block queried, plus `2^-τ` per forgery.
+/// `6σ² / 2^128` over every block queried, plus `2^-τ` per forgery; each
+/// half at `p / 2`, as for CCM.
 pub(super) const fn ocb(tag_len: usize) -> Limits {
     Limits {
         seal: Charge::BlocksPlusOne,
         failure_data: Charge::BlocksPlusOne,
-        data: 1 << 34,
+        data: 1 << 33,
         failure: Charge::One,
         forgeries: match tag_len {
-            8 => 1 << 7,
-            12 => 1 << 39,
+            8 => 1 << 6,
+            12 => 1 << 38,
             16 => UNLIMITED,
             _ => 0,
         },
@@ -143,7 +144,8 @@ const fn full_tag(tag_len: usize, budget: u64) -> u64 {
     if tag_len == 16 { budget } else { 0 }
 }
 
-/// A key's spent budgets. They only grow, so an exhausted key stays so.
+/// A key's spent budgets. Only a reservation is ever given back, so an
+/// exhausted key stays so.
 pub(super) struct Usage {
     data: Counter,
     forgeries: Counter,
@@ -158,9 +160,13 @@ impl Usage {
     }
 
     /// Charges a seal; `false`, charging nothing, if it would overspend or
-    /// the key is spent.
+    /// the key is spent: one more failed open would not fit.
     pub(super) fn seal(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
-        self.may_open(limits, 0, 0)
+        let fits = |counter: &Counter, charge: Charge, budget: u64| {
+            budget == UNLIMITED || load(counter).saturating_add(charge.cost(0, 0)) <= clamp(budget)
+        };
+        fits(&self.forgeries, limits.failure, limits.forgeries)
+            && fits(&self.data, limits.failure_data, limits.data)
             && charge(
                 &self.data,
                 limits.seal.cost(aad_len, input_len),
@@ -168,30 +174,31 @@ impl Usage {
             )
     }
 
-    /// Whether an open may run: the draft's `v` counts every forgery
-    /// attempt, so this one must fit the budgets as if it fails.
-    pub(super) fn may_open(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
-        let fits = |counter: &Counter, charge: Charge, budget: u64| {
-            within(
-                load(counter).saturating_add(charge.cost(aad_len, input_len)),
-                budget,
-            )
-        };
-        fits(&self.forgeries, limits.failure, limits.forgeries)
-            && fits(&self.data, limits.failure_data, limits.data)
+    /// Reserves an open's cost as if it fails: the draft's `v` counts every
+    /// forgery attempt, and reserving before the verdict keeps concurrent
+    /// opens within the budget. `false`, reserving nothing, if it does not
+    /// fit.
+    pub(super) fn reserve_open(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
+        let forgeries = limits.failure.cost(aad_len, input_len);
+        if !charge(&self.forgeries, forgeries, limits.forgeries) {
+            return false;
+        }
+        let data = limits.failure_data.cost(aad_len, input_len);
+        if charge(&self.data, data, limits.data) {
+            return true;
+        }
+        refund(&self.forgeries, forgeries, limits.forgeries);
+        false
     }
 
-    /// Charges a failed open, once its verdict is public.
-    pub(super) fn failed(&self, limits: &Limits, aad_len: usize, input_len: usize) {
-        add(&self.data, limits.failure_data.cost(aad_len, input_len));
-        add(&self.forgeries, limits.failure.cost(aad_len, input_len));
+    /// Gives back a successful open's reservation, once its verdict is
+    /// public. Meanwhile it may have refused a concurrent open: the safe
+    /// side.
+    pub(super) fn opened(&self, limits: &Limits, aad_len: usize, input_len: usize) {
+        let cost = |charge: Charge| charge.cost(aad_len, input_len);
+        refund(&self.data, cost(limits.failure_data), limits.data);
+        refund(&self.forgeries, cost(limits.failure), limits.forgeries);
     }
-}
-
-/// Whether `spent` is within `budget`. A saturated counter is past every
-/// budget but [`UNLIMITED`].
-fn within(spent: u64, budget: u64) -> bool {
-    budget == UNLIMITED || spent <= clamp(budget)
 }
 
 /// `budget`, below the counter's saturation value.
@@ -199,23 +206,24 @@ fn clamp(budget: u64) -> u64 {
     budget.min(STORED_MAX.saturating_sub(1))
 }
 
-/// Adds `cost`, saturating.
-fn add(counter: &Counter, cost: u64) {
-    let cost = narrow(cost);
-    update(counter, |c| Some(c.saturating_add(cost)));
-}
-
-/// Adds `cost` unless the total would pass `budget`.
+/// Adds `cost` unless the total would pass `budget`. An unlimited budget
+/// is not counted.
 fn charge(counter: &Counter, cost: u64, budget: u64) -> bool {
-    let budget = narrow(if budget == UNLIMITED {
-        budget
-    } else {
-        clamp(budget)
-    });
-    let cost = narrow(cost);
+    if budget == UNLIMITED {
+        return true;
+    }
+    let (budget, cost) = (narrow(clamp(budget)), narrow(cost));
     update(counter, |c| {
         c.checked_add(cost).filter(|&total| total <= budget)
     })
+}
+
+/// Takes back a [`charge`] of `cost` against `budget`.
+fn refund(counter: &Counter, cost: u64, budget: u64) {
+    if budget != UNLIMITED {
+        let cost = narrow(cost);
+        update(counter, |c| Some(c.saturating_sub(cost)));
+    }
 }
 
 #[cfg(target_has_atomic = "64")]
@@ -270,9 +278,6 @@ impl RandomNonces {
 mod tests {
     use super::*;
 
-    /// Seals are charged by length and refused, uncharged, past the
-    /// budget; an open runs only if its failure would fit, and failed opens
-    /// spend it too where the bound says so.
     #[test]
     fn underived_tag_lengths_fail_closed() {
         type Bound = fn(usize) -> Limits;
@@ -287,11 +292,14 @@ mod tests {
             let tag_len = rand::random_range(1..=32);
             let usage = Usage::new();
             let usable =
-                usage.seal(&limits(tag_len), 0, 16) && usage.may_open(&limits(tag_len), 0, 16);
+                usage.seal(&limits(tag_len), 0, 16) && usage.reserve_open(&limits(tag_len), 0, 16);
             assert_eq!(usable, derived.contains(&tag_len), "tag {tag_len}");
         }
     }
 
+    /// Seals are charged by length and refused, uncharged, past the budget.
+    /// An open reserves its failure's cost first, so a concurrent one that
+    /// would overspend is refused, and gets it back only once it succeeds.
     #[test]
     fn data_budget_is_charged_by_length() {
         let blocks = rand::random_range(1..100u64);
@@ -307,10 +315,11 @@ mod tests {
         assert!(usage.seal(&limits, 0, len));
         assert!(usage.seal(&limits, len - 15, 0));
         assert!(!usage.seal(&limits, 0, len + 1));
-        assert!(usage.may_open(&limits, 0, len));
-        assert!(!usage.may_open(&limits, 0, len + 16));
-        usage.failed(&limits, 0, len + 16);
-        assert!(!usage.may_open(&limits, 0, 0));
+        assert!(!usage.reserve_open(&limits, 0, len + 16));
+        assert!(usage.reserve_open(&limits, 0, len));
+        assert!(!usage.reserve_open(&limits, 0, 0));
+        usage.opened(&limits, 0, len);
+        assert!(usage.reserve_open(&limits, 0, len));
         assert!(!usage.seal(&limits, 0, 0));
     }
 }

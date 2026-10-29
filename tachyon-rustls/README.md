@@ -201,7 +201,8 @@ providers do.
 `hpke::ALL_SUPPORTED_SUITES` is `tachyon_crypto::hpke` in base mode, for
 `rustls::client::EchConfig`: every KEM, KDF and AEAD below, in every
 combination (231 suites), so any ECH configuration tachyon can serve
-matches. `hpke::Suite::new(kem, kdf, aead)` builds one suite, and the 15
+matches. `hpke::Suite::new(kem, kdf, aead)` builds one suite (`None` for
+export-only, which rustls's HPKE cannot use), and the 15
 suites rustls's AWS-LC provider names (each DHKEM with its own HKDF) keep
 their names, e.g. `hpke::DH_KEM_X25519_HKDF_SHA256_AES_128`.
 

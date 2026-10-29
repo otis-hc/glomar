@@ -2,7 +2,7 @@
 //! combined with SHA3-256. Function names follow the draft's §5.
 
 use super::ml_kem::{self, MlKem};
-use super::scheme::{Decapsulate, Encapsulate, Kem};
+use super::scheme::{Decapsulate, Encapsulate, Kem, Lengths};
 use crate::curve25519::{x25519, x25519_base};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
@@ -12,14 +12,15 @@ use crate::platform::zeroize::Zeroize;
 
 const ML_KEM: MlKem = MlKem(ParameterSet::MlKem768);
 
-/// `sk`, which is also the serialized decapsulation key.
-const SEED_LEN: usize = 32;
-/// `pk_M || pk_X`.
-const EK_LEN: usize = 1216;
-/// `ct_M || ct_X`.
-const CT_LEN: usize = 1120;
+/// The seed is `sk`, also the serialized decapsulation key; `ek` is `pk_M
+/// || pk_X`, `ct` is `ct_M || ct_X`, and the encapsulation randomness is
 /// `eseed`: ML-KEM's `m`, then `ek_X`.
-const ESEED_LEN: usize = 64;
+pub(super) const LENGTHS: Lengths = Lengths {
+    seed: 32,
+    ek: 1216,
+    ct: 1120,
+    encapsulation_seed: 64,
+};
 
 /// `XWingLabel`: `"\./" || "/^\"`.
 const LABEL: [u8; 6] = *b"\\.//^\\";
@@ -30,22 +31,6 @@ pub(super) struct XWing;
 impl Kem for XWing {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
-
-    fn seed_len(self) -> usize {
-        SEED_LEN
-    }
-
-    fn ek_len(self) -> usize {
-        EK_LEN
-    }
-
-    fn ct_len(self) -> usize {
-        CT_LEN
-    }
-
-    fn encapsulation_seed_len(self) -> usize {
-        ESEED_LEN
-    }
 
     /// `expandDecapsulationKey(sk)`, keeping the expansion: the draft
     /// allows caching it instead of redoing it on every decapsulation.
@@ -68,14 +53,14 @@ impl Kem for XWing {
 
     /// `sk`: every 32-byte string is a key.
     fn decapsulation_key(self, sk: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
-        KeyRejected::check_len(sk.len(), SEED_LEN)?;
+        KeyRejected::check_len(sk.len(), LENGTHS.seed)?;
         self.keygen(sk)
     }
 
     /// `pk_M || pk_X`, with ML-KEM's checks on `pk_M`.
     fn encapsulation_key(self, pk: &[u8]) -> Result<EncapsulationKey, KeyRejected> {
-        KeyRejected::check_len(pk.len(), EK_LEN)?;
-        let (pk_m, pk_x) = pk.split_at_checked(ML_KEM.ek_len()).unwrap_or_default();
+        KeyRejected::check_len(pk.len(), LENGTHS.ek)?;
+        let (pk_m, pk_x) = pk.split_at_checked(ML_KEM.lengths().ek).unwrap_or_default();
         Ok(EncapsulationKey {
             ml_kem: ML_KEM.encapsulation_key(pk_m)?,
             pk_x: pk_x.first_chunk().copied().unwrap_or_default(),
@@ -84,7 +69,7 @@ impl Kem for XWing {
 }
 
 pub(super) struct DecapsulationKey {
-    sk: [u8; SEED_LEN],
+    sk: [u8; LENGTHS.seed],
     ml_kem: ml_kem::DecapsulationKey,
     sk_x: [u8; 32],
     pk_x: [u8; 32],
@@ -110,7 +95,7 @@ impl Decapsulate for DecapsulationKey {
 
     /// `Decapsulate(ct, sk)`.
     fn decapsulate(&self, ct: &[u8]) -> Result<[u8; 32], Unspecified> {
-        let (ct_m, ct_x) = ct.split_at_checked(ML_KEM.ct_len()).unwrap_or_default();
+        let (ct_m, ct_x) = ct.split_at_checked(ML_KEM.lengths().ct).unwrap_or_default();
         let ct_x = ct_x.first_chunk().unwrap_or(&[0; 32]);
         let mut ss_m = self.ml_kem.decapsulate(ct_m)?;
         let mut ss_x = x25519(&self.sk_x, ct_x);
@@ -142,7 +127,9 @@ impl Encapsulate for EncapsulationKey {
     fn encapsulate(&self, eseed: &[u8], ct: &mut [u8]) -> Result<[u8; 32], Unspecified> {
         let (m, ek_x) = eseed.split_at_checked(32).unwrap_or_default();
         let ek_x = ek_x.first_chunk().unwrap_or(&[0; 32]);
-        let (ct_m, ct_x_out) = ct.split_at_mut_checked(ML_KEM.ct_len()).unwrap_or_default();
+        let (ct_m, ct_x_out) = ct
+            .split_at_mut_checked(ML_KEM.lengths().ct)
+            .unwrap_or_default();
         let mut ss_m = self.ml_kem.encapsulate(m, ct_m)?;
         let ct_x = x25519_base(ek_x);
         ct_x_out.iter_mut().zip(&ct_x).for_each(|(o, &b)| *o = b);

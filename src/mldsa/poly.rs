@@ -7,7 +7,7 @@
 //! [`freeze`] gives the representative in `[0, q)`. No `/` or `%`: they
 //! are variable time.
 
-use crate::keccak::sponge::{Squeeze, shake128, shake256};
+use crate::keccak::sponge::{RATE_128, RATE_256, Squeeze, shake128, shake256};
 use crate::platform::buffer::blocks_mut;
 use crate::platform::ct::{Choice, opaque};
 
@@ -253,7 +253,7 @@ pub(crate) fn rej_ntt_poly(seed: &[&[u8]]) -> Poly {
     let mut xof = shake128(seed);
     let mut f = [0; N];
     let mut filled = 0;
-    let mut block = [0; 168];
+    let mut block = [0; RATE_128];
     while filled < N {
         xof.squeeze(&mut block);
         for &[b0, b1, b2] in block.as_chunks::<3>().0 {
@@ -275,10 +275,10 @@ pub(crate) fn rej_ntt_poly(seed: &[&[u8]]) -> Poly {
 /// they reveal only which SHAKE256 output nibbles were discarded, which are
 /// independent of the kept ones.
 pub(crate) fn rej_bounded_poly(seed: &[&[u8]], eta: i32) -> Poly {
-    let mut xof: Squeeze<136> = shake256(seed);
+    let mut xof: Squeeze<RATE_256> = shake256(seed);
     let mut f = [0; N];
     let mut filled = 0;
-    let mut block = [0; 136];
+    let mut block = [0; RATE_256];
     while filled < N {
         xof.squeeze(&mut block);
         for &byte in &block {
@@ -320,14 +320,14 @@ pub(crate) fn coeff_from_half_byte(b: u8, eta: i32) -> (i32, Choice) {
 /// so only whether a second block was needed leaks (probability below
 /// `2^-87`).
 pub(crate) fn sample_in_ball(c_tilde: &[u8], tau: usize) -> Poly {
-    let mut xof: Squeeze<136> = shake256(&[c_tilde]);
+    let mut xof: Squeeze<RATE_256> = shake256(&[c_tilde]);
     let mut signs = [0; 8];
     xof.squeeze(&mut signs);
     let mut signs = u64::from_le_bytes(signs);
     let mut c = [0; N];
     // The next position to fill, `i` in Algorithm 29; done at `N`.
     let mut i = u32::try_from(N.wrapping_sub(tau)).unwrap_or(0);
-    let mut block = [0; 136];
+    let mut block = [0; RATE_256];
     while !Choice::from_bit(u8::from(i >= 256)).declassify() {
         xof.squeeze(&mut block);
         for &j in &block {

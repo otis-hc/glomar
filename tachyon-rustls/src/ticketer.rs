@@ -8,7 +8,7 @@ use rustls::crypto::GetRandomFailed;
 use rustls::pki_types::UnixTime;
 use rustls::server::ProducesTickets;
 use tachyon_crypto::{aead, cpu, rand};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// 3.5 days: a key lives two periods, within RFC 9325 §3.4's weekly key
 /// change and RFC 8446 §4.6.1's 7-day ticket lifetime.
@@ -304,7 +304,7 @@ struct TicketKey {
 
 impl TicketKey {
     fn new(algorithm: &'static aead::Algorithm) -> Result<Self, GetRandomFailed> {
-        let mut key = Zeroizing::new([0; 64]);
+        let mut key = Zeroizing::new([0; aead::MAX_KEY_LEN]);
         let key = key.get_mut(..algorithm.key_len()).ok_or(GetRandomFailed)?;
         let mut key_name = [0; KEY_NAME_LEN];
         rand::fill(key).map_err(|_| GetRandomFailed)?;
@@ -331,13 +331,15 @@ impl TicketKey {
         ticket.extend_from_slice(&self.key_name);
         ticket.resize(header_len, 0);
         ticket.extend_from_slice(message);
-        let (nonce, tag) = self
-            .key
-            .seal_in_place_separate_tag(
-                aead::Aad::from(self.key_name),
-                ticket.get_mut(header_len..)?,
-            )
-            .ok()?;
+        let sealed = self.key.seal_in_place_separate_tag(
+            aead::Aad::from(self.key_name),
+            ticket.get_mut(header_len..)?,
+        );
+        // A failed seal (e.g. the key's nonces spent) leaves the plaintext.
+        let Ok((nonce, tag)) = sealed else {
+            ticket.zeroize();
+            return None;
+        };
         ticket
             .get_mut(KEY_NAME_LEN..header_len)?
             .copy_from_slice(nonce.as_ref());

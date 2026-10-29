@@ -2,9 +2,10 @@ use super::*;
 use crate::test_vectors::{self, hex};
 use std::vec::Vec;
 
-/// Every base- and PSK-mode vector: each encryption opens under its
-/// sequence number, and each export matches. Encapsulation draws its own
-/// key, so the round trip covers it.
+/// Every base- and PSK-mode vector: decapsulation gives its shared secret,
+/// each encryption seals from it and opens under its sequence number, and
+/// each export matches. Encapsulation draws its own key, so the round trip
+/// covers it.
 #[test]
 fn opens_and_exports_test_vectors() {
     // The authenticated modes aside, every RFC 9180 vector is ours.
@@ -36,11 +37,22 @@ fn check_vectors(dir: &str) -> usize {
             _ => continue,
         };
 
-        let mut recipient = Suite::new(kem, kdf, aead)
+        let suite = Suite::new(kem, kdf, aead);
+        let shared_secret = kem.decap(&field("enc"), &field("skRm")).unwrap();
+        assert_eq!(shared_secret.as_ref(), field("shared_secret"), "{suite:?}");
+        let context =
+            key_schedule::key_schedule(suite, shared_secret.as_ref(), &field("info"), psk);
+        let mut sender = SenderContext(context.unwrap());
+        let mut recipient = suite
             .setup_recipient(&field("enc"), &field("skRm"), &field("info"), psk)
             .unwrap();
         for encryption in vector["encryptions"].as_array().unwrap() {
             let field = |key: &str| hex(encryption[key].as_str().unwrap());
+            let mut sealed = field("pt");
+            sender
+                .seal_in_place_append_tag(&field("aad"), &mut sealed)
+                .unwrap();
+            assert_eq!(sealed, field("ct"), "{suite:?}");
             let mut in_out = field("ct");
             let plaintext = recipient.open_in_place(&field("aad"), &mut in_out).unwrap();
             assert_eq!(plaintext, field("pt"));
@@ -141,6 +153,61 @@ fn round_trips_every_suite() {
         recipient.export(&[], &mut received).unwrap();
         assert_ne!(sent, received, "{suite:?}");
     }
+}
+
+/// A DHKEM point in any form but `SerializePublicKey`'s, uncompressed, is
+/// rejected on both sides: it enters `kem_context` as given.
+#[test]
+fn dhkem_rejects_other_point_encodings() {
+    let kems = [Kem::DhKemP256, Kem::DhKemP384, Kem::DhKemP521];
+    let suite = Suite::new(
+        kems[rand::random_range(0..kems.len())],
+        Kdf::HkdfSha256,
+        Aead::Aes128Gcm,
+    );
+    let (public_key, private_key) = suite.generate_key_pair().unwrap();
+    let (enc, _) = suite.setup_sender(public_key.as_ref(), &[], None).unwrap();
+    for point in [public_key.as_ref(), enc.as_ref()] {
+        let (x, y) = point[1..].split_at(point.len() >> 1);
+        let parity = y[y.len() - 1] & 1;
+        let compressed = [&[0x02 | parity], x].concat();
+        let hybrid = [&[0x06 | parity], &point[1..]].concat();
+        for other in [compressed, hybrid] {
+            assert!(suite.setup_sender(&other, &[], None).is_err());
+            assert!(
+                suite
+                    .setup_recipient(&other, private_key.as_ref(), &[], None)
+                    .is_err()
+            );
+        }
+    }
+}
+
+/// The last sequence number seals and opens; then both sides stop, before
+/// a nonce could repeat.
+#[test]
+fn sequence_numbers_run_out() {
+    let suite = Suite::new(Kem::DhKemX25519, Kdf::HkdfSha256, Aead::ChaCha20Poly1305);
+    let (public_key, private_key) = suite.generate_key_pair().unwrap();
+    let (enc, mut sender) = suite.setup_sender(public_key.as_ref(), &[], None).unwrap();
+    let mut recipient = suite
+        .setup_recipient(enc.as_ref(), private_key.as_ref(), &[], None)
+        .unwrap();
+    (sender.0.seq, recipient.0.seq) = (u64::MAX - 1, u64::MAX - 1);
+
+    let plaintext = random(0..64);
+    let mut message = plaintext.clone();
+    sender.seal_in_place_append_tag(&[], &mut message).unwrap();
+    assert_eq!(
+        recipient.open_in_place(&[], &mut message).unwrap(),
+        plaintext
+    );
+    assert!(
+        sender
+            .seal_in_place_append_tag(&[], &mut Vec::new())
+            .is_err()
+    );
+    assert!(recipient.open_in_place(&[], &mut message).is_err());
 }
 
 fn random(len: core::ops::Range<usize>) -> Vec<u8> {

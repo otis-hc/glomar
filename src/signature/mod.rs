@@ -148,8 +148,12 @@ fn ok_or_unspecified(ok: bool) -> Result<(), Unspecified> {
     ok.then_some(()).ok_or(Unspecified)
 }
 
-/// The longest signature: ASN.1 ECDSA on P-521.
-const MAX_LEN: usize = 139;
+/// The longest signature: ASN.1 ECDSA, a `SEQUENCE` of two `INTEGER`s of
+/// up to a field element and a sign byte each.
+const MAX_LEN: usize = crate::der::tlv_len(
+    crate::der::tlv_len(crate::field::MAX_LEN.saturating_add(1)).saturating_mul(2),
+);
+const _: () = assert!(crate::pkcs8::MAX_EDDSA_LEN.saturating_mul(2) <= MAX_LEN);
 
 /// A signature.
 #[derive(Clone, Copy)]

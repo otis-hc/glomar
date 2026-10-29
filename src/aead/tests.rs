@@ -286,6 +286,13 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 26] {
 #[test]
 fn matches_rustcrypto() {
     let algorithms = oracles();
+    // `aes-siv` has no AES-192; Wycheproof's 384-bit keys cover it.
+    for algorithm in ALL_ALGORITHMS.iter().filter(|&&a| *a != AES_SIV_CMAC_384) {
+        assert!(
+            algorithms.iter().any(|(a, ..)| a == algorithm),
+            "{algorithm:?} has no oracle"
+        );
+    }
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     for (algorithm, nonce_len, oracle) in algorithms {
         let (key_bytes, nonce) = (random(algorithm.key_len()), random(nonce_len));
@@ -403,8 +410,9 @@ fn bound_keys_follow_their_nonce_sequences() {
 }
 
 /// Scatter seals equal sealing `in_out || extra_in` contiguously, for any
-/// split, where the mode can split; GCM-SIV refuses `extra_in`, and
-/// mislengthed buffers fail. Gather opens it, and zeroes a forgery.
+/// split, where the mode can split; GCM-SIV refuses `extra_in`, zeroing the
+/// output, and a mislengthed output fails untouched. Gather opens it, and
+/// zeroes a forgery.
 #[test]
 fn scatter_and_gather() {
     let random = |len| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
@@ -427,7 +435,7 @@ fn scatter_and_gather() {
             .seal_in_place_separate_tag(nonce(), aad(), &mut expected)
             .unwrap();
         let mut in_place = msg.clone();
-        let mut extra_out = std::vec![0; extra.len() + 16];
+        let mut extra_out = random(extra.len() + 16);
         let sealed =
             key.seal_in_place_scatter(nonce(), aad(), &mut in_place, &extra, &mut extra_out);
         if algorithm == &AES_256_GCM_SIV {
@@ -447,10 +455,12 @@ fn scatter_and_gather() {
             (&expected_joined, &expected_joined),
             "{algorithm:?}"
         );
+        let before = extra_out.clone();
         assert!(
             key.seal_in_place_scatter(nonce(), aad(), &mut in_place, &extra, &mut extra_out[1..])
                 .is_err()
         );
+        assert_eq!(extra_out, before, "{algorithm:?}");
 
         let mut plaintext = std::vec![0; expected.len()];
         key.open_separate_gather(nonce(), aad(), &expected, tag.as_ref(), &mut plaintext)

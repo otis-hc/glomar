@@ -3,7 +3,7 @@
 
 use crate::digest::{self, SHA256, SHA512};
 use crate::hmac;
-use crate::keccak::sponge::{SHAKE_SUFFIX, Sponge};
+use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge};
 
 /// A hash output; the first `n` bytes are used.
 pub(super) type Node = [u8; 32];
@@ -112,7 +112,7 @@ struct Sha2Prefixes {
 
 /// A hash call in progress, after `PK.seed` and `ADRS`.
 pub(super) enum Tweak {
-    Shake(Sponge<136>),
+    Shake(Sponge<RATE_256>),
     Sha2(digest::Context),
 }
 
@@ -222,7 +222,7 @@ impl<'a> Hasher<'a> {
             let tag = ctx.sign();
             used.iter_mut().zip(tag.as_ref()).for_each(|(o, &t)| *o = t);
         } else {
-            let mut sponge = Sponge::<136>::new();
+            let mut sponge = Sponge::<RATE_256>::new();
             for part in [sk_prf, opt_rand].iter().chain(msg) {
                 sponge.update(part);
             }
@@ -235,7 +235,7 @@ impl<'a> Hasher<'a> {
     pub(super) fn h_msg(&self, r: &[u8], pk_root: &[u8], msg: &[&[u8]], out: &mut [u8]) {
         let head = [r, self.pk_seed, pk_root];
         if self.sha2.is_none() {
-            let mut sponge = Sponge::<136>::new();
+            let mut sponge = Sponge::<RATE_256>::new();
             for part in head.iter().chain(msg) {
                 sponge.update(part);
             }

@@ -3,7 +3,7 @@
 use super::edwards::Point;
 use super::scalar::{Scalar, from_canonical_le, from_le_mod_order, from_wide_le, to_le};
 use crate::field::Field;
-use crate::keccak::sponge::{SHAKE_SUFFIX, Sponge};
+use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge};
 use crate::platform::zeroize::Zeroize;
 
 /// `dom4(0, "")` (RFC 8032 §5.2): `"SigEd448"`, phflag 0, an empty context.
@@ -11,7 +11,7 @@ const DOM4: [u8; 10] = *b"SigEd448\x00\x00";
 
 /// SHAKE256 of the concatenation of `parts`, 114 bytes.
 fn shake256(parts: &[&[u8]]) -> [u8; 114] {
-    let mut sponge = Sponge::<136>::new();
+    let mut sponge = Sponge::<RATE_256>::new();
     for part in parts {
         sponge.update(part);
     }

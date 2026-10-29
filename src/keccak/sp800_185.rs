@@ -1,13 +1,13 @@
 //! SP 800-185 §2.3's encodings, absorbed straight into a sponge, and
 //! cSHAKE's prefix (§3.3).
 
-use super::sponge::Sponge;
+use super::sponge::{RATE_128, Sponge};
 
 /// cSHAKE's domain separation and first padding bit: `00`, then pad10*1
 /// (§3.3), where SHAKE has `1111`.
 pub(crate) const CSHAKE_SUFFIX: u8 = 0x04;
 
-const ZEROS: [u8; 168] = [0; 168];
+const ZEROS: [u8; RATE_128] = [0; RATE_128];
 
 /// `x` big-endian in its fewest bytes (at least one), and that count.
 fn minimal_be(x: u128) -> ([u8; 16], usize) {

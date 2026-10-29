@@ -10,6 +10,7 @@ use super::soft;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::x86;
 use crate::bits;
+use crate::keccak::sponge::RATE_128;
 use crate::platform::buffer::{blocks, blocks_mut};
 use crate::platform::cpu::MlKemTier;
 use crate::platform::ct::opaque;
@@ -280,7 +281,7 @@ pub(crate) fn to_montgomery(f: &mut Poly) {
 /// in `bytes` below `q`, into `f` from the `filled`th on, in FIPS 203's
 /// order ([`transpose`] for the NTT's). Returns the new count, which passes
 /// `N` once `f` is full. On public data (`ρ`), so variable time.
-pub(crate) fn sample_ntt(f: &mut Poly, mut filled: usize, bytes: &[u8; 168]) -> usize {
+pub(crate) fn sample_ntt(f: &mut Poly, mut filled: usize, bytes: &[u8; RATE_128]) -> usize {
     for &[b0, b1, b2, b3, b4, b5] in bytes.as_chunks().0 {
         if filled >= N {
             break;

@@ -85,8 +85,9 @@ pub const MAX_NONCE_LEN: usize = 128;
 /// The longest tag of any algorithm, in bytes.
 pub const MAX_TAG_LEN: usize = BLOCK_LEN;
 
-/// The longest key of any algorithm (AES-SIV-CMAC-512's), in bytes.
-const MAX_KEY_LEN: usize = 64;
+/// The longest key of any algorithm (AES-SIV-CMAC-512's), in bytes. Not in
+/// `ring` or `aws-lc-rs`.
+pub const MAX_KEY_LEN: usize = 64;
 
 /// An AEAD algorithm: a mode with one key, nonce and tag size.
 pub struct Algorithm {
@@ -293,6 +294,13 @@ macro_rules! algorithms {
 
         /// Every algorithm, in declaration order. Not in `ring` or `aws-lc-rs`.
         pub static ALL_ALGORITHMS: &[&Algorithm] = &[$(&$name),+];
+
+        // Keys, nonces and tags are copied into buffers of these sizes.
+        $(const _: () = assert!(
+            $key <= MAX_KEY_LEN
+                && $tag <= MAX_TAG_LEN
+                && *algorithms!(@lens $nonce $($lens)?).end() <= MAX_NONCE_LEN
+        );)+
     };
 }
 
@@ -628,6 +636,8 @@ impl UnboundKey {
 
     /// Seals `in_out || extra_in` as one message: `in_out` in place, and
     /// `extra_in`'s ciphertext and then the tag into `extra_out_and_tag`.
+    /// A length mismatch leaves `extra_out_and_tag` untouched; a failed seal
+    /// zeroes it.
     pub(crate) fn seal_scatter(
         &self,
         nonce: Nonce,
@@ -645,11 +655,16 @@ impl UnboundKey {
         }
         let (extra_out, tag_out) = extra_out_and_tag.split_at_mut(extra_in.len());
         copy(extra_out, extra_in);
-        let tag = self
-            .seal_split(nonce, aad, in_out, extra_out)
-            .inspect_err(|_| extra_out.fill(0))?;
-        copy(tag_out, tag.as_ref());
-        Ok(())
+        match self.seal_split(nonce, aad, in_out, extra_out) {
+            Ok(tag) => {
+                copy(tag_out, tag.as_ref());
+                Ok(())
+            }
+            Err(err) => {
+                extra_out_and_tag.fill(0);
+                Err(err)
+            }
+        }
     }
 
     /// Whether scatter buffers fit: `out` as long as `input`, and
@@ -692,17 +707,18 @@ impl UnboundKey {
         tag: &Tag,
     ) -> Result<(), Unspecified> {
         if self.open_choice(nonce, aad, in_out, tag).bit() == 1 {
-            Ok(())
-        } else {
             // The verdict is public now; the counters never see it secret.
             self.usage
-                .failed(&self.algorithm.limits, aad.len(), in_out.len());
+                .opened(&self.algorithm.limits, aad.len(), in_out.len());
+            Ok(())
+        } else {
             Err(Unspecified)
         }
     }
 
     /// The open, with the verdict still secret; `in_out` is already zeroed
-    /// on failure.
+    /// on failure. Its cost stays charged as a failure's until
+    /// [`limits::Usage::opened`] gives it back.
     pub(crate) fn open_choice(
         &self,
         nonce: Nonce,
@@ -717,7 +733,7 @@ impl UnboundKey {
         let limits = &self.algorithm.limits;
         if self.check(nonce, aad, in_out.len()).is_err()
             || tag.len() != self.algorithm.tag_len
-            || !self.usage.may_open(limits, aad.len(), in_out.len())
+            || !self.usage.reserve_open(limits, aad.len(), in_out.len())
         {
             in_out.fill(0);
             return Choice::from_bit(0);
@@ -973,9 +989,9 @@ impl LessSafeKey {
     /// # Errors
     ///
     /// [`Unspecified`] if `extra_out_and_tag` is not `extra_in.len()` plus
-    /// the tag's length, `extra_in` is not empty for another algorithm, or
-    /// as [`Self::seal_in_place_separate_tag`]. `extra_out_and_tag` is then
-    /// zeroed.
+    /// the tag's length, which leaves it untouched; or if `extra_in` is not
+    /// empty for another algorithm, or as
+    /// [`Self::seal_in_place_separate_tag`], which zeroes it.
     pub fn seal_in_place_scatter<A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,
