@@ -123,7 +123,7 @@ impl Context {
         let mut expected = self.0.finish();
         let ok = ct::bytes_equal(&expected, tag);
         overwrite(&mut expected, [0; TAG_LEN]);
-        if ok.bit() == 1 {
+        if ok.declassify() {
             Ok(())
         } else {
             Err(Unspecified)

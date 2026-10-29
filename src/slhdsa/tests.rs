@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::dit;
 use crate::test_vectors::{Acvp, AcvpCase, hex};
 use std::vec::Vec;
 
@@ -72,7 +73,7 @@ fn acvp_keygen_cases(select: impl Fn(ParameterSet) -> bool) {
         let field = |name: &str| hex(case.test[name].as_str().unwrap());
         let seed = [field("skSeed"), field("skPrf"), field("pkSeed")].concat();
         let mut sk = std::vec![0; set.sk_len()];
-        set.keygen(&seed, &mut sk);
+        set.keygen(&seed, &mut sk, &dit::enable());
         let id = &case.test["tcId"];
         assert_eq!(sk, hex(case.expected["sk"].as_str().unwrap()), "tcId {id}");
         assert_eq!(
@@ -101,7 +102,7 @@ fn acvp_sign_cases(select: impl Fn(ParameterSet, bool) -> bool) {
             hex(case.test["additionalRandomness"].as_str().unwrap())
         };
         let mut sig = std::vec![0; set.sig_len()];
-        set.sign(&sk, &[&msg[0], &msg[1]], &addrnd, &mut sig);
+        set.sign(&sk, &[&msg[0], &msg[1]], &addrnd, &mut sig, &dit::enable());
         let expected = hex(case.expected["signature"].as_str().unwrap());
         assert!(sig == expected, "tcId {}", case.test["tcId"]);
         checked += 1;

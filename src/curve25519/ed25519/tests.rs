@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::dit;
 use crate::test_vectors::{Acvp, hex, hex_array, wycheproof};
 use ring::signature::{ED25519 as RING_ED25519, Ed25519KeyPair as RingKeyPair, UnparsedPublicKey};
 
@@ -58,7 +59,10 @@ fn acvp_eddsa() {
     {
         let seed = hex_array::<32>(case.expected["d"].as_str().unwrap());
         let q = hex_array::<32>(case.expected["q"].as_str().unwrap());
-        assert_eq!(ExpandedSecret::from_seed(&seed).public_key(), q);
+        assert_eq!(
+            ExpandedSecret::from_seed(&seed, &dit::enable()).public_key(&dit::enable()),
+            q
+        );
         keygen += 1;
     }
 
@@ -124,9 +128,9 @@ fn matches_ring_and_dalek() {
         );
         assert_eq!(ring_key.sign(&msg).as_ref(), signature);
 
-        let secret = ExpandedSecret::from_seed(&seed);
-        assert_eq!(secret.public_key(), public_key);
-        assert_eq!(secret.sign(&public_key, &msg), signature);
+        let secret = ExpandedSecret::from_seed(&seed, &dit::enable());
+        assert_eq!(secret.public_key(&dit::enable()), public_key);
+        assert_eq!(secret.sign(&public_key, &msg, &dit::enable()), signature);
         assert_eq!(verify_all(&public_key, &msg, &signature), Some(true));
         assert!(ring_verifies(&public_key, &msg, &signature));
     }
@@ -140,9 +144,9 @@ fn verify_agrees_with_ring() {
     for _ in 0..256 {
         let seed: [u8; 32] = rand::random();
         let msg: [u8; 16] = rand::random();
-        let secret = ExpandedSecret::from_seed(&seed);
-        let mut public_key = secret.public_key();
-        let mut sig = secret.sign(&public_key, &msg);
+        let secret = ExpandedSecret::from_seed(&seed, &dit::enable());
+        let mut public_key = secret.public_key(&dit::enable());
+        let mut sig = secret.sign(&public_key, &msg, &dit::enable());
 
         let bit = rand::random_range(0..96 * 8);
         let target = if bit < 512 {
@@ -194,13 +198,13 @@ fn hedged_signatures_interoperate() {
         .collect();
     let z: [u8; 32] = rand::random();
 
-    let secret = ExpandedSecret::from_seed(&seed);
-    let public_key = secret.public_key();
+    let secret = ExpandedSecret::from_seed(&seed, &dit::enable());
+    let public_key = secret.public_key(&dit::enable());
     let prefix = &::sha2::Sha512::digest(seed)[32..];
     let hedged = &::sha2::Sha512::digest([prefix, &z].concat())[..32];
     let r = ::sha2::Sha512::digest([hedged, &msg].concat());
     let r = Point::mul_base(Scalar::from_bytes_wide(&r.into())).encode();
-    let sig = secret.sign_hedged(&public_key, &msg, &z);
+    let sig = secret.sign_hedged(&public_key, &msg, &z, &dit::enable());
     assert_eq!(sig[..32], r);
 
     let key_pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();

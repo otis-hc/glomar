@@ -19,6 +19,7 @@ use crate::bignum::{self, Modulus, Secret};
 use crate::error::Unspecified;
 use crate::field::{words_from_be, words_to_be};
 use crate::platform::ct::Choice;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
 
@@ -88,7 +89,7 @@ const fn rounds(bits: usize) -> usize {
 
 /// A fresh key pair, checked by [`KeyPair::from_parts`] and a signature.
 pub(super) fn generate(size: KeySize, rng: &dyn SecureRandom) -> Result<KeyPair, Unspecified> {
-    let _dit = crate::platform::dit::enable();
+    let dit = crate::platform::dit::enable();
     let half = size.len() << 2;
     let bound = sqrt2_bound(half);
     // FIPS 186-5 §A.1.1: start again if `d` is too small, which for random
@@ -96,7 +97,7 @@ pub(super) fn generate(size: KeySize, rng: &dyn SecureRandom) -> Result<KeyPair,
     for _ in 0..8 {
         let p = prime(rng, half, &bound, None)?;
         let q = prime(rng, half, &bound, Some(&p))?;
-        if let Some(key) = assemble(p, q, half)? {
+        if let Some(key) = assemble(p, q, half, &dit)? {
             // A pairwise consistency test; signing checks its own result.
             let mut sig = [0; super::MAX_LEN];
             let sig = sig.get_mut(..size.len()).ok_or(Unspecified)?;
@@ -112,12 +113,13 @@ fn assemble(
     p: Secret<PRIME_LIMBS>,
     q: Secret<PRIME_LIMBS>,
     half: usize,
+    dit: &Guard,
 ) -> Result<Option<KeyPair>, Unspecified> {
     let limbs = half >> 6;
     let (pm1, qm1) = (minus_one(&p), minus_one(&q));
     let lambda = lcm(&pm1, &qm1, limbs);
     let d: Secret<N_LIMBS> = inverse_of_e(lambda.0.get(..limbs << 1).unwrap_or_default());
-    if bignum::at_least_pow2(&d.0, half).bit() == 0 {
+    if !bignum::at_least_pow2(&d.0, half).declassify() {
         return Ok(None);
     }
     let dp = inverse_of_e(pm1.0.get(..limbs).unwrap_or_default());
@@ -152,7 +154,7 @@ fn assemble(
         dq,
         q_inv,
     };
-    KeyPair::from_parts(public, parts)
+    KeyPair::from_parts(public, parts, dit)
         .map(Some)
         .map_err(|_| Unspecified)
 }
@@ -184,12 +186,12 @@ fn prime(
             // about `2^-98`.
             let mut diff = Secret([0; PRIME_LIMBS]);
             division::abs_diff(&w.0, &p.0, &mut diff.0);
-            if bignum::at_least_pow2(&diff.0, bits.saturating_sub(99)).bit() == 0 {
+            if !bignum::at_least_pow2(&diff.0, bits.saturating_sub(99)).declassify() {
                 continue;
             }
         }
         // Steps 4.4 and 5.5.
-        if bignum::less_than(bound, &w.0).bit() == 0
+        if !bignum::less_than(bound, &w.0).declassify()
             || obviously_composite(w.0.get(..k).unwrap_or_default(), bits)
             || E_DIVISOR.rem(&minus_one(&w).0) == 0
         {
@@ -234,17 +236,17 @@ fn miller_rabin(
         let mut maybe_prime = equal(&z.0, &one) | equal(&z.0, &minus_one);
         for j in (1u64..).take(bits.saturating_sub(1)) {
             let past_a = Choice::is_zero(j ^ twos).bit();
-            if past_a & (maybe_prime ^ 1) == 1 {
+            if Choice::from_bit(past_a & (maybe_prime ^ 1)).declassify() {
                 break;
             }
             z.0 = modulus.mul(&z.0, &z.0);
             maybe_prime |= equal(&z.0, &minus_one);
             // A square root of 1 other than ±1: composite.
-            if equal(&z.0, &one) & (maybe_prime ^ 1) == 1 {
+            if Choice::from_bit(equal(&z.0, &one) & (maybe_prime ^ 1)).declassify() {
                 break;
             }
         }
-        if maybe_prime == 0 {
+        if !Choice::from_bit(maybe_prime).declassify() {
             return Ok(false);
         }
     }

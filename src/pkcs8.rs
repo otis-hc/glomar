@@ -13,7 +13,7 @@ use crate::der::{self, Reader, Writer};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::MAX_LEN;
 use crate::platform::array::ArrayBuf;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::Zeroizing;
 use crate::weierstrass::MAX_POINT_LEN;
 
 /// The longest document: a P-521 EC private key.
@@ -25,11 +25,13 @@ pub(crate) const MAX_EDDSA_LEN: usize = 57;
 ///
 /// Contains the secret key: store it as securely as the key itself.
 #[derive(Clone)]
-pub struct Document(ArrayBuf<MAX_DOCUMENT_LEN>);
+pub struct Document(Zeroizing<ArrayBuf<MAX_DOCUMENT_LEN>>);
 
 impl Document {
     pub(crate) fn from_writer(write: impl FnOnce(&mut Writer<'_>)) -> Result<Self, Unspecified> {
-        Writer::collect(write).map(Self).ok_or(Unspecified)
+        Writer::collect(write)
+            .map(|bytes| Self(Zeroizing(bytes)))
+            .ok_or(Unspecified)
     }
 }
 
@@ -42,12 +44,6 @@ impl AsRef<[u8]> for Document {
 impl core::fmt::Debug for Document {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Document").finish_non_exhaustive()
-    }
-}
-
-impl Drop for Document {
-    fn drop(&mut self) {
-        self.0.zeroize();
     }
 }
 
@@ -131,18 +127,16 @@ impl EdTemplate {
 
 /// The parts of a parsed `EdDSA` document.
 pub(crate) struct EdParsed {
-    seed: ArrayBuf<MAX_EDDSA_LEN>,
+    seed: Zeroizing<ArrayBuf<MAX_EDDSA_LEN>>,
     public_key: Option<ArrayBuf<MAX_EDDSA_LEN>>,
 }
 
 impl EdParsed {
     fn new(seed: &[u8], public_key: Option<&[u8]>) -> Result<Self, KeyRejected> {
         let copy = |src| ArrayBuf::from_slice(src).ok_or_else(KeyRejected::invalid_encoding);
-        // The public key first: a seed copied before a failure would not be wiped.
-        let public_key = public_key.map(copy).transpose()?;
         Ok(Self {
-            seed: copy(seed)?,
-            public_key,
+            seed: Zeroizing(copy(seed)?),
+            public_key: public_key.map(copy).transpose()?,
         })
     }
 
@@ -153,12 +147,6 @@ impl EdParsed {
     /// Present in v2 documents only.
     pub(crate) fn public_key(&self) -> Option<&[u8]> {
         self.public_key.as_ref().map(AsRef::as_ref)
-    }
-}
-
-impl Drop for EdParsed {
-    fn drop(&mut self) {
-        self.seed.zeroize();
     }
 }
 
@@ -255,7 +243,7 @@ pub(crate) const MAX_EC_PRIVATE_KEY_LEN: usize =
 
 /// The private key and public point of an EC document.
 pub(crate) struct EcParsed {
-    private_key: [u8; MAX_LEN],
+    private_key: Zeroizing<[u8; MAX_LEN]>,
     public_key: [u8; MAX_POINT_LEN],
     private_len: usize,
     public_len: usize,
@@ -269,12 +257,6 @@ impl EcParsed {
     /// Empty if the document has none.
     pub(crate) fn public_key(&self) -> &[u8] {
         self.public_key.get(..self.public_len).unwrap_or_default()
-    }
-}
-
-impl Drop for EcParsed {
-    fn drop(&mut self) {
-        self.private_key.zeroize();
     }
 }
 
@@ -431,7 +413,7 @@ fn parse_ec_private_key(
     }
 
     let mut parsed = EcParsed {
-        private_key: [0; MAX_LEN],
+        private_key: Zeroizing([0; MAX_LEN]),
         public_key: [0; MAX_POINT_LEN],
         private_len,
         public_len: public_key.len(),

@@ -60,7 +60,10 @@ flow, memory addresses, or operands of variable-latency instructions.
   instruction the Arm tiers use (AESE, AESD, AESMC, AESIMC, PMULL, the
   SHA-1, SHA-256 and SHA-512 instructions, EOR3, RAX1, XAR, BCAX) a
   data-independent-time instruction under `PSTATE.DIT`, which every public
-  operation on secrets sets. The fused
+  operation on secrets sets. The asymmetric primitives (scalar
+  multiplication, signing, key generation, decapsulation, the RSA private
+  operation) take the DIT guard as a parameter, so a path that skips it
+  does not compile. The fused
   kernels' counters and tweaks are vector arithmetic, never branches.
   Which implementation runs depends only on CPUID, never on data.
   Signature verification (Ed25519, Ed448, ECDSA,

@@ -3,13 +3,13 @@
 
 use crate::digest;
 use crate::hmac;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 
 /// The working state `(V, Key)`. Secret; wiped on drop (best effort).
 pub(crate) struct HmacDrbg {
     algorithm: hmac::Algorithm,
     k: hmac::Key,
-    v: [u8; digest::MAX_OUTPUT_LEN],
+    v: Zeroizing<[u8; digest::MAX_OUTPUT_LEN]>,
 }
 
 impl HmacDrbg {
@@ -17,7 +17,7 @@ impl HmacDrbg {
     pub(crate) fn new(digest: &'static digest::Algorithm) -> Self {
         let algorithm = hmac::Algorithm::new(digest);
         let hlen = digest.output_len();
-        let mut v = [0; digest::MAX_OUTPUT_LEN];
+        let mut v = Zeroizing([0; digest::MAX_OUTPUT_LEN]);
         v.iter_mut().take(hlen).for_each(|b| *b = 1);
         let zeros = [0; digest::MAX_OUTPUT_LEN];
         Self {
@@ -91,12 +91,6 @@ impl HmacDrbg {
         let mut v = hmac::sign(&self.k, self.v());
         self.v.iter_mut().zip(v.as_ref()).for_each(|(o, &b)| *o = b);
         v.zeroize();
-    }
-}
-
-impl Drop for HmacDrbg {
-    fn drop(&mut self) {
-        self.v.zeroize();
     }
 }
 

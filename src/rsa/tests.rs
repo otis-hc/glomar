@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::dit;
 use crate::rand::SystemRandom;
 use crate::signature::{KeyPair as _, ParsedPublicKey, UnparsedPublicKey};
 use crate::test_vectors::{Acvp, checked_spki, hex, wycheproof};
@@ -348,7 +349,7 @@ fn acvp_primitives() {
                 &prime("iqmp"),
                 bits >> 1,
             );
-            crt.check().unwrap();
+            crt.check(&dit::enable()).unwrap();
 
             let base = words_from_be::<N_LIMBS>(&field(test, input));
             let accepted = if output == "pt" {
@@ -364,7 +365,7 @@ fn acvp_primitives() {
                 test["tcId"]
             );
             if accepted {
-                let result = crt.private_op(&base);
+                let result = crt.private_op(&base, &dit::enable());
                 let want = words_from_be::<N_LIMBS>(&field(expected, output));
                 assert_eq!(result.0, want, "{dir} tcId {}", test["tcId"]);
                 computed += 1;

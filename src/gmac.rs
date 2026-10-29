@@ -161,7 +161,7 @@ pub fn verify(key: &Key, nonce: Nonce, data: &[u8], tag: &[u8]) -> Result<(), Un
     let mut expected = key.tag(nonce, data)?;
     let ok = ct::bytes_equal(&expected, tag);
     overwrite(&mut expected, [0; TAG_LEN]);
-    if ok.bit() == 1 {
+    if ok.declassify() {
         Ok(())
     } else {
         Err(Unspecified)

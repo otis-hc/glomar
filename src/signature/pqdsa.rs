@@ -7,8 +7,9 @@ use crate::encoding::{
     AsDer, AsRawBytes, Pkcs8V1Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw, PublicKeyX509Der,
 };
 use crate::error::{KeyRejected, Unspecified};
+use crate::platform::array::copy;
 use crate::platform::hex::Hex;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::{der, mldsa, pkcs8, slhdsa};
 use core::fmt;
 
@@ -278,8 +279,8 @@ impl fmt::Debug for PqdsaPublicKey {
 pub struct PqdsaKeyPair {
     algorithm: &'static PqdsaSigningAlgorithm,
     /// ML-DSA's `skEncode` output, or SLH-DSA's `SK`.
-    secret: [u8; mldsa::MAX_SK_LEN],
-    seed: Option<[u8; MAX_SEED_LEN]>,
+    secret: Zeroizing<[u8; mldsa::MAX_SK_LEN]>,
+    seed: Zeroizing<Option<[u8; MAX_SEED_LEN]>>,
     public_key: PqdsaPublicKey,
 }
 
@@ -344,8 +345,8 @@ impl PqdsaKeyPair {
             .for_each(|(s, &b)| *s = b);
         let consistent = match algorithm.0.id {
             Id::MlDsa(set) => {
-                let _dit = crate::platform::dit::enable();
-                set.public_key(raw_private_key, key_pair.public_key.bytes_mut())
+                let dit = crate::platform::dit::enable();
+                set.public_key(raw_private_key, key_pair.public_key.bytes_mut(), &dit)
             }
             Id::SlhDsa(set) => {
                 let pk = raw_private_key.get(set.pk_len()..).unwrap_or_default();
@@ -424,7 +425,7 @@ impl PqdsaKeyPair {
         let mut rnd = [0; 32];
         let rnd = match self.algorithm.0.id {
             Id::MlDsa(_) => &mut rnd[..],
-            Id::SlhDsa(set) => rnd.get_mut(..set.n()).unwrap_or_default(),
+            Id::SlhDsa(set) => rnd.get_mut(..set.n()).ok_or(Unspecified)?,
         };
         if crate::rand::fill(rnd).is_err() {
             // The deterministic variants: ML-DSA's `rnd` is zero, SLH-DSA's
@@ -446,20 +447,23 @@ impl PqdsaKeyPair {
     ///
     /// [`signature_len`]: PqdsaSigningAlgorithm::signature_len
     pub(crate) fn sign_with(&self, msg: &[u8], rnd: &[u8], out: &mut [u8]) -> bool {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         match self.algorithm.0.id {
             Id::MlDsa(set) => {
-                let rnd = rnd.first_chunk().unwrap_or(&[0; 32]);
+                let Some(rnd) = rnd.first_chunk() else {
+                    out.fill(0);
+                    return false;
+                };
                 let tr = mldsa::secret_key_hash(self.secret());
                 let signed = mldsa::message_representative(tr, &[], msg)
-                    .is_some_and(|mu| set.sign(self.secret(), &mu, rnd, out));
+                    .is_some_and(|mu| set.sign(self.secret(), &mu, rnd, out, &dit));
                 if !signed {
                     out.fill(0);
                 }
                 signed
             }
             Id::SlhDsa(set) => {
-                set.sign(self.secret(), &[&PURE_EMPTY_CONTEXT, msg], rnd, out);
+                set.sign(self.secret(), &[&PURE_EMPTY_CONTEXT, msg], rnd, out, &dit);
                 true
             }
         }
@@ -480,8 +484,8 @@ impl PqdsaKeyPair {
     const fn empty(algorithm: &'static PqdsaSigningAlgorithm) -> Self {
         Self {
             algorithm,
-            secret: [0; mldsa::MAX_SK_LEN],
-            seed: None,
+            secret: Zeroizing([0; mldsa::MAX_SK_LEN]),
+            seed: Zeroizing(None),
             public_key: PqdsaPublicKey {
                 algorithm: algorithm.0,
                 bytes: [0; MAX_PK_LEN],
@@ -491,19 +495,19 @@ impl PqdsaKeyPair {
 
     /// Key generation from a seed of the right length.
     fn expand(algorithm: &'static PqdsaSigningAlgorithm, seed: &[u8]) -> Self {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let mut key_pair = Self::empty(algorithm);
         let mut stored = [0; MAX_SEED_LEN];
-        stored.iter_mut().zip(seed).for_each(|(o, &s)| *o = s);
+        copy(&mut stored, seed);
         let len = algorithm.private_key_len();
         let secret = key_pair.secret.get_mut(..len).unwrap_or_default();
         match algorithm.0.id {
             Id::MlDsa(set) => {
                 let xi = seed.first_chunk().unwrap_or(&[0; mldsa::SEED_LEN]);
-                set.keygen(xi, key_pair.public_key.bytes_mut(), secret);
+                set.keygen(xi, key_pair.public_key.bytes_mut(), secret, &dit);
             }
             Id::SlhDsa(set) => {
-                set.keygen(seed, secret);
+                set.keygen(seed, secret, &dit);
                 let pk = secret.get(set.pk_len()..).unwrap_or_default();
                 key_pair
                     .public_key
@@ -513,7 +517,7 @@ impl PqdsaKeyPair {
                     .for_each(|(o, &b)| *o = b);
             }
         }
-        key_pair.seed = Some(stored);
+        *key_pair.seed = Some(stored);
         stored.zeroize();
         key_pair
     }
@@ -538,7 +542,7 @@ impl PqdsaKeyPair {
                 return Err(bad());
             }
             let key_pair = Self::from_seed(algorithm, seed)?;
-            if crate::platform::ct::bytes_equal(key_pair.secret(), expanded).bit() == 0 {
+            if !crate::platform::ct::bytes_equal(key_pair.secret(), expanded).declassify() {
                 return Err(KeyRejected::inconsistent_components());
             }
             key_pair
@@ -569,15 +573,6 @@ impl KeyPair for PqdsaKeyPair {
 
     fn public_key(&self) -> &PqdsaPublicKey {
         &self.public_key
-    }
-}
-
-impl Drop for PqdsaKeyPair {
-    fn drop(&mut self) {
-        self.secret.zeroize();
-        if let Some(seed) = &mut self.seed {
-            seed.zeroize();
-        }
     }
 }
 

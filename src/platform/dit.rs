@@ -140,4 +140,4 @@ mod imp {
     }
 }
 
-pub(crate) use imp::enable;
+pub(crate) use imp::{Guard, enable};

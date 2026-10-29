@@ -13,7 +13,9 @@ use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
 use crate::hmac;
 use crate::pkcs8;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::ct::Choice;
+use crate::platform::dit::Guard;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use core::fmt;
 
@@ -145,7 +147,7 @@ impl KeyPair {
     pub fn from_components<Public: AsRef<[u8]>, Private: AsRef<[u8]>>(
         components: &KeyPairComponents<Public, Private>,
     ) -> Result<Self, KeyRejected> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let c = components;
         let public = PublicKey::new(c.public_key.n.as_ref(), c.public_key.e.as_ref(), 65537)?;
         let half = public.bits.saturating_add(1) >> 1;
@@ -165,12 +167,17 @@ impl KeyPair {
                 dq,
                 q_inv,
             },
+            &dit,
         )
     }
 
     /// The checks of [`Self::from_components`] across components, on primes
     /// of half the modulus's length, a multiple of 512 bits.
-    pub(super) fn from_parts(public: PublicKey, parts: Parts) -> Result<Self, KeyRejected> {
+    pub(super) fn from_parts(
+        public: PublicKey,
+        parts: Parts,
+        dit: &Guard,
+    ) -> Result<Self, KeyRejected> {
         let half = public.bits.saturating_add(1) >> 1;
         let k = half >> 6;
         let mut product = Secret([0; N_LIMBS]);
@@ -181,7 +188,9 @@ impl KeyPair {
         );
         let d_in_range =
             bignum::at_least_pow2(&parts.d.0, half).bit() & public.n.contains(&parts.d.0).bit();
-        if bignum::equal(&product.0, public.n.limbs()).bit() & d_in_range == 0 {
+        if !Choice::from_bit(bignum::equal(&product.0, public.n.limbs()).bit() & d_in_range)
+            .declassify()
+        {
             return Err(KeyRejected::inconsistent_components());
         }
         let crt = Crt::new(
@@ -190,7 +199,7 @@ impl KeyPair {
             &parts.q_inv.0,
             half,
         );
-        crt.check()?;
+        crt.check(dit)?;
         Ok(Self {
             crt,
             d: parts.d,
@@ -275,11 +284,11 @@ impl KeyPair {
         rng: &dyn SecureRandom,
         signature: &mut [u8],
     ) -> Result<(), Unspecified> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         if signature.len() != self.public.modulus_len() {
             return Err(Unspecified);
         }
-        let signed = self.sign_into(encoding, hash, rng, signature);
+        let signed = self.sign_into(encoding, hash, rng, signature, &dit);
         if signed.is_none() {
             signature.zeroize();
         }
@@ -292,18 +301,19 @@ impl KeyPair {
         hash: &[u8],
         rng: &dyn SecureRandom,
         signature: &mut [u8],
+        dit: &Guard,
     ) -> Option<()> {
         encoding
             .encode(hash, signature, self.public.bits, rng)
             .ok()?;
-        let s = self.private(&words_from_be(signature))?;
+        let s = self.private(&words_from_be(signature), dit)?;
         words_to_be(&s.0, signature);
         Some(())
     }
 
     /// RSADP (§5.1.2) of `ciphertext`, as long as the modulus, into `out`, of
     /// the same length.
-    pub(super) fn decrypt_raw(&self, ciphertext: &[u8], out: &mut [u8]) -> Option<()> {
+    pub(super) fn decrypt_raw(&self, ciphertext: &[u8], out: &mut [u8], dit: &Guard) -> Option<()> {
         let k = self.public.modulus_len();
         if ciphertext.len() != k || out.len() != k {
             return None;
@@ -312,7 +322,7 @@ impl KeyPair {
         if !ciphertext_in_range(&self.public.n, &c) {
             return None;
         }
-        let m = self.private(&c)?;
+        let m = self.private(&c, dit)?;
         words_to_be(&m.0, out);
         Some(())
     }
@@ -320,12 +330,11 @@ impl KeyPair {
     /// The implicit-rejection key for `ciphertext` (draft-irtf-cfrg-rsa-guidance-08
     /// §7.2 step 3.1): `HMAC-SHA256(SHA256(d as k bytes), ciphertext)`. `d`
     /// is used as stored, never recomputed, as the draft asks.
-    pub(super) fn rejection_key(&self, ciphertext: &[u8]) -> [u8; eme::KDK_LEN] {
-        let mut d = [0; super::MAX_LEN];
-        let k = self.public.modulus_len();
-        words_to_be(&self.d.0, d.get_mut(..k).unwrap_or_default());
-        let mut d_hash = digest::digest(&digest::SHA256, d.get(..k).unwrap_or_default());
-        d.zeroize();
+    pub(super) fn rejection_key(&self, ciphertext: &[u8]) -> Option<[u8; eme::KDK_LEN]> {
+        let mut d = Zeroizing([0; super::MAX_LEN]);
+        let d = d.get_mut(..self.public.modulus_len())?;
+        words_to_be(&self.d.0, d);
+        let mut d_hash = digest::digest(&digest::SHA256, d);
         // The key is private-key equivalent (§7.2 step 3.1.b).
         let key = hmac::Key::new(hmac::HMAC_SHA256, d_hash.as_ref());
         d_hash.zeroize();
@@ -333,7 +342,7 @@ impl KeyPair {
         kdk.iter_mut()
             .zip(hmac::sign(&key, ciphertext).as_ref())
             .for_each(|(k, &t)| *k = t);
-        kdk
+        Some(kdk)
     }
 
     /// `x^d mod n` for public `x < n`, blinded as `BoringSSL` and `aws-lc`
@@ -342,18 +351,18 @@ impl KeyPair {
     /// Released only if its `e`-th power is `x`: a faulty CRT half would
     /// otherwise give a result `y` with `gcd(y^e - x, n)` a prime. `None` also
     /// if the system RNG fails.
-    fn private(&self, x: &[u64; N_LIMBS]) -> Option<Secret<N_LIMBS>> {
+    fn private(&self, x: &[u64; N_LIMBS], dit: &Guard) -> Option<Secret<N_LIMBS>> {
         let n = &self.public.n;
-        if n.contains(x).bit() == 0 {
+        if !n.contains(x).declassify() {
             return None;
         }
         let (r, r_inv) = self.blinding()?;
         let r_e = Secret(n.pow_vartime(&r.0, self.public.e));
         let blinded = Secret(n.mul(&n.mont_form(x), &r_e.0));
-        let y_r = self.crt.private_op(&blinded.0);
+        let y_r = self.crt.private_op(&blinded.0, dit);
         let y = Secret(n.mul(&n.mont_form(&y_r.0), &r_inv.0));
         let check = n.pow_vartime(&y.0, self.public.e);
-        (bignum::equal(&check, x).bit() == 1).then_some(y)
+        bignum::equal(&check, x).declassify().then_some(y)
     }
 
     /// A random `r` in `[1, n)` and `r^-1 mod n`. Draws whose top bits put
@@ -370,13 +379,13 @@ impl KeyPair {
             *bytes.first_mut()? &= 0xff >> excess;
             let r = Secret(words_from_be::<N_LIMBS>(bytes));
             bytes.zeroize();
-            if n.contains(&r.0).bit() == 0 {
+            if !n.contains(&r.0).declassify() {
                 continue;
             }
             // Zero, or a factor of `n`, is not invertible.
             let (r_inv, invertible) = n.invert(&r.0);
             let r_inv = Secret(r_inv);
-            if invertible.bit() == 1 {
+            if invertible.declassify() {
                 return Some((r, r_inv));
             }
         }
@@ -392,7 +401,7 @@ pub(super) fn ciphertext_in_range(n: &Modulus<N_LIMBS>, c: &[u64; N_LIMBS]) -> b
         *low &= !1;
     }
     let above_one = bignum::less_than(&bignum::one::<N_LIMBS>(), c).bit();
-    (above_one & bignum::less_than(c, &n_minus_1).bit()) == 1
+    Choice::from_bit(above_one & bignum::less_than(c, &n_minus_1).bit()).declassify()
 }
 
 impl crate::encoding::sealed::Sealed for KeyPair {}
@@ -402,7 +411,7 @@ impl AsDer<Pkcs8V1Der<'static>> for KeyPair {
     /// [`Self::from_pkcs8`] reads.
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
         let _dit = crate::platform::dit::enable();
-        let mut key = Scratch([0; crate::encoding::MAX_PKCS8_LEN]);
+        let mut key = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
         let mut w = Writer::new(&mut key.0);
         w.bytes(&[der::INTEGER, 1, 0]);
         let (k, half) = (self.public.modulus_len(), byte_len(self.crt.prime_bits()));
@@ -413,7 +422,7 @@ impl AsDer<Pkcs8V1Der<'static>> for KeyPair {
             integer(&mut w, component, half);
         }
         let key_len = w.finish().ok_or(Unspecified)?;
-        let mut wrapped = Scratch([0; crate::encoding::MAX_PKCS8_LEN]);
+        let mut wrapped = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
         let mut w = Writer::new(&mut wrapped.0);
         w.header(der::SEQUENCE, key_len);
         w.bytes(key.0.get(..key_len).unwrap_or_default());
@@ -429,15 +438,6 @@ impl AsDer<Pkcs8V1Der<'static>> for KeyPair {
             w.header(der::OCTET_STRING, wrapped_len);
             w.bytes(wrapped.0.get(..wrapped_len).unwrap_or_default());
         })
-    }
-}
-
-/// A buffer of secrets, wiped on drop.
-struct Scratch([u8; crate::encoding::MAX_PKCS8_LEN]);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        self.0.zeroize();
     }
 }
 

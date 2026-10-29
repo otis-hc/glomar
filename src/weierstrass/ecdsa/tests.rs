@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::dit;
 use crate::weierstrass::p256::P256;
 use crate::weierstrass::p521::P521;
 use crate::weierstrass::tests::fixed;
@@ -13,14 +14,14 @@ fn rfc6979<C: Curve>(digest: &'static digest::Algorithm, key: &str, r_hex: &str,
     let x = fixed(key, len);
     let sample = digest::digest(digest, b"sample");
     let (mut r_out, mut s_out) = (std::vec![0; len], std::vec![0; len]);
-    sign::<C>(&x, &sample, None, &mut r_out, &mut s_out).unwrap();
+    sign::<C>(&x, &sample, None, &mut r_out, &mut s_out, &dit::enable()).unwrap();
     assert_eq!(
         (r_out.clone(), s_out.clone()),
         (fixed(r_hex, len), fixed(s_hex, len))
     );
 
     let mut public = std::vec![0; point_len::<C>()];
-    public_key::<C>(&x, &mut public).unwrap();
+    public_key::<C>(&x, &mut public, &dit::enable()).unwrap();
     let public = Affine::<C>::decode(&public).unwrap();
     assert!(verify::<C>(&public, &sample, &r_out, &s_out));
     assert!(!verify::<C>(
@@ -32,7 +33,7 @@ fn rfc6979<C: Curve>(digest: &'static digest::Algorithm, key: &str, r_hex: &str,
 
     let noise: std::vec::Vec<u8> = (0..len).map(|_| rand::random()).collect();
     let (mut r2, mut s2) = (std::vec![0; len], std::vec![0; len]);
-    sign::<C>(&x, &sample, Some(&noise), &mut r2, &mut s2).unwrap();
+    sign::<C>(&x, &sample, Some(&noise), &mut r2, &mut s2, &dit::enable()).unwrap();
     assert_ne!(r2, r_out);
     assert!(verify::<C>(&public, &sample, &r2, &s2));
 }

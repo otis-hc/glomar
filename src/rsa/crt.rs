@@ -3,7 +3,8 @@
 
 use crate::bignum::{self, Modulus, Secret};
 use crate::error::KeyRejected;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::dit::Guard;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 
 /// 4096 bits, the largest prime of an 8192-bit modulus.
 pub(crate) const PRIME_LIMBS: usize = 64;
@@ -64,7 +65,7 @@ impl Drop for Prime {
 pub(crate) struct Crt {
     p: Prime,
     q: Prime,
-    q_inv: Limbs,
+    q_inv: Zeroizing<Limbs>,
     bits: usize,
 }
 
@@ -79,7 +80,7 @@ impl Crt {
         Self {
             p: Prime::new(p, dp, bits),
             q: Prime::new(q, dq, bits),
-            q_inv: *q_inv,
+            q_inv: Zeroizing(*q_inv),
             bits,
         }
     }
@@ -87,18 +88,18 @@ impl Crt {
     /// `ring`'s checks (SP 800-56B rev. 1 §6.4.1.4.3 step 7, in part):
     /// `qInv < p`, `qInv * q = 1 mod p`, and `dP < p`, `dQ < q`, both odd.
     /// Only the verdict is revealed.
-    pub(crate) fn check(&self) -> Result<(), KeyRejected> {
+    pub(crate) fn check(&self, _: &Guard) -> Result<(), KeyRejected> {
         let p = &self.p.modulus;
-        if p.contains(&self.q_inv).bit() == 0 {
+        if !p.contains(&self.q_inv).declassify() {
             return Err(KeyRejected::invalid_component());
         }
         let q_mod_p = Secret(p.reduce_once(self.q.modulus.limbs()));
         let product = Secret(p.mul(&p.mont_form(&self.q_inv), &q_mod_p.0));
         let exponents_ok = [&self.p, &self.q].iter().all(|prime| {
             let odd = prime.exponent.first().is_some_and(|low| low & 1 == 1);
-            prime.modulus.contains(&prime.exponent).bit() == 1 && odd
+            prime.modulus.contains(&prime.exponent).declassify() && odd
         });
-        if bignum::equal(&product.0, &bignum::one::<PRIME_LIMBS>()).bit() == 1 && exponents_ok {
+        if bignum::equal(&product.0, &bignum::one::<PRIME_LIMBS>()).declassify() && exponents_ok {
             Ok(())
         } else {
             Err(KeyRejected::inconsistent_components())
@@ -112,7 +113,7 @@ impl Crt {
             self.q.modulus.limbs(),
             &self.p.exponent,
             &self.q.exponent,
-            &self.q_inv,
+            &self.q_inv.0,
         ]
     }
 
@@ -121,7 +122,7 @@ impl Crt {
     }
 
     /// `base^d mod n` for `base < n = p * q`.
-    pub(crate) fn private_op(&self, base: &[u64; N_LIMBS]) -> Secret<N_LIMBS> {
+    pub(crate) fn private_op(&self, base: &[u64; N_LIMBS], _: &Guard) -> Secret<N_LIMBS> {
         let p = &self.p.modulus;
         let limbs = p.len();
         let m1 = self.p.exp(base, self.bits);
@@ -139,11 +140,5 @@ impl Crt {
             h.0.get(..limbs).unwrap_or_default(),
         );
         out
-    }
-}
-
-impl Drop for Crt {
-    fn drop(&mut self) {
-        self.q_inv.zeroize();
     }
 }

@@ -5,7 +5,8 @@ use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
 use crate::mlkem::{MAX_DK_LEN, MAX_EK_LEN, ParameterSet, PublicKey};
 use crate::platform::array::copy;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::dit::Guard;
+use crate::platform::zeroize::Zeroizing;
 
 /// `d || z`.
 pub(super) const SEED_LEN: usize = 64;
@@ -30,39 +31,38 @@ impl Kem for MlKem {
     type EncapsulationKey = EncapsulationKey;
 
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16).
-    fn keygen(self, seed: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
-        let zero = [0; 32];
-        let d = seed.first_chunk().unwrap_or(&zero);
-        let z = seed
-            .get(32..)
-            .and_then(<[u8]>::first_chunk)
-            .unwrap_or(&zero);
-        let mut dk = [0; MAX_DK_LEN];
-        let public = self
-            .0
-            .keygen(d, z, dk.get_mut(..self.0.dk_len()).unwrap_or_default());
+    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+        KeyRejected::check_len(seed.len(), SEED_LEN)?;
+        let (Some(d), Some(z)) = (seed.first_chunk(), seed.last_chunk()) else {
+            return Err(KeyRejected::too_small());
+        };
+        let mut dk = Zeroizing([0; MAX_DK_LEN]);
+        let dk_used = dk
+            .get_mut(..self.0.dk_len())
+            .ok_or_else(KeyRejected::too_small)?;
+        let public = self.0.keygen(d, z, dk_used, dit);
         Ok(DecapsulationKey {
             set: self.0,
             dk,
             public,
-            seed: seed.first_chunk().copied(),
+            seed: Zeroizing(seed.first_chunk().copied()),
         })
     }
 
     /// `dk`, with §7.3's hash check (`aws-lc-rs` checks the length only).
-    fn decapsulation_key(self, bytes: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
+    fn decapsulation_key(self, bytes: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
         KeyRejected::check_len(bytes.len(), self.0.dk_len())?;
-        if !self.0.check_dk(bytes) {
+        if !self.0.check_dk(bytes, dit) {
             return Err(KeyRejected::inconsistent_components());
         }
         let ek = self.0.ek_and_hash(bytes).map_or(&[][..], |(ek, _)| ek);
-        let mut dk = [0; MAX_DK_LEN];
-        copy(&mut dk, bytes);
+        let mut dk = Zeroizing([0; MAX_DK_LEN]);
+        copy(&mut *dk, bytes);
         Ok(DecapsulationKey {
             set: self.0,
             dk,
             public: self.0.public_key(ek),
-            seed: None,
+            seed: Zeroizing(None),
         })
     }
 
@@ -82,11 +82,11 @@ impl Kem for MlKem {
 
 pub(super) struct DecapsulationKey {
     set: ParameterSet,
-    dk: [u8; MAX_DK_LEN],
+    dk: Zeroizing<[u8; MAX_DK_LEN]>,
     /// The `ek` inside `dk`, expanded.
     public: PublicKey,
     /// `None` when restored from `dk`, which lacks it.
-    seed: Option<[u8; SEED_LEN]>,
+    seed: Zeroizing<Option<[u8; SEED_LEN]>>,
 }
 
 impl DecapsulationKey {
@@ -115,17 +115,8 @@ impl Decapsulate for DecapsulationKey {
     }
 
     /// `ML-KEM.Decaps_internal(dk, c)` (Algorithm 18).
-    fn decapsulate(&self, ct: &[u8]) -> Result<[u8; 32], Unspecified> {
-        Ok(self.set.decaps(self.dk(), &self.public, ct))
-    }
-}
-
-impl Drop for DecapsulationKey {
-    fn drop(&mut self) {
-        self.dk.zeroize();
-        if let Some(seed) = &mut self.seed {
-            seed.zeroize();
-        }
+    fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified> {
+        Ok(self.set.decaps(self.dk(), &self.public, ct, dit))
     }
 }
 
@@ -155,8 +146,8 @@ impl Encapsulate for EncapsulationKey {
     }
 
     /// `ML-KEM.Encaps_internal(ek, m)` (Algorithm 17).
-    fn encapsulate(&self, m: &[u8], ct: &mut [u8]) -> Result<[u8; 32], Unspecified> {
-        let m = m.first_chunk().unwrap_or(&[0; 32]);
-        Ok(self.set.encaps(&self.public, m, ct))
+    fn encapsulate(&self, m: &[u8], ct: &mut [u8], dit: &Guard) -> Result<[u8; 32], Unspecified> {
+        let m = m.first_chunk().ok_or(Unspecified)?;
+        Ok(self.set.encaps(&self.public, m, ct, dit))
     }
 }

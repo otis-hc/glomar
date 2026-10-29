@@ -14,6 +14,7 @@ use crate::keccak::parallel::Sponge;
 use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
 use crate::platform::buffer::{blocks, blocks_mut};
 use crate::platform::ct::{bytes_equal, declassify};
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::{Zeroize, overwrite};
 use poly::{N, Poly};
 
@@ -84,7 +85,7 @@ impl ParameterSet {
 
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16), writing `dk`, which
     /// is `dk_len` bytes and contains `ek`; and `ek` expanded.
-    pub(crate) fn keygen(self, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) -> PublicKey {
+    pub(crate) fn keygen(self, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8], _: &Guard) -> PublicKey {
         dispatch!(self, keygen(d, z, dk))
     }
 
@@ -95,13 +96,13 @@ impl ParameterSet {
 
     /// `ML-KEM.Encaps_internal(ek, m)` (Algorithm 17), writing `c`, which is
     /// `ct_len` bytes.
-    pub(crate) fn encaps(self, ek: &PublicKey, m: &[u8; 32], c: &mut [u8]) -> [u8; 32] {
+    pub(crate) fn encaps(self, ek: &PublicKey, m: &[u8; 32], c: &mut [u8], _: &Guard) -> [u8; 32] {
         dispatch!(self, encaps(ek, m, c))
     }
 
     /// `ML-KEM.Decaps_internal(dk, c)` (Algorithm 18). `dk` must have passed
     /// [`Self::check_dk`], `ek` be its own, and `c` be `ct_len` bytes.
-    pub(crate) fn decaps(self, dk: &[u8], ek: &PublicKey, c: &[u8]) -> [u8; 32] {
+    pub(crate) fn decaps(self, dk: &[u8], ek: &PublicKey, c: &[u8], _: &Guard) -> [u8; 32] {
         dispatch!(self, decaps(dk, ek, c))
     }
 
@@ -113,7 +114,7 @@ impl ParameterSet {
 
     /// §7.3's decapsulation key checks: the length, and the hash check
     /// `H(ek) = h`.
-    pub(crate) fn check_dk(self, dk: &[u8]) -> bool {
+    pub(crate) fn check_dk(self, dk: &[u8], _: &Guard) -> bool {
         let Some((ek, h)) = self.ek_and_hash(dk) else {
             return false;
         };

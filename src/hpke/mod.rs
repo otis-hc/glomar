@@ -50,7 +50,7 @@ use crate::aead;
 use crate::error::Unspecified;
 use crate::platform::array::ArrayBuf;
 use crate::platform::hex::Hex;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::Zeroizing;
 use crate::weierstrass::MAX_POINT_LEN;
 use crate::{digest, field};
 use core::fmt;
@@ -303,16 +303,20 @@ impl fmt::Debug for Psk<'_> {
 
 /// Up to `N` bytes. Wiped on drop (best effort).
 #[derive(Clone)]
-struct Bytes<const N: usize>(ArrayBuf<N>);
+struct Bytes<const N: usize>(Zeroizing<ArrayBuf<N>>);
 
 impl<const N: usize> Bytes<N> {
     /// `len` zero bytes.
     fn zeroed(len: usize) -> Result<Self, Unspecified> {
-        ArrayBuf::zeroed(len).map(Self).ok_or(Unspecified)
+        ArrayBuf::zeroed(len)
+            .map(|bytes| Self(Zeroizing(bytes)))
+            .ok_or(Unspecified)
     }
 
     fn from_slice(bytes: &[u8]) -> Result<Self, Unspecified> {
-        ArrayBuf::from_slice(bytes).map(Self).ok_or(Unspecified)
+        ArrayBuf::from_slice(bytes)
+            .map(|bytes| Self(Zeroizing(bytes)))
+            .ok_or(Unspecified)
     }
 }
 
@@ -325,12 +329,6 @@ impl<const N: usize> AsRef<[u8]> for Bytes<N> {
 impl<const N: usize> AsMut<[u8]> for Bytes<N> {
     fn as_mut(&mut self) -> &mut [u8] {
         self.0.as_mut()
-    }
-}
-
-impl<const N: usize> Drop for Bytes<N> {
-    fn drop(&mut self) {
-        self.0.zeroize();
     }
 }
 
@@ -481,7 +479,7 @@ struct Context {
     suite: Suite,
     /// `None` for export-only.
     key: Option<aead::LessSafeKey>,
-    base_nonce: [u8; aead::NONCE_LEN],
+    base_nonce: Zeroizing<[u8; aead::NONCE_LEN]>,
     seq: u64,
     exporter_secret: Bytes<MAX_NH>,
 }
@@ -497,7 +495,7 @@ impl Context {
         if self.seq == u64::MAX {
             return Err(Unspecified);
         }
-        let mut nonce = self.base_nonce;
+        let mut nonce = *self.base_nonce;
         for (byte, seq) in nonce.iter_mut().rev().zip(self.seq.to_le_bytes()) {
             *byte ^= seq;
         }
@@ -515,12 +513,6 @@ impl Context {
             exporter_context,
             out,
         )
-    }
-}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        self.base_nonce.zeroize();
     }
 }
 

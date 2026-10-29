@@ -2,6 +2,7 @@
 
 use super::edwards::{Point, decode_affine};
 use super::scalar::Scalar;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use crate::sha2::sha512;
 
@@ -15,7 +16,7 @@ pub(crate) struct ExpandedSecret {
 impl ExpandedSecret {
     /// RFC 8032 §5.1.5 steps 1–3. The clamped scalar is kept mod L, which
     /// changes neither `[s]B` nor `S`.
-    pub(crate) fn from_seed(seed: &[u8; 32]) -> Self {
+    pub(crate) fn from_seed(seed: &[u8; 32], _: &Guard) -> Self {
         let mut h = sha512(&[seed]);
         let [mut clamped, prefix] = halves(&h);
         h.zeroize();
@@ -28,12 +29,12 @@ impl ExpandedSecret {
     }
 
     /// RFC 8032 §5.1.5 step 4: `A = [s]B`, encoded.
-    pub(crate) fn public_key(&self) -> [u8; 32] {
+    pub(crate) fn public_key(&self, _: &Guard) -> [u8; 32] {
         Point::mul_base(self.scalar).encode()
     }
 
     /// RFC 8032 §5.1.6, deterministic: `r = SHA-512(prefix || M)`.
-    pub(crate) fn sign(&self, public_key: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+    pub(crate) fn sign(&self, public_key: &[u8; 32], msg: &[u8], _: &Guard) -> [u8; 64] {
         self.sign_with_prefix(&self.prefix, public_key, msg)
     }
 
@@ -43,7 +44,13 @@ impl ExpandedSecret {
     /// `Z`. A fault during signing then no longer yields two signatures with
     /// the same `r`, which would reveal the secret scalar. The signature
     /// verifies as any RFC 8032 signature does.
-    pub(crate) fn sign_hedged(&self, public_key: &[u8; 32], msg: &[u8], z: &[u8; 32]) -> [u8; 64] {
+    pub(crate) fn sign_hedged(
+        &self,
+        public_key: &[u8; 32],
+        msg: &[u8],
+        z: &[u8; 32],
+        _: &Guard,
+    ) -> [u8; 64] {
         let mut digest = sha512(&[&self.prefix, z]);
         let [mut hedged, mut rest] = halves(&digest);
         digest.zeroize();

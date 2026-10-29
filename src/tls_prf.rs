@@ -22,7 +22,7 @@
 use crate::error::Unspecified;
 use crate::hmac;
 use crate::platform::array::{ArrayBuf, copy};
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
 
 /// The longest secret [`Secret`] holds, and the longest output it derives,
@@ -48,7 +48,7 @@ pub static P_SHA512: Algorithm = Algorithm(&hmac::HMAC_SHA512);
 /// A secret for the PRF, or its output. Wiped on drop (best effort).
 pub struct Secret {
     algorithm: &'static Algorithm,
-    bytes: ArrayBuf<MAX_SECRET_LEN>,
+    bytes: Zeroizing<ArrayBuf<MAX_SECRET_LEN>>,
 }
 
 impl Secret {
@@ -69,7 +69,10 @@ impl Secret {
             return Err(Unspecified);
         }
         match ArrayBuf::zeroed(len) {
-            Some(bytes) => Ok(Self { algorithm, bytes }),
+            Some(bytes) => Ok(Self {
+                algorithm,
+                bytes: Zeroizing(bytes),
+            }),
             None => Err(Unspecified),
         }
     }
@@ -140,12 +143,6 @@ impl<const L: usize> TryFrom<Secret> for [u8; L] {
     fn try_from(secret: Secret) -> Result<Self, Unspecified> {
         let bytes = secret.as_ref().try_into().map_err(|_| Unspecified)?;
         Ok(bytes)
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
     }
 }
 

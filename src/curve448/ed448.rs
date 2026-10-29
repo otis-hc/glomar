@@ -4,6 +4,7 @@ use super::edwards::Point;
 use super::scalar::{Scalar, from_canonical_le, from_le_mod_order, from_wide_le, to_le};
 use crate::field::Field;
 use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge};
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 
 /// `dom4(0, "")` (RFC 8032 §5.2): `"SigEd448"`, phflag 0, an empty context.
@@ -39,7 +40,7 @@ pub(crate) struct ExpandedSecret {
 impl ExpandedSecret {
     /// RFC 8032 §5.2.5 steps 1 to 3. The clamped scalar is kept mod L, which
     /// changes neither `[s]B` nor `S`.
-    pub(crate) fn from_seed(seed: &[u8; 57]) -> Self {
+    pub(crate) fn from_seed(seed: &[u8; 57], _: &Guard) -> Self {
         let mut h = shake256(&[seed]);
         let [mut clamped, prefix] = halves(&h);
         h.zeroize();
@@ -52,19 +53,25 @@ impl ExpandedSecret {
     }
 
     /// RFC 8032 §5.2.5 step 4: `A = [s]B`, encoded.
-    pub(crate) fn public_key(&self) -> [u8; 57] {
+    pub(crate) fn public_key(&self, _: &Guard) -> [u8; 57] {
         Point::BASE.mul(&self.scalar).encode()
     }
 
     /// RFC 8032 §5.2.6, deterministic: `r = SHAKE256(dom4 || prefix || M)`.
-    pub(crate) fn sign(&self, public_key: &[u8; 57], msg: &[u8]) -> [u8; 114] {
+    pub(crate) fn sign(&self, public_key: &[u8; 57], msg: &[u8], _: &Guard) -> [u8; 114] {
         self.sign_with_prefix(&self.prefix, public_key, msg)
     }
 
     /// RFC 8032 §5.2.6 with step 2 hedged as in
     /// draft-irtf-cfrg-det-sigs-with-noise-05 §3: `prefix' =
     /// SHAKE256(prefix || Z, 114)[..57]` for 57 random bytes `Z`.
-    pub(crate) fn sign_hedged(&self, public_key: &[u8; 57], msg: &[u8], z: &[u8; 57]) -> [u8; 114] {
+    pub(crate) fn sign_hedged(
+        &self,
+        public_key: &[u8; 57],
+        msg: &[u8],
+        z: &[u8; 57],
+        _: &Guard,
+    ) -> [u8; 114] {
         let mut digest = shake256(&[&self.prefix, z]);
         let [mut hedged, mut rest] = halves(&digest);
         digest.zeroize();

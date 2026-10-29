@@ -9,8 +9,10 @@ use crate::error::{KeyRejected, Unspecified};
 use crate::field::{Field, MAX_LEN};
 use crate::pkcs8;
 use crate::platform::array::{ArrayBuf, copy};
-use crate::platform::zeroize::Zeroize;
+use crate::platform::dit::Guard;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
+use crate::weierstrass::ecdsa::sign;
 use crate::weierstrass::p256::P256;
 use crate::weierstrass::p384::P384;
 use crate::weierstrass::p521::P521;
@@ -274,7 +276,7 @@ fn parse_asn1(signature: &[u8], r: &mut [u8], s: &mut [u8]) -> Option<()> {
 /// effort).
 pub struct EcdsaKeyPair {
     algorithm: &'static EcdsaSigningAlgorithm,
-    private_key: [u8; MAX_LEN],
+    private_key: Zeroizing<[u8; MAX_LEN]>,
     public_key: PublicKey,
 }
 
@@ -289,24 +291,24 @@ impl EcdsaKeyPair {
         alg: &'static EcdsaSigningAlgorithm,
         rng: &dyn SecureRandom,
     ) -> Result<pkcs8::Document, Unspecified> {
+        let dit = crate::platform::dit::enable();
         let curve = alg.curve;
-        let mut private_key = [0; MAX_LEN];
+        let mut private_key = Zeroizing([0; MAX_LEN]);
         let mut public_key = [0; MAX_POINT_LEN];
+        let (d, q) = (&mut *private_key, &mut public_key);
         let generated = match curve {
-            CurveId::P256 => generate::<P256>(rng, &mut private_key, &mut public_key),
-            CurveId::P384 => generate::<P384>(rng, &mut private_key, &mut public_key),
-            CurveId::P521 => generate::<P521>(rng, &mut private_key, &mut public_key),
-            CurveId::P256K1 => generate::<Secp256k1>(rng, &mut private_key, &mut public_key),
+            CurveId::P256 => generate::<P256>(rng, d, q, &dit),
+            CurveId::P384 => generate::<P384>(rng, d, q, &dit),
+            CurveId::P521 => generate::<P521>(rng, d, q, &dit),
+            CurveId::P256K1 => generate::<Secp256k1>(rng, d, q, &dit),
         };
-        let doc = generated.and_then(|public_len| {
+        generated.and_then(|public_len| {
             pkcs8::ec_document(
                 curve.oid(),
-                private_key.get(..curve.len()).unwrap_or_default(),
-                public_key.get(..public_len).unwrap_or_default(),
+                private_key.get(..curve.len()).ok_or(Unspecified)?,
+                public_key.get(..public_len).ok_or(Unspecified)?,
             )
-        });
-        private_key.zeroize();
-        doc
+        })
     }
 
     /// Parses a PKCS#8 v1 document with an RFC 5915 `ECPrivateKey` for
@@ -334,18 +336,17 @@ impl EcdsaKeyPair {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(alg: &'static EcdsaSigningAlgorithm) -> Result<Self, Unspecified> {
+        let dit = crate::platform::dit::enable();
         let rng = SystemRandom::new();
-        let mut d = [0; MAX_LEN];
+        let mut d = Zeroizing([0; MAX_LEN]);
         match alg.curve {
-            CurveId::P256 => weierstrass::generate_scalar::<P256>(&rng, &mut d),
-            CurveId::P384 => weierstrass::generate_scalar::<P384>(&rng, &mut d),
-            CurveId::P521 => weierstrass::generate_scalar::<P521>(&rng, &mut d),
-            CurveId::P256K1 => weierstrass::generate_scalar::<Secp256k1>(&rng, &mut d),
+            CurveId::P256 => weierstrass::generate_scalar::<P256>(&rng, &mut *d, &dit),
+            CurveId::P384 => weierstrass::generate_scalar::<P384>(&rng, &mut *d, &dit),
+            CurveId::P521 => weierstrass::generate_scalar::<P521>(&rng, &mut *d, &dit),
+            CurveId::P256K1 => weierstrass::generate_scalar::<Secp256k1>(&rng, &mut *d, &dit),
         }?;
-        let key = Self::from_private_key(alg, d.get(..alg.curve.len()).unwrap_or_default())
-            .map_err(|_| Unspecified);
-        d.zeroize();
-        key
+        let d = d.get(..alg.curve.len()).ok_or(Unspecified)?;
+        Self::from_private_key(alg, d).map_err(|_| Unspecified)
     }
 
     /// Parses an RFC 5915 `ECPrivateKey`, bare or in a PKCS#8 v1 document,
@@ -404,10 +405,10 @@ impl EcdsaKeyPair {
         private_key: &[u8],
         public_key: Option<&[u8]>,
     ) -> Result<Self, KeyRejected> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let mut key = Self {
             algorithm: alg,
-            private_key: [0; MAX_LEN],
+            private_key: Zeroizing([0; MAX_LEN]),
             public_key: PublicKey::new(alg.0, ArrayBuf::from_array([])),
         };
         if private_key.len() != alg.curve.len() {
@@ -418,10 +419,10 @@ impl EcdsaKeyPair {
             .zip(private_key)
             .for_each(|(o, &b)| *o = b);
         let computed = ArrayBuf::from_fn(|out| match alg.curve {
-            CurveId::P256 => public_from::<P256>(private_key, out),
-            CurveId::P384 => public_from::<P384>(private_key, out),
-            CurveId::P521 => public_from::<P521>(private_key, out),
-            CurveId::P256K1 => public_from::<Secp256k1>(private_key, out),
+            CurveId::P256 => public_from::<P256>(private_key, out, &dit),
+            CurveId::P384 => public_from::<P384>(private_key, out, &dit),
+            CurveId::P521 => public_from::<P521>(private_key, out, &dit),
+            CurveId::P256K1 => public_from::<Secp256k1>(private_key, out, &dit),
         })
         .ok_or_else(KeyRejected::invalid_component)?;
         if public_key.is_some_and(|public_key| computed.as_ref() != public_key) {
@@ -487,7 +488,7 @@ impl EcdsaKeyPair {
         rng: &dyn SecureRandom,
         digest: &digest::Digest,
     ) -> Result<Signature, Unspecified> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let len = self.algorithm.curve.len();
         let private_key = self.private_key.get(..len).ok_or(Unspecified)?;
         let mut noise = [0; MAX_LEN];
@@ -499,12 +500,10 @@ impl EcdsaKeyPair {
             s.get_mut(..len).ok_or(Unspecified)?,
         );
         let signed = match self.algorithm.curve {
-            CurveId::P256 => weierstrass::ecdsa::sign::<P256>(private_key, digest, hedge, r, s),
-            CurveId::P384 => weierstrass::ecdsa::sign::<P384>(private_key, digest, hedge, r, s),
-            CurveId::P521 => weierstrass::ecdsa::sign::<P521>(private_key, digest, hedge, r, s),
-            CurveId::P256K1 => {
-                weierstrass::ecdsa::sign::<Secp256k1>(private_key, digest, hedge, r, s)
-            }
+            CurveId::P256 => sign::<P256>(private_key, digest, hedge, r, s, &dit),
+            CurveId::P384 => sign::<P384>(private_key, digest, hedge, r, s, &dit),
+            CurveId::P521 => sign::<P521>(private_key, digest, hedge, r, s, &dit),
+            CurveId::P256K1 => sign::<Secp256k1>(private_key, digest, hedge, r, s, &dit),
         };
         noise.zeroize();
         signed.ok_or(Unspecified)?;
@@ -534,12 +533,6 @@ impl EcdsaKeyPair {
     #[must_use]
     pub const fn algorithm(&self) -> &'static EcdsaSigningAlgorithm {
         self.algorithm
-    }
-}
-
-impl Drop for EcdsaKeyPair {
-    fn drop(&mut self) {
-        self.private_key.zeroize();
     }
 }
 
@@ -602,22 +595,17 @@ fn generate<C: Curve>(
     rng: &dyn SecureRandom,
     private_key: &mut [u8],
     public_key: &mut [u8],
+    dit: &Guard,
 ) -> Result<usize, Unspecified> {
-    weierstrass::generate_scalar::<C>(rng, private_key)?;
-    let d = private_key.get(..C::Scalar::LEN).unwrap_or_default();
-    weierstrass::public_key::<C>(d, public_key)?;
+    weierstrass::generate_scalar::<C>(rng, private_key, dit)?;
+    let d = private_key.get(..C::Scalar::LEN).ok_or(Unspecified)?;
+    weierstrass::public_key::<C>(d, public_key, dit)?;
     Ok(point_len::<C>())
 }
 
 /// `[d]G` into `out` and its length, or `None` unless `d` is in
 /// `[1, n - 1]`.
-fn public_from<C: Curve>(d: &[u8], out: &mut [u8]) -> Option<usize> {
-    let mut scalar = C::Scalar::from_be(d)?;
-    let zero = scalar.is_zero().bit() == 1;
-    scalar.zeroize();
-    if zero {
-        return None;
-    }
-    weierstrass::public_key::<C>(d, out).ok()?;
+fn public_from<C: Curve>(d: &[u8], out: &mut [u8], dit: &Guard) -> Option<usize> {
+    weierstrass::public_key::<C>(d, out, dit).ok()?;
     Some(point_len::<C>())
 }

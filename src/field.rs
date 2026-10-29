@@ -28,7 +28,7 @@ pub(crate) trait Field: Copy + Select + Zeroize {
     /// [`Self::from_be_ct`], revealing only whether it succeeded.
     fn from_be(be: &[u8]) -> Option<Self> {
         let (x, valid) = Self::from_be_ct(be);
-        (valid.bit() == 1).then_some(x)
+        valid.declassify().then_some(x)
     }
 
     /// The canonical encoding, into `LEN` bytes of `out`.

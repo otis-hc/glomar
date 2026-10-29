@@ -21,7 +21,7 @@ use crate::platform::ct;
 /// ```
 pub fn verify_slices_are_equal(a: &[u8], b: &[u8]) -> Result<(), Unspecified> {
     let _dit = crate::platform::dit::enable();
-    if ct::bytes_equal(a, b).bit() == 1 {
+    if ct::bytes_equal(a, b).declassify() {
         Ok(())
     } else {
         Err(Unspecified)

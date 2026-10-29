@@ -35,6 +35,7 @@ impl Choice {
         Self::from_bit(low)
     }
 
+    /// The bit, for mask arithmetic only: branch through [`Self::declassify`].
     pub(crate) const fn bit(self) -> u8 {
         self.0
     }
@@ -112,7 +113,7 @@ pub(crate) fn opaque(x: u64) -> u64 {
 ///
 /// The result is meant to be public (e.g. "reject this key").
 #[inline]
-pub(crate) fn is_zero(bytes: &[u8]) -> bool {
+pub(crate) fn is_zero_public(bytes: &[u8]) -> bool {
     let acc = bytes.iter().fold(0u64, |acc, &b| acc | u64::from(b));
     barrier::value(acc) == 0
 }

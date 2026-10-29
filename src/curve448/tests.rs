@@ -3,6 +3,7 @@ use super::edwards::Point;
 use super::scalar::{Scalar, from_le_mod_order};
 use super::{field::Fe, x448};
 use crate::field::Field;
+use crate::platform::dit;
 use crate::test_vectors::{hex, hex_array, wycheproof};
 
 fn random_scalar() -> Scalar {
@@ -50,7 +51,7 @@ fn x448_wycheproof() {
         };
         let private: [u8; 56] = hex_array(t["private"].as_str().unwrap());
         assert_eq!(
-            x448(&private, &public).to_vec(),
+            x448(&private, &public, &dit::enable()).to_vec(),
             hex(t["shared"].as_str().unwrap()),
             "tcId {}",
             t["tcId"]
@@ -66,7 +67,7 @@ fn x448_iterated() {
     u[0] = 5;
     let iterations = if cfg!(miri) { 1 } else { 1000 };
     for i in 1..=iterations {
-        (k, u) = (x448(&k, &u), k);
+        (k, u) = (x448(&k, &u, &dit::enable()), k);
         if i == 1 {
             assert_eq!(
                 k,
@@ -104,13 +105,18 @@ fn rfc8032_ed448() {
             "26b8f91727bd62897af15e41eb43c377efb9c610d48f2335cb0bd0087810f4352541b143c4b981b7e18f62de8ccdf633fc1bf037ab7cd779805e0dbcc0aae1cbcee1afb2e027df36bc04dcecbf154336c19f0af7e0a6472905e799f1953d2a0ff3348ab21aa4adafd1d234441cf807c03a00",
         ),
     ] {
-        let secret = ExpandedSecret::from_seed(&hex_array(secret));
+        let secret = ExpandedSecret::from_seed(&hex_array(secret), &dit::enable());
         let public: [u8; 57] = hex_array(public);
-        assert_eq!(secret.public_key(), public);
-        let signature = secret.sign(&public, msg);
+        assert_eq!(secret.public_key(&dit::enable()), public);
+        let signature = secret.sign(&public, msg, &dit::enable());
         assert_eq!(signature.to_vec(), hex(expected));
         assert!(verify(&public, msg, &signature));
-        let hedged = secret.sign_hedged(&public, msg, &core::array::from_fn(|_| rand::random()));
+        let hedged = secret.sign_hedged(
+            &public,
+            msg,
+            &core::array::from_fn(|_| rand::random()),
+            &dit::enable(),
+        );
         assert_ne!(hedged, signature);
         assert!(verify(&public, msg, &hedged));
     }

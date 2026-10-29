@@ -51,7 +51,7 @@ pub use crate::encoding::{
 use crate::error::{KeyRejected, Unspecified};
 use crate::mlkem::{self, ParameterSet};
 use crate::platform::hex::Hex;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
 use ml_kem::MlKem;
 use ml_kem_ecdh::MlKemEcdh;
@@ -197,10 +197,10 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// [`KeyRejected`] if `bytes` has the wrong length, or fails FIPS 203
     /// §7.3's hash check (`aws-lc-rs` checks the length only).
     pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         Ok(Self {
             algorithm: alg,
-            key: alg.scheme.decapsulation_key(bytes)?,
+            key: alg.scheme.decapsulation_key(bytes, &dit)?,
         })
     }
 
@@ -254,10 +254,10 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
 
     /// Key generation from a seed of the right length.
     pub(crate) fn expand(alg: &'static Algorithm<Id>, seed: &[u8]) -> Result<Self, KeyRejected> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         Ok(Self {
             algorithm: alg,
-            key: alg.scheme.keygen(seed)?,
+            key: alg.scheme.keygen(seed, &dit)?,
         })
     }
 
@@ -318,8 +318,10 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         if ct.len() != self.algorithm.scheme.lengths().ct {
             return Err(Unspecified);
         }
-        let _dit = crate::platform::dit::enable();
-        self.key.decapsulate(ct).map(SharedSecret)
+        let dit = crate::platform::dit::enable();
+        self.key
+            .decapsulate(ct, &dit)
+            .map(|ss| SharedSecret(Zeroizing(ss)))
     }
 }
 
@@ -394,14 +396,14 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
         &self,
         seed: &[u8],
     ) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let len = self.algorithm.scheme.lengths().ct;
         let mut owned = [0; MAX_CT_LEN];
         let secret = self
             .key
-            .encapsulate(seed, owned.get_mut(..len).unwrap_or_default())?;
+            .encapsulate(seed, owned.get_mut(..len).ok_or(Unspecified)?, &dit)?;
         let ciphertext = Ciphertext(Storage::Owned { bytes: owned, len });
-        Ok((ciphertext, SharedSecret(secret)))
+        Ok((ciphertext, SharedSecret(Zeroizing(secret))))
     }
 }
 
@@ -451,17 +453,11 @@ impl fmt::Debug for Ciphertext<'_> {
 
 /// The secret both sides of a KEM end up with. Wiped from memory on drop
 /// (best effort).
-pub struct SharedSecret([u8; 32]);
+pub struct SharedSecret(Zeroizing<[u8; 32]>);
 
 impl AsRef<[u8]> for SharedSecret {
     fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Drop for SharedSecret {
-    fn drop(&mut self) {
-        self.0.zeroize();
+        &*self.0
     }
 }
 

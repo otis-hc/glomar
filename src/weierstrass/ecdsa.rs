@@ -6,6 +6,7 @@ use super::{Affine, Curve};
 use crate::digest;
 use crate::field::{Field, MAX_LEN, Scalar};
 use crate::platform::ct::Choice;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::hmac_drbg::HmacDrbg;
 
@@ -27,6 +28,7 @@ pub(crate) fn sign<C: Curve>(
     z: Option<&[u8]>,
     r_out: &mut [u8],
     s_out: &mut [u8],
+    dit: &Guard,
 ) -> Option<()> {
     let len = C::Scalar::LEN;
     let (mut x, _) = C::Scalar::from_be_ct(d);
@@ -54,9 +56,9 @@ pub(crate) fn sign<C: Curve>(
     let mut result = None;
     for _ in 0..16 {
         let (mut k, in_range) = candidate::<C>(&mut drbg);
-        if in_range.bit() == 1 {
-            let (r, s) = sign_with_nonce::<C>(&x, &k, &e);
-            if r.is_zero().bit() == 0 && s.is_zero().bit() == 0 {
+        if in_range.declassify() {
+            let (r, s) = sign_with_nonce::<C>(&x, &k, &e, dit);
+            if !r.is_zero().declassify() && !s.is_zero().declassify() {
                 result = Some((r, s));
             }
         }
@@ -90,6 +92,7 @@ pub(crate) fn sign_with_nonce<C: Curve>(
     x: &C::Scalar,
     k: &C::Scalar,
     e: &C::Scalar,
+    _: &Guard,
 ) -> (C::Scalar, C::Scalar) {
     let (point, _) = C::mul(k, &C::G);
     let r = field_to_scalar::<C>(&point.x);
@@ -101,7 +104,7 @@ pub(crate) fn sign_with_nonce<C: Curve>(
 /// only.
 #[allow(clippy::many_single_char_names, reason = "FIPS 186-5's names")]
 pub(crate) fn verify<C: Curve>(q: &Affine<C>, h: &digest::Digest, r: &[u8], s: &[u8]) -> bool {
-    let in_range = |bytes| C::Scalar::from_be(bytes).filter(|v| v.is_zero().bit() == 0);
+    let in_range = |bytes| C::Scalar::from_be(bytes).filter(|v| !v.is_zero().declassify());
     let (Some(r), Some(s)) = (in_range(r), in_range(s)) else {
         return false;
     };
@@ -109,7 +112,7 @@ pub(crate) fn verify<C: Curve>(q: &Affine<C>, h: &digest::Digest, r: &[u8], s: &
     let w = s.invert();
     let sum = Point::vartime_mul_double_base(&e.mul(&w), &r.mul(&w), &Point::from_affine(q));
     let (point, identity) = sum.to_affine();
-    identity.bit() == 0 && field_to_scalar::<C>(&point.x).vartime_eq(&r)
+    !identity.declassify() && field_to_scalar::<C>(&point.x).vartime_eq(&r)
 }
 
 /// `bits2int(h) mod n` (RFC 6979 §2.3.2 and §2.3.4).

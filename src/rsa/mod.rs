@@ -244,7 +244,7 @@ fn rsavp1<const L: usize>(n: &Modulus<L>, e: u64, signature: &[u8], out: &mut [u
         return false;
     }
     let s = words_from_be::<L>(signature);
-    if n.contains(&s).bit() == 0 || s.iter().all(|&limb| limb == 0) {
+    if !n.contains(&s).declassify() || s.iter().all(|&limb| limb == 0) {
         return false;
     }
     words_to_be(&n.pow_vartime(&s, e), out);

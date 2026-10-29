@@ -15,6 +15,7 @@ pub(crate) mod secp256k1;
 use crate::error::Unspecified;
 use crate::field::{Field, MAX_LEN, Scalar};
 use crate::platform::ct::Choice;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
 use point::Point;
@@ -161,6 +162,7 @@ fn rhs<C: Curve>(x: &C::Fe) -> C::Fe {
 pub(crate) fn generate_scalar<C: Curve>(
     rng: &dyn SecureRandom,
     out: &mut [u8],
+    _: &Guard,
 ) -> Result<(), Unspecified> {
     let bytes = out.get_mut(..C::Scalar::LEN).ok_or(Unspecified)?;
     // Each candidate is below n with probability at least 1/2.
@@ -173,9 +175,9 @@ pub(crate) fn generate_scalar<C: Curve>(
                 .unwrap_or(0xff);
         }
         if let Some(mut k) = C::Scalar::from_be(bytes) {
-            let zero = k.is_zero().bit();
+            let zero = k.is_zero().declassify();
             k.zeroize();
-            if zero == 0 {
+            if !zero {
                 return Ok(());
             }
         }
@@ -186,20 +188,20 @@ pub(crate) fn generate_scalar<C: Curve>(
 
 /// Whether `d` is a private key: `LEN` bytes encoding a scalar in
 /// `[1, n - 1]`. Constant time but for the result.
-pub(crate) fn in_range<C: Curve>(d: &[u8]) -> bool {
+pub(crate) fn in_range<C: Curve>(d: &[u8], _: &Guard) -> bool {
     C::Scalar::from_be(d).is_some_and(|mut scalar| {
-        let zero = scalar.is_zero().bit() == 1;
+        let zero = scalar.is_zero().declassify();
         scalar.zeroize();
         !zero
     })
 }
 
 /// `[d]G`, uncompressed, into `out`. `d` is a valid private key.
-pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
+pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8], _: &Guard) -> Result<(), Unspecified> {
     let (mut d, valid) = C::Scalar::from_be_ct(d);
     let (point, identity) = C::mul(&d, &C::G);
     d.zeroize();
-    if valid.bit() == 0 || identity.bit() == 1 {
+    if !valid.declassify() || identity.declassify() {
         return Err(Unspecified);
     }
     point.encode(out);
@@ -213,12 +215,17 @@ pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8]) -> Result<(), Unspe
 /// # Errors
 ///
 /// [`Unspecified`] if `peer` is not a valid public key.
-pub(crate) fn ecdh<C: Curve>(d: &[u8], peer: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
+pub(crate) fn ecdh<C: Curve>(
+    d: &[u8],
+    peer: &[u8],
+    out: &mut [u8],
+    dit: &Guard,
+) -> Result<(), Unspecified> {
     let q = Affine::<C>::decode(peer).ok_or(Unspecified)?;
-    let (mut shared, identity) = shared_point::<C>(d, &q);
+    let (mut shared, identity) = shared_point::<C>(d, &q, dit);
     // Unreachable for valid inputs: the group has prime order and `d` is
     // in `[1, n - 1]`.
-    if identity.bit() == 1 {
+    if identity.declassify() {
         return Err(Unspecified);
     }
     shared.x.write_be(out);
@@ -229,7 +236,7 @@ pub(crate) fn ecdh<C: Curve>(d: &[u8], peer: &[u8], out: &mut [u8]) -> Result<()
 
 /// `[d]Q` and whether it is the identity; `d` must be a valid scalar
 /// encoding. Constant time.
-pub(crate) fn shared_point<C: Curve>(d: &[u8], q: &Affine<C>) -> (Affine<C>, Choice) {
+pub(crate) fn shared_point<C: Curve>(d: &[u8], q: &Affine<C>, _: &Guard) -> (Affine<C>, Choice) {
     let (mut d, _) = C::Scalar::from_be_ct(d);
     let shared = C::mul(&d, q);
     d.zeroize();

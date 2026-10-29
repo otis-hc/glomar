@@ -600,7 +600,7 @@ impl PaddedBlockDecryptingKey {
         let plaintext = self.inner.decrypt(in_out, context)?;
         let (valid, len) = (self.unpad)(plaintext);
         crate::platform::ct::keep_or_wipe(plaintext, valid);
-        if valid.bit() == 1 {
+        if valid.declassify() {
             plaintext.get_mut(..len).ok_or(Unspecified)
         } else {
             Err(Unspecified)

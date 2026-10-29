@@ -8,6 +8,7 @@ pub(crate) mod field;
 pub(crate) mod scalar;
 
 use crate::montgomery;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use edwards::Point;
 use field::Fe;
@@ -15,7 +16,7 @@ use scalar::Scalar;
 
 /// RFC 7748 §5 X25519 by the Montgomery ladder, without the all-zero output
 /// check.
-pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32], _: &Guard) -> [u8; 32] {
     let mut clamped = clamp(scalar);
     // Bit 255 is clear after clamping.
     let u = montgomery::ladder(Fe::from_bytes(point), &clamped, 255);
@@ -27,7 +28,7 @@ pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
 /// whose image is `u = 9`, mapped to its u-coordinate. `B` has order L, so the
 /// clamped scalar may be reduced mod L; it is never 0 mod L, so the result is
 /// never the identity.
-pub(crate) fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn x25519_base(scalar: &[u8; 32], _: &Guard) -> [u8; 32] {
     let mut clamped = clamp(scalar);
     let mut s = Scalar::from_bytes_mod_order(&clamped);
     clamped.zeroize();

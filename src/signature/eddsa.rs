@@ -7,7 +7,7 @@ use crate::encoding::{
 };
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::array::ArrayBuf;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::{curve448, curve25519, pkcs8};
 use core::fmt;
@@ -90,7 +90,7 @@ macro_rules! key_pair {
     ) => {
         $(#[$doc])*
         pub struct $name {
-            seed: [u8; $len],
+            seed: Zeroizing<[u8; $len]>,
             secret: $secret,
             public_key: PublicKey,
         }
@@ -132,7 +132,7 @@ macro_rules! key_pair {
             ///
             /// Never fails in practice; the `Result` matches `aws-lc-rs`.
             pub fn to_pkcs8(&self) -> Result<pkcs8::Document, Unspecified> {
-                $template.document(&self.seed, Some(self.public_key.as_ref()))
+                $template.document(&*self.seed, Some(self.public_key.as_ref()))
             }
 
             /// Serializes the key pair as a PKCS#8 v1 document, without the
@@ -142,7 +142,7 @@ macro_rules! key_pair {
             ///
             /// Never fails in practice; the `Result` matches `aws-lc-rs`.
             pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-                $template.document(&self.seed, None)
+                $template.document(&*self.seed, None)
             }
 
             /// Parses a PKCS#8 v2 document, checking that its public key
@@ -206,7 +206,7 @@ macro_rules! key_pair {
             /// deterministic nonce is used.
             #[must_use]
             pub fn sign(&self, msg: &[u8]) -> Signature {
-                let _dit = crate::platform::dit::enable();
+                let dit = crate::platform::dit::enable();
                 let public_key: &[u8; $len] = self
                     .public_key
                     .as_ref()
@@ -214,9 +214,9 @@ macro_rules! key_pair {
                     .unwrap_or(&[0; $len]);
                 let mut z = [0; $len];
                 let bytes = if crate::rand::fill(&mut z).is_ok() {
-                    self.secret.sign_hedged(public_key, msg, &z)
+                    self.secret.sign_hedged(public_key, msg, &z, &dit)
                 } else {
-                    self.secret.sign(public_key, msg)
+                    self.secret.sign(public_key, msg, &dit)
                 };
                 z.zeroize();
                 Signature(ArrayBuf::from_array(bytes))
@@ -239,11 +239,12 @@ macro_rules! key_pair {
             }
 
             fn from_seed(seed: &[u8; $len]) -> Self {
-                let _dit = crate::platform::dit::enable();
-                let secret = <$secret>::from_seed(seed);
-                let public_key = PublicKey::new($algorithm, ArrayBuf::from_array(secret.public_key()));
+                let dit = crate::platform::dit::enable();
+                let secret = <$secret>::from_seed(seed, &dit);
+                let public_key =
+                    PublicKey::new($algorithm, ArrayBuf::from_array(secret.public_key(&dit)));
                 Self {
-                    seed: *seed,
+                    seed: Zeroizing(*seed),
                     secret,
                     public_key,
                 }
@@ -269,21 +270,15 @@ macro_rules! key_pair {
 
         impl AsDer<Pkcs8V1Der<'static>> for $name {
             fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
-                Pkcs8V1Der::from_writer(|w| $template.write(w, &self.seed, None))
+                Pkcs8V1Der::from_writer(|w| $template.write(w, &*self.seed, None))
             }
         }
 
         impl AsDer<Pkcs8V2Der<'static>> for $name {
             fn as_der(&self) -> Result<Pkcs8V2Der<'static>, Unspecified> {
                 Pkcs8V2Der::from_writer(|w| {
-                    $template.write(w, &self.seed, Some(self.public_key.as_ref()));
+                    $template.write(w, &*self.seed, Some(self.public_key.as_ref()));
                 })
-            }
-        }
-
-        impl Drop for $name {
-            fn drop(&mut self) {
-                self.seed.zeroize();
             }
         }
 
@@ -327,7 +322,7 @@ impl Ed25519KeyPair {
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub const fn seed(&self) -> Result<Ed25519Seed<'static>, Unspecified> {
         Ok(Ed25519Seed {
-            bytes: self.seed,
+            bytes: Zeroizing(self.seed.0),
             lifetime: PhantomData,
         })
     }
@@ -341,7 +336,7 @@ impl Ed448KeyPair {
     ///
     /// Never, in this implementation.
     pub fn seed_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
-        Curve448SeedBin::from_writer(|w| w.bytes(&self.seed))
+        Curve448SeedBin::from_writer(|w| w.bytes(&*self.seed))
     }
 }
 
@@ -349,7 +344,7 @@ impl Ed448KeyPair {
 /// from memory on drop (best effort). As in `aws-lc-rs`.
 #[derive(Clone)]
 pub struct Ed25519Seed<'a> {
-    bytes: [u8; 32],
+    bytes: Zeroizing<[u8; 32]>,
     lifetime: PhantomData<&'a [u8]>,
 }
 
@@ -357,18 +352,12 @@ impl crate::encoding::sealed::Sealed for Ed25519Seed<'_> {}
 
 impl AsBigEndian<Curve25519SeedBin<'static>> for Ed25519Seed<'_> {
     fn as_be_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
-        Curve25519SeedBin::from_writer(|w| w.bytes(&self.bytes))
+        Curve25519SeedBin::from_writer(|w| w.bytes(&*self.bytes))
     }
 }
 
 impl fmt::Debug for Ed25519Seed<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ed25519Seed").finish_non_exhaustive()
-    }
-}
-
-impl Drop for Ed25519Seed<'_> {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
     }
 }

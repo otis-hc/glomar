@@ -1,6 +1,7 @@
 use super::poly::{self, GAMMA2_32, GAMMA2_88, Q};
 use super::*;
 use crate::keccak::sponge::shake256_into;
+use crate::platform::dit;
 use crate::test_vectors::{Acvp, AcvpCase, hex, wycheproof};
 use std::vec::Vec;
 
@@ -94,17 +95,23 @@ fn acvp_keygen() {
         let set = parameter_set(case.group["parameterSet"].as_str().unwrap());
         let xi = hex(case.test["seed"].as_str().unwrap());
         let (mut pk, mut sk) = (std::vec![0; set.pk_len()], std::vec![0; set.sk_len()]);
-        set.keygen(&xi.try_into().unwrap(), &mut pk, &mut sk);
+        set.keygen(&xi.try_into().unwrap(), &mut pk, &mut sk, &dit::enable());
         let id = &case.test["tcId"];
         assert_eq!(pk, hex(case.expected["pk"].as_str().unwrap()), "tcId {id}");
         assert_eq!(sk, hex(case.expected["sk"].as_str().unwrap()), "tcId {id}");
 
         // The public key, recomputed from the expanded private key alone.
         let mut derived = std::vec![0; set.pk_len()];
-        assert!(set.public_key(&sk, &mut derived), "tcId {id}");
+        assert!(
+            set.public_key(&sk, &mut derived, &dit::enable()),
+            "tcId {id}"
+        );
         assert_eq!(derived, pk, "tcId {id}");
         sk[200] ^= 1;
-        assert!(!set.public_key(&sk, &mut derived), "tcId {id}");
+        assert!(
+            !set.public_key(&sk, &mut derived, &dit::enable()),
+            "tcId {id}"
+        );
     }
 }
 
@@ -124,7 +131,7 @@ fn acvp_sign() {
             hex(case.test["rnd"].as_str().unwrap()).try_into().unwrap()
         };
         let mut sig = std::vec![0; set.sig_len()];
-        assert!(set.sign(&sk, &mu, &rnd, &mut sig));
+        assert!(set.sign(&sk, &mu, &rnd, &mut sig, &dit::enable()));
         let expected = hex(case.expected["signature"].as_str().unwrap());
         assert_eq!(sig, expected, "tcId {}", case.test["tcId"]);
         checked += 1;
@@ -189,13 +196,13 @@ fn sign_verify_round_trip() {
         ParameterSet::MlDsa87,
     ] {
         let (mut pk, mut sk) = (std::vec![0; set.pk_len()], std::vec![0; set.sk_len()]);
-        set.keygen(&rand::random(), &mut pk, &mut sk);
+        set.keygen(&rand::random(), &mut pk, &mut sk, &dit::enable());
         let msg: Vec<u8> = (0..rand::random_range(0..100))
             .map(|_| rand::random())
             .collect();
         let mu = message_representative(&public_key_hash(&pk), b"", &msg).unwrap();
         let mut sig = std::vec![0; set.sig_len()];
-        assert!(set.sign(&sk, &mu, &rand::random(), &mut sig));
+        assert!(set.sign(&sk, &mu, &rand::random(), &mut sig, &dit::enable()));
         assert!(set.verify(&pk, &mu, &sig));
         let other = message_representative(&public_key_hash(&pk), b"x", &msg).unwrap();
         assert!(!set.verify(&pk, &other, &sig));

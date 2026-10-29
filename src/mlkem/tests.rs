@@ -1,5 +1,6 @@
 use super::poly::{self, Q};
 use super::*;
+use crate::platform::dit;
 use crate::test_vectors::{Acvp, hex, wycheproof};
 use std::vec::Vec;
 
@@ -14,19 +15,29 @@ fn parameter_set(name: &str) -> ParameterSet {
 
 fn keygen_vec(set: ParameterSet, d: &[u8], z: &[u8]) -> Vec<u8> {
     let mut dk = std::vec![0; set.dk_len()];
-    set.keygen(d.try_into().unwrap(), z.try_into().unwrap(), &mut dk);
+    set.keygen(
+        d.try_into().unwrap(),
+        z.try_into().unwrap(),
+        &mut dk,
+        &dit::enable(),
+    );
     dk
 }
 
 fn encaps_vec(set: ParameterSet, ek: &[u8], m: &[u8]) -> (Vec<u8>, [u8; 32]) {
     let mut c = std::vec![0; set.ct_len()];
-    let k = set.encaps(&set.public_key(ek), m.try_into().unwrap(), &mut c);
+    let k = set.encaps(
+        &set.public_key(ek),
+        m.try_into().unwrap(),
+        &mut c,
+        &dit::enable(),
+    );
     (c, k)
 }
 
 fn decaps(set: ParameterSet, dk: &[u8], c: &[u8]) -> [u8; 32] {
     let ek = set.public_key(set.ek_and_hash(dk).unwrap().0);
-    set.decaps(dk, &ek, c)
+    set.decaps(dk, &ek, c, &dit::enable())
 }
 
 /// FIPS 203 Appendix A's tables, from their definitions, times `R = 2^16`
@@ -167,7 +178,11 @@ fn acvp_encap_decap() {
             }
             "decapsulationKeyCheck" => {
                 let passed = expected["testPassed"].as_bool().unwrap();
-                assert_eq!(set.check_dk(&field("dk")), passed, "tcId {id}");
+                assert_eq!(
+                    set.check_dk(&field("dk"), &dit::enable()),
+                    passed,
+                    "tcId {id}"
+                );
             }
             other => panic!("{other}"),
         }

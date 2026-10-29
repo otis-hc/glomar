@@ -270,7 +270,7 @@ impl Stream {
                 self.blocks(&mut block)?;
                 let (valid, len) = pkcs7::unpad(&block);
                 crate::platform::ct::keep_or_wipe(&mut block, valid);
-                if valid.bit() == 0 {
+                if !valid.declassify() {
                     block.zeroize();
                     return Err(Unspecified);
                 }

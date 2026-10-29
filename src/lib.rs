@@ -1,5 +1,6 @@
-//! Constant-time cryptography in Rust, with formally verified assembly for
-//! elliptic curves, and a [`ring`]-compatible API.
+//! Constant-time cryptography in pure Rust, with formally verified
+//! (fiat-crypto) field arithmetic for elliptic curves, and a
+//! [`ring`]-compatible API.
 //!
 //! Module paths and types mirror `ring` 0.17 and `aws-lc-rs` 1.x, so existing
 //! code can switch with a dependency rename:
@@ -14,7 +15,6 @@
 //! [`ring`]: https://docs.rs/ring
 
 #![no_std]
-#![forbid(unsafe_op_in_unsafe_fn, elided_lifetimes_in_paths)]
 #![cfg_attr(
     test,
     allow(

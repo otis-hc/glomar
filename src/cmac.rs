@@ -188,7 +188,7 @@ impl Context {
         let mut expected = self.state.finish();
         let ok = ct::bytes_equal(&expected, tag);
         crate::platform::zeroize::overwrite(&mut expected, [0; TAG_LEN]);
-        if ok.bit() == 1 {
+        if ok.declassify() {
             Ok(())
         } else {
             Err(Unspecified)

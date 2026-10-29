@@ -719,3 +719,22 @@ fn tls_record_keys_match_aws_lc_rs() {
     assert!(TlsRecordSealingKey::new(&AES_256_GCM_SIV, TlsProtocolId::TLS13, &[0; 32]).is_err());
     assert!(TlsRecordOpeningKey::new(&CHACHA20_POLY1305, TlsProtocolId::TLS12, &[0; 32]).is_err());
 }
+
+/// A key whose conversion failed seals nothing and opens nothing, zeroing
+/// the input.
+#[test]
+fn unusable_key_fails_closed() {
+    let key = UnboundKey {
+        algorithm: &AES_128_GCM,
+        inner: Inner::Unusable,
+        usage: Usage::new(),
+    };
+    let mut in_out: Vec<u8> = (0..rand::random_range(1..64))
+        .map(|_| rand::random())
+        .collect();
+    let nonce = || Nonce::assume_unique_for_key(rand::random());
+    assert!(key.seal(nonce(), &[], &mut in_out.clone()).is_err());
+    let tag = Tag::from(rand::random::<[u8; MAX_TAG_LEN]>());
+    assert!(key.open(nonce(), &[], &mut in_out, &tag).is_err());
+    assert!(in_out.iter().all(|&b| b == 0));
+}

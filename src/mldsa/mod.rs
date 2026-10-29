@@ -11,6 +11,7 @@ use crate::bits::poly_len;
 use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge, shake256_into};
 use crate::platform::array::copy;
 use crate::platform::ct::{Choice, bytes_equal, declassify};
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::{Zeroize, overwrite};
 use poly::{D, GAMMA2_32, GAMMA2_88, N, Poly, Q};
 
@@ -119,14 +120,21 @@ impl ParameterSet {
 
     /// `ML-DSA.KeyGen_internal(ξ)` (Algorithm 6), writing `pk_len` and
     /// `sk_len` bytes.
-    pub(crate) fn keygen(self, xi: &[u8; SEED_LEN], pk: &mut [u8], sk: &mut [u8]) {
+    pub(crate) fn keygen(self, xi: &[u8; SEED_LEN], pk: &mut [u8], sk: &mut [u8], _: &Guard) {
         dispatch!(self, keygen(xi, pk, sk));
     }
 
     /// `ML-DSA.Sign_internal` (Algorithm 7) from the message representative
     /// `μ`, writing `sig_len` bytes. `false` if every allowed attempt was
     /// rejected.
-    pub(crate) fn sign(self, sk: &[u8], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u8]) -> bool {
+    pub(crate) fn sign(
+        self,
+        sk: &[u8],
+        mu: &[u8; 64],
+        rnd: &[u8; 32],
+        sig: &mut [u8],
+        _: &Guard,
+    ) -> bool {
         dispatch!(self, sign(sk, mu, rnd, sig))
     }
 
@@ -142,7 +150,7 @@ impl ParameterSet {
     /// `s2`: an expanded key does not contain `t1`. `false` unless `sk` is
     /// consistent: its coefficients in range, and its `t0` and `tr` those
     /// of the recomputed key.
-    pub(crate) fn public_key(self, sk: &[u8], pk: &mut [u8]) -> bool {
+    pub(crate) fn public_key(self, sk: &[u8], pk: &mut [u8], _: &Guard) -> bool {
         sk.len() == self.sk_len() && dispatch!(self, public_key(sk, pk))
     }
 }

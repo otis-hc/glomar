@@ -11,7 +11,8 @@ use crate::field::{Field, MAX_LEN};
 use crate::keccak::sponge::{sha3_256, shake256_into};
 use crate::mlkem::ParameterSet;
 use crate::platform::array::copy;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::dit::Guard;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::weierstrass::p256::P256;
 use crate::weierstrass::p384::P384;
 use crate::weierstrass::{self, Affine, Curve, MAX_POINT_LEN};
@@ -83,42 +84,47 @@ impl MlKemEcdh {
 
     /// The key of `seed`, whose PRG output is `seed_full`. Any early return
     /// drops, and so wipes, the partial key.
-    fn expand(self, seed: &[u8], seed_full: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
+    fn expand(
+        self,
+        seed: &[u8],
+        seed_full: &[u8],
+        dit: &Guard,
+    ) -> Result<DecapsulationKey, KeyRejected> {
         let (seed_pq, seed_t) = seed_full
             .split_at_checked(ml_kem::SEED_LEN)
-            .unwrap_or_default();
+            .ok_or_else(KeyRejected::too_small)?;
         let mut key = DecapsulationKey {
             kem: self,
-            seed: seed.first_chunk().copied().unwrap_or_default(),
-            ml_kem: self.ml_kem().keygen(seed_pq)?,
-            dk_t: [0; MAX_LEN],
+            seed: Zeroizing(*seed.first_chunk().ok_or_else(KeyRejected::too_small)?),
+            ml_kem: self.ml_kem().keygen(seed_pq, dit)?,
+            dk_t: Zeroizing([0; MAX_LEN]),
             ek_t: [0; MAX_POINT_LEN],
         };
         let scalar = self
-            .random_scalar(seed_t)
+            .random_scalar(seed_t, dit)
             .ok_or_else(KeyRejected::invalid_component)?;
-        copy(&mut key.dk_t, scalar);
-        self.public_key(scalar, &mut key.ek_t)
+        copy(&mut *key.dk_t, scalar);
+        self.public_key(scalar, &mut key.ek_t, dit)
             .map_err(|_| KeyRejected::invalid_component())?;
         Ok(key)
     }
 
     /// `RandomScalar(seed)`: the first `Nscalar`-byte chunk of `seed` that
     /// is a private key. Reveals only which chunk that is.
-    fn random_scalar(self, seed: &[u8]) -> Option<&[u8]> {
+    fn random_scalar<'a>(self, seed: &'a [u8], dit: &Guard) -> Option<&'a [u8]> {
         seed.chunks_exact(self.scalar_len())
-            .find(|chunk| with_curve!(self, C => weierstrass::in_range::<C>(chunk)))
+            .find(|chunk| with_curve!(self, C => weierstrass::in_range::<C>(chunk, dit)))
     }
 
     /// `Exp(g, d)`, uncompressed, into `out`.
-    fn public_key(self, d: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
-        with_curve!(self, C => weierstrass::public_key::<C>(d, out))
+    fn public_key(self, d: &[u8], out: &mut [u8], dit: &Guard) -> Result<(), Unspecified> {
+        with_curve!(self, C => weierstrass::public_key::<C>(d, out, dit))
     }
 
     /// `ElementToSharedSecret(Exp(peer, d))` into `out`. Fails if `peer` is
     /// not a valid uncompressed point.
-    fn ecdh(self, d: &[u8], peer: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
-        with_curve!(self, C => weierstrass::ecdh::<C>(d, peer, out))
+    fn ecdh(self, d: &[u8], peer: &[u8], out: &mut [u8], dit: &Guard) -> Result<(), Unspecified> {
+        with_curve!(self, C => weierstrass::ecdh::<C>(d, peer, out, dit))
     }
 
     /// `C2PRICombiner(ss_PQ, ss_T, ct_T, ek_T, Label)`. Wipes `ss_pq` and
@@ -159,21 +165,21 @@ impl Kem for MlKemEcdh {
     type EncapsulationKey = EncapsulationKey;
 
     /// `expandDecapsKeyG(seed)`, keeping the expansion as X-Wing does.
-    fn keygen(self, seed: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
+    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
         let mut expanded = [0; MAX_EXPANDED_LEN];
         let len = ml_kem::SEED_LEN.saturating_add(self.group_seed_len());
-        let seed_full = expanded.get_mut(..len).unwrap_or_default();
+        let seed_full = expanded.get_mut(..len).ok_or_else(KeyRejected::too_large)?;
         shake256_into(&[seed], seed_full);
-        let key = self.expand(seed, seed_full);
+        let key = self.expand(seed, seed_full, dit);
         expanded.zeroize();
         key
     }
 
     /// The seed: every 32-byte string is a key (but for the `2^-128`
     /// chance that rejection sampling fails).
-    fn decapsulation_key(self, seed: &[u8]) -> Result<DecapsulationKey, KeyRejected> {
+    fn decapsulation_key(self, seed: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
         KeyRejected::check_len(seed.len(), SEED_LEN)?;
-        self.keygen(seed)
+        self.keygen(seed, dit)
     }
 
     /// `ek_PQ || ek_T`, with ML-KEM's checks on `ek_PQ` and full point
@@ -182,7 +188,7 @@ impl Kem for MlKemEcdh {
         KeyRejected::check_len(bytes.len(), self.lengths().ek)?;
         let (ek_pq, ek_t) = bytes
             .split_at_checked(self.ml_kem().lengths().ek)
-            .unwrap_or_default();
+            .ok_or_else(KeyRejected::too_small)?;
         if !with_curve!(self, C => Affine::<C>::decode(ek_t).is_some()) {
             return Err(KeyRejected::invalid_encoding());
         }
@@ -198,9 +204,9 @@ impl Kem for MlKemEcdh {
 
 pub(super) struct DecapsulationKey {
     kem: MlKemEcdh,
-    seed: [u8; SEED_LEN],
+    seed: Zeroizing<[u8; SEED_LEN]>,
     ml_kem: ml_kem::DecapsulationKey,
-    dk_t: [u8; MAX_LEN],
+    dk_t: Zeroizing<[u8; MAX_LEN]>,
     ek_t: [u8; MAX_POINT_LEN],
 }
 
@@ -218,11 +224,11 @@ impl Decapsulate for DecapsulationKey {
     type EncapsulationKey = EncapsulationKey;
 
     fn encode(&self, w: &mut Writer<'_>) {
-        w.bytes(&self.seed);
+        w.bytes(&*self.seed);
     }
 
     fn seed(&self) -> Option<&[u8]> {
-        Some(&self.seed)
+        Some(&*self.seed)
     }
 
     fn encapsulation_key(&self) -> EncapsulationKey {
@@ -234,24 +240,17 @@ impl Decapsulate for DecapsulationKey {
     }
 
     /// `Decaps(dk, ct)`: an invalid `ct_T` is an error, as it is public.
-    fn decapsulate(&self, ct: &[u8]) -> Result<[u8; 32], Unspecified> {
+    fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified> {
         let (ct_pq, ct_t) = ct
             .split_at_checked(self.kem.ml_kem().lengths().ct)
             .ok_or(Unspecified)?;
-        let mut ss_pq = self.ml_kem.decapsulate(ct_pq)?;
+        let mut ss_pq = self.ml_kem.decapsulate(ct_pq, dit)?;
         let mut ss_t = [0; MAX_LEN];
-        if let Err(err) = self.kem.ecdh(self.dk_t(), ct_t, &mut ss_t) {
+        if let Err(err) = self.kem.ecdh(self.dk_t(), ct_t, &mut ss_t, dit) {
             ss_pq.zeroize();
             return Err(err);
         }
         Ok(self.kem.combiner(&mut ss_pq, &mut ss_t, ct_t, self.ek_t()))
-    }
-}
-
-impl Drop for DecapsulationKey {
-    fn drop(&mut self) {
-        self.seed.zeroize();
-        self.dk_t.zeroize();
     }
 }
 
@@ -277,7 +276,12 @@ impl Encapsulate for EncapsulationKey {
 
     /// `EncapsDerand(ek, randomness)` (draft-irtf-cfrg-hybrid-kems-12
     /// Appendix A): ML-KEM's `m`, then the seed of the ephemeral scalar.
-    fn encapsulate(&self, randomness: &[u8], ct: &mut [u8]) -> Result<[u8; 32], Unspecified> {
+    fn encapsulate(
+        &self,
+        randomness: &[u8],
+        ct: &mut [u8],
+        dit: &Guard,
+    ) -> Result<[u8; 32], Unspecified> {
         let kem = self.kem;
         let (m, seed_t) = randomness
             .split_at_checked(kem.ml_kem().lengths().encapsulation_seed)
@@ -285,11 +289,11 @@ impl Encapsulate for EncapsulationKey {
         let (ct_pq, ct_t) = ct
             .split_at_mut_checked(kem.ml_kem().lengths().ct)
             .ok_or(Unspecified)?;
-        let sk_e = kem.random_scalar(seed_t).ok_or(Unspecified)?;
-        kem.public_key(sk_e, ct_t)?;
-        let mut ss_pq = self.ml_kem.encapsulate(m, ct_pq)?;
+        let sk_e = kem.random_scalar(seed_t, dit).ok_or(Unspecified)?;
+        kem.public_key(sk_e, ct_t, dit)?;
+        let mut ss_pq = self.ml_kem.encapsulate(m, ct_pq, dit)?;
         let mut ss_t = [0; MAX_LEN];
-        if let Err(err) = kem.ecdh(sk_e, self.ek_t(), &mut ss_t) {
+        if let Err(err) = kem.ecdh(sk_e, self.ek_t(), &mut ss_t, dit) {
             ss_pq.zeroize();
             return Err(err);
         }

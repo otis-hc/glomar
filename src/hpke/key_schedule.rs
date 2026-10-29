@@ -8,7 +8,7 @@ use crate::digest::{SHAKE128, SHAKE256, XofAlgorithm, XofContext};
 use crate::error::Unspecified;
 use crate::hkdf::{self, KeyType as _};
 use crate::hmac;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 
 const MODE_BASE: u8 = 0x00;
 const MODE_PSK: u8 = 0x01;
@@ -114,7 +114,7 @@ pub(super) fn key_schedule(
         )?)),
         None => None,
     };
-    let mut nonce = [0; aead::NONCE_LEN];
+    let mut nonce = Zeroizing([0; aead::NONCE_LEN]);
     nonce
         .get_mut(..nn)
         .ok_or(Unspecified)?

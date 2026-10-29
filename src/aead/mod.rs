@@ -675,7 +675,7 @@ impl UnboundKey {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Result<(), Unspecified> {
-        if self.open_choice(nonce, aad, in_out, tag).bit() == 1 {
+        if self.open_choice(nonce, aad, in_out, tag).declassify() {
             // The verdict is public now; the counters never see it secret.
             self.usage
                 .opened(&self.algorithm.limits, aad.len(), in_out.len());

@@ -219,7 +219,7 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
         let r = semiblocks(output)?;
         r.as_flattened_mut().copy_from_slice(c);
         let ok = unwrap(&self.aes, *a, r);
-        if ok.bit() == 1 {
+        if ok.declassify() {
             Ok(output)
         } else {
             Err(Unspecified)
@@ -275,7 +275,7 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         }
         r.as_flattened_mut().copy_from_slice(c);
         let (ok, len) = unwrap_padded(&self.aes, *a, r);
-        if ok.bit() == 1 {
+        if ok.declassify() {
             output.get_mut(..len).ok_or(Unspecified)
         } else {
             Err(Unspecified)

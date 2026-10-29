@@ -2,17 +2,18 @@
 //! which `cargo fuzz` sets; never part of the public API.
 
 use crate::curve25519;
+use crate::platform::dit;
 
 /// Raw X25519, without the all-zero check.
 #[must_use]
 pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
-    curve25519::x25519(scalar, u)
+    curve25519::x25519(scalar, u, &dit::enable())
 }
 
 /// Fixed-base X25519.
 #[must_use]
 pub fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
-    curve25519::x25519_base(scalar)
+    curve25519::x25519_base(scalar, &dit::enable())
 }
 
 /// Whether `public_key` decodes to a point (RFC 8032 §5.1.3).
@@ -24,8 +25,9 @@ pub fn ed25519_decodes(public_key: &[u8; 32]) -> bool {
 /// Deterministic RFC 8032 signing, which the public API hedges.
 #[must_use]
 pub fn ed25519_sign_deterministic(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
-    let secret = curve25519::ed25519::ExpandedSecret::from_seed(seed);
-    secret.sign(&secret.public_key(), msg)
+    let dit = dit::enable();
+    let secret = curve25519::ed25519::ExpandedSecret::from_seed(seed, &dit);
+    secret.sign(&secret.public_key(&dit), msg, &dit)
 }
 
 /// A short Weierstrass curve.
@@ -58,7 +60,7 @@ macro_rules! on_curve {
 #[must_use]
 pub fn ecdh(curve: Curve, d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
     fn on<C: crate::weierstrass::Curve>(d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
-        crate::weierstrass::ecdh::<C>(d, peer, out).is_ok()
+        crate::weierstrass::ecdh::<C>(d, peer, out, &dit::enable()).is_ok()
     }
     on_curve!(curve, on(d, peer, out))
 }
@@ -82,7 +84,7 @@ pub fn ecdsa_sign_deterministic(
         s: &mut [u8],
     ) -> bool {
         use crate::field::Field as _;
-        let valid = C::Scalar::from_be(d).is_some_and(|d| d.is_zero().bit() == 0);
+        let valid = C::Scalar::from_be(d).is_some_and(|d| !d.is_zero().declassify());
         valid
             && crate::weierstrass::ecdsa::sign::<C>(
                 d,
@@ -90,6 +92,7 @@ pub fn ecdsa_sign_deterministic(
                 None,
                 r,
                 s,
+                &dit::enable(),
             )
             .is_some()
     }
@@ -104,20 +107,21 @@ pub fn ecdsa_sign_deterministic(
 /// Raw X448, without the all-zero check.
 #[must_use]
 pub fn x448(scalar: &[u8; 56], u: &[u8; 56]) -> [u8; 56] {
-    crate::curve448::x448(scalar, u)
+    crate::curve448::x448(scalar, u, &dit::enable())
 }
 
 /// Fixed-base X448.
 #[must_use]
 pub fn x448_base(scalar: &[u8; 56]) -> [u8; 56] {
-    crate::curve448::x448_base(scalar)
+    crate::curve448::x448_base(scalar, &dit::enable())
 }
 
 /// Deterministic RFC 8032 Ed448 signing, which the public API hedges.
 #[must_use]
 pub fn ed448_sign_deterministic(seed: &[u8; 57], msg: &[u8]) -> [u8; 114] {
-    let secret = crate::curve448::ed448::ExpandedSecret::from_seed(seed);
-    secret.sign(&secret.public_key(), msg)
+    let dit = dit::enable();
+    let secret = crate::curve448::ed448::ExpandedSecret::from_seed(seed, &dit);
+    secret.sign(&secret.public_key(&dit), msg, &dit)
 }
 
 /// Deterministic ML-KEM key generation, `ML-KEM.KeyGen_internal(d, z)`.

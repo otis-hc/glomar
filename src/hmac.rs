@@ -283,7 +283,7 @@ pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     let mut expected = sign(key, data);
     let ok = ct::bytes_equal(expected.as_ref(), tag);
     expected.zeroize();
-    if ok.bit() == 1 {
+    if ok.declassify() {
         Ok(())
     } else {
         Err(Unspecified)

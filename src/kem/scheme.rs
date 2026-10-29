@@ -11,6 +11,7 @@ use super::ml_kem_ecdh::{self, MlKemEcdh};
 use super::x_wing::{self, XWing};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
+use crate::platform::dit::Guard;
 
 /// A KEM's sizes in bytes, known at compile time so that the API's buffers
 /// are sized from them.
@@ -32,9 +33,13 @@ pub(super) trait Kem: Copy {
 
     /// Deterministic key generation from a `seed_len`-byte seed. Fails only
     /// where a NIST curve rejects every scalar candidate (below `2^-128`).
-    fn keygen(self, seed: &[u8]) -> Result<Self::DecapsulationKey, KeyRejected>;
+    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<Self::DecapsulationKey, KeyRejected>;
     /// Parses [`Decapsulate::encode`]'s output, with the scheme's checks.
-    fn decapsulation_key(self, bytes: &[u8]) -> Result<Self::DecapsulationKey, KeyRejected>;
+    fn decapsulation_key(
+        self,
+        bytes: &[u8],
+        dit: &Guard,
+    ) -> Result<Self::DecapsulationKey, KeyRejected>;
     /// Parses [`Encapsulate::encode`]'s output, with the scheme's checks.
     fn encapsulation_key(self, bytes: &[u8]) -> Result<Self::EncapsulationKey, KeyRejected>;
 }
@@ -51,7 +56,7 @@ pub(super) trait Decapsulate {
     /// Decapsulates `ct`, which is `ct_len` bytes. ML-KEM rejects
     /// implicitly; fails only on a NIST curve's invalid point, which is
     /// public (explicit rejection).
-    fn decapsulate(&self, ct: &[u8]) -> Result<[u8; 32], Unspecified>;
+    fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified>;
 }
 
 /// An encapsulation key.
@@ -61,7 +66,8 @@ pub(super) trait Encapsulate {
     /// Encapsulates with `seed`, `encapsulation_seed_len` random bytes,
     /// into `ct`, which is `ct_len` bytes. Fails only where a NIST curve
     /// rejects every scalar candidate.
-    fn encapsulate(&self, seed: &[u8], ct: &mut [u8]) -> Result<[u8; 32], Unspecified>;
+    fn encapsulate(&self, seed: &[u8], ct: &mut [u8], dit: &Guard)
+    -> Result<[u8; 32], Unspecified>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,12 +152,16 @@ impl Kem for Scheme {
     type DecapsulationKey = AnyDecapsulationKey;
     type EncapsulationKey = AnyEncapsulationKey;
 
-    fn keygen(self, seed: &[u8]) -> Result<AnyDecapsulationKey, KeyRejected> {
-        dispatch!(self, s => s.keygen(seed).map(Into::into))
+    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<AnyDecapsulationKey, KeyRejected> {
+        dispatch!(self, s => s.keygen(seed, dit).map(Into::into))
     }
 
-    fn decapsulation_key(self, bytes: &[u8]) -> Result<AnyDecapsulationKey, KeyRejected> {
-        dispatch!(self, s => s.decapsulation_key(bytes).map(Into::into))
+    fn decapsulation_key(
+        self,
+        bytes: &[u8],
+        dit: &Guard,
+    ) -> Result<AnyDecapsulationKey, KeyRejected> {
+        dispatch!(self, s => s.decapsulation_key(bytes, dit).map(Into::into))
     }
 
     fn encapsulation_key(self, bytes: &[u8]) -> Result<AnyEncapsulationKey, KeyRejected> {
@@ -174,8 +184,8 @@ impl Decapsulate for AnyDecapsulationKey {
         dispatch!(self, k => k.encapsulation_key().into())
     }
 
-    fn decapsulate(&self, ct: &[u8]) -> Result<[u8; 32], Unspecified> {
-        dispatch!(self, k => k.decapsulate(ct))
+    fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified> {
+        dispatch!(self, k => k.decapsulate(ct, dit))
     }
 }
 
@@ -184,7 +194,12 @@ impl Encapsulate for AnyEncapsulationKey {
         dispatch!(self, k => k.encode(w));
     }
 
-    fn encapsulate(&self, seed: &[u8], ct: &mut [u8]) -> Result<[u8; 32], Unspecified> {
-        dispatch!(self, k => k.encapsulate(seed, ct))
+    fn encapsulate(
+        &self,
+        seed: &[u8],
+        ct: &mut [u8],
+        dit: &Guard,
+    ) -> Result<[u8; 32], Unspecified> {
+        dispatch!(self, k => k.encapsulate(seed, ct, dit))
     }
 }

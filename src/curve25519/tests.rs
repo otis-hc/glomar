@@ -2,6 +2,7 @@ use super::edwards::{D, Point, SQRT_M1, decode_affine};
 use super::field::Fe;
 use super::scalar::Scalar;
 use super::{x25519, x25519_base};
+use crate::platform::dit;
 use crate::test_vectors::{hex_array as hex, wycheproof};
 
 fn small(n: u32) -> Fe {
@@ -85,7 +86,12 @@ fn wycheproof_vectors() {
         let scalar = hex::<32>(t["private"].as_str().unwrap());
         let u = hex::<32>(t["public"].as_str().unwrap());
         let shared = hex::<32>(t["shared"].as_str().unwrap());
-        assert_eq!(x25519(&scalar, &u), shared, "tcId {}", t["tcId"]);
+        assert_eq!(
+            x25519(&scalar, &u, &dit::enable()),
+            shared,
+            "tcId {}",
+            t["tcId"]
+        );
         count += 1;
     }
     assert_eq!(count, 518);
@@ -97,7 +103,7 @@ fn iterate(rounds: usize) -> [u8; 32] {
     k[0] = 9;
     u[0] = 9;
     for _ in 0..rounds {
-        let next = x25519(&k, &u);
+        let next = x25519(&k, &u, &dit::enable());
         u = k;
         k = next;
     }
@@ -124,9 +130,12 @@ fn rfc7748_iterated_million() {
 fn matches_x25519_dalek() {
     for _ in 0..64 {
         let (scalar, u): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
-        assert_eq!(x25519(&scalar, &u), x25519_dalek::x25519(scalar, u));
         assert_eq!(
-            x25519_base(&scalar),
+            x25519(&scalar, &u, &dit::enable()),
+            x25519_dalek::x25519(scalar, u)
+        );
+        assert_eq!(
+            x25519_base(&scalar, &dit::enable()),
             x25519_dalek::x25519(scalar, x25519_dalek::X25519_BASEPOINT_BYTES)
         );
     }

@@ -10,6 +10,7 @@ mod tests;
 
 use crate::platform::buffer::{blocks, blocks_mut};
 use crate::platform::ct::declassify;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use hash::{
     Adrs, FORS_PRF, FORS_ROOTS, FORS_TREE, Hasher, Node, TREE, WOTS_HASH, WOTS_PK, WOTS_PRF,
@@ -128,7 +129,7 @@ impl ParameterSet {
 
     /// `slh_keygen_internal(SK.seed, SK.prf, PK.seed)` (Algorithm 18), from
     /// their concatenation, writing `SK`, which ends with `PK`.
-    pub(crate) fn keygen(self, seed: &[u8], sk: &mut [u8]) {
+    pub(crate) fn keygen(self, seed: &[u8], sk: &mut [u8], _: &Guard) {
         let p = self.params();
         let pk_seed = seed.get(p.n.wrapping_mul(2)..).unwrap_or_default();
         let hs = Hasher::new(p.n, p.sha2, pk_seed);
@@ -146,7 +147,7 @@ impl ParameterSet {
 
     /// `slh_sign_internal(M, SK, addrnd)` (Algorithm 19), `M` given in
     /// parts, writing `sig_len` bytes.
-    pub(crate) fn sign(self, sk: &[u8], msg: &[&[u8]], addrnd: &[u8], sig: &mut [u8]) {
+    pub(crate) fn sign(self, sk: &[u8], msg: &[&[u8]], addrnd: &[u8], sig: &mut [u8], _: &Guard) {
         let p = self.params();
         let mut parts = blocks(sk, p.n);
         let mut next = || parts.next().unwrap_or_default();

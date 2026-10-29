@@ -107,8 +107,9 @@ impl RsaSignatureEncoding {
         match self.scheme {
             Scheme::Pkcs1(prefix) => {
                 let mut expected = [0; MAX_LEN];
-                let expected = expected.get_mut(..em.len()).unwrap_or_default();
-                pkcs1(prefix, hash, expected).is_some() && expected == em
+                expected.get_mut(..em.len()).is_some_and(|expected| {
+                    pkcs1(prefix, hash, expected).is_some() && expected == em
+                })
             }
             Scheme::Pss => self.pss_verify(hash, em, bits).is_some(),
         }

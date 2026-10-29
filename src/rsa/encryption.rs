@@ -15,7 +15,7 @@ use crate::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
 use crate::platform::ct::Choice;
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::SystemRandom;
 use core::fmt;
 
@@ -127,16 +127,18 @@ impl PrivateDecryptingKey {
         plaintext: &'p mut [u8],
         decode: impl FnOnce(&mut [u8]) -> (Choice, usize),
     ) -> Result<&'p mut [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let k = self.key_size_bytes();
         if plaintext.len() < k {
             return Err(Unspecified);
         }
-        let mut em = Block([0; MAX_LEN]);
+        let mut em = Zeroizing([0; MAX_LEN]);
         let em = em.0.get_mut(..k).ok_or(Unspecified)?;
-        self.0.decrypt_raw(ciphertext, em).ok_or(Unspecified)?;
+        self.0
+            .decrypt_raw(ciphertext, em, &dit)
+            .ok_or(Unspecified)?;
         let (valid, start) = decode(em);
-        if valid.bit() == 0 {
+        if !valid.declassify() {
             return Err(Unspecified);
         }
         let msg = em.get(start..).ok_or(Unspecified)?;
@@ -226,15 +228,6 @@ impl fmt::Debug for PublicEncryptingKey {
     }
 }
 
-/// A block of plaintext encoding, wiped on drop.
-struct Block([u8; MAX_LEN]);
-
-impl Drop for Block {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
 /// An RSA-OAEP public key, for encryption.
 #[derive(Clone, Debug)]
 pub struct OaepPublicEncryptingKey {
@@ -267,7 +260,7 @@ impl OaepPublicEncryptingKey {
         label: Option<&[u8]>,
     ) -> Result<&'ciphertext mut [u8], Unspecified> {
         let _dit = crate::platform::dit::enable();
-        let mut em = Block([0; MAX_LEN]);
+        let mut em = Zeroizing([0; MAX_LEN]);
         let em = em.0.get_mut(..self.ciphertext_size()).ok_or(Unspecified)?;
         let label = label.unwrap_or_default();
         eme::oaep_encode(algorithm.digest, label, plaintext, em, &SystemRandom::new())?;
@@ -392,7 +385,7 @@ impl Pkcs1PublicEncryptingKey {
         ciphertext: &'ciphertext mut [u8],
     ) -> Result<&'ciphertext mut [u8], Unspecified> {
         let _dit = crate::platform::dit::enable();
-        let mut em = Block([0; MAX_LEN]);
+        let mut em = Zeroizing([0; MAX_LEN]);
         let em = em.0.get_mut(..self.ciphertext_size()).ok_or(Unspecified)?;
         eme::pkcs1_encode(plaintext, em, &SystemRandom::new())?;
         self.public_key.encrypt(em, ciphertext)
@@ -465,7 +458,11 @@ impl Pkcs1PrivateDecryptingKey {
         ciphertext: &[u8],
         plaintext: &'plaintext mut [u8],
     ) -> Result<&'plaintext mut [u8], Unspecified> {
-        let mut kdk = self.private_key.0.rejection_key(ciphertext);
+        let mut kdk = self
+            .private_key
+            .0
+            .rejection_key(ciphertext)
+            .ok_or(Unspecified)?;
         let result = self.private_key.decrypt(ciphertext, plaintext, |em| {
             (Choice::from_bit(1), eme::pkcs1_decode_implicit(em, &kdk))
         });
@@ -506,16 +503,16 @@ impl Pkcs1PrivateDecryptingKey {
         ciphertext: &[u8],
         session_key: &mut [u8],
     ) -> Result<(), Unspecified> {
-        let _dit = crate::platform::dit::enable();
+        let dit = crate::platform::dit::enable();
         let k = self.key_size_bytes();
         if session_key.len() > k.saturating_sub(11) {
             return Err(Unspecified);
         }
-        let mut em = Block([0; MAX_LEN]);
+        let mut em = Zeroizing([0; MAX_LEN]);
         let em = em.0.get_mut(..k).ok_or(Unspecified)?;
         self.private_key
             .0
-            .decrypt_raw(ciphertext, em)
+            .decrypt_raw(ciphertext, em, &dit)
             .ok_or(Unspecified)?;
         eme::pkcs1_decode_session_key(em, session_key);
         Ok(())

@@ -213,7 +213,7 @@ impl Context {
         let mut expected = [0; 64];
         let mut diff = 0u8;
         for chunk in tag.chunks(expected.len()) {
-            let expected = expected.get_mut(..chunk.len()).unwrap_or_default();
+            let expected = expected.get_mut(..chunk.len()).ok_or(Unspecified)?;
             reader.squeeze(expected);
             diff = expected
                 .iter()
@@ -221,7 +221,7 @@ impl Context {
                 .fold(diff, |d, (x, y)| d | (x ^ y));
         }
         expected.zeroize();
-        if Choice::is_zero(u64::from(diff)).bit() == 1 {
+        if Choice::is_zero(u64::from(diff)).declassify() {
             Ok(())
         } else {
             Err(Unspecified)

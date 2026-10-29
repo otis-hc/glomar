@@ -18,7 +18,7 @@ impl<C: BlockCipher> Key<C> {
     /// `Key1 || Key2`, which must differ (FIPS 140-3 IG C.I).
     pub(crate) fn new(key: &[u8]) -> Option<Self> {
         let (key1, key2) = key.split_at_checked(key.len() >> 1)?;
-        if ct::bytes_equal(key1, key2).bit() == 1 {
+        if ct::bytes_equal(key1, key2).declassify() {
             return None;
         }
         Self::from_halves(key)

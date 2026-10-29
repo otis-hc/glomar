@@ -8,6 +8,7 @@ pub(crate) mod scalar;
 
 use crate::field::Field;
 use crate::montgomery;
+use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use field::Fe;
 
@@ -28,7 +29,7 @@ const BASE_U: [u8; 56] = {
 };
 
 /// RFC 7748 §5 X448, without the all-zero output check.
-pub(crate) fn x448(scalar: &[u8; 56], point: &[u8; 56]) -> [u8; 56] {
+pub(crate) fn x448(scalar: &[u8; 56], point: &[u8; 56], _: &Guard) -> [u8; 56] {
     let mut clamped = *scalar;
     clamped[0] &= 0xfc;
     clamped[55] |= 0x80;
@@ -39,8 +40,8 @@ pub(crate) fn x448(scalar: &[u8; 56], point: &[u8; 56]) -> [u8; 56] {
 }
 
 /// RFC 7748 X448 with the base point `u = 5`.
-pub(crate) fn x448_base(scalar: &[u8; 56]) -> [u8; 56] {
-    x448(scalar, &BASE_U)
+pub(crate) fn x448_base(scalar: &[u8; 56], dit: &Guard) -> [u8; 56] {
+    x448(scalar, &BASE_U, dit)
 }
 
 impl montgomery::LadderField for Fe {

@@ -3,6 +3,7 @@ use super::p384::P384;
 use super::p521::P521;
 use super::secp256k1::Secp256k1;
 use super::*;
+use crate::platform::dit;
 use crate::rand::SystemRandom;
 use crate::test_vectors::{Acvp, hex, wycheproof};
 use std::vec::Vec;
@@ -20,7 +21,7 @@ pub(crate) fn fixed(be: &str, len: usize) -> Vec<u8> {
 
 fn random_scalar<C: Curve>() -> C::Scalar {
     let mut bytes = [0; MAX_LEN];
-    generate_scalar::<C>(&SystemRandom::new(), &mut bytes).unwrap();
+    generate_scalar::<C>(&SystemRandom::new(), &mut bytes, &dit::enable()).unwrap();
     C::Scalar::from_be(&bytes[..C::Scalar::LEN]).unwrap()
 }
 
@@ -117,7 +118,7 @@ fn wycheproof_ecdh<C: Curve>(file: &str, spki_prefix: &str) {
         }
         let d = fixed(t["private"].as_str().unwrap(), C::Scalar::LEN);
         let mut shared = std::vec![0; C::Fe::LEN];
-        let ok = ecdh::<C>(&d, &public, &mut shared).is_ok();
+        let ok = ecdh::<C>(&d, &public, &mut shared, &dit::enable()).is_ok();
         let expected = hex(t["shared"].as_str().unwrap());
         match t["result"].as_str().unwrap() {
             "valid" => {
@@ -182,7 +183,12 @@ fn acvp_ecdsa<C: Curve>(curve: &str) -> usize {
     let set = Acvp::load("ECDSA-KeyGen-FIPS186-5");
     for case in set.cases().iter().filter(|c| c.group["curve"] == curve) {
         let mut q = std::vec![0; point_len::<C>()];
-        public_key::<C>(&fixed(&text(case.expected, "d"), C::Scalar::LEN), &mut q).unwrap();
+        public_key::<C>(
+            &fixed(&text(case.expected, "d"), C::Scalar::LEN),
+            &mut q,
+            &dit::enable(),
+        )
+        .unwrap();
         assert_eq!(
             Some(q),
             point(case.expected),

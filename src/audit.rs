@@ -22,6 +22,7 @@ use crate::digest::{
 use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
 use crate::montgomery::ladder_step;
 use crate::platform::ct::{Choice, Select, declassify};
+use crate::platform::dit;
 #[cfg(target_arch = "x86_64")]
 pub use crate::platform::valgrind::{poison, running_on_valgrind, unpoison};
 use crate::rand::hmac_drbg::HmacDrbg;
@@ -483,22 +484,23 @@ fn op_point_mul(s: Scalar) -> Point {
 
 #[inline(never)]
 fn op_x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
-    x25519(scalar, point)
+    x25519(scalar, point, &dit::enable())
 }
 
 #[inline(never)]
 fn op_x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
-    x25519_base(scalar)
+    x25519_base(scalar, &dit::enable())
 }
 
 /// Key derivation and hedged signing; the message is public, the noise
 /// secret.
 #[inline(never)]
 fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
-    let secret = ExpandedSecret::from_seed(seed);
-    let public_key = secret.public_key();
+    let dit = dit::enable();
+    let secret = ExpandedSecret::from_seed(seed, &dit);
+    let public_key = secret.public_key(&dit);
     let noise = seed.map(|b| b.rotate_left(3));
-    let [r, s] = halves(&secret.sign_hedged(&public_key, msg, &noise));
+    let [r, s] = halves(&secret.sign_hedged(&public_key, msg, &noise, &dit));
     let mut out = public_key;
     out.iter_mut()
         .zip(r.iter().zip(&s))
@@ -628,7 +630,11 @@ fn kernel_ed448_scalar(a: Scalar448, b: Scalar448, c: Scalar448) -> Scalar448 {
 fn op_ecdh(secret: &[u8; 64]) -> [u8; 32] {
     fn on<C: Curve>(secret: &[u8; 64], out: &mut [u8; 32]) {
         let d = cycled::<66>(secret);
-        let (shared, _) = shared_point::<C>(d.get(..C::Scalar::LEN).unwrap_or_default(), &C::G);
+        let (shared, _) = shared_point::<C>(
+            d.get(..C::Scalar::LEN).unwrap_or_default(),
+            &C::G,
+            &dit::enable(),
+        );
         fold(out, &be_bytes(&shared.x));
     }
     let mut out = [0; 32];
@@ -651,7 +657,7 @@ fn op_ecdsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let mut drbg = HmacDrbg::new(&SHA256);
         drbg.update(&[secret, key, public]);
         let (nonce, _) = candidate::<C>(&mut drbg);
-        let (r, s) = sign_with_nonce::<C>(&private, &nonce, &hash);
+        let (r, s) = sign_with_nonce::<C>(&private, &nonce, &hash, &dit::enable());
         fold(out, &be_bytes(&r));
         fold(out, &be_bytes(&s));
     }
@@ -666,8 +672,9 @@ fn op_ecdsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 #[inline(never)]
 fn op_x448(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let scalar = cycled::<56>(secret);
-    let mut out = fold_slice(&curve448::x448(&scalar, &cycled(public)));
-    fold(&mut out, &curve448::x448_base(&scalar));
+    let dit = dit::enable();
+    let mut out = fold_slice(&curve448::x448(&scalar, &cycled(public), &dit));
+    fold(&mut out, &curve448::x448_base(&scalar, &dit));
     out
 }
 
@@ -675,13 +682,14 @@ fn op_x448(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 /// secret.
 #[inline(never)]
 fn op_ed448(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
-    let secret_key = curve448::ed448::ExpandedSecret::from_seed(&cycled(secret));
-    let public_key = secret_key.public_key();
+    let dit = dit::enable();
+    let secret_key = curve448::ed448::ExpandedSecret::from_seed(&cycled(secret), &dit);
+    let public_key = secret_key.public_key(&dit);
     let noise = cycled::<57>(&secret[7..]);
     let mut out = fold_slice(&public_key);
     fold(
         &mut out,
-        &secret_key.sign_hedged(&public_key, public, &noise),
+        &secret_key.sign_hedged(&public_key, public, &noise, &dit),
     );
     out
 }
@@ -734,7 +742,10 @@ fn op_rsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let (p, q) = (limbs(&s0, 0x80, 1), limbs(&s1, 0x80, 1));
     let (dp, dq, q_inv) = (limbs(&s1, 0, 1), limbs(&s0, 0, 1), limbs(secret, 0, 0));
     let crt = Crt::new([&p, &q], [&dp, &dq], &q_inv, 1024);
-    let m = crt.private_op(&words_from_be::<N_LIMBS>(&cycled::<256>(public)));
+    let m = crt.private_op(
+        &words_from_be::<N_LIMBS>(&cycled::<256>(public)),
+        &dit::enable(),
+    );
     let mut out = [0; 256];
     words_to_be(&m.0, &mut out);
     let mut out = fold_slice(&out);
@@ -797,16 +808,16 @@ fn op_ml_kem(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     for set in [MlKem512, MlKem768, MlKem1024] {
         let mut dk = [0; mlkem::MAX_DK_LEN];
         let dk = dk.get_mut(..set.dk_len()).unwrap_or_default();
-        let ek = set.keygen(&d, &z, dk);
+        let ek = set.keygen(&d, &z, dk, &dit::enable());
         let mut c = [0; mlkem::MAX_CT_LEN];
         let c = c.get_mut(..set.ct_len()).unwrap_or_default();
-        fold(&mut out, &set.encaps(&ek, &m, c));
+        fold(&mut out, &set.encaps(&ek, &m, c, &dit::enable()));
         declassify(c);
-        fold(&mut out, &set.decaps(dk, &ek, c));
+        fold(&mut out, &set.decaps(dk, &ek, c, &dit::enable()));
         if let Some(first) = c.first_mut() {
             *first ^= public[0] | 1;
         }
-        fold(&mut out, &set.decaps(dk, &ek, c));
+        fold(&mut out, &set.decaps(dk, &ek, c, &dit::enable()));
     }
     out
 }
@@ -823,15 +834,18 @@ fn op_ml_dsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let (mut pk, mut sk) = ([0; mldsa::MAX_PK_LEN], [0; mldsa::MAX_SK_LEN]);
         let pk = pk.get_mut(..set.pk_len()).unwrap_or_default();
         let sk = sk.get_mut(..set.sk_len()).unwrap_or_default();
-        set.keygen(&xi, pk, sk);
+        set.keygen(&xi, pk, sk, &dit::enable());
         let mu = mldsa::message_representative(mldsa::secret_key_hash(sk), &[], public);
         let mut sig = [0; MlDsa87.sig_len()];
         let sig = sig.get_mut(..set.sig_len()).unwrap_or_default();
-        let signed = set.sign(sk, &mu.unwrap_or([0; 64]), &rnd, sig);
+        let signed = set.sign(sk, &mu.unwrap_or([0; 64]), &rnd, sig, &dit::enable());
         fold(&mut out, sig);
         fold(
             &mut out,
-            &[u8::from(signed), u8::from(set.public_key(sk, pk))],
+            &[
+                u8::from(signed),
+                u8::from(set.public_key(sk, pk, &dit::enable())),
+            ],
         );
     }
     out
@@ -853,10 +867,14 @@ fn op_slh_dsa(secret: &[u8; 64], public: &[u8; 32], sig: &mut [u8]) -> [u8; 32] 
         }
         let mut sk = [0; 128];
         let sk = sk.get_mut(..set.sk_len()).unwrap_or_default();
-        set.keygen(seed.get(..set.seed_len()).unwrap_or_default(), sk);
+        set.keygen(
+            seed.get(..set.seed_len()).unwrap_or_default(),
+            sk,
+            &dit::enable(),
+        );
         let sig = sig.get_mut(..set.sig_len()).unwrap_or_default();
         let addrnd = secret.get(32..32usize.wrapping_add(n)).unwrap_or_default();
-        set.sign(sk, &[&[0, 0], public], addrnd, sig);
+        set.sign(sk, &[&[0, 0], public], addrnd, sig, &dit::enable());
         fold(&mut out, sig);
     }
     out
