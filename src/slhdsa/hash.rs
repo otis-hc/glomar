@@ -3,10 +3,21 @@
 
 use crate::digest::{self, SHA256, SHA512};
 use crate::hmac;
+use crate::keccak::parallel::{self, Lanes};
 use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge};
+use crate::platform::array::copy;
+use crate::platform::ct::opaque;
+use crate::platform::zeroize::overwrite;
+use crate::sha2::{SHA256_IV, SHA512_IV, Sha256, Sha512};
 
 /// A hash output; the first `n` bytes are used.
 pub(super) type Node = [u8; 32];
+
+/// Independent hash calls per batch: one AVX-512 pass, or two AVX2 ones.
+pub(super) const WAYS: usize = 8;
+
+/// One output per lane of a batch.
+pub(super) type Nodes = [Node; WAYS];
 
 pub(super) const WOTS_HASH: u32 = 0;
 pub(super) const WOTS_PK: u32 = 1;
@@ -106,21 +117,23 @@ pub(super) struct Hasher<'a> {
 /// The SHA-256 and SHA-512 states after `PK.seed || toByte(0, 64 - n)`
 /// and `PK.seed || toByte(0, 128 - n)`, a block each, shared by every call.
 struct Sha2Prefixes {
-    sha256: digest::Context,
-    sha512: digest::Context,
+    sha256: Sha256,
+    sha512: Sha512,
 }
 
 /// A hash call in progress, after `PK.seed` and `ADRS`.
 pub(super) enum Tweak {
     Shake(Sponge<RATE_256>),
-    Sha2(digest::Context),
+    Sha256(Sha256),
+    Sha512(Sha512),
 }
 
 impl Tweak {
     pub(super) fn update(&mut self, data: &[u8]) {
         match self {
             Self::Shake(sponge) => sponge.update(data),
-            Self::Sha2(ctx) => ctx.update(data),
+            Self::Sha256(ctx) => ctx.update(data),
+            Self::Sha512(ctx) => ctx.update(data),
         }
     }
 
@@ -130,31 +143,58 @@ impl Tweak {
         let used = out.get_mut(..n).unwrap_or_default();
         match self {
             Self::Shake(sponge) => sponge.finish(SHAKE_SUFFIX).squeeze(used),
-            Self::Sha2(ctx) => {
-                let digest = ctx.finish();
-                used.iter_mut()
-                    .zip(digest.as_ref())
-                    .for_each(|(o, &d)| *o = d);
-            }
+            Self::Sha256(ctx) => copy(used, &ctx.finish()),
+            Self::Sha512(ctx) => copy(used, &ctx.finish()),
         }
         out
     }
 }
 
+/// `WAYS` hash calls in progress, after `PK.seed` and `ADRS`.
+pub(super) enum TweakX {
+    Shake(parallel::Sponge<WAYS, RATE_256>),
+    Sha2([Tweak; WAYS]),
+}
+
+impl TweakX {
+    /// Appends `data[j]` to call `j`; the parts are of equal length.
+    pub(super) fn update(&mut self, data: [&[u8]; WAYS]) {
+        match self {
+            Self::Shake(sponge) => {
+                sponge.update(data);
+            }
+            Self::Sha2(tweaks) => tweaks.iter_mut().zip(data).for_each(|(t, d)| t.update(d)),
+        }
+    }
+
+    pub(super) fn finish(self, n: usize) -> Nodes {
+        match self {
+            Self::Shake(sponge) => {
+                let mut out = [[0; 32]; WAYS];
+                sponge
+                    .finish(SHAKE_SUFFIX)
+                    .squeeze(out.each_mut().map(|o| o.get_mut(..n).unwrap_or_default()));
+                out
+            }
+            Self::Sha2(tweaks) => tweaks.map(|t| t.finish(n)),
+        }
+    }
+}
+
 impl<'a> Hasher<'a> {
     pub(super) fn new(n: usize, sha2: bool, pk_seed: &'a [u8]) -> Self {
-        let prefix = |algorithm, block: usize| {
-            let mut ctx = digest::Context::new(algorithm);
-            ctx.update(pk_seed);
-            ctx.update([0; 128].get(..block.saturating_sub(n)).unwrap_or_default());
-            ctx
-        };
+        let zeros = |block: usize| [0; 128].get(..block.saturating_sub(n)).unwrap_or_default();
         Self {
             n,
             pk_seed,
-            sha2: sha2.then(|| Sha2Prefixes {
-                sha256: prefix(&SHA256, 64),
-                sha512: prefix(&SHA512, 128),
+            sha2: sha2.then(|| {
+                let mut sha256 = Sha256::new(SHA256_IV);
+                sha256.update(pk_seed);
+                sha256.update(zeros(64));
+                let mut sha512 = Sha512::new(SHA512_IV);
+                sha512.update(pk_seed);
+                sha512.update(zeros(128));
+                Sha2Prefixes { sha256, sha512 }
             }),
         }
     }
@@ -174,33 +214,114 @@ impl<'a> Hasher<'a> {
                 Tweak::Shake(sponge)
             },
             |prefixes| {
-                let mut ctx = if wide && self.n > 16 {
-                    prefixes.sha512.clone()
+                let mut tweak = if wide && self.n > 16 {
+                    Tweak::Sha512(prefixes.sha512.clone())
                 } else {
-                    prefixes.sha256.clone()
+                    Tweak::Sha256(prefixes.sha256.clone())
                 };
-                ctx.update(&adrs.compressed());
-                Tweak::Sha2(ctx)
+                tweak.update(&adrs.compressed());
+                tweak
             },
         )
     }
 
-    pub(super) fn f(&self, adrs: &Adrs, m: &Node) -> Node {
-        let mut t = self.tweak(false, adrs);
-        t.update(m.get(..self.n).unwrap_or_default());
-        t.finish(self.n)
+    /// [`Self::tweak`] for `WAYS` calls, call `j` under `adrs[j]`.
+    pub(super) fn tweak_x(&self, wide: bool, adrs: &[Adrs; WAYS]) -> TweakX {
+        if self.sha2.is_some() {
+            return TweakX::Sha2(adrs.each_ref().map(|a| self.tweak(wide, a)));
+        }
+        let mut sponge = parallel::Sponge::new();
+        sponge.update([self.pk_seed; WAYS]);
+        let bytes = adrs.map(|a| a.bytes());
+        sponge.update(bytes.each_ref().map(<[u8; 32]>::as_slice));
+        TweakX::Shake(sponge)
+    }
+
+    /// `WAYS` calls to `F`, `H` or `PRF` (`wide` as for [`Self::tweak`]):
+    /// call `j` hashes `msgs[j]`, at most `2n` bytes, under `adrs[j]`.
+    ///
+    /// For SHAKE, `PK.seed || ADRS || msg` fits one block, which is padded
+    /// and permuted here directly, without a sponge's buffering.
+    fn one_block_x(&self, wide: bool, adrs: &[Adrs; WAYS], msgs: [&[u8]; WAYS]) -> Nodes {
+        if self.sha2.is_some() {
+            let mut out = [[0; 32]; WAYS];
+            for ((o, a), msg) in out.iter_mut().zip(adrs).zip(msgs) {
+                let mut t = self.tweak(wide, a);
+                t.update(msg);
+                *o = t.finish(self.n);
+            }
+            return out;
+        }
+        let mut lanes: Lanes<WAYS> = [[0; WAYS]; 25];
+        let mut block = [0; RATE_256];
+        for (j, (a, msg)) in adrs.iter().zip(msgs).enumerate() {
+            block = [0; RATE_256];
+            let parts = [self.pk_seed, &a.bytes(), msg];
+            let len = block
+                .iter_mut()
+                .zip(parts.into_iter().flatten())
+                .map(|(b, &m)| *b = m)
+                .count();
+            // `len <= 32 + 32 + 64 < RATE_256 - 1`: the bytes are distinct.
+            if let Some(b) = block.get_mut(len) {
+                *b ^= SHAKE_SUFFIX;
+            }
+            if let Some(b) = block.last_mut() {
+                *b ^= 0x80;
+            }
+            for (row, bytes) in lanes.iter_mut().zip(block.as_chunks::<8>().0) {
+                if let Some(lane) = row.get_mut(j) {
+                    *lane = opaque(u64::from_le_bytes(*bytes));
+                }
+            }
+        }
+        parallel::permute(&mut lanes);
+        let mut out = [[0; 32]; WAYS];
+        for (j, o) in out.iter_mut().enumerate() {
+            for (chunk, row) in o.as_chunks_mut::<8>().0.iter_mut().zip(&lanes) {
+                *chunk = opaque(row.get(j).copied().unwrap_or(0)).to_le_bytes();
+            }
+            o.iter_mut().skip(self.n).for_each(|b| *b = 0);
+        }
+        overwrite(&mut block, [0; RATE_256]);
+        overwrite(&mut lanes, [[0; WAYS]; 25]);
+        out
+    }
+
+    /// `WAYS` calls to `F`.
+    pub(super) fn f_x(&self, adrs: &[Adrs; WAYS], m: &Nodes) -> Nodes {
+        self.one_block_x(
+            false,
+            adrs,
+            m.each_ref().map(|m| m.get(..self.n).unwrap_or_default()),
+        )
+    }
+
+    /// `WAYS` calls to `PRF`, all on `sk_seed`.
+    pub(super) fn prf_x(&self, adrs: &[Adrs; WAYS], sk_seed: &[u8]) -> Nodes {
+        self.one_block_x(false, adrs, [sk_seed; WAYS])
+    }
+
+    /// `WAYS` calls to `H`.
+    pub(super) fn h_x(&self, adrs: &[Adrs; WAYS], left: &Nodes, right: &Nodes) -> Nodes {
+        let mut pairs = [[0; 64]; WAYS];
+        for ((pair, l), r) in pairs.iter_mut().zip(left).zip(right) {
+            let halves = [l.get(..self.n), r.get(..self.n)];
+            let bytes = halves.into_iter().flatten().flatten();
+            pair.iter_mut().zip(bytes).for_each(|(p, &b)| *p = b);
+        }
+        let len = self.n.wrapping_mul(2);
+        self.one_block_x(
+            true,
+            adrs,
+            pairs.each_ref().map(|p| p.get(..len).unwrap_or_default()),
+        )
     }
 
     pub(super) fn h(&self, adrs: &Adrs, left: &Node, right: &Node) -> Node {
         let mut t = self.tweak(true, adrs);
         t.update(left.get(..self.n).unwrap_or_default());
         t.update(right.get(..self.n).unwrap_or_default());
-        t.finish(self.n)
-    }
-
-    pub(super) fn prf(&self, adrs: &Adrs, sk_seed: &[u8]) -> Node {
-        let mut t = self.tweak(false, adrs);
-        t.update(sk_seed);
         t.finish(self.n)
     }
 
