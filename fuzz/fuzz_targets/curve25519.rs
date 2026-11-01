@@ -58,8 +58,9 @@ fuzz_target!(|input: ([u8; 32], [u8; 32], Vec<u8>, [u8; 32], [u8; 64])| {
         .verify(&msg, &sig)
         .is_ok();
     if ours_ok != ring_ok {
+        let r: [u8; 32] = sig[..32].try_into().unwrap();
         assert!(
-            ring_ok && !fuzzing::ed25519_decodes(&public_key),
+            ring_ok && fuzzing::ed25519_stricter_than_ring(&public_key, &r),
             "unexplained divergence"
         );
     }

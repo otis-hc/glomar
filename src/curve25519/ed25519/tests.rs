@@ -21,7 +21,7 @@ fn verify_all(public_key: &[u8], msg: &[u8], sig: &[u8]) -> Option<bool> {
 
 /// Wycheproof `ed25519_test.json`: valid cases verify, invalid ones do not,
 /// and "acceptable" ones (where implementations legitimately differ) behave
-/// exactly like `ring`.
+/// exactly like `ring`, but for small-order keys and `R`, which we reject.
 #[test]
 fn wycheproof_vectors() {
     let json = wycheproof("ed25519_test");
@@ -35,13 +35,26 @@ fn wycheproof_vectors() {
             let expected = match t["result"].as_str().unwrap() {
                 "valid" => true,
                 "invalid" => false,
-                _ => ring_verifies(&public_key, &msg, &sig),
+                _ => {
+                    ring_verifies(&public_key, &msg, &sig)
+                        && !has_small_order_part(&public_key, &sig)
+                }
             };
             assert_eq!(ours, expected, "tcId {} ({})", t["tcId"], t["comment"]);
             count += 1;
         }
     }
     assert_eq!(count, 210);
+}
+
+fn has_small_order_part(public_key: &[u8], sig: &[u8]) -> bool {
+    let small = |encoded: &[u8]| {
+        <&[u8; 32]>::try_from(encoded)
+            .ok()
+            .and_then(decode_affine)
+            .is_some_and(|point| Point::from_affine(point).has_small_order())
+    };
+    small(public_key) || small(&sig[..32])
 }
 
 /// NIST ACVP `EdDSA` (FIPS 186-5), pure Ed25519 groups: key generation,
@@ -181,6 +194,62 @@ fn rejects_non_canonical_public_key() {
 
     assert!(ring_verifies(&p_plus_one, b"any", &sig));
     assert_eq!(verify_all(&p_plus_one, b"any", &sig), Some(false));
+}
+
+/// The eight canonical encodings of points of small order.
+fn small_order_points() -> [[u8; 32]; 8] {
+    let order_8 =
+        hex_array::<32>("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05");
+    let other_8 =
+        hex_array::<32>("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a");
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let mut minus_one = [0xff; 32];
+    minus_one[0] = 0xec;
+    minus_one[31] = 0x7f;
+    let order_4 = [0; 32];
+    let signed = |mut point: [u8; 32]| {
+        point[31] |= 0x80;
+        point
+    };
+    [
+        identity,
+        minus_one,
+        order_4,
+        signed(order_4),
+        order_8,
+        signed(order_8),
+        other_8,
+        signed(other_8),
+    ]
+}
+
+/// Small-order `A` and `R` are rejected where `ring` accepts them: under the
+/// identity as key `(identity, 0)` verifies for every message, and the owner
+/// of a real key can sign without a nonce through `R = identity`.
+#[test]
+fn rejects_small_order_key_and_r() {
+    let msg: [u8; 16] = rand::random();
+    let points = small_order_points();
+    for point in points {
+        assert!(decode_affine(&point).is_some_and(|p| Point::from_affine(p).has_small_order()));
+    }
+    for a in points {
+        for r in points {
+            let sig = [r, [0; 32]].concat();
+            assert_eq!(verify_all(&a, &msg, &sig), Some(false));
+        }
+    }
+    let identity_sig = [points[0], [0; 32]].concat();
+    assert!(ring_verifies(&points[0], &msg, &identity_sig));
+
+    let seed: [u8; 32] = rand::random();
+    let secret = ExpandedSecret::from_seed(&seed, &dit::enable());
+    let public_key = secret.public_key(&dit::enable());
+    let k = Scalar::from_bytes_wide(&sha512(&[&points[0], &public_key, &msg]));
+    let sig = [points[0], (k * secret.scalar).to_bytes()].concat();
+    assert!(ring_verifies(&public_key, &msg, &sig));
+    assert_eq!(verify_all(&public_key, &msg, &sig), Some(false));
 }
 
 /// Hedged signing (draft-irtf-cfrg-det-sigs-with-noise-05 §3) through the

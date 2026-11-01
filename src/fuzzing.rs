@@ -16,10 +16,14 @@ pub fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
     curve25519::x25519_base(scalar, &dit::enable())
 }
 
-/// Whether `public_key` decodes to a point (RFC 8032 §5.1.3).
+/// Whether `verify` may refuse what `ring` accepts: `public_key` does not
+/// decode (RFC 8032 §5.1.3), or it or `r` has small order.
 #[must_use]
-pub fn ed25519_decodes(public_key: &[u8; 32]) -> bool {
-    curve25519::edwards::decode_affine(public_key).is_some()
+pub fn ed25519_stricter_than_ring(public_key: &[u8; 32], r: &[u8; 32]) -> bool {
+    use curve25519::edwards::{Point, decode_affine};
+    let small =
+        |p: &[u8; 32]| decode_affine(p).is_some_and(|p| Point::from_affine(p).has_small_order());
+    decode_affine(public_key).is_none() || small(public_key) || small(r)
 }
 
 /// Deterministic RFC 8032 signing, which the public API hedges.

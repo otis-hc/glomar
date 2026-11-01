@@ -256,7 +256,12 @@ fn rejects_bad_keys() {
         dQ: part(7),
         qInv: part(8),
     };
-    let faulty = KeyPair::from_components(&components).unwrap();
+    assert_eq!(
+        KeyPair::from_components(&components).unwrap_err(),
+        KeyRejected::inconsistent_components()
+    );
+    let (public, parts) = KeyPair::parse_components(&components).unwrap();
+    let faulty = KeyPair::without_trial(public, parts, &dit::enable()).unwrap();
     let mut sig = std::vec![0xaa; faulty.public_modulus_len()];
     assert!(
         faulty

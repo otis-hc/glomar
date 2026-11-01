@@ -1,5 +1,6 @@
 //! Per-key usage limits (draft-irtf-cfrg-aead-limits-13): past them an
-//! attacker's advantage exceeds `p = 2^-57`, so the key fails closed.
+//! attacker's advantage exceeds `p = 2^-57`, so the key fails closed: every
+//! open once `forgeries` is spent, every seal and open once `data` is.
 //!
 //! Each key counts two budgets. `data` is what the confidentiality bound
 //! (and, where the bound has a `(v + q)` term, the integrity one) charges
@@ -145,7 +146,7 @@ const fn full_tag(tag_len: usize, budget: u64) -> u64 {
 }
 
 /// A key's spent budgets. Only a reservation is ever given back, so an
-/// exhausted key stays so.
+/// exhausted budget stays so.
 pub(super) struct Usage {
     data: Counter,
     forgeries: Counter,
@@ -159,14 +160,12 @@ impl Usage {
         }
     }
 
-    /// Charges a seal; `false`, charging nothing, if it would overspend or
-    /// the key is spent: one more failed open would not fit.
+    /// Charges a seal; `false`, charging nothing, if it would overspend.
+    /// The forgery budget does not stop it: a seal gives a forger no guess,
+    /// and the owner of a key that can no longer open may still have to send
+    /// a rekey or a close under it.
     pub(super) fn seal(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
-        let fits = |counter: &Counter, charge: Charge, budget: u64| {
-            budget == UNLIMITED || load(counter).saturating_add(charge.cost(0, 0)) <= clamp(budget)
-        };
-        fits(&self.forgeries, limits.failure, limits.forgeries)
-            && fits(&self.data, limits.failure_data, limits.data)
+        limits.forgeries != 0
             && charge(
                 &self.data,
                 limits.seal.cost(aad_len, input_len),
@@ -224,16 +223,6 @@ fn refund(counter: &Counter, cost: u64, budget: u64) {
         let cost = narrow(cost);
         update(counter, |c| Some(c.saturating_sub(cost)));
     }
-}
-
-#[cfg(target_has_atomic = "64")]
-fn load(counter: &Counter) -> u64 {
-    counter.load(Ordering::Relaxed)
-}
-
-#[cfg(not(target_has_atomic = "64"))]
-fn load(counter: &Counter) -> u64 {
-    u64::from(counter.load(Ordering::Relaxed))
 }
 
 /// Replaces the count `c` with `f(c)` atomically; `false` if `f` refuses.

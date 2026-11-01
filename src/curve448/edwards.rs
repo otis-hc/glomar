@@ -83,6 +83,12 @@ impl Point {
         }
     }
 
+    /// Whether `[4]P` is the identity. Variable time: public inputs only.
+    pub(crate) fn has_small_order(&self) -> bool {
+        let p = self.double().double();
+        p.x.to_le() == [0; 56] && p.y.sub(&p.z).to_le() == [0; 56]
+    }
+
     /// RFC 8032 §5.2.2.
     pub(crate) fn encode(&self) -> [u8; 57] {
         let z_inv = self.z.invert();

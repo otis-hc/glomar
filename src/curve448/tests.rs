@@ -1,6 +1,6 @@
-use super::ed448::{ExpandedSecret, verify};
+use super::ed448::{DOM4, ExpandedSecret, shake256, verify};
 use super::edwards::Point;
-use super::scalar::{Scalar, from_le_mod_order};
+use super::scalar::{Scalar, from_le_mod_order, from_wide_le, to_le};
 use super::{field::Fe, x448};
 use crate::field::Field;
 use crate::platform::dit;
@@ -136,6 +136,41 @@ fn ed448_wycheproof() {
             assert_eq!(ok, t["result"] == "valid", "tcId {}", t["tcId"]);
         }
     }
+}
+
+/// All four points of small order, as key and as `R`: `(0, 1)`, `(0, -1)`
+/// and `(±1, 0)`. Under the identity as key `(identity, 0)` would verify for
+/// every message, and the owner of a real key could sign without a nonce.
+#[test]
+fn rejects_small_order_key_and_r() {
+    let msg: [u8; 16] = rand::random();
+    let mut identity = [0; 57];
+    identity[0] = 1;
+    let mut minus_one = [0xff; 57];
+    minus_one[0] = 0xfe;
+    minus_one[28] = 0xfe;
+    minus_one[56] = 0;
+    let order_4 = [0; 57];
+    let mut other_4 = order_4;
+    other_4[56] = 0x80;
+    let points = [identity, minus_one, order_4, other_4];
+
+    let signature = |r: &[u8; 57], s: &[u8; 57]| -> [u8; 114] {
+        core::array::from_fn(|i| if i < 57 { r[i] } else { s[i - 57] })
+    };
+    for a in points {
+        assert!(Point::decode(&a).is_some_and(|p| p.has_small_order()));
+        for r in points {
+            assert!(!verify(&a, &msg, &signature(&r, &[0; 57])));
+        }
+    }
+
+    let secret =
+        ExpandedSecret::from_seed(&core::array::from_fn(|_| rand::random()), &dit::enable());
+    let public = secret.public_key(&dit::enable());
+    let k = from_wide_le(&shake256(&[&DOM4, &identity, &public, &msg]));
+    let s = to_le(&k.mul(&secret.scalar));
+    assert!(!verify(&public, &msg, &signature(&identity, &s)));
 }
 
 #[test]

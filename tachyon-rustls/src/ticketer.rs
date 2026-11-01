@@ -116,10 +116,7 @@ impl ProducesTickets for Ticketer {
     }
 
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        self.rotator
-            .keys_at(UnixTime::now().as_secs())?
-            .current
-            .encrypt(plain)
+        self.rotator.encrypt_at(UnixTime::now().as_secs(), plain)
     }
 
     fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
@@ -152,8 +149,8 @@ pub struct TicketerBuilder {
 impl TicketerBuilder {
     /// The AEAD that seals tickets: any of [`aead::ALL_ALGORITHMS`] with a
     /// 16-byte tag. Nonces are random; under 16 bytes long, a key seals at
-    /// most `2^32` tickets (SP 800-38D §8.3), and past that none is issued
-    /// until the key rotates.
+    /// most `2^32` tickets (SP 800-38D §8.3). A key past that, or past its
+    /// usage limits, is replaced at once.
     #[must_use]
     pub const fn aead(mut self, aead: &'static aead::Algorithm) -> Self {
         self.aead = Some(aead);
@@ -228,6 +225,19 @@ struct Keys {
     next_rotation: u64,
 }
 
+impl Keys {
+    /// Makes `next` the current key, keeping the old one for decryption
+    /// until the end of the period after its own.
+    fn rotate(&mut self, next: TicketKey, now: u64, rotation_secs: u32) {
+        let expires = self.next_rotation.saturating_add(rotation_secs.into());
+        let retired = std::mem::replace(&mut self.current, next);
+        // A late rotation (idle server, suspended host) must not revive a
+        // key whose tickets have expired.
+        self.previous = (now <= expires).then_some((retired, expires));
+        self.next_rotation = now.saturating_add(rotation_secs.into());
+    }
+}
+
 impl Rotator {
     /// Replaces the current key once its period is over, keeping the old
     /// one for decryption, and returns the keys for reading.
@@ -243,15 +253,40 @@ impl Rotator {
             let mut keys = self.keys.write().ok()?;
             // Another thread may have rotated first.
             if now > keys.next_rotation {
-                let expires = keys.next_rotation.saturating_add(self.rotation_secs.into());
-                let retired = std::mem::replace(&mut keys.current, next);
-                // A late rotation (idle server, suspended host) must not
-                // revive a key whose tickets have expired.
-                keys.previous = (now <= expires).then_some((retired, expires));
-                keys.next_rotation = now.saturating_add(self.rotation_secs.into());
+                keys.rotate(next, now, self.rotation_secs);
             }
         }
         self.keys.read().ok()
+    }
+
+    /// Replaces the key named `spent`, unless another thread already has.
+    /// Forged tickets can spend a key's usage limits (AES-GCM-SIV charges
+    /// failed opens), and it must not keep the server from issuing tickets
+    /// for the rest of its period.
+    fn replace_spent(
+        &self,
+        now: u64,
+        spent: [u8; KEY_NAME_LEN],
+    ) -> Option<RwLockReadGuard<'_, Keys>> {
+        let next = TicketKey::new(self.aead).ok()?;
+        {
+            let mut keys = self.keys.write().ok()?;
+            if keys.current.key_name == spent {
+                keys.rotate(next, now, self.rotation_secs);
+            }
+        }
+        self.keys.read().ok()
+    }
+
+    fn encrypt_at(&self, now: u64, plain: &[u8]) -> Option<Vec<u8>> {
+        let spent = {
+            let keys = self.keys_at(now)?;
+            if let Some(ticket) = keys.current.encrypt(plain) {
+                return Some(ticket);
+            }
+            keys.current.key_name
+        };
+        self.replace_spent(now, spent)?.current.encrypt(plain)
     }
 
     fn decrypt_at(&self, now: u64, cipher: &[u8]) -> Option<Vec<u8>> {
@@ -438,6 +473,36 @@ mod tests {
                 assert_eq!(opened.as_ref() == Some(&message), opens, "{after} s late");
             }
         }
+        Ok(())
+    }
+
+    /// A spent key is replaced once, however many threads saw it fail, and
+    /// tickets it already issued still open.
+    #[test]
+    fn spent_key_is_replaced_once() -> Result {
+        let ticketer = Ticketer::builder().scheduled_erasure(false).build()?;
+        let rotator = &ticketer.rotator;
+        let message = random_message();
+        let ticket = ticketer.encrypt(&message).ok_or("encrypt failed")?;
+        let (spent, end) = {
+            let keys = rotator.keys.read().map_err(|_| "poisoned")?;
+            (keys.current.key_name, keys.next_rotation)
+        };
+        let now = end - 1;
+
+        let replacement = rotator
+            .replace_spent(now, spent)
+            .ok_or("rotation failed")?
+            .current
+            .key_name;
+        assert_ne!(replacement, spent);
+        let again = rotator
+            .replace_spent(now, spent)
+            .ok_or("rotation failed")?
+            .current
+            .key_name;
+        assert_eq!(again, replacement);
+        assert_eq!(rotator.decrypt_at(now, &ticket), Some(message));
         Ok(())
     }
 

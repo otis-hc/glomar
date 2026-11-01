@@ -121,6 +121,12 @@ impl Point {
         }
     }
 
+    /// Whether `[8]P` is the identity. Variable time: public inputs only.
+    pub(crate) fn has_small_order(&self) -> bool {
+        let p = self.double().double().double();
+        p.x.vartime_eq(Fe::ZERO) && p.y.vartime_eq(p.z)
+    }
+
     /// add-2008-hwcd-3; `e`, `f`, `g`, `h` as in the EFD.
     pub(crate) const fn add(self, rhs: Self) -> Self {
         let minus = self.y.sub(self.x).mul(rhs.y.sub(rhs.x));

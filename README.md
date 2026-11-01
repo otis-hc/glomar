@@ -74,7 +74,9 @@ rustflags = ['--cfg', 'tachyon_rng="os"']
 
 - **Usage limits.** Every key counts what it seals and the forgeries it
   rejects, and refuses to work once an attacker's advantage could exceed
-  `2^-57` (draft-irtf-cfrg-aead-limits).
+  `2^-57` (draft-irtf-cfrg-aead-limits). Past the forgery limit it still
+  seals. That limit is 64 failed opens for 8-byte tags: a protocol that drops
+  bad messages and keeps its key must rekey before then.
 - **Length limits.** Each standard's limits on plaintext and associated data
   are enforced.
 - **TLS keys.** `TlsRecordSealingKey` / `TlsRecordOpeningKey` (TLS 1.2 and
@@ -295,7 +297,8 @@ security rationale.
 | Scatter seals | `extra_in` only for GCM and (X)ChaCha20-Poly1305; other modes return `Err` on non-empty `extra_in`. |
 | `pbkdf2::derive`, OpenSSH `seal_in_place` | Zero their output (and tag) where `ring` panics: past `(2^32 - 1) * HashLen` bytes, or a packet shorter than its length field. The matching `verify` / `open_in_place` return `Err`. |
 | EC public keys | Uncompressed SEC 1 only, as in `ring`, except `agreement::ParsedPublicKey`, which reads every form. Export can be compressed. |
-| RSA keys | `ring`'s rules extended to 8192 bits: private keys two-prime, 2048–8192 bits, primes a multiple of 512 bits, `65537 <= e < 2^33`; verification 1024–8192 bits, `3 <= e < 2^33`. |
+| Ed25519, Ed448 verification | Rejects non-canonical keys and small-order `A` and `R`, which `ring` accepts. |
+| RSA keys | One trial private operation at import, so a key `ring` would accept but never sign with fails early. `ring`'s rules extended to 8192 bits: private keys two-prime, 2048–8192 bits, primes a multiple of 512 bits, `65537 <= e < 2^33`; verification 1024–8192 bits, `3 <= e < 2^33`. |
 | RSA PKCS#1 v1.5 decryption | Implicit rejection (as OpenSSL ≥ 3.2): bad padding yields a pseudo-random message, byte-identical to OpenSSL's, instead of `Err`. Prefer OAEP. |
 | ML-DSA, SLH-DSA | Pure, empty context, as in `aws-lc-rs`: no HashML-DSA, HashSLH-DSA or external `μ`. |
 | ML-KEM keys | `DecapsulationKey::new` runs FIPS 203's hash check (`aws-lc-rs` checks length only); `encapsulation_key()` works on restored keys. |

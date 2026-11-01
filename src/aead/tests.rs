@@ -604,10 +604,10 @@ fn randomized_nonce_keys_round_trip() {
 
 /// `CCM_8`'s integrity limit (draft-irtf-cfrg-aead-limits §6.5): 64
 /// forgery attempts, the last of which could succeed. After 63 rejected
-/// forgeries the key still opens genuine messages; after the 64th it
-/// refuses everything.
+/// forgeries the key still opens genuine messages; after the 64th it opens
+/// nothing, yet still seals, so its owner can send a rekey or a close.
 #[test]
-fn ccm_8_key_dies_after_its_forgery_budget() {
+fn ccm_8_key_stops_opening_after_its_forgery_budget() {
     let key =
         LessSafeKey::new(UnboundKey::new(&AES_128_CCM_8, &rand::random::<[u8; 16]>()).unwrap());
     let nonce = rand::random::<[u8; 12]>();
@@ -633,10 +633,12 @@ fn ccm_8_key_dies_after_its_forgery_budget() {
     assert!(!open(&forged));
     assert!(!open(&genuine));
     let mut more = std::vec![0; 8];
-    assert!(
-        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut more)
-            .is_err()
-    );
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(rand::random()),
+        Aad::empty(),
+        &mut more,
+    )
+    .unwrap();
 }
 
 /// TLS record keys seal as `aws-lc-rs`'s do and refuse the same nonces:

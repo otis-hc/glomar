@@ -223,7 +223,7 @@ Everything hand-written on top of the proven arithmetic:
 | Edwards and Weierstrass points | Group laws on random inputs |
 | X25519, X448, Ed25519, Ed448 | RFC 7748 / 8032, Wycheproof; byte-identical keys and deterministic signatures to `ring` and ed25519-dalek; hedged signatures verified by both |
 | ECDSA, ECDH | RFC 6979, Wycheproof, NIST ACVP; keys, PKCS#8 documents and signatures against `ring` in both directions |
-| RSA | ACVP PKCS#1 v1.5 SigVer / SigGen, RSASP1, RSADP on CRT keys; Wycheproof signature, OAEP and PKCS#1 v1.5 sets; key acceptance and PKCS#1 v1.5 signatures identical to `ring`'s; PSS verified both ways; generated keys accepted by `ring`; Montgomery and key-generation arithmetic against long division |
+| RSA | ACVP PKCS#1 v1.5 SigVer / SigGen, RSASP1, RSADP on CRT keys; Wycheproof signature, OAEP and PKCS#1 v1.5 sets; key acceptance identical to `ring`'s, apart from keys only the trial private operation rejects; PKCS#1 v1.5 signatures identical to `ring`'s; PSS verified both ways; generated keys accepted by `ring`; Montgomery and key-generation arithmetic against long division |
 | SHA-1, SHA-2, Keccak | FIPS 180-4 vectors, ACVP; every SHA-2 implementation against RustCrypto; every Keccak tier against the portable code |
 | HMAC, HKDF | Every hash against RustCrypto |
 | AES and its modes | RFC 7253 / 8452, ACVP, Wycheproof; every AES, GHASH and POLYVAL implementation against RustCrypto; every fused CTR, XEX and GCM kernel against the portable code |
@@ -251,14 +251,14 @@ At least as strong as `ring`.
 | ECDSA signatures | ASN.1 must be strict DER; `r` and `s` in `[1, n - 1]`. |
 | EC PKCS#8 | `ring`'s structure only (v1, named curve, public key present, parameters absent or matching); public key checked against private key. |
 | Ed25519, Ed448 signing | Nonce hedged with 32 fresh random bytes (§3), so a fault cannot yield two signatures sharing `r`. Falls back to RFC 8032's deterministic nonce if the RNG fails. |
-| Ed25519 verification | `ring`'s cofactorless check, plus canonical public keys (RFC 8032 §5.1.3). `ring` also accepts e.g. `p + 1` for the identity, under which any `([S]B, S)` verifies. |
+| Ed25519, Ed448 verification | The cofactorless check, plus canonical public keys (RFC 8032 §5.1.3) and no `A` or `R` of small order, as ed25519-dalek's `verify_strict`. `ring` accepts both: e.g. `p + 1` for the identity, under which any `([S]B, S)` verifies, and small-order keys under which one signature verifies for every message. |
 | EdDSA PKCS#8 | `ring`'s two byte layouts exactly; `from_pkcs8` requires v2 and checks the public key against the seed. |
 
 #### RSA
 
 | Area | Guarantee |
 |---|---|
-| Private key import | `ring`'s checks: two primes of a multiple of 512 bits, `p · q = n`, `qInv · q = 1 mod p`, ranges of `d`, `dP`, `dQ`, `e >= 65537`. Primality is not tested. |
+| Private key import | `ring`'s checks: two primes of a multiple of 512 bits, `p · q = n`, `qInv · q = 1 mod p`, ranges of `d`, `dP`, `dQ`, `e >= 65537`. Beyond them, one trial private operation rejects `dP` and `dQ` inconsistent with `e`. Primality is not tested. |
 | Fault attacks | Every private-key result is checked against `e` before use, so a fault in one CRT half cannot reveal a prime (Bellcore). |
 | Signature verification | Re-encodes the expected PKCS#1 v1.5 block and compares it whole: no lax `DigestInfo` parsing (Bleichenbacher `e = 3`, BERserk). Signatures must be exactly modulus length and in `[1, n - 1]`. |
 | Decryption input | Rejects ciphertexts outside `1 < c < n - 1` (SP 800-56B rev. 2 §7.1.2.1). OAEP failures are one undifferentiated error. |
@@ -270,7 +270,8 @@ At least as strong as `ring`.
 | Area | Guarantee |
 |---|---|
 | AEAD lengths | Each standard's plaintext and associated-data limits (e.g. OCB's offsets are defined below `2^32` blocks). |
-| AEAD usage limits | Each key counts sealed data and rejected forgeries, by length, and fails closed once attacker advantage could pass `2^-57`: draft-irtf-cfrg-aead-limits-13 (GCM, ChaCha20-Poly1305, CCM), RFC 8452 §9 (GCM-SIV), OCB3 and SIV birthday bounds. A 4-byte CCM tag cannot meet that bound and gets `2^-20` (2048 failed opens). Counters live in the key: a second key from the same bytes starts afresh. |
+| AEAD usage limits | Each key counts sealed data and rejected forgeries, by length, and fails closed once attacker advantage could pass `2^-57`: draft-irtf-cfrg-aead-limits-13 (GCM, ChaCha20-Poly1305, CCM), RFC 8452 §9 (GCM-SIV), OCB3 and SIV birthday bounds. A 4-byte CCM tag cannot meet that bound and gets `2^-20` (2048 failed opens). Past the forgery limit only opens fail, so a key can still seal a rekey or a close. Counters live in the key: a second key from the same bytes starts afresh. |
+| Forgery-limit denial of service | Anyone who can inject messages can spend a key's forgery limit: 64 failed opens for 8-byte tags, 2048 for 4-byte ones. Protocols that drop bad messages and keep the key must rekey before then; TLS over TCP closes on the first. `CCM_8` is not in `tachyon-rustls`'s default suites, and is never offered for QUIC. |
 | Random nonces | `RandomizedNonceKey` allows `2^32` nonces per key below 128 bits (SP 800-38D §8.3). |
 | Unauthenticated plaintext | Never released. |
 | Nonce reuse | GCM-SIV and SIV reveal only message equality. For GCM, CCM and OCB it is catastrophic; short tags (CCM's 4 and 8 bytes) weaken forgery resistance, as their standards say. |

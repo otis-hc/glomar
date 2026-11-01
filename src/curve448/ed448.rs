@@ -8,10 +8,10 @@ use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 
 /// `dom4(0, "")` (RFC 8032 §5.2): `"SigEd448"`, phflag 0, an empty context.
-const DOM4: [u8; 10] = *b"SigEd448\x00\x00";
+pub(super) const DOM4: [u8; 10] = *b"SigEd448\x00\x00";
 
 /// SHAKE256 of the concatenation of `parts`, 114 bytes.
-fn shake256(parts: &[&[u8]]) -> [u8; 114] {
+pub(super) fn shake256(parts: &[&[u8]]) -> [u8; 114] {
     let mut sponge = Sponge::<RATE_256>::new();
     for part in parts {
         sponge.update(part);
@@ -33,7 +33,7 @@ fn halves(bytes: &[u8; 114]) -> [[u8; 57]; 2] {
 /// The secret half of a key pair, derived from a 57-byte seed. Wiped on
 /// drop (best effort).
 pub(crate) struct ExpandedSecret {
-    scalar: Scalar,
+    pub(super) scalar: Scalar,
     prefix: [u8; 57],
 }
 
@@ -112,9 +112,10 @@ pub(crate) fn verify(public_key: &[u8; 57], msg: &[u8], signature: &[u8; 114]) -
     let Some(s) = from_canonical_le(&s) else {
         return false;
     };
-    let Some(a) = Point::decode(public_key) else {
+    let Some(a) = Point::decode(public_key).filter(|a| !a.has_small_order()) else {
         return false;
     };
     let k = from_wide_le(&shake256(&[&DOM4, &big_r, public_key, msg]));
-    Point::vartime_mul_double_base(&s, &k, &a.negate()).encode() == big_r
+    let expected_r = Point::vartime_mul_double_base(&s, &k, &a.negate());
+    expected_r.encode() == big_r && !expected_r.has_small_order()
 }

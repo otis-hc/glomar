@@ -200,6 +200,17 @@ fn signatures(
             }
         }
         (Err(_), Err(_)) => {}
+        // Our trial private operation rejects at import what `ring` rejects
+        // at the first signature.
+        (Err(_), Ok(ring_key)) => {
+            let mut ring_sig = vec![0; ring_key.public().modulus_len()];
+            assert!(
+                ring_key
+                    .sign(&theirs::RSA_PKCS1_SHA256, &ring_rng, msg, &mut ring_sig)
+                    .is_err(),
+                "key acceptance"
+            );
+        }
         (a, b) => panic!("key acceptance: ours {a:?}, ring's {b:?}"),
     }
 

@@ -136,10 +136,11 @@ impl KeyPair {
     ///   and `p * q = n`;
     /// - `d` odd, with `2^(bits(n) / 2) < d < n`;
     /// - `qInv < p` and `qInv * q = 1 mod p`;
-    /// - `dP < p` and `dQ < q`, both odd.
+    /// - `dP < p` and `dQ < q`, both odd;
+    /// - beyond `ring`, one trial private operation, so `dP` and `dQ`
+    ///   inconsistent with `e` fail here and not at the first signature.
     ///
-    /// Primality is not tested, and `dP` and `dQ` are checked against `e`
-    /// only by each signature's self-check. `d` is never used.
+    /// Primality is not tested. `d` is never used.
     ///
     /// # Errors
     ///
@@ -148,6 +149,14 @@ impl KeyPair {
         components: &KeyPairComponents<Public, Private>,
     ) -> Result<Self, KeyRejected> {
         let dit = crate::platform::dit::enable();
+        let (public, parts) = Self::parse_components(components)?;
+        Self::from_parts(public, parts, &dit)
+    }
+
+    /// The components of [`Self::from_components`], each checked on its own.
+    pub(super) fn parse_components<Public: AsRef<[u8]>, Private: AsRef<[u8]>>(
+        components: &KeyPairComponents<Public, Private>,
+    ) -> Result<(PublicKey, Parts), KeyRejected> {
         let c = components;
         let public = PublicKey::new(c.public_key.n.as_ref(), c.public_key.e.as_ref(), 65537)?;
         let half = public.bits.saturating_add(1) >> 1;
@@ -157,7 +166,7 @@ impl KeyPair {
         let exponent =
             |d: &Private| padded(d.as_ref(), half).ok_or_else(KeyRejected::inconsistent_components);
         let (dp, dq) = (exponent(&c.dP)?, exponent(&c.dQ)?);
-        Self::from_parts(
+        Ok((
             public,
             Parts {
                 p,
@@ -167,13 +176,26 @@ impl KeyPair {
                 dq,
                 q_inv,
             },
-            &dit,
-        )
+        ))
     }
 
     /// The checks of [`Self::from_components`] across components, on primes
     /// of half the modulus's length, a multiple of 512 bits.
     pub(super) fn from_parts(
+        public: PublicKey,
+        parts: Parts,
+        dit: &Guard,
+    ) -> Result<Self, KeyRejected> {
+        let key = Self::without_trial(public, parts, dit)?;
+        let mut two = [0; N_LIMBS];
+        two[0] = 2;
+        key.private(&two, dit)
+            .ok_or_else(KeyRejected::inconsistent_components)?;
+        Ok(key)
+    }
+
+    /// [`Self::from_parts`] short of its trial private operation.
+    pub(super) fn without_trial(
         public: PublicKey,
         parts: Parts,
         dit: &Guard,
@@ -241,8 +263,7 @@ impl KeyPair {
     /// # Errors
     ///
     /// [`Unspecified`] if `signature` has the wrong length, `rng` fails, or
-    /// the self-check fails (a fault, or `dP`, `dQ` inconsistent with `e`).
-    /// `signature` is then zeroed.
+    /// the self-check fails (a fault). `signature` is then zeroed.
     pub fn sign(
         &self,
         padding_alg: &'static dyn RsaEncoding,

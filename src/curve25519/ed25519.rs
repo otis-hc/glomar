@@ -84,7 +84,9 @@ impl Drop for ExpandedSecret {
 /// `[S]B - [k]A` must equal `R` byte for byte.
 ///
 /// `A` must be a canonical encoding (RFC 8032 §5.1.3); `ring` also accepts
-/// non-canonical ones.
+/// non-canonical ones. `A` and `R` of small order are rejected, as in
+/// `ed25519-dalek`'s `verify_strict`: `ring` accepts them, and with them one
+/// signature can verify for many messages. No honest signer produces either.
 pub(crate) fn verify(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) -> bool {
     let [big_r, s] = halves(signature);
     let Some(s) = Scalar::from_canonical_bytes(&s) else {
@@ -93,8 +95,13 @@ pub(crate) fn verify(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) ->
     let Some((x, y)) = decode_affine(public_key) else {
         return false;
     };
+    let minus_a = Point::from_affine((x.negate(), y));
+    if minus_a.has_small_order() {
+        return false;
+    }
     let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
-    Point::vartime_mul_double_base(s, k, &Point::from_affine((x.negate(), y))).encode() == big_r
+    let expected_r = Point::vartime_mul_double_base(s, k, &minus_a);
+    expected_r.encode() == big_r && !expected_r.has_small_order()
 }
 
 pub(crate) fn halves(bytes: &[u8; 64]) -> [[u8; 32]; 2] {
