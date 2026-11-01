@@ -4,16 +4,20 @@
 
 mod encode;
 mod poly;
+mod soft;
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
 
 use crate::bits::poly_len;
+use crate::keccak::parallel;
 use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge, shake256_into};
 use crate::platform::array::copy;
 use crate::platform::ct::{Choice, bytes_equal, declassify};
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::{Zeroize, overwrite};
-use poly::{D, GAMMA2_32, GAMMA2_88, N, Poly, Q};
+use poly::{D, GAMMA2_32, GAMMA2_88, N, Poly};
 
 /// A FIPS 204 §4 parameter set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +91,8 @@ const T0_BYTES: usize = 416;
 /// The bound on signing attempts FIPS 204 §3.6.3 allows (at least 814);
 /// reaching it has probability below `2^-256`.
 const MAX_ATTEMPTS: u16 = 814;
+/// Polynomials sampled at once, one Keccak state each.
+const WAYS: usize = 4;
 
 macro_rules! dispatch {
     ($set:expr, $f:ident($($arg:expr),*)) => {
@@ -228,11 +234,57 @@ impl<const K: usize, const L: usize> Drop for SecretKey<K, L> {
     }
 }
 
+/// `prefix || suffix(lane)`, one sampler seed for each Keccak state.
+fn seeds<const LEN: usize>(prefix: &[u8], suffix: impl Fn(usize) -> [u8; 2]) -> [[u8; LEN]; WAYS] {
+    core::array::from_fn(|lane| {
+        let mut seed = [0; LEN];
+        let (head, tail) = seed.split_at_mut(LEN.saturating_sub(2));
+        copy(head, prefix);
+        copy(tail, &suffix(lane));
+        seed
+    })
+}
+
 /// Algorithm 32, `ExpandA`: `Â[r][s] = RejNTTPoly(ρ || s || r)`.
 fn expand_a<const K: usize, const L: usize>(rho: &[u8]) -> [[Poly; L]; K] {
-    core::array::from_fn(|r| {
-        core::array::from_fn(|s| poly::rej_ntt_poly(&[rho, &[byte(s), byte(r)]]))
-    })
+    let mut a = [[[0; N]; L]; K];
+    let mut cells = (0..K).flat_map(|r| (0..L).map(move |s| [byte(s), byte(r)]));
+    for polys in a.as_flattened_mut().chunks_mut(WAYS) {
+        let cells: [[u8; 2]; WAYS] = core::array::from_fn(|_| cells.next().unwrap_or([0; 2]));
+        let seeds = seeds::<34>(rho, |lane| cells.get(lane).copied().unwrap_or([0; 2]));
+        poly::rej_ntt_polys(polys, seeds.each_ref().map(<[u8; 34]>::as_slice));
+    }
+    a
+}
+
+/// `f[j] = RejBoundedPoly(ρ' || first + j)`, in Algorithm 33, `ExpandS`.
+fn expand_s(rho_prime: &[u8], first: usize, f: &mut [Poly], eta: i32) {
+    for (start, f) in (first..).step_by(WAYS).zip(f.chunks_mut(WAYS)) {
+        let mut seeds = seeds::<66>(rho_prime, |lane| index(start.wrapping_add(lane)));
+        poly::rej_bounded_polys(f, seeds.each_ref().map(<[u8; 66]>::as_slice), eta);
+        seeds.as_flattened_mut().zeroize();
+    }
+}
+
+/// Algorithm 34, `ExpandMask`, with its first nonce `kappa`.
+fn expand_mask(p: &Params, rho2: &[u8], kappa: u16, y: &mut [Poly]) {
+    let len = poly_len(p.gamma1_bits.wrapping_add(1));
+    for (start, y) in (usize::from(kappa)..).step_by(WAYS).zip(y.chunks_mut(WAYS)) {
+        let mut seeds = seeds::<66>(rho2, |lane| index(start.wrapping_add(lane)));
+        let mut prf = parallel::Sponge::<WAYS, RATE_256>::new();
+        prf.update(seeds.each_ref().map(<[u8; 66]>::as_slice));
+        let mut bytes = [[0; poly_len(MAX_Z_BITS)]; WAYS];
+        prf.finish(SHAKE_SUFFIX).squeeze(
+            bytes
+                .each_mut()
+                .map(|b| b.get_mut(..len).unwrap_or_default()),
+        );
+        for (y, bytes) in y.iter_mut().zip(&bytes) {
+            poly::unpack_mask(y, bytes.get(..len).unwrap_or_default(), p.gamma1_bits);
+        }
+        seeds.as_flattened_mut().zeroize();
+        bytes.as_flattened_mut().zeroize();
+    }
 }
 
 /// `t = NTT^-1(Â ∘ NTT(s1)) + s2` (Algorithm 6, step 5).
@@ -242,9 +294,12 @@ fn compute_t<const K: usize, const L: usize>(
     s2: &[Poly; K],
 ) -> [Poly; K] {
     let mut s1_hat = s1.map(poly::ntt_of);
-    let t = zip_map(a, s2, |row, s2| {
-        poly::add(&poly::inverse_ntt_of(poly::inner_product(row, &s1_hat)), s2)
-    });
+    let mut t = [[0; N]; K];
+    for ((t, row), s2) in t.iter_mut().zip(a).zip(s2) {
+        poly::inner_product(t, row, &s1_hat);
+        poly::inverse_ntt(t);
+        poly::add_assign(t, s2);
+    }
     overwrite(&mut s1_hat, [[0; N]; L]);
     t
 }
@@ -272,11 +327,9 @@ fn keygen<const K: usize, const L: usize>(
     declassify(rho);
     let rho = &*rho;
     let a = expand_a::<K, L>(rho);
-    let mut s1: [Poly; L] =
-        core::array::from_fn(|r| poly::rej_bounded_poly(&[rho_prime, &index(r)], p.eta));
-    let mut s2: [Poly; K] = core::array::from_fn(|r| {
-        poly::rej_bounded_poly(&[rho_prime, &index(r.wrapping_add(L))], p.eta)
-    });
+    let (mut s1, mut s2) = ([[0; N]; L], [[0; N]; K]);
+    expand_s(rho_prime, 0, &mut s1, p.eta);
+    expand_s(rho_prime, L, &mut s2, p.eta);
     let mut t = compute_t(&a, &s1, &s2);
     let t1 = t.map(|f| f.map(|c| poly::power2round(c).0));
     let mut t0 = t.map(|f| f.map(|c| poly::power2round(c).1));
@@ -311,70 +364,73 @@ fn sign<const K: usize, const L: usize>(
     rnd: &[u8; 32],
     sig: &mut [u8],
 ) -> bool {
-    let key = SecretKey::<K, L>::decode(p, sk);
-    let mut s1_hat = key.s1.map(poly::ntt_of);
-    let mut s2_hat = key.s2.map(poly::ntt_of);
-    let mut t0_hat = key.t0.map(poly::ntt_of);
+    let mut key = SecretKey::<K, L>::decode(p, sk);
     let a = expand_a::<K, L>(&key.rho);
     let mut rho2 = [0; 64];
     shake256_into(&[&key.key, rnd, mu], &mut rho2);
+    key.s1.iter_mut().for_each(poly::ntt);
+    key.s2.iter_mut().for_each(poly::ntt);
+    key.t0.iter_mut().for_each(poly::ntt);
 
     let gamma1 = 1i32.wrapping_shl(p.gamma1_bits);
     let z_bits = p.gamma1_bits.wrapping_add(1);
-    let (mut y, mut z) = ([[0; N]; L], [[0; N]; L]);
-    let (mut w, mut r, mut ct0) = ([[0; N]; K], [[0; N]; K], [[0; N]; K]);
+    let (mut y, mut y_hat, mut z) = ([[0; N]; L], [[0; N]; L], [[0; N]; L]);
+    let (mut w, mut r, mut r0, mut ct0) = ([[0; N]; K], [[0; N]; K], [[0; N]; K], [[0; N]; K]);
+    let mut w1 = [[0; N]; K];
+    let (mut r1, mut high_sum, mut low) = ([0; N], [0; N], [0; N]);
+    let mut h = [[false; N]; K];
     let mut signed = false;
     let mut kappa = 0u16;
     for _ in 0..MAX_ATTEMPTS {
-        // Algorithm 34, `ExpandMask`.
-        y = core::array::from_fn(|i| {
-            let nonce = kappa.wrapping_add(u16::try_from(i).unwrap_or(0));
-            let mut bytes = [0; poly_len(MAX_Z_BITS)];
-            let bytes = bytes.get_mut(..poly_len(z_bits)).unwrap_or_default();
-            shake256_into(&[&rho2, &nonce.to_le_bytes()], bytes);
-            let f = encode::unpack(bytes, gamma1.wrapping_sub(1), gamma1, z_bits).0;
-            bytes.zeroize();
-            f
-        });
+        expand_mask(p, &rho2, kappa, &mut y);
         kappa = kappa.wrapping_add(u16::try_from(L).unwrap_or(0));
 
-        let y_hat = y.map(poly::ntt_of);
-        w = a
-            .each_ref()
-            .map(|row| poly::inverse_ntt_of(poly::inner_product(row, &y_hat)));
-        let w1 = w.map(|f| f.map(|c| poly::high_bits(c, p.gamma2)));
+        y_hat = y;
+        y_hat.iter_mut().for_each(poly::ntt);
+        for ((w, w1), row) in w.iter_mut().zip(&mut w1).zip(&a) {
+            poly::inner_product(w, row, &y_hat);
+            poly::inverse_ntt(w);
+            poly::decompose(w, p.gamma2, w1, &mut low);
+        }
         let c_tilde = commitment_hash(p, mu, &w1);
         let c_tilde = c_tilde.get(..p.c_tilde_len).unwrap_or_default();
         let c_hat = poly::ntt_of(poly::sample_in_ball(c_tilde, p.tau));
-        let times_c = |s_hat: &Poly| poly::inverse_ntt_of(poly::pointwise(&c_hat, s_hat));
 
-        z = zip_map(&y, &s1_hat, |y, s1_hat| poly::add(y, &times_c(s1_hat)));
-        r = zip_map(&w, &s2_hat, |w, s2_hat| poly::sub(w, &times_c(s2_hat)));
-        ct0 = t0_hat.each_ref().map(times_c);
-        // `h = MakeHint(-ct0, w - cs2 + ct0)`.
-        let mut h: [[bool; N]; K] = core::array::from_fn(|i| {
-            let (r, ct0) = (r.get(i).unwrap_or(&[0; N]), ct0.get(i).unwrap_or(&[0; N]));
-            core::array::from_fn(|j| {
-                let ct0 = ct0.get(j).copied().unwrap_or(0);
-                let r = r.get(j).copied().unwrap_or(0);
-                poly::make_hint(
-                    Q.wrapping_sub(ct0),
-                    poly::freeze(r.wrapping_add(ct0)),
-                    p.gamma2,
-                )
-            })
-        });
+        for ((z, y), s1_hat) in z.iter_mut().zip(&y).zip(&key.s1) {
+            poly::pointwise(z, &c_hat, s1_hat);
+            poly::inverse_ntt(z);
+            poly::add_assign(z, y);
+        }
+        for ((r, w), s2_hat) in r.iter_mut().zip(&w).zip(&key.s2) {
+            poly::pointwise(r, &c_hat, s2_hat);
+            poly::inverse_ntt(r);
+            poly::rsub_assign(r, w);
+        }
+        // `h = MakeHint(-ct0, w - cs2 + ct0)`: whether adding `ct0` to `r`
+        // changes its high bits.
+        for (((h, r0), r), (ct0, t0_hat)) in h
+            .iter_mut()
+            .zip(&mut r0)
+            .zip(&mut r)
+            .zip(ct0.iter_mut().zip(&key.t0))
+        {
+            poly::pointwise(ct0, &c_hat, t0_hat);
+            poly::inverse_ntt(ct0);
+            poly::decompose(r, p.gamma2, &mut r1, r0);
+            poly::add_assign(r, ct0);
+            poly::decompose(r, p.gamma2, &mut high_sum, &mut low);
+            poly::make_hint(h, &r1, &high_sum);
+        }
         let hints = h
+            .as_flattened()
             .iter()
-            .flatten()
-            .fold(0usize, |n, &set| n.wrapping_add(usize::from(set)));
+            .fold(0u32, |n, &set| n.wrapping_add(u32::from(set)));
         // Every bound in one verdict, so a rejection does not reveal which
         // failed.
-        let r0 = r.iter().flatten().map(|&c| poly::low_bits(c, p.gamma2));
-        let accepted = norm_below(&z, gamma1.wrapping_sub(p.beta))
-            & all_below(r0, p.gamma2.wrapping_sub(p.beta))
-            & norm_below(&ct0, p.gamma2)
-            & u8::from(hints <= p.omega);
+        let accepted = poly::all_below(&z, gamma1.wrapping_sub(p.beta), true)
+            & poly::all_below(&r0, p.gamma2.wrapping_sub(p.beta), false)
+            & poly::all_below(&ct0, p.gamma2, true)
+            & u8::from(usize::try_from(hints).is_ok_and(|hints| hints <= p.omega));
         if !Choice::from_bit(accepted).declassify() {
             continue;
         }
@@ -394,11 +450,14 @@ fn sign<const K: usize, const L: usize>(
     }
 
     rho2.zeroize();
-    for secret in [&mut s1_hat, &mut y, &mut z] {
+    for secret in [&mut y, &mut y_hat, &mut z] {
         overwrite(secret, [[0; N]; L]);
     }
-    for secret in [&mut s2_hat, &mut t0_hat, &mut w, &mut r, &mut ct0] {
+    for secret in [&mut w, &mut r, &mut r0, &mut ct0] {
         overwrite(secret, [[0; N]; K]);
+    }
+    for secret in [&mut r1, &mut high_sum, &mut low] {
+        overwrite(secret, [0; N]);
     }
     signed
 }
@@ -413,40 +472,39 @@ fn verify<const K: usize, const L: usize>(
     // Algorithms 23 and 27, `pkDecode` and `sigDecode`.
     let mut pk_rest = pk;
     let rho = take(&mut pk_rest, 32);
-    let t1: [Poly; K] =
+    let mut t1: [Poly; K] =
         core::array::from_fn(|_| encode::simple_unpack(take(&mut pk_rest, T1_BYTES), 10));
     let gamma1 = 1i32.wrapping_shl(p.gamma1_bits);
     let z_bits = p.gamma1_bits.wrapping_add(1);
     let mut rest = sig;
     let c_tilde = take(&mut rest, p.c_tilde_len);
-    let z: [Poly; L] = core::array::from_fn(|_| {
-        let bytes = take(&mut rest, poly_len(z_bits));
-        encode::unpack(bytes, gamma1.wrapping_sub(1), gamma1, z_bits).0
-    });
+    let mut z_hat = [[0; N]; L];
+    for z in &mut z_hat {
+        poly::unpack_mask(z, take(&mut rest, poly_len(z_bits)), p.gamma1_bits);
+    }
     let Some(h) = encode::hint_unpack::<K>(rest, p.omega) else {
         return false;
     };
-    if norm_below(&z, gamma1.wrapping_sub(p.beta)) == 0 {
+    if poly::all_below(&z_hat, gamma1.wrapping_sub(p.beta), true) == 0 {
         return false;
     }
 
     let a = expand_a::<K, L>(rho);
     let c_hat = poly::ntt_of(poly::sample_in_ball(c_tilde, p.tau));
-    let z_hat = z.map(poly::ntt_of);
-    let w1: [Poly; K] = core::array::from_fn(|i| {
-        let row = a.get(i).unwrap_or(&[[0; N]; L]);
-        let t1 = t1.get(i).unwrap_or(&[0; N]).map(|c| c.wrapping_shl(D));
-        let ct1 = poly::pointwise(&c_hat, &poly::ntt_of(t1));
-        let w = poly::inverse_ntt_of(poly::sub_products(&poly::inner_product(row, &z_hat), &ct1));
-        let h = h.get(i).unwrap_or(&[false; N]);
-        core::array::from_fn(|j| {
-            let (h, w) = (
-                h.get(j).copied().unwrap_or(false),
-                w.get(j).copied().unwrap_or(0),
-            );
-            poly::use_hint(h, w, p.gamma2)
-        })
-    });
+    z_hat.iter_mut().for_each(poly::ntt);
+    let mut w1 = [[0; N]; K];
+    let (mut w, mut ct1) = ([0; N], [0; N]);
+    for (((w1, row), t1), h) in w1.iter_mut().zip(&a).zip(&mut t1).zip(&h) {
+        for c in t1.iter_mut() {
+            *c = c.wrapping_shl(D);
+        }
+        poly::ntt(t1);
+        poly::pointwise(&mut ct1, &c_hat, t1);
+        poly::inner_product(&mut w, row, &z_hat);
+        poly::sub_products(&mut w, &ct1);
+        poly::inverse_ntt(&mut w);
+        poly::use_hint(w1, h, &w, p.gamma2);
+    }
     commitment_hash(p, mu, &w1).get(..p.c_tilde_len) == Some(c_tilde)
 }
 
@@ -460,7 +518,7 @@ fn public_key<const K: usize, const L: usize>(p: &Params, sk: &[u8], pk: &mut [u
         .flatten()
         .zip(key.t0.iter().flatten())
         .fold(0, |acc, (&t, &t0)| {
-            acc | (poly::freeze(poly::power2round(t).1) ^ t0)
+            acc | (poly::caddq(poly::power2round(t).1) ^ t0)
         });
     overwrite(&mut t, [[0; N]; K]);
     encode_pk(&key.rho, &t1, pk);
@@ -484,33 +542,6 @@ fn commitment_hash<const K: usize>(p: &Params, mu: &[u8; 64], w1: &[Poly; K]) ->
     let mut out = [0; 64];
     sponge.finish(SHAKE_SUFFIX).squeeze(&mut out);
     out
-}
-
-/// 1 if every coefficient of `v`, in `[0, q)`, has infinity norm below
-/// `bound`, else 0.
-fn norm_below(v: &[Poly], bound: i32) -> u8 {
-    all_below(v.iter().flatten().map(|&c| poly::centered(c)), bound)
-}
-
-/// 1 if every value is in `(-bound, bound)`, else 0: whether both margins
-/// keep their sign bit clear. Not `max`, which vectorises to `vpmaxsd`, nor
-/// an OR, which LLVM may emit as `orps`; neither is in Intel's DOIT list.
-fn all_below(values: impl Iterator<Item = i32>, bound: i32) -> u8 {
-    let limit = bound.wrapping_sub(1);
-    let inside = values.fold(-1, |acc, c| {
-        acc & !limit.wrapping_sub(c) & !c.wrapping_add(limit)
-    });
-    u8::from(inside < 0)
-}
-
-/// `[f(x[0], y[0]), f(x[1], y[1]), ...]`.
-fn zip_map<T, const M: usize>(
-    x: &[T; M],
-    y: &[Poly; M],
-    f: impl Fn(&T, &Poly) -> Poly,
-) -> [Poly; M] {
-    let mut out = x.iter().zip(y).map(|(x, y)| f(x, y));
-    core::array::from_fn(|_| out.next().unwrap_or([0; N]))
 }
 
 /// `pkEncode` (Algorithm 22): `ρ`, then `t1`.

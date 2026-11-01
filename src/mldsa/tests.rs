@@ -1,5 +1,6 @@
 use super::poly::{self, GAMMA2_32, GAMMA2_88, Q};
 use super::*;
+use super::{N, Poly};
 use crate::keccak::sponge::shake256_into;
 use crate::platform::dit;
 use crate::test_vectors::{Acvp, AcvpCase, hex, wycheproof};
@@ -32,21 +33,26 @@ fn zetas_match_fips204() {
 }
 use poly::ZETAS as ZETAS_TABLE;
 
-/// The division-free `Decompose` against Algorithm 36, on every input.
+/// `Decompose` against Algorithm 36, on every input.
 #[test]
 fn decompose_matches_algorithm_36() {
     for gamma2 in [GAMMA2_32, GAMMA2_88] {
-        for r in 0..Q {
-            let mut r0 = r.rem_euclid(2 * gamma2);
-            if r0 > gamma2 {
-                r0 -= 2 * gamma2;
+        for first in (0..Q).step_by(N) {
+            let r: Poly = core::array::from_fn(|i| (first + i32::try_from(i).unwrap()).min(Q - 1));
+            let (mut high, mut low) = ([0; N], [0; N]);
+            poly::decompose(&r, gamma2, &mut high, &mut low);
+            for i in 0..N {
+                let mut r0 = r[i].rem_euclid(2 * gamma2);
+                if r0 > gamma2 {
+                    r0 -= 2 * gamma2;
+                }
+                let expected = if r[i] - r0 == Q - 1 {
+                    (0, r0 - 1)
+                } else {
+                    ((r[i] - r0).div_euclid(2 * gamma2), r0)
+                };
+                assert_eq!((high[i], low[i]), expected, "r {}", r[i]);
             }
-            let expected = if r - r0 == Q - 1 {
-                (0, r0 - 1)
-            } else {
-                ((r - r0).div_euclid(2 * gamma2), r0)
-            };
-            assert_eq!(poly::decompose(r, gamma2), expected, "r {r}");
         }
     }
 }
@@ -206,5 +212,89 @@ fn sign_verify_round_trip() {
         assert!(set.verify(&pk, &mu, &sig));
         let other = message_representative(&public_key_hash(&pk), b"x", &msg).unwrap();
         assert!(!set.verify(&pk, &other, &sig));
+    }
+}
+
+/// The AVX2 kernels against the portable ones, on the extremes of their
+/// input ranges.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn avx2_matches_portable() {
+    use super::{soft, x86};
+    use crate::platform::cpu::MlDsaAvx2;
+    let Some(token) = MlDsaAvx2::get() else {
+        return;
+    };
+    let poly =
+        |low: i32, high: i32| -> Poly { core::array::from_fn(|_| rand::random_range(low..high)) };
+    for _ in 0..64 {
+        let f = poly(-Q + 1, Q);
+        let (mut ours, mut theirs) = (f, f);
+        soft::ntt(&mut ours);
+        x86::ntt(token, &mut theirs);
+        assert_eq!(ours, theirs);
+        let (mut ours, mut theirs) = (f, f);
+        soft::inverse_ntt(&mut ours);
+        x86::inverse_ntt(token, &mut theirs);
+        assert_eq!(ours, theirs);
+
+        let f: [Poly; 7] = core::array::from_fn(|_| poly(0, Q));
+        let g: [Poly; 7] = core::array::from_fn(|_| poly(-9 * Q + 1, 9 * Q));
+        let (mut ours, mut theirs) = ([0; N], [0; N]);
+        soft::inner_product(&mut ours, &f, &g);
+        x86::inner_product(token, &mut theirs, &f, &g);
+        assert_eq!(ours, theirs);
+
+        let (f, g) = (poly(0, Q), poly(0, Q));
+        let (mut ours, mut theirs) = (f, f);
+        soft::add_assign(&mut ours, &g);
+        x86::add_assign(token, &mut theirs, &g);
+        assert_eq!(ours, theirs);
+        let (mut ours, mut theirs) = (f, f);
+        soft::rsub_assign(&mut ours, &g);
+        x86::rsub_assign(token, &mut theirs, &g);
+        assert_eq!(ours, theirs);
+
+        // Out of range in one random coefficient, half of the time.
+        let bound = rand::random_range(1..Q >> 1);
+        let mut v: [Poly; 2] = core::array::from_fn(|_| poly(-bound + 1, bound));
+        if rand::random() {
+            v[1][rand::random_range(0..N)] = bound * [-1, 1][rand::random_range(0..2)];
+        }
+        let centred = v.map(|f| f.map(poly::caddq));
+        assert_eq!(
+            soft::all_below(&v, bound, false),
+            x86::all_below(token, &v, bound, false)
+        );
+        assert_eq!(
+            soft::all_below(&centred, bound, true),
+            x86::all_below(token, &centred, bound, true)
+        );
+
+        let bytes: [u8; 168] = core::array::from_fn(|_| rand::random());
+        let start = rand::random_range(0..N);
+        let (mut ours, mut theirs) = (f, f);
+        let filled = soft::rej_ntt_block(&mut ours, start, &bytes);
+        assert_eq!(
+            filled,
+            x86::rej_ntt_block(token, &mut theirs, start, &bytes)
+        );
+        assert_eq!(ours[..filled], theirs[..filled]);
+
+        for gamma1_bits in [17, 19] {
+            let bytes: [u8; 640] = core::array::from_fn(|_| rand::random());
+            let bytes = &bytes[..(usize::try_from(gamma1_bits).unwrap() + 1) * 32];
+            let (mut ours, mut theirs) = ([0; N], [0; N]);
+            soft::unpack_mask(&mut ours, bytes, gamma1_bits);
+            x86::unpack_mask(token, &mut theirs, bytes, gamma1_bits);
+            assert_eq!(ours, theirs);
+        }
+
+        for gamma2 in [GAMMA2_32, GAMMA2_88] {
+            let (mut ours, mut theirs) = (([0; N], [0; N]), ([0; N], [0; N]));
+            soft::decompose(&f, gamma2, &mut ours.0, &mut ours.1);
+            x86::decompose(token, &f, gamma2, &mut theirs.0, &mut theirs.1);
+            assert_eq!(ours, theirs);
+        }
     }
 }

@@ -7,36 +7,52 @@
 /// significant bit first. Bits past the end of `out` are dropped.
 pub(crate) fn pack(values: impl IntoIterator<Item = u32>, bits: u32, out: &mut [u8]) {
     let mask = mask(bits);
-    let mut out = out.iter_mut();
+    let (words, tail) = out.as_chunks_mut::<4>();
+    let (mut words, mut tail) = (words.iter_mut(), tail.iter_mut());
     let (mut acc, mut filled) = (0u64, 0u32);
     for value in values {
         acc |= u64::from(value & mask).wrapping_shl(filled);
         filled = filled.wrapping_add(bits);
-        while filled >= 8 {
-            let [low, ..] = acc.to_le_bytes();
-            if let Some(o) = out.next() {
-                *o = low;
+        if filled >= 32 {
+            let [b0, b1, b2, b3, ..] = acc.to_le_bytes();
+            match words.next() {
+                Some(word) => *word = [b0, b1, b2, b3],
+                None => tail
+                    .by_ref()
+                    .zip([b0, b1, b2, b3])
+                    .for_each(|(o, b)| *o = b),
             }
-            acc >>= 8;
-            filled = filled.wrapping_sub(8);
+            acc >>= 32;
+            filled = filled.wrapping_sub(32);
         }
     }
+    let rest = words.flatten().chain(tail);
+    let whole_bytes = usize::try_from(filled >> 3).unwrap_or(0);
+    let whole_bytes = acc.to_le_bytes().into_iter().take(whole_bytes);
+    rest.zip(whole_bytes).for_each(|(o, b)| *o = b);
 }
 
 /// The `bits`-bit (1 to 24) values packed in `input`, as [`pack`] wrote
 /// them, until `input` runs out.
 pub(crate) fn unpack(input: &[u8], bits: u32) -> impl Iterator<Item = u32> + '_ {
     let mask = mask(bits);
-    let mut bytes = input.iter();
-    let (mut acc, mut filled) = (0u64, 0u32);
+    let total = input.len().wrapping_mul(8);
+    let width = usize::try_from(bits).unwrap_or(0);
+    let mut bit = 0usize;
     core::iter::from_fn(move || {
-        while filled < bits {
-            acc |= u64::from(*bytes.next()?).wrapping_shl(filled);
-            filled = filled.wrapping_add(8);
+        let next = bit.wrapping_add(width);
+        if next > total {
+            return None;
         }
-        let [a, b, c, d, ..] = acc.to_le_bytes();
-        acc = acc.wrapping_shr(bits);
-        filled = filled.wrapping_sub(bits);
+        // Each value lies in the eight bytes from its first bit's.
+        let bytes = input.get(bit >> 3..).unwrap_or_default();
+        let window = bytes.first_chunk::<8>().copied().unwrap_or_else(|| {
+            let mut tail = [0; 8];
+            tail.iter_mut().zip(bytes).for_each(|(t, &b)| *t = b);
+            tail
+        });
+        let [a, b, c, d, ..] = (u64::from_le_bytes(window) >> (bit & 7)).to_le_bytes();
+        bit = next;
         Some(u32::from_le_bytes([a, b, c, d]) & mask)
     })
 }

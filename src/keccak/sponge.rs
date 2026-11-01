@@ -3,6 +3,7 @@
 //! `TurboSHAKE`'s 12 (RFC 9861).
 
 use super::{keccak_f1600, keccak_p1600_12};
+use crate::platform::array::copy;
 use crate::platform::buffer::BlockBuffer;
 use crate::platform::zeroize::overwrite;
 
@@ -92,14 +93,17 @@ impl<const RATE: usize, const ROUNDS: usize> Squeeze<RATE, ROUNDS> {
         self.used = 0;
     }
 
-    pub(crate) fn squeeze(&mut self, out: &mut [u8]) {
-        for byte in out {
+    pub(crate) fn squeeze(&mut self, mut out: &mut [u8]) {
+        while !out.is_empty() {
             if self.used == RATE {
                 permute::<ROUNDS>(&mut self.state);
                 self.extract();
             }
-            *byte = self.block.get(self.used).copied().unwrap_or(0);
-            self.used = self.used.wrapping_add(1);
+            let block = self.block.get(self.used..).unwrap_or_default();
+            let (head, tail) = out.split_at_mut(block.len().min(out.len()));
+            copy(head, block);
+            self.used = self.used.wrapping_add(head.len());
+            out = tail;
         }
     }
 }
@@ -130,11 +134,6 @@ fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
     } else {
         keccak_f1600(state);
     }
-}
-
-/// SHAKE128 of the concatenated `parts`, ready to squeeze.
-pub(crate) fn shake128(parts: &[&[u8]]) -> Squeeze<RATE_128> {
-    absorb_all::<RATE_128>(parts).finish(SHAKE_SUFFIX)
 }
 
 /// SHAKE256 of the concatenated `parts`, ready to squeeze.

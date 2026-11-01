@@ -345,8 +345,8 @@ qemu-user, the Debian cross toolchains for AArch64, s390x and PowerPC
 Criterion benches, one per algorithm family:
 
 ```sh
-scripts/bench.sh --bench aes                       # tachyon only
-BENCH_TARGET=all scripts/bench.sh                  # every provider, every bench
+scripts/bench.sh --bench aes      # tachyon only
+BENCH_TARGET=all scripts/bench.sh # every provider, every bench
 BENCH_TARGET=tachyon,ring scripts/bench.sh --bench p256
 ```
 
@@ -358,7 +358,6 @@ BENCH_TARGET=tachyon,ring scripts/bench.sh --bench p256
 | Bench | `ring` | `aws-lc-rs` | RustCrypto / dalek |
 |---|:---:|:---:|:---:|
 | `aes` (GCM, GCM-SIV) | GCM | ✓ | ✓ |
-| `aes_extended` (CCM, OCB, SIV, CTR, CBC, CFB, ECB, XTS, CMAC, GMAC, KW) | — | CTR, CBC, CFB, ECB, CMAC, KW | CCM, OCB, SIV |
 | `chacha` (ChaCha20-Poly1305) | ✓ | ✓ | ✓ |
 | `hashing` (SHA-256, SHA-512, SHA3-256) | SHA-2 | ✓ | ✓ |
 | `hmac`, `hkdf` (SHA-256, SHA-512) | ✓ | ✓ | ✓ |

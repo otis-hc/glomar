@@ -162,7 +162,7 @@ ML-KEM, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s matrix.
   | SLH-DSA's `R` and each signature part (and thus tree indices and chain lengths) | Part of the signature |
   | Number of rejected ML-DSA signing attempts (one verdict per attempt, not which bound failed) | Rejected challenges stay secret: `SampleInBall` is constant time in `c̃` |
   | Which SHAKE256 nibbles ML-DSA's `RejBoundedPoly` discarded | Independent of the kept ones, as in the reference implementation |
-  | Whether `SampleInBall` needed a second SHAKE256 block | Probability below `2^-87` |
+  | Which SHAKE256 bytes ML-DSA's `SampleInBall` rejected | Independent of the kept ones: an accepted `j` is uniform in `[0, i]` whatever came before it |
 
 #### Machine-code verification — `scripts/ct.sh`
 

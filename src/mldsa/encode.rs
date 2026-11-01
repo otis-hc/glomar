@@ -1,7 +1,7 @@
 //! FIPS 204's bit packing (§7.1) for polynomials in `[0, q)`, and the hint
 //! encoding (Algorithms 20, 21).
 
-use super::poly::{N, Poly, Q, freeze};
+use super::poly::{N, Poly, caddq};
 use crate::bits;
 
 /// `SimpleBitPack(w, 2^bits - 1)` (Algorithm 16).
@@ -16,9 +16,9 @@ pub(crate) fn simple_unpack(bytes: &[u8], bits: u32) -> Poly {
 }
 
 /// `BitPack(w, a, b)` (Algorithm 17): `b - w` in `bits` bits, for `w` in
-/// `[-a, b]` (taken mod `q`).
+/// `(-q, q)`, `[-a, b]` once taken mod `q`, and `b` below `2^20`.
 pub(crate) fn pack(f: &Poly, b: i32, bits: u32, out: &mut [u8]) {
-    let values = f.iter().map(|&w| freeze(b.wrapping_sub(w)).cast_unsigned());
+    let values = f.iter().map(|&w| caddq(b.wrapping_sub(w)).cast_unsigned());
     bits::pack(values, bits, out);
 }
 
@@ -30,7 +30,7 @@ pub(crate) fn unpack(bytes: &[u8], a: i32, b: i32, bits: u32) -> (Poly, bool) {
     let f = core::array::from_fn(|_| {
         let v = values.next().unwrap_or(0).cast_signed();
         in_range &= v <= a.wrapping_add(b);
-        freeze(b.wrapping_sub(v).wrapping_add(Q))
+        caddq(b.wrapping_sub(v))
     });
     (f, in_range)
 }

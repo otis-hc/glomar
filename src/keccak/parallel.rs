@@ -157,6 +157,17 @@ impl<const N: usize, const RATE: usize> Squeeze<N, RATE> {
         self.used = 0;
     }
 
+    /// The next whole block of each sponge, in place, for callers that take
+    /// nothing else from [`Self::squeeze`].
+    pub(crate) fn next_blocks(&mut self) -> &[[u8; RATE]; N] {
+        if self.used == RATE {
+            permute(&mut self.lanes);
+            self.extract();
+        }
+        self.used = RATE;
+        &self.block
+    }
+
     /// Fills `outputs[j]` from sponge `j`. `false`, writing nothing, unless
     /// all outputs have the same length.
     pub(crate) fn squeeze(&mut self, mut outputs: [&mut [u8]; N]) -> bool {

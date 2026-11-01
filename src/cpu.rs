@@ -30,7 +30,8 @@
 )]
 
 use crate::platform::cpu::{
-    AesTier, ChaChaTier, ClmulTier, KeccakScalarTier, MlKemTier, Sha1Tier, Sha256Tier, Sha512Tier,
+    AesTier, ChaChaTier, ClmulTier, KeccakScalarTier, MlDsaTier, MlKemTier, Sha1Tier, Sha256Tier,
+    Sha512Tier,
 };
 use core::fmt;
 
@@ -166,6 +167,15 @@ pub fn ml_kem() -> Backend {
     }
 }
 
+/// ML-DSA's polynomial arithmetic.
+#[must_use]
+pub fn ml_dsa() -> Backend {
+    match MlDsaTier::get() {
+        MlDsaTier::MlDsaAvx2(_) => Backend::new("AVX2", Accel::Extension),
+        MlDsaTier::SoftMlDsa(_) => Backend::new("portable", Accel::Software),
+    }
+}
+
 /// Whether AES-GCM runs entirely on dedicated instructions: [`aes`] and
 /// [`ghash`] are both [`Accel::Hardware`].
 #[must_use]
@@ -175,7 +185,7 @@ pub fn has_aes_gcm_hardware() -> bool {
 
 /// Every primitive above with its backend, for logs and diagnostics.
 #[must_use]
-pub fn backends() -> [(&'static str, Backend); 8] {
+pub fn backends() -> [(&'static str, Backend); 9] {
     [
         ("AES", aes()),
         ("GHASH/POLYVAL", ghash()),
@@ -185,6 +195,7 @@ pub fn backends() -> [(&'static str, Backend); 8] {
         ("SHA-512", sha512()),
         ("SHA-3", sha3()),
         ("ML-KEM", ml_kem()),
+        ("ML-DSA", ml_dsa()),
     ]
 }
 

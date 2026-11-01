@@ -4,19 +4,23 @@
 //! Products use Montgomery reduction (FIPS 204 Appendix A), as the
 //! reference implementation does: [`ntt`]'s twiddles carry the factor
 //! `2^32`, [`pointwise`] products lose it, and [`inverse_ntt`] restores it.
-//! [`freeze`] gives the representative in `[0, q)`. No `/` or `%`: they
-//! are variable time.
+//! [`caddq`] gives the representative in `[0, q)`. No `/` or `%`: they are
+//! variable time. The hot transforms run in [`soft`] or [`x86`].
 
-use crate::keccak::sponge::{RATE_128, RATE_256, Squeeze, shake128, shake256};
-use crate::platform::buffer::blocks_mut;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use super::x86;
+use super::{WAYS, soft};
+use crate::keccak::parallel;
+use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, Squeeze, shake256};
+use crate::platform::cpu::MlDsaTier;
 use crate::platform::ct::{Choice, opaque};
 
 pub(crate) const N: usize = 256;
 pub(crate) const Q: i32 = 8_380_417;
 /// `q^-1 mod 2^32`.
-const QINV: i32 = 58_728_449;
+pub(super) const QINV: i32 = 58_728_449;
 /// `(q - 1) / 2`.
-const HALF_Q: i32 = 4_190_208;
+pub(super) const HALF_Q: i32 = 4_190_208;
 /// The two values of `γ2`: `(q - 1) / 32` and `(q - 1) / 88`.
 pub(crate) const GAMMA2_32: i32 = 261_888;
 pub(crate) const GAMMA2_88: i32 = 95_232;
@@ -80,14 +84,11 @@ const fn reduce32(a: i32) -> i32 {
     a.wrapping_sub(t.wrapping_mul(Q))
 }
 
-/// `a + q` if `a` is negative.
-const fn caddq(a: i32) -> i32 {
-    a.wrapping_add((a >> 31) & Q)
-}
-
-/// `a mod q` in `[0, q)`, for `a <= 2^31 - 2^22 - 1`.
-pub(crate) const fn freeze(a: i32) -> i32 {
-    caddq(reduce32(a))
+/// `a mod q` in `[0, q)`, for `a` in `(-q, q)`. The sign passes a barrier,
+/// or LLVM turns the mask into a conditional move.
+pub(crate) fn caddq(a: i32) -> i32 {
+    let negative = opaque(u64::from((a >> 31).cast_unsigned()) & 1);
+    a.wrapping_add(low_i32(negative.cast_signed().wrapping_neg()) & Q)
 }
 
 /// `a mod± q`, in `(-(q - 1) / 2, (q - 1) / 2]`, for `a` in `[0, q)`.
@@ -95,96 +96,86 @@ pub(crate) const fn centered(a: i32) -> i32 {
     a.wrapping_sub(HALF_Q.wrapping_sub(a) >> 31 & Q)
 }
 
-pub(crate) fn add(f: &Poly, g: &Poly) -> Poly {
-    core::array::from_fn(|i| {
-        let (a, b) = (f.get(i).copied(), g.get(i).copied());
-        freeze(a.unwrap_or(0).wrapping_add(b.unwrap_or(0)))
-    })
+/// `f += g`, all in `[0, q)`.
+pub(crate) fn add_assign(f: &mut Poly, g: &Poly) {
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::add_assign(t, f, g),
+        MlDsaTier::SoftMlDsa(_) => soft::add_assign(f, g),
+    }
 }
 
-pub(crate) fn sub(f: &Poly, g: &Poly) -> Poly {
-    core::array::from_fn(|i| {
-        let (a, b) = (f.get(i).copied(), g.get(i).copied());
-        freeze(a.unwrap_or(0).wrapping_sub(b.unwrap_or(0)))
-    })
+/// `f = g - f`, all in `[0, q)`.
+pub(crate) fn rsub_assign(f: &mut Poly, g: &Poly) {
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::rsub_assign(t, f, g),
+        MlDsaTier::SoftMlDsa(_) => soft::rsub_assign(f, g),
+    }
+}
+
+/// 1 if every value of `v` is in `(-bound, bound)`, else 0; after
+/// [`centered`] if `centre`, which takes `[0, q)`.
+pub(crate) fn all_below(v: &[Poly], bound: i32, centre: bool) -> u8 {
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::all_below(t, v, bound, centre),
+        MlDsaTier::SoftMlDsa(_) => soft::all_below(v, bound, centre),
+    }
+}
+
+/// `BitUnpack(bytes, γ1 - 1, γ1)` (Algorithm 19), for `ExpandMask` and `z`
+/// (every `gamma1_bits + 1`-bit value is in range), in `[0, q)`.
+pub(crate) fn unpack_mask(out: &mut Poly, bytes: &[u8], gamma1_bits: u32) {
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::unpack_mask(t, out, bytes, gamma1_bits),
+        MlDsaTier::SoftMlDsa(_) => soft::unpack_mask(out, bytes, gamma1_bits),
+    }
 }
 
 /// FIPS 204 Algorithm 41, `NTT`, with Montgomery twiddles. Coefficients
 /// below `q` in absolute value grow to below `9q`.
 pub(crate) fn ntt(f: &mut Poly) {
-    let mut zetas = ZETAS.iter().skip(1);
-    for len in [128, 64, 32, 16, 8, 4, 2, 1] {
-        for (chunk, &zeta) in blocks_mut(f, len << 1).zip(&mut zetas) {
-            let Some((lo, hi)) = chunk.split_at_mut_checked(len) else {
-                continue;
-            };
-            for (a, b) in lo.iter_mut().zip(hi) {
-                let t = montgomery_reduce(i64::from(zeta).wrapping_mul(i64::from(*b)));
-                *b = a.wrapping_sub(t);
-                *a = a.wrapping_add(t);
-            }
-        }
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::ntt(t, f),
+        MlDsaTier::SoftMlDsa(_) => soft::ntt(f),
     }
 }
 
 /// FIPS 204 Algorithm 42, `NTT^-1`, times `2^32`, which cancels
-/// [`pointwise`]'s `2^-32`. Coefficients below `q` in absolute value stay
-/// so, and come out reduced to `[0, q)`.
+/// [`inner_product`]'s `2^-32`. Coefficients below `q` in absolute value
+/// stay so, and come out reduced to `[0, q)`.
 pub(crate) fn inverse_ntt(f: &mut Poly) {
-    // Algorithm 42 walks `m` down from 255, chunk by chunk.
-    let mut zetas = ZETAS.iter().rev();
-    for len in [1, 2, 4, 8, 16, 32, 64, 128] {
-        for (chunk, &zeta) in blocks_mut(f, len << 1).zip(&mut zetas) {
-            let Some((lo, hi)) = chunk.split_at_mut_checked(len) else {
-                continue;
-            };
-            for (a, b) in lo.iter_mut().zip(hi) {
-                let t = *a;
-                *a = t.wrapping_add(*b);
-                let diff = i64::from(t.wrapping_sub(*b));
-                *b = montgomery_reduce(i64::from(zeta.wrapping_neg()).wrapping_mul(diff));
-            }
-        }
-    }
-    // 2^64 / 256 mod q: the `2^32` for `pointwise`, and `256^-1`.
-    for a in f.iter_mut() {
-        *a = freeze(montgomery_reduce(41978i64.wrapping_mul(i64::from(*a))));
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::inverse_ntt(t, f),
+        MlDsaTier::SoftMlDsa(_) => soft::inverse_ntt(f),
     }
 }
 
-/// `f ∘ g 2^-32`, coefficient by coefficient, for coefficients below `9q`
-/// in absolute value. The result is below `q` in absolute value.
-pub(crate) fn pointwise(f: &Poly, g: &Poly) -> Poly {
-    core::array::from_fn(|i| {
-        let (a, b) = (f.get(i).copied(), g.get(i).copied());
-        montgomery_reduce(i64::from(a.unwrap_or(0)).wrapping_mul(i64::from(b.unwrap_or(0))))
-    })
-}
-
-/// `Σ_j f[j] ∘ g[j] 2^-32`, reduced for [`inverse_ntt`].
-pub(crate) fn inner_product<const L: usize>(f: &[Poly; L], g: &[Poly; L]) -> Poly {
-    let mut acc: Poly = [0; N];
-    for (f, g) in f.iter().zip(g) {
-        for (a, p) in acc.iter_mut().zip(pointwise(f, g)) {
-            *a = a.wrapping_add(p);
-        }
+/// `out = Σ_j f[j] ∘ g[j] 2^-32`, reduced once. Below `q` in absolute value
+/// for sums below `81 q²` (`Â ∘ NTT(s)` over `L`, or two [`ntt`] outputs).
+pub(crate) fn inner_product(out: &mut Poly, f: &[Poly], g: &[Poly]) {
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::inner_product(t, out, f, g),
+        MlDsaTier::SoftMlDsa(_) => soft::inner_product(out, f, g),
     }
-    acc.map(reduce32)
 }
 
-/// `f - g` for [`inverse_ntt`], from an [`inner_product`] and a
+/// `out = f ∘ g 2^-32`, coefficient by coefficient.
+pub(crate) fn pointwise(out: &mut Poly, f: &Poly, g: &Poly) {
+    inner_product(out, core::slice::from_ref(f), core::slice::from_ref(g));
+}
+
+/// `f -= g` for [`inverse_ntt`], from an [`inner_product`] and a
 /// [`pointwise`] product.
-pub(crate) fn sub_products(f: &Poly, g: &Poly) -> Poly {
-    core::array::from_fn(|i| {
-        let (a, b) = (f.get(i).copied(), g.get(i).copied());
-        reduce32(a.unwrap_or(0).wrapping_sub(b.unwrap_or(0)))
-    })
-}
-
-/// `NTT^-1(f)` of a product, as [`inner_product`] or [`pointwise`] give it.
-pub(crate) fn inverse_ntt_of(mut f: Poly) -> Poly {
-    inverse_ntt(&mut f);
-    f
+pub(crate) fn sub_products(f: &mut Poly, g: &Poly) {
+    for (a, &b) in f.iter_mut().zip(g) {
+        *a = reduce32(a.wrapping_sub(b));
+    }
 }
 
 /// `NTT(f)`.
@@ -200,101 +191,81 @@ pub(crate) const fn power2round(r: i32) -> (i32, i32) {
     (r1, r.wrapping_sub(r1 << D))
 }
 
-/// FIPS 204 Algorithm 36, `Decompose`, for `r` in `[0, q)`: `(r1, r0)`.
-/// The reference implementation's division-free form; a test compares it
-/// with Algorithm 36 on every input.
-pub(crate) fn decompose(r: i32, gamma2: i32) -> (i32, i32) {
-    let mut r1 = r.wrapping_add(127) >> 7;
-    if gamma2 == GAMMA2_32 {
-        r1 = (r1.wrapping_mul(1025).wrapping_add(1 << 21) >> 22) & 15;
-    } else {
-        r1 = r1.wrapping_mul(11275).wrapping_add(1 << 23) >> 24;
-        // 0 if `r1 > 43`. The bit passes a barrier: at opt-level 1, LLVM
-        // turns the mask into a branch.
-        let over = (43i32.wrapping_sub(r1) >> 31).cast_unsigned() & 1;
-        let [over, ..] = opaque(u64::from(over)).to_le_bytes();
-        r1 &= i32::from(over).wrapping_sub(1);
+/// FIPS 204 Algorithm 36, `Decompose`, on each coefficient of `f`, in
+/// `[0, q)`, into `high` and `low`: Algorithms 37 and 38, `HighBits` and
+/// `LowBits`. A test compares it with Algorithm 36 on every input.
+pub(crate) fn decompose(f: &Poly, gamma2: i32, high: &mut Poly, low: &mut Poly) {
+    match MlDsaTier::get() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        MlDsaTier::MlDsaAvx2(t) => x86::decompose(t, f, gamma2, high, low),
+        MlDsaTier::SoftMlDsa(_) => soft::decompose(f, gamma2, high, low),
     }
-    let mut r0 = r.wrapping_sub(r1.wrapping_mul(gamma2).wrapping_mul(2));
-    r0 = r0.wrapping_sub(HALF_Q.wrapping_sub(r0) >> 31 & Q);
-    (r1, r0)
 }
 
-/// FIPS 204 Algorithm 37, `HighBits`.
-pub(crate) fn high_bits(r: i32, gamma2: i32) -> i32 {
-    decompose(r, gamma2).0
+/// FIPS 204 Algorithm 39, `MakeHint(z, r)`, from `HighBits(r)` and
+/// `HighBits(r + z)`.
+pub(crate) fn make_hint(h: &mut [bool; N], high: &Poly, high_sum: &Poly) {
+    for ((h, a), b) in h.iter_mut().zip(high).zip(high_sum) {
+        *h = a != b;
+    }
 }
 
-/// FIPS 204 Algorithm 38, `LowBits`.
-pub(crate) fn low_bits(r: i32, gamma2: i32) -> i32 {
-    decompose(r, gamma2).1
-}
-
-/// FIPS 204 Algorithm 39, `MakeHint(z, r)`, for `z`, `r` in `[0, q)`.
-pub(crate) fn make_hint(z: i32, r: i32, gamma2: i32) -> bool {
-    high_bits(r, gamma2) != high_bits(freeze(r.wrapping_add(z)), gamma2)
-}
-
-/// FIPS 204 Algorithm 40, `UseHint`, for `r` in `[0, q)`. On public data.
-pub(crate) fn use_hint(h: bool, r: i32, gamma2: i32) -> i32 {
+/// FIPS 204 Algorithm 40, `UseHint`, for `w` in `[0, q)`. On public data.
+pub(crate) fn use_hint(w1: &mut Poly, h: &[bool; N], w: &Poly, gamma2: i32) {
     let top = if gamma2 == GAMMA2_32 { 15 } else { 43 };
-    let (r1, r0) = decompose(r, gamma2);
-    match (h, r0 > 0) {
-        (false, _) => r1,
-        (true, true) if r1 == top => 0,
-        (true, true) => r1.wrapping_add(1),
-        (true, false) if r1 == 0 => top,
-        (true, false) => r1.wrapping_sub(1),
+    let mut low = [0; N];
+    decompose(w, gamma2, w1, &mut low);
+    for ((r1, &r0), _) in w1.iter_mut().zip(&low).zip(h).filter(|(_, h)| **h) {
+        *r1 = match (r0 > 0, *r1) {
+            (true, r1) if r1 == top => 0,
+            (true, r1) => r1.wrapping_add(1),
+            (false, 0) => top,
+            (false, r1) => r1.wrapping_sub(1),
+        };
     }
 }
 
-/// FIPS 204 Algorithm 30, `RejNTTPoly`, on `ρ || s || r`. Public data.
-pub(crate) fn rej_ntt_poly(seed: &[&[u8]]) -> Poly {
-    let mut xof = shake128(seed);
-    let mut f = [0; N];
-    let mut filled = 0;
-    let mut block = [0; RATE_128];
-    while filled < N {
-        xof.squeeze(&mut block);
-        for &[b0, b1, b2] in block.as_chunks::<3>().0 {
-            // Algorithm 14, `CoeffFromThreeBytes`.
-            let z = i32::from_le_bytes([b0, b1, b2 & 0x7f, 0]);
-            if z < Q && filled < N {
-                if let Some(c) = f.get_mut(filled) {
-                    *c = z;
-                }
-                filled = filled.wrapping_add(1);
-            }
+/// `f[j] = RejNTTPoly(seeds[j])` (FIPS 204 Algorithm 30), four XOFs in
+/// lockstep; `f` may be shorter than four. Public data.
+pub(crate) fn rej_ntt_polys(f: &mut [Poly], seeds: [&[u8]; WAYS]) {
+    let mut sponge = parallel::Sponge::<WAYS, RATE_128>::new();
+    sponge.update(seeds);
+    let mut xof = sponge.finish(SHAKE_SUFFIX);
+    let mut filled = [0; WAYS];
+    while f.iter().zip(&filled).any(|(_, &n)| n < N) {
+        let blocks = xof.next_blocks();
+        for ((f, filled), block) in f.iter_mut().zip(&mut filled).zip(blocks) {
+            *filled = match MlDsaTier::get() {
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                MlDsaTier::MlDsaAvx2(t) => x86::rej_ntt_block(t, f, *filled, block),
+                MlDsaTier::SoftMlDsa(_) => soft::rej_ntt_block(f, *filled, block),
+            };
         }
     }
-    f
 }
 
-/// FIPS 204 Algorithm 31, `RejBoundedPoly`, on `ρ' || r`, in `[0, q)`.
-/// Like the reference implementation, the rejections are variable time:
-/// they reveal only which SHAKE256 output nibbles were discarded, which are
-/// independent of the kept ones.
-pub(crate) fn rej_bounded_poly(seed: &[&[u8]], eta: i32) -> Poly {
-    let mut xof: Squeeze<RATE_256> = shake256(seed);
-    let mut f = [0; N];
-    let mut filled = 0;
-    let mut block = [0; RATE_256];
-    while filled < N {
-        xof.squeeze(&mut block);
-        for &byte in &block {
-            for nibble in [byte & 15, byte >> 4] {
+/// `f[j] = RejBoundedPoly(seeds[j])` (FIPS 204 Algorithm 31), in `[0, q)`,
+/// four XOFs in lockstep; `f` may be shorter than four. Like the reference
+/// implementation, the rejections are variable time: they reveal only which
+/// SHAKE256 output nibbles were discarded, which are independent of the kept
+/// ones.
+pub(crate) fn rej_bounded_polys(f: &mut [Poly], seeds: [&[u8]; WAYS], eta: i32) {
+    let mut sponge = parallel::Sponge::<WAYS, RATE_256>::new();
+    sponge.update(seeds);
+    let mut xof = sponge.finish(SHAKE_SUFFIX);
+    let mut filled = [0; WAYS];
+    while f.iter().zip(&filled).any(|(_, &n)| n < N) {
+        let blocks = xof.next_blocks();
+        for ((f, filled), block) in f.iter_mut().zip(&mut filled).zip(blocks) {
+            for nibble in block.iter().flat_map(|&byte| [byte & 15, byte >> 4]) {
                 let (c, valid) = coeff_from_half_byte(nibble, eta);
-                if valid.declassify() && filled < N {
-                    if let Some(slot) = f.get_mut(filled) {
-                        *slot = freeze(c);
-                    }
-                    filled = filled.wrapping_add(1);
+                if let Some(slot) = f.get_mut(*filled) {
+                    *slot = caddq(c);
+                    *filled = filled.wrapping_add(usize::from(valid.declassify()));
                 }
             }
         }
     }
-    block.fill(0);
-    f
 }
 
 /// FIPS 204 Algorithm 15, `CoeffFromHalfByte`, without branching on `b`:
@@ -314,47 +285,66 @@ pub(crate) fn coeff_from_half_byte(b: u8, eta: i32) -> (i32, Choice) {
 }
 
 /// FIPS 204 Algorithm 29, `SampleInBall`, in `[0, q)`. Constant time in
-/// `c̃`: only an accepted signature reveals it, and the challenges of
-/// rejected attempts suffice for key recovery. Each candidate byte reads and
-/// writes every coefficient under masks; whole SHAKE256 blocks are consumed,
-/// so only whether a second block was needed leaks (probability below
-/// `2^-87`).
+/// `c`: only an accepted signature reveals it, and the challenges of
+/// rejected attempts suffice for key recovery. Each accepted byte reads and
+/// writes every coefficient under masks. Which bytes were rejected is
+/// variable time, but is independent of the kept ones: an accepted `j` is
+/// uniform in `[0, i]` whatever came before it.
 pub(crate) fn sample_in_ball(c_tilde: &[u8], tau: usize) -> Poly {
     let mut xof: Squeeze<RATE_256> = shake256(&[c_tilde]);
     let mut signs = [0; 8];
     xof.squeeze(&mut signs);
     let mut signs = u64::from_le_bytes(signs);
-    let mut c = [0; N];
-    // The next position to fill, `i` in Algorithm 29; done at `N`.
-    let mut i = u32::try_from(N.wrapping_sub(tau)).unwrap_or(0);
+    let mut c = [0i8; N];
+    let mut i = N.wrapping_sub(tau);
     let mut block = [0; RATE_256];
-    while !Choice::from_bit(u8::from(i >= 256)).declassify() {
+    while i < N {
         xof.squeeze(&mut block);
         for &j in &block {
-            let j = u32::from(j);
-            let accept = Choice::from_bit(u8::from(j <= i) & u8::from(i < 256)).bit();
-            let mask = 0i32.wrapping_sub(i32::from(accept));
-            let [low, ..] = signs.to_le_bytes();
-            let sign = 1i32.wrapping_add((Q - 2) & 0i32.wrapping_sub(i32::from(low & 1)));
-            let cj = c
-                .iter()
-                .zip(0u32..)
-                .fold(0, |acc, (&v, k)| acc | (v & eq_mask(k, j)));
-            for (v, k) in c.iter_mut().zip(0u32..) {
-                let (at_i, at_j) = (mask & eq_mask(k, i), mask & eq_mask(k, j));
-                *v = (*v & !at_i) | (cj & at_i);
-                *v = (*v & !at_j) | (sign & at_j);
+            if !Choice::from_bit(u8::from(usize::from(j) <= i)).declassify() {
+                continue;
             }
-            let shift = 0u64.wrapping_sub(u64::from(accept));
-            signs = (signs >> 1 & shift) | (signs & !shift);
-            i = i.wrapping_add(u32::from(accept));
+            let [low, ..] = signs.to_le_bytes();
+            let sign = 1i8.wrapping_sub((low & 1).wrapping_mul(2).cast_signed());
+            // `c[i]` is still 0, so this holds for `j == i` too.
+            let old = replace_masked(&mut c, j, sign);
+            if let Some(v) = c.get_mut(i) {
+                *v |= old;
+            }
+            signs >>= 1;
+            i = i.wrapping_add(1);
+            if i == N {
+                break;
+            }
         }
     }
     block.fill(0);
-    c
+    let f = c.map(|v| caddq(i32::from(v)));
+    c.fill(0);
+    f
 }
 
-/// All ones if `a == b`, else zero; for `a`, `b` below `2^31`.
-const fn eq_mask(a: u32, b: u32) -> i32 {
-    0i32.wrapping_sub(((a ^ b).wrapping_sub(1) >> 31).cast_signed())
+/// `c[j]`, which becomes `value`, touching every coefficient: one pass, a
+/// mask per position, in bytes so that LLVM can vectorise it.
+fn replace_masked(c: &mut [i8; N], j: u8, value: i8) -> i8 {
+    let mut old = 0;
+    for (v, k) in c.iter_mut().zip(POSITIONS) {
+        let diff = (k ^ j).cast_signed();
+        let at_j = !((diff | diff.wrapping_neg()) >> 7);
+        old |= *v & at_j;
+        *v = (*v & !at_j) | (value & at_j);
+    }
+    old
 }
+
+/// `0, 1, ..., 255`.
+const POSITIONS: [u8; N] = {
+    let mut positions = [0; N];
+    let (mut k, mut rest) = (0u8, positions.as_mut_slice());
+    while let [p, tail @ ..] = rest {
+        *p = k;
+        k = k.wrapping_add(1);
+        rest = tail;
+    }
+    positions
+};

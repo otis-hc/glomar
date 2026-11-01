@@ -452,6 +452,14 @@ families!($
         _ => SoftMlKem;
     }
 
+    /// ML-DSA's polynomial arithmetic, eight 32-bit coefficients a register.
+    MlDsaTier [x86] {
+        /// A row per 256-bit register.
+        MlDsaAvx2: x86 ["avx2"] detect(bits::AVX2);
+        // Portable coefficients.
+        _ => SoftMlDsa;
+    }
+
     /// `ChaCha20` keystream, several blocks at once, a block per 32-bit lane.
     ChaChaTier [x86, arm] {
         /// Sixteen blocks in 512-bit registers.
