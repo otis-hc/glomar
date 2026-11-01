@@ -9,13 +9,13 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::kmac;
+//! use glomar::kmac;
 //!
 //! let key = kmac::Key::new(&kmac::KMAC256, &[0x42; 32], b"my protocol");
 //! let mut tag = [0; 32];
 //! kmac::sign(&key, b"message", &mut tag)?;
 //! kmac::verify(&key, b"message", &tag)?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::digest::{SHAKE128, SHAKE256, XofReader};

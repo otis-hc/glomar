@@ -460,6 +460,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "glomar"
+version = "0.0.1"
+dependencies = [
+ "getrandom 0.4.3",
+]
+
+[[package]]
+name = "glomar-fuzz"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "aes-gcm-siv",
+ "aes-siv",
+ "aws-lc-rs",
+ "cbc",
+ "ccm",
+ "chacha20",
+ "chacha20poly1305",
+ "ctr",
+ "glomar",
+ "hkdf",
+ "hmac",
+ "k256",
+ "libfuzzer-sys",
+ "ocb3",
+ "p256",
+ "p384",
+ "p521",
+ "poly1305",
+ "ring",
+ "sha1",
+ "sha2",
+ "sha3",
+ "shake",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -925,45 +964,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "tachyon-crypto"
-version = "0.0.1"
-dependencies = [
- "getrandom 0.4.3",
-]
-
-[[package]]
-name = "tachyon-fuzz"
-version = "0.0.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "aes-gcm-siv",
- "aes-siv",
- "aws-lc-rs",
- "cbc",
- "ccm",
- "chacha20",
- "chacha20poly1305",
- "ctr",
- "hkdf",
- "hmac",
- "k256",
- "libfuzzer-sys",
- "ocb3",
- "p256",
- "p384",
- "p521",
- "poly1305",
- "ring",
- "sha1",
- "sha2",
- "sha3",
- "shake",
- "tachyon-crypto",
- "x25519-dalek",
 ]
 
 [[package]]

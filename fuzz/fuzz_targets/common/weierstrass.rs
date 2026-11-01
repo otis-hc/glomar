@@ -17,9 +17,9 @@
 
 macro_rules! weierstrass_target {
     ($oracle:ident, $curve:ident, $len:literal, $verify:ident, $signing:ident) => {
-        use tachyon_crypto::fuzzing::{self, Curve};
-        use tachyon_crypto::rand::SystemRandom;
-        use tachyon_crypto::signature::{self as ours, KeyPair as _};
+        use glomar::fuzzing::{self, Curve};
+        use glomar::rand::SystemRandom;
+        use glomar::signature::{self as ours, KeyPair as _};
         use $oracle::ecdsa::signature::{Signer as _, Verifier as _};
         use $oracle::elliptic_curve::sec1::ToSec1Point as _;
 

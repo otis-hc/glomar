@@ -1,5 +1,5 @@
 //! HPKE's KEMs: DHKEM (RFC 9180 §4.1), and ML-KEM and its hybrids
-//! (draft-ietf-hpke-pq-05 §3, §4), which are tachyon's KEMs as they are.
+//! (draft-ietf-hpke-pq-05 §3, §4), which are glomar's KEMs as they are.
 
 use super::key_schedule::{into_prk, labeled_expand, labeled_extract};
 use super::{Bytes, EncapsulatedKey, Kem, MAX_NH, PrivateKey, PublicKey};
@@ -84,7 +84,7 @@ impl Kem {
 }
 
 /// DHKEM (RFC 9180 §4.1). Its shared secret is as long as its KDF's hash,
-/// and keys are serialized as tachyon's agreement module takes them.
+/// and keys are serialized as glomar's agreement module takes them.
 struct DhKem {
     kem: Kem,
     alg: &'static agreement::Algorithm,
@@ -118,7 +118,7 @@ impl DhKem {
     }
 
     /// `ExtractAndExpand(DH(private_key, peer), kem_context)`, `kem_context`
-    /// being the concatenation of its parts. tachyon rejects peer points off
+    /// being the concatenation of its parts. glomar rejects peer points off
     /// the curve and all-zero X25519 and X448 secrets (RFC 9180 §7.1.4).
     ///
     /// `peer` must be in `SerializePublicKey`'s form: it enters

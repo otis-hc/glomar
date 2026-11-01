@@ -1,11 +1,11 @@
 //! HPKE through rustls's API, with rustls's AWS-LC provider as the other
-//! party. `tachyon_crypto::hpke` checks the test vectors.
+//! party. `glomar::hpke` checks the test vectors.
 
 use std::collections::HashSet;
 use std::error::Error;
 
+use glomar_rustls::hpke::ALL_SUPPORTED_SUITES;
 use rustls::crypto::hpke::Hpke;
-use tachyon_rustls::hpke::ALL_SUPPORTED_SUITES;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

@@ -1,7 +1,7 @@
+use glomar::aead;
 use rustls::Error;
 use rustls::crypto::cipher::{AeadKey, Iv, NONCE_LEN, Nonce};
 use rustls::quic;
-use tachyon_crypto::aead;
 
 /// QUIC packet and header protection for a TLS 1.3 suite (RFC 9001 section 5).
 pub(crate) struct KeyBuilder {

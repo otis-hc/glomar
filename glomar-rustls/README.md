@@ -1,27 +1,28 @@
-# Tachyon Rustls
+# Glomar Rustls
 
-A [rustls] `CryptoProvider` backed by [tachyon-crypto]. Every primitive rustls
+> [!CAUTION]
+> **No independent audit, not a stable release.** No third party has reviewed
+> this code, and while it is 0.x any release may break the API.
+
+A [rustls] `CryptoProvider` backed by [glomar]. Every primitive rustls
 uses — AEADs, hashes, HMAC, key exchange, signatures and randomness — comes
-from tachyon.
+from glomar.
 
 The layout follows rustls's own `aws_lc_rs` and `ring` providers, and likewise
 covers QUIC, HPKE for Encrypted Client Hello, and session tickets. It supports
-every IANA-registered TLS 1.3 and TLS 1.2 algorithm that tachyon implements and
+every IANA-registered TLS 1.3 and TLS 1.2 algorithm that glomar implements and
 rustls can negotiate, including post-quantum key exchange (ML-KEM and hybrids)
 and post-quantum signatures (ML-DSA, SLH-DSA).
 
-> [!CAUTION]
-> **Unaudited, pre-release.** Do not use it to protect real data yet.
-
 [rustls]: https://github.com/rustls/rustls
-[tachyon-crypto]: https://crates.io/crates/tachyon-crypto
+[glomar]: https://crates.io/crates/glomar
 
 ## Usage
 
 Install the provider as the process default:
 
 ```rust
-tachyon_rustls::default_provider()
+glomar_rustls::default_provider()
     .install_default()
     .expect("no other provider installed");
 ```
@@ -31,7 +32,7 @@ Or pass it to a single config:
 ```rust
 use std::sync::Arc;
 
-let config = rustls::ClientConfig::builder_with_provider(Arc::new(tachyon_rustls::default_provider()))
+let config = rustls::ClientConfig::builder_with_provider(Arc::new(glomar_rustls::default_provider()))
     .with_safe_default_protocol_versions()?
     .with_root_certificates(roots)
     .with_no_client_auth();
@@ -55,10 +56,10 @@ To enable everything:
 use rustls::crypto::CryptoProvider;
 
 let provider = CryptoProvider {
-    cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
-    kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
-    signature_verification_algorithms: tachyon_rustls::SUPPORTED_SIG_ALGS,
-    ..tachyon_rustls::default_provider()
+    cipher_suites: glomar_rustls::ALL_CIPHER_SUITES.to_vec(),
+    kx_groups: glomar_rustls::ALL_KX_GROUPS.to_vec(),
+    signature_verification_algorithms: glomar_rustls::SUPPORTED_SIG_ALGS,
+    ..glomar_rustls::default_provider()
 };
 ```
 
@@ -66,19 +67,19 @@ Every suite and group is exported by name in `cipher_suite` and `kx_group`, so
 you can also narrow the provider:
 
 ```rust
-use tachyon_rustls::{cipher_suite, kx_group};
+use glomar_rustls::{cipher_suite, kx_group};
 
 let provider = CryptoProvider {
     cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
     kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
-    ..tachyon_rustls::default_provider()
+    ..glomar_rustls::default_provider()
 };
 ```
 
 ### Session tickets
 
 ```rust
-config.ticketer = Arc::new(tachyon_rustls::Ticketer::new()?);
+config.ticketer = Arc::new(glomar_rustls::Ticketer::new()?);
 
 // or with a chosen AEAD and rotation period:
 config.ticketer = Arc::new(
@@ -191,9 +192,9 @@ module has `any_supported_type`, `any_ecdsa_type`, `any_eddsa_type` and
 
 ### HPKE (Encrypted Client Hello)
 
-`hpke::ALL_SUPPORTED_SUITES` exposes `tachyon_crypto::hpke` in base mode for
+`hpke::ALL_SUPPORTED_SUITES` exposes `glomar::hpke` in base mode for
 `rustls::client::EchConfig`: every KEM × KDF × AEAD below (231 suites), so any
-ECH configuration tachyon can serve matches.
+ECH configuration glomar can serve matches.
 
 | | Algorithms | Specification |
 |---|---|---|
@@ -212,7 +213,7 @@ ECH configuration tachyon can serve matches.
 - ML-KEM-512 is included for completeness; the draft advises ML-KEM-768 or a
   hybrid instead.
 - Export-only suites and PSK mode are left out, as rustls's HPKE API uses
-  neither; use `tachyon_crypto::hpke` directly for them.
+  neither; use `glomar::hpke` directly for them.
 - Tested against RFC 9180 and draft-ietf-hpke-pq-05 vectors, and against
   rustls's AWS-LC HPKE where it has the suite.
 
@@ -225,7 +226,7 @@ name as associated data.
 |---|---|---|
 | Rotation period | 6 h (key decrypts for 12 h, so a ticket lives 6–12 h; clients are told 6 h) | 1 s to 3.5 days (a key lives at most a week) |
 | AEAD | AES-256-GCM-SIV with AES and CLMUL hardware, else XChaCha20-Poly1305 | Any `aead::ALL_ALGORITHMS` entry with a 16-byte tag |
-| `scheduled_erasure` | On: thread `tachyon-ticket-eraser` replaces and erases keys on schedule (RFC 9325 §3.4) | Off: keys rotate only when a ticket is sealed or opened |
+| `scheduled_erasure` | On: thread `glomar-ticket-eraser` replaces and erases keys on schedule (RFC 9325 §3.4) | Off: keys rotate only when a ticket is sealed or opened |
 
 - **Nonce budget.** Keys with nonces under 16 bytes (all but
   XChaCha20-Poly1305) seal at most `2^32` tickets (SP 800-38D §8.3); past that,
@@ -247,23 +248,25 @@ name as associated data.
 | Hashes, HMAC | SHA-256, SHA-384 |
 | TLS 1.3 key schedule | HKDF |
 | TLS 1.2 key schedule | RFC 5246 PRF with extended master secret (RFC 7627) |
-| Randomness | tachyon's system RNG |
+| Randomness | glomar's system RNG |
 
-FIPS mode is not offered: tachyon has no FIPS validation, so every algorithm
+FIPS mode is not offered: glomar has no FIPS validation, so every algorithm
 reports `fips() == false`.
 
 ## Not supported
 
 | What | Why |
 |---|---|
-| FFDHE groups, `DHE_*` suites | No finite-field Diffie-Hellman in tachyon yet |
-| ARIA, Camellia, SM2 / SM3 / SM4, brainpool curves | Not implemented in tachyon |
-| AEGIS, integrity-only suites (RFC 9150) | Not implemented in tachyon |
+| FFDHE groups, `DHE_*` suites | No finite-field Diffie-Hellman in glomar yet |
+| ARIA, Camellia, SM2 / SM3 / SM4, brainpool curves | Not implemented in glomar |
+| AEGIS, integrity-only suites (RFC 9150) | Not implemented in glomar |
 | Static RSA, PSK and CBC suites; TLS 1.1 and earlier | Not supported by rustls |
 | `ConnectionTrafficSecrets` export (kTLS) for CCM suites | rustls has no CCM variant; returns `UnsupportedOperationError`. AES-GCM and ChaCha20-Poly1305 work. |
 
 ## License
 
-[0BSD](https://opensource.org/license/0bsd). Unless you explicitly state
-otherwise, any contribution intentionally submitted for inclusion in this
-crate shall be licensed as above, without any additional terms or conditions.
+Licensed under either [0BSD](https://opensource.org/license/0bsd) or
+[Apache-2.0](https://opensource.org/license/apache-2-0), at your option. Unless
+you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this crate shall be licensed as above, without any additional
+terms or conditions.

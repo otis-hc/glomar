@@ -14,7 +14,7 @@ use crate::platform::ct;
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::constant_time::verify_slices_are_equal;
+/// use glomar::constant_time::verify_slices_are_equal;
 ///
 /// assert!(verify_slices_are_equal(b"tag", b"tag").is_ok());
 /// assert!(verify_slices_are_equal(b"tag", b"tah").is_err());

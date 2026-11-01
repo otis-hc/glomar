@@ -9,7 +9,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::aead::chacha20_poly1305_openssh::{OpeningKey, SealingKey, TAG_LEN};
+//! use glomar::aead::chacha20_poly1305_openssh::{OpeningKey, SealingKey, TAG_LEN};
 //!
 //! let key = [0x42; 64];
 //! let mut packet = *b"\x00\x00\x00\x0chello, world";
@@ -20,7 +20,7 @@
 //! let length = opening.decrypt_packet_length(7, packet[..4].try_into().unwrap());
 //! assert_eq!(u32::from_be_bytes(length), 12);
 //! assert_eq!(opening.open_in_place(7, &mut packet, &tag)?, b"hello, world");
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::block::xor_into;

@@ -58,7 +58,7 @@ enum Absorb {
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::digest::{SHAKE128, XofContext};
+/// use glomar::digest::{SHAKE128, XofContext};
 ///
 /// let mut xof = XofContext::new(&SHAKE128);
 /// xof.update(b"seed");
@@ -98,7 +98,7 @@ impl XofContext {
     /// # Example
     ///
     /// ```
-    /// use tachyon_crypto::digest::{SHAKE128, XofContext};
+    /// use glomar::digest::{SHAKE128, XofContext};
     ///
     /// let mut xof = XofContext::new_cshake(&SHAKE128, b"", b"Email Signature");
     /// xof.update(&[0, 1, 2, 3]);
@@ -139,13 +139,13 @@ impl XofContext {
     /// # Example
     ///
     /// ```
-    /// use tachyon_crypto::digest::{SHAKE128, XofContext};
+    /// use glomar::digest::{SHAKE128, XofContext};
     ///
     /// let xof = XofContext::new_turboshake(&SHAKE128, 0x1f)?;
     /// let mut out = [0; 32];
     /// xof.finish().squeeze(&mut out);
     /// assert_eq!(out[..4], [0x1e, 0x41, 0x5f, 0x1c]); // RFC 9861 §5
-    /// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+    /// # Ok::<(), glomar::error::Unspecified>(())
     /// ```
     pub const fn new_turboshake(
         algorithm: &'static XofAlgorithm,

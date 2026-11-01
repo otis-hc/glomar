@@ -4,13 +4,13 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::aead::quic;
+//! use glomar::aead::quic;
 //!
 //! let key = quic::HeaderProtectionKey::new(&quic::AES_128, &[0x42; 16])?;
 //! let sample = [0x17; 16]; // from the protected packet's ciphertext
 //! let mask = key.new_mask(&sample)?;
 //! # let _ = mask;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use super::MAX_KEY_LEN;

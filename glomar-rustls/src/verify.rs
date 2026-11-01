@@ -1,7 +1,7 @@
+use glomar::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 use rustls::SignatureScheme;
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{AlgorithmIdentifier, InvalidSignature, SignatureVerificationAlgorithm};
-use tachyon_crypto::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
 
 /// Both sets list the same algorithms, then `$extra`, each verifying its
 /// own scheme.

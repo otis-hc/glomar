@@ -2,8 +2,8 @@
 
 use crate::{Buffer, opaque_len, opaque_slice};
 use core::hint::black_box;
-use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use tachyon_crypto::{chacha, poly1305};
+use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use glomar::{chacha, poly1305};
 
 pub(super) fn exercise_aead() {
     let data = [0x5au8; 300];

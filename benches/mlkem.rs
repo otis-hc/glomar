@@ -53,10 +53,10 @@ macro_rules! rustcrypto {
 fn bench(c: &mut Criterion) {
     let mut group = group(c, "ML-KEM");
 
-    if should_run("tachyon") {
-        mlkem!(group, "Tachyon", tachyon_crypto::ML_KEM_512, "512");
-        mlkem!(group, "Tachyon", tachyon_crypto::ML_KEM_768, "768");
-        mlkem!(group, "Tachyon", tachyon_crypto::ML_KEM_1024, "1024");
+    if should_run("glomar") {
+        mlkem!(group, "Glomar", glomar::ML_KEM_512, "512");
+        mlkem!(group, "Glomar", glomar::ML_KEM_768, "768");
+        mlkem!(group, "Glomar", glomar::ML_KEM_1024, "1024");
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if should_run("aws-lc") {

@@ -5,7 +5,7 @@
 //!
 //! ```
 //! use core::num::NonZeroU32;
-//! use tachyon_crypto::pbkdf2;
+//! use glomar::pbkdf2;
 //!
 //! let iterations = NonZeroU32::new(600_000).unwrap();
 //! # let iterations = NonZeroU32::new(1).unwrap();
@@ -15,7 +15,7 @@
 //!
 //! pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, iterations, salt, b"password", &hash)?;
 //! assert!(pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, iterations, salt, b"guess", &hash).is_err());
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::block::xor_into;

@@ -4,7 +4,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::key_wrap::{AES_128, AesKek, KeyWrap};
+//! use glomar::key_wrap::{AES_128, AesKek, KeyWrap};
 //!
 //! let key = [0x42; 32];
 //! let mut wrapped = [0; 40];
@@ -12,14 +12,14 @@
 //! let mut unwrapped = [0; 32];
 //! let unwrapped = AesKek::new(&AES_128, &[7; 16])?.unwrap(wrapped, &mut unwrapped)?;
 //! assert_eq!(unwrapped, &key);
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::aes::Aes;
 use crate::block::BlockCipher as _;
 use crate::error::Unspecified;
 use crate::modes::kw::{ICV1, SEMIBLOCK, semiblocks, unwrap, unwrap_padded, wrap, wrap_padded};
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 use crate::platform::ct::Choice;
 use core::fmt;
 
@@ -285,7 +285,7 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
 
 /// Wrap then unwrap of `data` under `key`, with the unwrap verdict
 /// unrevealed, for `tools/ct-audit`.
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 pub(crate) fn audit_round_trip(key: &[u8], data: &mut [[u8; SEMIBLOCK]]) -> Choice {
     let Some(aes) = Aes::new(key) else {
         return Choice::from_bit(0);
@@ -296,7 +296,7 @@ pub(crate) fn audit_round_trip(key: &[u8], data: &mut [[u8; SEMIBLOCK]]) -> Choi
 
 /// KWP wrap then unwrap of `data`'s first `len` bytes under `key`, with
 /// the unwrap verdict and length unrevealed, for `tools/ct-audit`.
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 pub(crate) fn audit_padded_round_trip(
     key: &[u8],
     len: u32,

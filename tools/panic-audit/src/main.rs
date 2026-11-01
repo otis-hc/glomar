@@ -12,17 +12,17 @@ mod asymmetric;
 mod symmetric;
 
 use core::hint::black_box;
-use tachyon_crypto::aead::{self, Nonce};
-use tachyon_crypto::cipher::{self};
-use tachyon_crypto::digest::{self};
-use tachyon_crypto::key_wrap::{self, AesKek};
-use tachyon_crypto::rand::{self, Drbg, SecureRandom, SystemRandom};
-use tachyon_crypto::{cmac, rsa};
-use tachyon_crypto::{hkdf, hmac};
+use glomar::aead::{self, Nonce};
+use glomar::cipher::{self};
+use glomar::digest::{self};
+use glomar::key_wrap::{self, AesKek};
+use glomar::rand::{self, Drbg, SecureRandom, SystemRandom};
+use glomar::{cmac, rsa};
+use glomar::{hkdf, hmac};
 
 #[allow(unsafe_code, reason = "declares the undefined sentinel symbol")]
 unsafe extern "C" {
-    fn tachyon_panic_path_reachable() -> !;
+    fn glomar_panic_path_reachable() -> !;
 }
 
 #[panic_handler]
@@ -30,7 +30,7 @@ fn on_panic(_: &core::panic::PanicInfo<'_>) -> ! {
     #[allow(unsafe_code, reason = "calls the undefined sentinel symbol")]
     // SAFETY: never runs; any surviving call to it fails the link.
     unsafe {
-        tachyon_panic_path_reachable()
+        glomar_panic_path_reachable()
     }
 }
 
@@ -148,8 +148,8 @@ fn exercise_accessors() {
     let _ = black_box((cmac.key_len(), cmac.tag_len()));
     let _ = black_box(black_box(hmac::HMAC_SHA384).digest_algorithm());
     let _ = black_box(black_box(hmac::HMAC_SHA384).tag_len());
-    tachyon_crypto::init();
-    let _ = black_box(tachyon_crypto::try_fips_mode());
+    glomar::init();
+    let _ = black_box(glomar::try_fips_mode());
     let _ = black_box(black_box(hkdf::HKDF_SHA512).hmac_algorithm());
     let size = black_box(rsa::KeySize::Rsa4096);
     let _ = black_box((size.len(), size.is_empty()));
@@ -165,7 +165,7 @@ fn exercise_accessors() {
 }
 
 fn exercise_cpu() {
-    use tachyon_crypto::cpu;
+    use glomar::cpu;
     let _ = black_box(cpu::has_aes_gcm_hardware());
     for (_, backend) in cpu::backends() {
         black_box((backend.name(), backend.accel()));

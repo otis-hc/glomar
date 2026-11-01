@@ -26,7 +26,7 @@ aws_lc_rs signature::VerificationAlgorithm::verify takes untrusted::Input
 ring error::Unspecified From<untrusted::EndOfInput>
 aws_lc_rs error::Unspecified From<untrusted::EndOfInput>
 
-# AWS-LC internals and FIPS validation: any answer from tachyon would be untrue.
+# AWS-LC internals and FIPS validation: any answer from glomar would be untrue.
 # (`try_fips_mode` and `init` are kept, truthfully: always Err, and a no-op.)
 aws_lc_rs awslc_version no AWS-LC inside
 aws_lc_rs fips_version no AWS-LC inside

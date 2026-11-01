@@ -12,7 +12,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::{rand, signature::{self, Ed25519KeyPair, EcdsaKeyPair, KeyPair}};
+//! use glomar::{rand, signature::{self, Ed25519KeyPair, EcdsaKeyPair, KeyPair}};
 //!
 //! let rng = rand::SystemRandom::new();
 //! let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)?;
@@ -337,10 +337,10 @@ impl<B: AsRef<[u8]>> fmt::Debug for UnparsedPublicKey<B> {
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::encoding::AsDer;
-/// use tachyon_crypto::signature::{self, Ed25519KeyPair, KeyPair, ParsedPublicKey};
+/// use glomar::encoding::AsDer;
+/// use glomar::signature::{self, Ed25519KeyPair, KeyPair, ParsedPublicKey};
 ///
-/// let pkcs8 = Ed25519KeyPair::generate_pkcs8(&tachyon_crypto::rand::SystemRandom::new())?;
+/// let pkcs8 = Ed25519KeyPair::generate_pkcs8(&glomar::rand::SystemRandom::new())?;
 /// let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())?;
 /// let spki = key_pair.public_key().as_der()?;
 /// let peer = ParsedPublicKey::new(&signature::ED25519, spki.as_ref())?;

@@ -1,5 +1,5 @@
 //! Valgrind memcheck client requests for constant-time testing (the
-//! "ctgrind" technique), in `--cfg tachyon_audit` builds on x86-64 only.
+//! "ctgrind" technique), in `--cfg glomar_audit` builds on x86-64 only.
 //!
 //! [`poison`] marks secret bytes as undefined. Memcheck then reports every
 //! branch, memory address or syscall argument computed from them;

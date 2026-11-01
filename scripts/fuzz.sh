@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# Fuzzing, one target at a time.
-#
-#   scripts/fuzz.sh                  every target, 60 s each
-#   scripts/fuzz.sh 600              every target, 600 s each
-#   scripts/fuzz.sh 3600 x25519 ...  only the named targets
-#
-# New target: `cargo +nightly fuzz add <name>`, then write fuzz/fuzz_targets/<name>.rs.
-# Crashes land in fuzz/artifacts/<target>/; reproduce with
-# `cargo +nightly fuzz run <target> <artifact>`.
+# Usage: scripts/fuzz.sh [seconds per target, default 60] [target...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

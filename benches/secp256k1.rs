@@ -21,12 +21,12 @@ fn bench(c: &mut Criterion) {
     let mut group = group(c, "secp256k1");
     let msg = random::<32>();
 
-    if should_run("tachyon") {
-        agree!(group, "ECDH/Tachyon", tachyon_crypto::ECDH_P256K1);
+    if should_run("glomar") {
+        agree!(group, "ECDH/Glomar", glomar::ECDH_P256K1);
         ecdsa!(
             group,
-            "Tachyon",
-            tachyon_crypto,
+            "Glomar",
+            glomar,
             ECDSA_P256K1_SHA256_FIXED_SIGNING,
             ECDSA_P256K1_SHA256_FIXED,
             msg

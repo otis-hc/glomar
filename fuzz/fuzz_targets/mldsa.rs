@@ -14,10 +14,10 @@
 
 use aws_lc_rs::encoding::AsRawBytes as _;
 use aws_lc_rs::signature::{self as theirs, KeyPair as _};
+use glomar::encoding::AsRawBytes as _;
+use glomar::fuzzing;
+use glomar::signature::{self as ours, KeyPair as _};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::encoding::AsRawBytes as _;
-use tachyon_crypto::fuzzing;
-use tachyon_crypto::signature::{self as ours, KeyPair as _};
 
 fn flip(bytes: &mut [u8], flips: &[u8]) {
     bytes.iter_mut().zip(flips).for_each(|(b, f)| *b ^= f);

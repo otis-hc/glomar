@@ -10,10 +10,10 @@
 
 #![no_main]
 
+use glomar::encoding::AsRawBytes as _;
+use glomar::fuzzing;
+use glomar::signature::{self as ours, KeyPair as _};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::encoding::AsRawBytes as _;
-use tachyon_crypto::fuzzing;
-use tachyon_crypto::signature::{self as ours, KeyPair as _};
 
 const SETS: [(
     &ours::PqdsaSigningAlgorithm,

@@ -1,7 +1,7 @@
 [package]
 name = "jitter-dump"
 description = "Raw CPU-jitter samples for NIST SP 800-90B entropy assessment (dev-only)"
-version.workspace = true
+version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,7 +15,7 @@ test = false
 bench = false
 
 [dependencies]
-tachyon-crypto = { path = "../.." }
+glomar.workspace = true
 
 [lints]
 workspace = true

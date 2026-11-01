@@ -1,17 +1,30 @@
-# Tachyon Crypto
+# Glomar
+
+> [!CAUTION]
+> **No independent audit, not a stable release.** No third party has reviewed
+> this code, and while it is 0.x any release may break the API.
 
 Constant-time cryptography in pure Rust, with an API compatible with both
 [`ring`](https://github.com/briansmith/ring) and
 [`aws-lc-rs`](https://github.com/aws/aws-lc-rs).
 
-> [!CAUTION]
-> **Unaudited, pre-release.** Do not use it to protect real data yet.
+## The name
+
+The *Hughes Glomar Explorer* was built for the CIA, under a deep-sea mining
+cover story, to secretly raise the sunken Soviet submarine K-129 from about
+5 km down (Project Azorian, 1974). Asked about it under the Freedom of
+Information Act, the CIA would "neither confirm nor deny" that any records
+existed. Courts have accepted that answer since *Phillippi v. CIA* (1976), and
+it is still called a Glomar response.
+
+That is the aim here: secrets stay on the sea floor, and neither timing nor
+error paths confirm or deny anything about them.
 
 ## Highlights
 
 | | |
 |---|---|
-| **Pure Rust** | No C, no linked assembly, no build script. `unsafe` is denied crate-wide and allowed per item, with a reason (see [SECURITY.md](SECURITY.md#memory-safety-and-panics)). |
+| **Pure Rust** | No C, no linked assembly, no build script. `unsafe` is denied crate-wide and allowed per item, with a reason. |
 | **Proven arithmetic** | Field and scalar arithmetic for every curve is [fiat-crypto](https://github.com/mit-plv/fiat-crypto)'s generated Rust, machine-checked in Coq. |
 | **Constant time, checked on machine code** | Eight compiler configurations are disassembled and audited against Intel's DOIT instruction list, then run under Valgrind with tainted secrets. |
 | **No reachable panics** | Lints forbid panicking constructs; a link-time audit fails if any panic path survives optimisation. |
@@ -21,21 +34,20 @@ Constant-time cryptography in pure Rust, with an API compatible with both
 
 ## Getting started
 
-Tachyon is a drop-in replacement for either crate: module paths, types and
+Glomar is a drop-in replacement for either crate: module paths, types and
 signatures follow both.
 
 ```toml
-ring = { package = "tachyon-crypto", version = "0.0.1" }
+ring = { package = "glomar", version = "0.1.0" }
 # or
-aws-lc-rs = { package = "tachyon-crypto", version = "0.0.1" }
+aws-lc-rs = { package = "glomar", version = "0.1.0" }
 ```
 
 This holds for the algorithms implemented so far. Algorithms neither crate
 has (marked ★ below) sit next to the compatible ones, and their docs say so.
-Known API differences are listed under [Design decisions](#design-decisions)
-and in `tools/api-compat.allow`.
+Known API differences are listed under [Design decisions](#design-decisions).
 
-MSRV is Rust 1.89. A rustls provider lives in [`tachyon-rustls`](tachyon-rustls/README.md).
+MSRV is Rust 1.94. A rustls provider lives in [`glomar-rustls`](https://crates.io/crates/glomar-rustls).
 
 ### Features and configuration
 
@@ -43,15 +55,15 @@ MSRV is Rust 1.89. A rustls provider lives in [`tachyon-rustls`](tachyon-rustls/
 |---|---|---|---|
 | `std` | feature | on | Per-thread `rand::Drbg` behind `SystemRandom` ([Randomness](#randomness)). Off: `no_std`. |
 | `wasm-js` | feature | off | Web Crypto randomness on `wasm32-unknown-unknown` (browsers, workers, Node.js). |
-| `tachyon_rng="os"` / `"drbg"` | `--cfg` | — | Overrides the randomness source ([Randomness](#randomness)). |
-| `tachyon_static_dispatch` | `--cfg` | — | Disables runtime CPU detection; only target-enabled features are used. |
+| `glomar_rng="os"` / `"drbg"` | `--cfg` | — | Overrides the randomness source ([Randomness](#randomness)). |
+| `glomar_static_dispatch` | `--cfg` | — | Disables runtime CPU detection; only target-enabled features are used. |
 
 The `--cfg` options are not cargo features, so no dependency can switch them
 on for you. Set them in the application's `.cargo/config.toml`:
 
 ```toml
 [build]
-rustflags = ['--cfg', 'tachyon_rng="os"']
+rustflags = ['--cfg', 'glomar_rng="os"']
 ```
 
 ## Algorithms
@@ -209,13 +221,13 @@ Left out: the authenticated modes (dropped by draft-ietf-hpke-hpke) and
 
 ## Randomness
 
-Every random value tachyon draws itself (keys, nonces, IVs, blinding,
+Every random value glomar draws itself (keys, nonces, IVs, blinding,
 signature hedging) and every `SystemRandom` comes from one source:
 
 | Build | Default | Override (final binary only) |
 |---|---|---|
-| `std` (default) | Per-thread `rand::Drbg`: SP 800-90A `HMAC_DRBG`, reseeded from the OS before every request | `--cfg tachyon_rng="os"`: the OS CSPRNG directly |
-| `no_std` | The OS CSPRNG directly | `--cfg tachyon_rng="drbg"`: a fresh `Drbg` per call (slower: each collects CPU jitter) |
+| `std` (default) | Per-thread `rand::Drbg`: SP 800-90A `HMAC_DRBG`, reseeded from the OS before every request | `--cfg glomar_rng="os"`: the OS CSPRNG directly |
+| `no_std` | The OS CSPRNG directly | `--cfg glomar_rng="drbg"`: a fresh `Drbg` per call (slower: each collects CPU jitter) |
 
 `Drbg` is `HMAC_DRBG` with SHA-512 and prediction resistance, over-seeded from
 the OS and personalized with zero-credit CPU jitter, machine identifiers and
@@ -270,7 +282,7 @@ The tier is chosen per family:
    x86, `AT_HWCAP` on AArch64 Linux and Android. Elsewhere (macOS, Windows,
    the BSDs) only target features count; Apple's AArch64 targets enable all
    of the above.
-3. `--cfg tachyon_static_dispatch` turns runtime detection off entirely. Use it
+3. `--cfg glomar_static_dispatch` turns runtime detection off entirely. Use it
    when the build targets exactly the machine it runs on.
 
 Other architectures use the software implementations.
@@ -280,14 +292,9 @@ Other architectures use the software implementations.
 > extension (`VSHA512RNDS2`, `VSHA512MSG1`, `VSHA512MSG2`). That is an absence
 > of a guarantee, not a known leak; the extension is used where available.
 
-## Design decisions
-
-These are deliberate, not bugs. [SECURITY.md](SECURITY.md) has the full
-security rationale.
-
 ### Differences from `ring` and `aws-lc-rs`
 
-| Area | Tachyon behaviour |
+| Area | Glomar behaviour |
 |---|---|
 | Signature nonces | Hedged, not purely deterministic: Ed25519 / Ed448 per draft-irtf-cfrg-det-sigs-with-noise-05 §3, ECDSA per §4 on top of RFC 6979. Falls back to the deterministic nonce if the RNG fails. |
 | `EcdsaKeyPair` | Follows `ring` 0.17: `from_pkcs8` and `from_private_key_and_public_key` take an RNG (`aws-lc-rs`'s don't). |
@@ -309,7 +316,7 @@ security rationale.
 - **3DES:** withdrawn, and not constant time without bitslicing.
 - **`untrusted` types** in any signature.
 - **AWS-LC / FIPS introspection** (`awslc_version`, `fips_version`, NIDs),
-  which tachyon could only answer falsely. `try_fips_mode` always fails;
+  which glomar could only answer falsely. `try_fips_mode` always fails;
   `init` does nothing.
 
 ### Seeds in, randomness never
@@ -324,8 +331,6 @@ nonce — is never an input, since reusing one leaks the shared secret or the
 key. `SecureRandom` stays sealed, so callers cannot supply their own
 "randomness". secp256r1, secp384r1 and secp521r1 are P-256, P-384 and P-521
 and have no separate API.
-
-## Development
 
 ### Verification
 
@@ -348,14 +353,14 @@ qemu-user, the Debian cross toolchains for AArch64, s390x and PowerPC
 Criterion benches, one per algorithm family:
 
 ```sh
-scripts/bench.sh --bench aes      # tachyon only
+scripts/bench.sh --bench aes      # glomar only
 BENCH_TARGET=all scripts/bench.sh # every provider, every bench
-BENCH_TARGET=tachyon,ring scripts/bench.sh --bench p256
+BENCH_TARGET=glomar,ring scripts/bench.sh --bench p256
 ```
 
-`BENCH_TARGET` is a comma-separated list of `tachyon` (default), `ring`,
+`BENCH_TARGET` is a comma-separated list of `glomar` (default), `ring`,
 `aws-lc`, `rustcrypto`, `dalek` or `all`. The script builds with
-`--cfg tachyon_rng="os"` so all providers draw from the OS CSPRNG; a plain
+`--cfg glomar_rng="os"` so all providers draw from the OS CSPRNG; a plain
 `cargo bench` refuses to run.
 
 | Bench | `ring` | `aws-lc-rs` | RustCrypto / dalek |
@@ -376,20 +381,17 @@ BENCH_TARGET=tachyon,ring scripts/bench.sh --bench p256
 `slh-dsa`, `x448` and `ed448-goldilocks` are unaudited or pre-release, for
 speed comparison only; its `rsa` (open Marvin advisory) is left out.
 
-## Security
-
-See [SECURITY.md](SECURITY.md) for the threat model, what is guaranteed and
-how, and how to report a vulnerability.
-
 ## License
 
-[0BSD](https://opensource.org/license/0bsd). Unless you explicitly state
-otherwise, any contribution intentionally submitted for inclusion in this
-crate shall be licensed as above, without any additional terms or conditions.
+Licensed under either [0BSD](https://opensource.org/license/0bsd) or
+[Apache-2.0](https://opensource.org/license/apache-2-0), at your option. Unless
+you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this crate shall be licensed as above, without any additional
+terms or conditions.
 
 Vendored code and test vectors keep their upstream licenses, next to them in
 `vendor/` and `vectors/`.
 
-Tachyon Crypto is an independent project, not affiliated with or endorsed by
+Glomar is an independent project, not affiliated with or endorsed by
 the developers of `ring` or AWS-LC. Those names are used only to describe
 compatibility.

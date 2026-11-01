@@ -10,7 +10,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::digest;
+//! use glomar::digest;
 //!
 //! let one_shot = digest::digest(&digest::SHA256, b"hello, world");
 //!

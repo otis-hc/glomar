@@ -10,9 +10,9 @@ mod common;
 
 use common::{group, random, should_run};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use glomar::encoding::AsDer as _;
+use glomar::rsa::{KeyPair, KeySize};
 use std::hint::black_box;
-use tachyon_crypto::encoding::AsDer as _;
-use tachyon_crypto::rsa::{KeyPair, KeySize};
 
 /// Signs and verifies `$msg` through `$krate`'s `ring`-shaped RSA API.
 macro_rules! rsa {
@@ -44,8 +44,8 @@ fn bench(c: &mut Criterion) {
     for (size, bits) in [(KeySize::Rsa2048, 2048), (KeySize::Rsa3072, 3072)] {
         let pkcs8 = KeyPair::generate(size).unwrap().as_der().unwrap();
 
-        if should_run("tachyon") {
-            rsa!(group, "Tachyon", tachyon_crypto, size, bits, pkcs8, msg);
+        if should_run("glomar") {
+            rsa!(group, "Glomar", glomar, size, bits, pkcs8, msg);
         }
         if should_run("ring") {
             rsa!(group, "Ring", ring, size, bits, pkcs8, msg);

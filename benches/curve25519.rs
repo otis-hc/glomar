@@ -60,9 +60,9 @@ fn bench(c: &mut Criterion) {
     let mut group = group(c, "Curve25519");
     let (seed, msg) = (random::<32>(), random::<32>());
 
-    if should_run("tachyon") {
-        agree!(group, "X25519/Tachyon", tachyon_crypto::X25519);
-        ed25519!(group, "Tachyon", tachyon_crypto, seed, msg);
+    if should_run("glomar") {
+        agree!(group, "X25519/Glomar", glomar::X25519);
+        ed25519!(group, "Glomar", glomar, seed, msg);
     }
     if should_run("ring") {
         agree!(group, "X25519/Ring", ring::X25519);

@@ -22,25 +22,25 @@ fn bench(c: &mut Criterion) {
         let mut buf = random_vec(size);
         group.throughput(bytes(size));
 
-        if should_run("tachyon") {
+        if should_run("glomar") {
             seal!(
                 group,
-                "AES-128-GCM/Tachyon",
-                tachyon_crypto::AES_128_GCM,
+                "AES-128-GCM/Glomar",
+                glomar::AES_128_GCM,
                 &key128,
                 buf
             );
             seal!(
                 group,
-                "AES-256-GCM/Tachyon",
-                tachyon_crypto::AES_256_GCM,
+                "AES-256-GCM/Glomar",
+                glomar::AES_256_GCM,
                 &key256,
                 buf
             );
             seal!(
                 group,
-                "AES-256-GCM-SIV/Tachyon",
-                tachyon_crypto::AES_256_GCM_SIV,
+                "AES-256-GCM-SIV/Glomar",
+                glomar::AES_256_GCM_SIV,
                 &key256,
                 buf
             );

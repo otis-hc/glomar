@@ -1,7 +1,9 @@
-//! A [rustls] [`CryptoProvider`] backed by [`tachyon_crypto`], laid out as
+//! A [rustls] [`CryptoProvider`] backed by [`glomar`], laid out as
 //! rustls's own `aws_lc_rs` and `ring` providers.
 //!
-//! Supports TLS 1.3 and 1.2, with every IANA-registered algorithm tachyon
+//! **Status: no independent audit, and 0.x, so any release may break the API.**
+//!
+//! Supports TLS 1.3 and 1.2, with every IANA-registered algorithm glomar
 //! implements that rustls can negotiate:
 //!
 //! - TLS 1.3 cipher suites: AES-GCM, ChaCha20-Poly1305, AES-CCM and
@@ -17,7 +19,7 @@
 //!   (draft-ietf-tls-mldsa) and SLH-DSA (draft-reddy-tls-slhdsa), for both
 //!   signing and verification. Keys with RSASSA-PSS parameters
 //!   (`rsa_pss_pss_*`) verify only.
-//! - [`hpke`] for Encrypted Client Hello (over [`tachyon_crypto::hpke`]),
+//! - [`hpke`] for Encrypted Client Hello (over [`glomar::hpke`]),
 //!   and a session [`Ticketer`].
 //!
 //! [`default_provider`] leaves out what IANA does not recommend or only an
@@ -31,7 +33,7 @@
 //! # Example
 //!
 //! ```
-//! tachyon_rustls::default_provider()
+//! glomar_rustls::default_provider()
 //!     .install_default()
 //!     .expect("no other provider installed");
 //! ```
@@ -173,7 +175,7 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 
 /// The provider with [`DEFAULT_CIPHER_SUITES`], [`DEFAULT_KX_GROUPS`] and
 /// [`DEFAULT_SIG_ALGS`]; every primitive rustls uses comes from
-/// [`tachyon_crypto`].
+/// [`glomar`].
 ///
 /// # Example
 ///
@@ -181,10 +183,10 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 ///
 /// ```
 /// let provider = rustls::crypto::CryptoProvider {
-///     cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
-///     kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
-///     signature_verification_algorithms: tachyon_rustls::SUPPORTED_SIG_ALGS,
-///     ..tachyon_rustls::default_provider()
+///     cipher_suites: glomar_rustls::ALL_CIPHER_SUITES.to_vec(),
+///     kx_groups: glomar_rustls::ALL_KX_GROUPS.to_vec(),
+///     signature_verification_algorithms: glomar_rustls::SUPPORTED_SIG_ALGS,
+///     ..glomar_rustls::default_provider()
 /// };
 /// ```
 #[must_use]
@@ -203,7 +205,7 @@ struct SecureRandom;
 
 impl crypto::SecureRandom for SecureRandom {
     fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed> {
-        tachyon_crypto::rand::fill(buf).map_err(|_| GetRandomFailed)
+        glomar::rand::fill(buf).map_err(|_| GetRandomFailed)
     }
 }
 

@@ -9,9 +9,9 @@
 
 #![no_main]
 
+use glomar::fuzzing;
+use glomar::signature::{self as ours, KeyPair as _};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::fuzzing;
-use tachyon_crypto::signature::{self as ours, KeyPair as _};
 
 fuzz_target!(
     |input: ([u8; 56], [u8; 56], [u8; 56], [u8; 57], Vec<u8>, Vec<u8>)| {

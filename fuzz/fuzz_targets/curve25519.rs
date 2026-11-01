@@ -10,10 +10,10 @@
 
 #![no_main]
 
+use glomar::fuzzing;
+use glomar::signature::{self as ours, KeyPair as _};
 use libfuzzer_sys::fuzz_target;
 use ring::signature::{self as theirs, KeyPair as _};
-use tachyon_crypto::fuzzing;
-use tachyon_crypto::signature::{self as ours, KeyPair as _};
 
 fuzz_target!(|input: ([u8; 32], [u8; 32], Vec<u8>, [u8; 32], [u8; 64])| {
     let (secret, u, msg, key_flips, sig_flips) = input;

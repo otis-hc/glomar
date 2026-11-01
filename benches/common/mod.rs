@@ -6,9 +6,9 @@ use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, Throughput};
 use rand::RngExt as _;
 
-// Tachyon draws from the OS CSPRNG, as the other providers do. Clippy
+// Glomar draws from the OS CSPRNG, as the other providers do. Clippy
 // builds the benches without running them.
-#[cfg(not(any(tachyon_rng = "os", clippy)))]
+#[cfg(not(any(glomar_rng = "os", clippy)))]
 compile_error!("run benches with scripts/bench.sh");
 
 pub(crate) type Group<'a> = BenchmarkGroup<'a, WallTime>;
@@ -17,12 +17,12 @@ pub(crate) type Group<'a> = BenchmarkGroup<'a, WallTime>;
 /// record and a file.
 pub(crate) const SIZES: [usize; 4] = [64, 1024, 16 * 1024, 1024 * 1024];
 
-/// Whether `BENCH_TARGET` (comma-separated, default `tachyon`) selects
-/// `provider`: `tachyon`, `ring`, `aws-lc`, `rustcrypto`, `dalek` or `all`.
+/// Whether `BENCH_TARGET` (comma-separated, default `glomar`) selects
+/// `provider`: `glomar`, `ring`, `aws-lc`, `rustcrypto`, `dalek` or `all`.
 /// A provider without the algorithm, or not built for this target, is
 /// skipped regardless.
 pub(crate) fn should_run(provider: &str) -> bool {
-    let var = std::env::var("BENCH_TARGET").unwrap_or_else(|_| "tachyon".to_owned());
+    let var = std::env::var("BENCH_TARGET").unwrap_or_else(|_| "glomar".to_owned());
     var.split(',')
         .map(str::trim)
         .any(|t| t.eq_ignore_ascii_case("all") || t.eq_ignore_ascii_case(provider))

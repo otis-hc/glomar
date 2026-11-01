@@ -1,25 +1,12 @@
 #!/usr/bin/env bash
-# Rebuilds vendor/ (fiat-crypto code that ships) and vectors/
-# (test data that does not) from pinned upstream commits.
+# Rebuilds vendor/ and vectors/ from pinned upstream; --check diffs instead.
 #
-#   tools/vendor.sh          regenerate vendor/ and vectors/
-#   tools/vendor.sh --check  regenerate into a temp dir and diff
+# Usage: FIAT_GENERATOR=<standalone-sid.zip> tools/vendor.sh [--check]
 #
-# The one transformation of fiat-crypto's generated Rust deletes its
-# `#[allow(...)]` attribute lines, which have no `reason` (the crate forbids
-# that); src/fiat.rs re-allows the same lints with one. No other line
-# changes; vendor/UPSTREAM.sha256 pins the originals.
-#
-# fiat-crypto publishes no Rust for FIAT_GENERATED's moduli, so its generator
-# makes them: the `standalone-sid` artifact of the CI run that checked every
-# proof at FIAT_COMMIT. GitHub serves artifacts only to signed-in users, so
-# download it from the run page and pass its path:
-#
-#   FIAT_GENERATOR=~/Downloads/standalone-sid.zip tools/vendor.sh
-#
-# Before it generates anything, it must reproduce every FIAT_FILES file byte
-# for byte, bar the header line naming the binary. It runs in Docker, without
-# network, on Debian sid (it links glibc 2.42).
+# FIAT_GENERATOR is the artifact of the CI run that checked fiat's proofs at
+# FIAT_COMMIT; it must reproduce every FIAT_FILES file before generating the
+# moduli fiat does not publish. The only change to fiat's Rust deletes its
+# reason-less `#[allow(...)]` lines; src/fiat.rs re-allows them with one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

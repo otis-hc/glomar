@@ -2,15 +2,19 @@
 //! (fiat-crypto) field arithmetic for elliptic curves, and a
 //! [`ring`]-compatible API.
 //!
+//! Named after the *Hughes Glomar Explorer*, the ship the CIA built to raise a
+//! Soviet submarine in secret (Project Azorian), and the "neither confirm nor
+//! deny" Glomar response that came out of it.
+//!
 //! Module paths and types mirror `ring` 0.17 and `aws-lc-rs` 1.x, so existing
 //! code can switch with a dependency rename:
 //!
 //! ```toml
-//! ring = { package = "tachyon-crypto", version = "0.0.1" }
+//! ring = { package = "glomar", version = "0.1.0" }
 //! ```
 //!
-//! **Status: unaudited.** See `SECURITY.md` for what is and is not
-//! guaranteed.
+//! **Status: no independent audit, and 0.x, so any release may break the API.**
+//! See `SECURITY.md` for what is and is not guaranteed.
 //!
 //! [`ring`]: https://docs.rs/ring
 
@@ -81,20 +85,20 @@ mod sha2;
 mod slhdsa;
 mod weierstrass;
 
-/// Does nothing: tachyon needs no initialization. As in `aws-lc-rs`.
+/// Does nothing: glomar needs no initialization. As in `aws-lc-rs`.
 pub const fn init() {}
 
-/// Whether tachyon runs as a FIPS-validated module: it never does. As in
+/// Whether glomar runs as a FIPS-validated module: it never does. As in
 /// `aws-lc-rs`.
 ///
 /// # Errors
 ///
-/// Always, as tachyon has no FIPS validation.
+/// Always, as glomar has no FIPS validation.
 pub const fn try_fips_mode() -> Result<(), &'static str> {
     Err("FIPS mode not enabled!")
 }
 
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 pub mod audit;
 #[cfg(fuzzing)]
 pub mod fuzzing;

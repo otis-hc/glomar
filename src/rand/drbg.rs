@@ -47,12 +47,12 @@ const JITTER_SAMPLES: usize = 256;
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::rand::{Drbg, SecureRandom};
+/// use glomar::rand::{Drbg, SecureRandom};
 ///
 /// let rng = Drbg::new()?;
 /// let mut key = [0u8; 32];
 /// rng.fill(&mut key)?;
-/// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+/// # Ok::<(), glomar::error::Unspecified>(())
 /// ```
 pub struct Drbg(RefCell<HmacDrbg>);
 
@@ -79,12 +79,12 @@ impl Drbg {
     /// # Example
     ///
     /// ```
-    /// use tachyon_crypto::rand::{Drbg, SecureRandom};
+    /// use glomar::rand::{Drbg, SecureRandom};
     ///
     /// let rng = Drbg::with_personalization(b"build-server-7 / job 4211")?;
     /// let mut nonce = [0u8; 12];
     /// rng.fill(&mut nonce)?;
-    /// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+    /// # Ok::<(), glomar::error::Unspecified>(())
     /// ```
     pub fn with_personalization(personalization: &[u8]) -> Result<Self, Unspecified> {
         if !u64::try_from(personalization.len()).is_ok_and(|len| len <= MAX_PERSONALIZATION) {

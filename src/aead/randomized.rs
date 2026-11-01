@@ -17,13 +17,13 @@ use core::ops::RangeFrom;
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::aead::{self, Aad, RandomizedNonceKey};
+/// use glomar::aead::{self, Aad, RandomizedNonceKey};
 ///
 /// let key = RandomizedNonceKey::new(&aead::AES_256_GCM, &[0x42; 32])?;
 /// let mut in_out = b"hello, world".to_vec();
 /// let nonce = key.seal_in_place_append_tag(Aad::empty(), &mut in_out)?;
 /// assert_eq!(key.open_in_place(nonce, Aad::empty(), &mut in_out)?, b"hello, world");
-/// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+/// # Ok::<(), glomar::error::Unspecified>(())
 /// ```
 pub struct RandomizedNonceKey {
     key: UnboundKey,

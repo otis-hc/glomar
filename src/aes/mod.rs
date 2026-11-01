@@ -263,7 +263,7 @@ impl Aes {
     }
 }
 
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 impl Aes {
     /// The bitsliced implementation, if this build has it.
     pub(crate) fn soft(key: &[u8]) -> Option<Self> {
@@ -273,7 +273,7 @@ impl Aes {
 }
 
 /// The bitsliced S-box, for `tools/ct-audit`.
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 pub(crate) const fn sbox(mut planes: [u64; 8]) -> [u64; 8] {
     soft::sub_bytes(&mut planes);
     planes

@@ -22,11 +22,11 @@ fn bench(c: &mut Criterion) {
         let mut buf = random_vec(size);
         group.throughput(bytes(size));
 
-        if should_run("tachyon") {
+        if should_run("glomar") {
             seal!(
                 group,
-                "ChaCha20-Poly1305/Tachyon",
-                tachyon_crypto::CHACHA20_POLY1305,
+                "ChaCha20-Poly1305/Glomar",
+                glomar::CHACHA20_POLY1305,
                 &key,
                 buf
             );

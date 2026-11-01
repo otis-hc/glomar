@@ -3,17 +3,17 @@
 use crate::{Buffer, opaque_len, opaque_slice};
 use core::hint::black_box;
 use core::num::NonZeroU32;
-use tachyon_crypto::aead::{self, Nonce, UnboundKey, chacha20_poly1305_openssh as openssh, quic};
-use tachyon_crypto::cipher::{
+use glomar::aead::{self, Nonce, UnboundKey, chacha20_poly1305_openssh as openssh, quic};
+use glomar::cipher::{
     self, DecryptingKey, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
     PaddedBlockEncryptingKey, StreamingDecryptingKey, StreamingEncryptingKey, UnboundCipherKey,
 };
-use tachyon_crypto::digest::{self, Context, ParallelXofContext, XofContext};
-use tachyon_crypto::error::Unspecified;
-use tachyon_crypto::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
-use tachyon_crypto::rand::SystemRandom;
-use tachyon_crypto::{cmac, constant_time, gmac, iv, kmac};
-use tachyon_crypto::{hkdf, hmac, pbkdf2};
+use glomar::digest::{self, Context, ParallelXofContext, XofContext};
+use glomar::error::Unspecified;
+use glomar::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
+use glomar::rand::SystemRandom;
+use glomar::{cmac, constant_time, gmac, iv, kmac};
+use glomar::{hkdf, hmac, pbkdf2};
 
 pub(super) fn exercise_digest() {
     let data = [0x5au8; 300];
@@ -473,11 +473,11 @@ pub(super) fn exercise_parallel_xof() {
 }
 
 pub(super) fn exercise_kdf() {
-    use tachyon_crypto::kdf::{
+    use glomar::kdf::{
         self, KbkdfCtrHmacAlgorithmId as Kb, SskdfDigestAlgorithmId as Sd,
         SskdfHmacAlgorithmId as Sh,
     };
-    use tachyon_crypto::tls_prf;
+    use glomar::tls_prf;
     let data = [0x5au8; 300];
     let mut out = [0u8; 300];
     let out = black_box(&mut out[..])

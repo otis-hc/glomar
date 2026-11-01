@@ -34,10 +34,10 @@ fn bench(c: &mut Criterion) {
         let msg = random_vec(size);
         group.throughput(bytes(size));
 
-        if should_run("tachyon") {
-            digest!(group, "SHA-256/Tachyon", tachyon_crypto::SHA256, msg);
-            digest!(group, "SHA-512/Tachyon", tachyon_crypto::SHA512, msg);
-            digest!(group, "SHA3-256/Tachyon", tachyon_crypto::SHA3_256, msg);
+        if should_run("glomar") {
+            digest!(group, "SHA-256/Glomar", glomar::SHA256, msg);
+            digest!(group, "SHA-512/Glomar", glomar::SHA512, msg);
+            digest!(group, "SHA3-256/Glomar", glomar::SHA3_256, msg);
         }
         if should_run("ring") {
             digest!(group, "SHA-256/Ring", ring::SHA256, msg);

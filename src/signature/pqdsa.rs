@@ -264,8 +264,8 @@ impl fmt::Debug for PqdsaPublicKey {
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::encoding::AsDer;
-/// use tachyon_crypto::signature::{KeyPair, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_44, ML_DSA_44_SIGNING};
+/// use glomar::encoding::AsDer;
+/// use glomar::signature::{KeyPair, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_44, ML_DSA_44_SIGNING};
 ///
 /// let key_pair = PqdsaKeyPair::generate(&ML_DSA_44_SIGNING)?;
 /// let mut signature = [0; 2420];

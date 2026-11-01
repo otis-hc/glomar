@@ -503,9 +503,9 @@ dependencies = [
 
 [[package]]
 name = "ct-audit"
-version = "0.0.1"
+version = "0.0.0"
 dependencies = [
- "tachyon-crypto",
+ "glomar",
 ]
 
 [[package]]
@@ -816,6 +816,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "glomar"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "aes-gcm-siv",
+ "aes-kw",
+ "aes-siv",
+ "aws-lc-rs",
+ "cbc",
+ "ccm",
+ "cfb-mode",
+ "chacha20",
+ "chacha20poly1305",
+ "cmac",
+ "criterion",
+ "ctr",
+ "ecb",
+ "ed25519-dalek",
+ "ed448-goldilocks",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac",
+ "k256",
+ "ml-dsa",
+ "ml-kem",
+ "ocb3",
+ "p256",
+ "p384",
+ "p521",
+ "poly1305",
+ "rand",
+ "ring",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "sha3 0.12.0",
+ "shake",
+ "slh-dsa",
+ "x25519-dalek",
+ "x448",
+]
+
+[[package]]
+name = "glomar-rustls"
+version = "0.1.0"
+dependencies = [
+ "glomar",
+ "rand",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -904,9 +960,9 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jitter-dump"
-version = "0.0.1"
+version = "0.0.0"
 dependencies = [
- "tachyon-crypto",
+ "glomar",
 ]
 
 [[package]]
@@ -1161,9 +1217,9 @@ dependencies = [
 
 [[package]]
 name = "panic-audit"
-version = "0.0.1"
+version = "0.0.0"
 dependencies = [
- "tachyon-crypto",
+ "glomar",
 ]
 
 [[package]]
@@ -1695,62 +1751,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "tachyon-crypto"
-version = "0.0.1"
-dependencies = [
- "aes",
- "aes-gcm",
- "aes-gcm-siv",
- "aes-kw",
- "aes-siv",
- "aws-lc-rs",
- "cbc",
- "ccm",
- "cfb-mode",
- "chacha20",
- "chacha20poly1305",
- "cmac",
- "criterion",
- "ctr",
- "ecb",
- "ed25519-dalek",
- "ed448-goldilocks",
- "getrandom 0.4.3",
- "hkdf",
- "hmac",
- "k256",
- "ml-dsa",
- "ml-kem",
- "ocb3",
- "p256",
- "p384",
- "p521",
- "poly1305",
- "rand",
- "ring",
- "serde_json",
- "sha1",
- "sha2",
- "sha3 0.12.0",
- "shake",
- "slh-dsa",
- "x25519-dalek",
- "x448",
-]
-
-[[package]]
-name = "tachyon-rustls"
-version = "0.0.1"
-dependencies = [
- "rand",
- "rcgen",
- "rustls",
- "serde_json",
- "tachyon-crypto",
- "zeroize",
 ]
 
 [[package]]

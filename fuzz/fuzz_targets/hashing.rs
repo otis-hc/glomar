@@ -5,10 +5,10 @@
 
 #![no_main]
 
+use glomar::digest::{self, Algorithm, XofAlgorithm, XofContext};
 use libfuzzer_sys::fuzz_target;
 use sha2::Digest as _;
 use shake::digest::{ExtendableOutput, Update, XofReader as _};
-use tachyon_crypto::digest::{self, Algorithm, XofAlgorithm, XofContext};
 
 fn ours(algorithm: &'static Algorithm, msg: &[u8], cut: usize) -> Vec<u8> {
     let mut ctx = digest::Context::new(algorithm);

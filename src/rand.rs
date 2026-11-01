@@ -5,14 +5,14 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::rand::{self, SecureRandom, SystemRandom};
+//! use glomar::rand::{self, SecureRandom, SystemRandom};
 //!
 //! let rng = SystemRandom::new();
 //! let mut nonce = [0u8; 12];
 //! rng.fill(&mut nonce)?;
 //!
 //! let key: [u8; 32] = rand::generate(&rng)?.expose();
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::error::Unspecified;
@@ -101,8 +101,8 @@ pub fn fill(dest: &mut [u8]) -> Result<(), Unspecified> {
 ///   first use;
 /// - without it, the operating system's CSPRNG, via `getrandom`.
 ///
-/// The final binary can override either with `--cfg tachyon_rng="os"`
-/// (always the operating system) or `--cfg tachyon_rng="drbg"` (without
+/// The final binary can override either with `--cfg glomar_rng="os"`
+/// (always the operating system) or `--cfg glomar_rng="drbg"` (without
 /// `std`: a fresh [`Drbg`] per call, which collects jitter each time).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemRandom(());
@@ -121,7 +121,7 @@ impl sealed::SecureRandom for SystemRandom {
     }
 }
 
-#[cfg(all(feature = "std", not(tachyon_rng = "os")))]
+#[cfg(all(feature = "std", not(glomar_rng = "os")))]
 fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
     std::thread_local! {
         static DRBG: core::cell::OnceCell<Drbg> = const { core::cell::OnceCell::new() };
@@ -139,15 +139,12 @@ fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
     .unwrap_or_else(|_| Drbg::new()?.fill(dest))
 }
 
-#[cfg(all(not(feature = "std"), tachyon_rng = "drbg"))]
+#[cfg(all(not(feature = "std"), glomar_rng = "drbg"))]
 fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
     Drbg::new()?.fill(dest)
 }
 
-#[cfg(any(
-    tachyon_rng = "os",
-    all(not(feature = "std"), not(tachyon_rng = "drbg"))
-))]
+#[cfg(any(glomar_rng = "os", all(not(feature = "std"), not(glomar_rng = "drbg"))))]
 fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
     os_fill(dest)
 }

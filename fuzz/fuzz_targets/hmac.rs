@@ -5,8 +5,8 @@
 #![no_main]
 
 use ::hmac::{Mac as _, SimpleHmac, digest::KeyInit as _};
+use glomar::hmac::{self as ours, Algorithm};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::hmac::{self as ours, Algorithm};
 
 fn theirs<D>(key: &[u8], msg: &[u8]) -> Vec<u8>
 where

@@ -104,43 +104,31 @@ struct Keys {
     siv: [u8; 64],
 }
 
-fn tachyon(group: &mut Group<'_>, keys: &Keys, buf: &mut Vec<u8>) {
-    use tachyon_crypto::{aead::Nonce, gmac};
+fn glomar(group: &mut Group<'_>, keys: &Keys, buf: &mut Vec<u8>) {
+    use glomar::{aead::Nonce, gmac};
 
+    seal!(group, "CCM/Glomar", glomar::AES_256_CCM, &keys.aes, buf);
+    seal!(group, "OCB/Glomar", glomar::AES_256_OCB, &keys.aes, buf);
     seal!(
         group,
-        "CCM/Tachyon",
-        tachyon_crypto::AES_256_CCM,
-        &keys.aes,
-        buf
-    );
-    seal!(
-        group,
-        "OCB/Tachyon",
-        tachyon_crypto::AES_256_OCB,
-        &keys.aes,
-        buf
-    );
-    seal!(
-        group,
-        "SIV-CMAC/Tachyon",
-        tachyon_crypto::AES_SIV_CMAC_512,
+        "SIV-CMAC/Glomar",
+        glomar::AES_SIV_CMAC_512,
         &keys.siv,
         buf
     );
     encrypt!(
         group,
-        "XTS/Tachyon",
-        tachyon_crypto::AES_256_XTS,
+        "XTS/Glomar",
+        glomar::AES_256_XTS,
         xts,
         &keys.xts,
         buf,
         Iv128([0; 16].into())
     );
-    shared!(group, "Tachyon", tachyon_crypto, &keys.aes, buf);
+    shared!(group, "Glomar", glomar, &keys.aes, buf);
 
     let key = gmac::Key::new(gmac::AES_256, &keys.aes).unwrap();
-    group.bench_function(BenchmarkId::new("GMAC/Tachyon", buf.len()), |b| {
+    group.bench_function(BenchmarkId::new("GMAC/Glomar", buf.len()), |b| {
         b.iter(|| gmac::sign(&key, Nonce::assume_unique_for_key([0; 12]), black_box(buf)));
     });
 }
@@ -171,8 +159,8 @@ fn bench(c: &mut Criterion) {
         let mut buf = random_vec(size);
         group.throughput(bytes(size));
 
-        if should_run("tachyon") {
-            tachyon(&mut group, &keys, &mut buf);
+        if should_run("glomar") {
+            glomar(&mut group, &keys, &mut buf);
         }
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if should_run("aws-lc") {
@@ -185,8 +173,8 @@ fn bench(c: &mut Criterion) {
 
     let plaintext = random::<32>();
     group.throughput(bytes(plaintext.len()));
-    if should_run("tachyon") {
-        wrap!(group, "KW/Tachyon", tachyon_crypto, &keys.aes, &plaintext);
+    if should_run("glomar") {
+        wrap!(group, "KW/Glomar", glomar, &keys.aes, &plaintext);
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if should_run("aws-lc") {

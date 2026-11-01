@@ -1,7 +1,7 @@
-//! Constant-time audit binary, built with `--cfg tachyon_audit`.
+//! Constant-time audit binary, built with `--cfg glomar_audit`.
 //!
 //! Under Valgrind, it runs every kernel and operation of
-//! `tachyon_crypto::audit` with tainted secrets: memcheck then reports any
+//! `glomar::audit` with tainted secrets: memcheck then reports any
 //! branch, memory address or syscall argument computed from them.
 //! `tools/asm-audit.py` inspects the same binary's machine code.
 //!
@@ -12,19 +12,17 @@ use core::hint::black_box;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    if !tachyon_crypto::audit::running_on_valgrind() {
+    if !glomar::audit::running_on_valgrind() {
         return ExitCode::FAILURE;
     }
     let (mut secret, mut public) = ([0u8; 64], [0u8; 32]);
-    if tachyon_crypto::rand::fill(&mut secret).is_err()
-        || tachyon_crypto::rand::fill(&mut public).is_err()
-    {
+    if glomar::rand::fill(&mut secret).is_err() || glomar::rand::fill(&mut public).is_err() {
         return ExitCode::FAILURE;
     }
-    tachyon_crypto::audit::poison(&mut secret);
-    let mut scratch = vec![0; tachyon_crypto::audit::SCRATCH_LEN];
-    let mut outputs = tachyon_crypto::audit::run(&secret, &public, &mut scratch);
-    tachyon_crypto::audit::unpoison(&mut outputs);
+    glomar::audit::poison(&mut secret);
+    let mut scratch = vec![0; glomar::audit::SCRATCH_LEN];
+    let mut outputs = glomar::audit::run(&secret, &public, &mut scratch);
+    glomar::audit::unpoison(&mut outputs);
     black_box(outputs);
 
     #[cfg(feature = "probe")]
@@ -41,7 +39,7 @@ mod probe {
         let mut out = kernel_probe_branch(first)
             ^ op_probe_division(u64::from(second))
             ^ op_probe_indirect(u64::from(first), black_box(u64::reverse_bits));
-        tachyon_crypto::audit::unpoison(&mut out);
+        glomar::audit::unpoison(&mut out);
         out
     }
 

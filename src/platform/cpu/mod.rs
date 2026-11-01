@@ -10,7 +10,7 @@
 //!   on `AArch64` Linux and Android with the kernel's `AT_HWCAP`. Elsewhere
 //!   (e.g. macOS, whose targets enable every feature used here) only target
 //!   features count.
-//! - `--cfg tachyon_static_dispatch` turns runtime detection off: only what
+//! - `--cfg glomar_static_dispatch` turns runtime detection off: only what
 //!   the target enables is used, and the detection code is not compiled in.
 //!
 //! Miri cannot run CPUID or read the auxiliary vector, so under Miri only
@@ -35,13 +35,13 @@ pub(crate) use detect::hwcap;
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "linux", target_os = "android"),
-    not(tachyon_static_dispatch),
+    not(glomar_static_dispatch),
     not(miri)
 ))]
 use detect::{arm, detected};
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(tachyon_static_dispatch),
+    not(glomar_static_dispatch),
     not(miri)
 ))]
 use detect::{bits, detected};
@@ -230,10 +230,10 @@ macro_rules! families {
 macro_rules! family {
     // `get` runs detection where one of the family's architectures does.
     (@get $family:ident [x86] { $($body:tt)* }) => {
-        family!(@get $family (all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri))) { $($body)* });
+        family!(@get $family (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri))) { $($body)* });
     };
     (@get $family:ident [x86, arm] { $($body:tt)* }) => {
-        family!(@get $family (any(all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri)), all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(tachyon_static_dispatch), not(miri)))) { $($body)* });
+        family!(@get $family (any(all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri)), all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch), not(miri)))) { $($body)* });
     };
     (@get $family:ident ($($rt:tt)*) { $($body:tt)* }) => {
         impl $family {
@@ -255,13 +255,13 @@ macro_rules! family {
     // what its target features are predicated on.
     (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident x86 $($spec:tt)* } $($rest:tt)*) => {
         family!(@tier $family $soft [$($better)*]
-            (all(any(target_arch = "x86", target_arch = "x86_64"), not(tachyon_static_dispatch), not(miri)))
+            (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri)))
             (any(target_arch = "x86", target_arch = "x86_64"))
             { $(#[$doc])* $tier $($spec)* } $($rest)*);
     };
     (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident arm $($spec:tt)* } $($rest:tt)*) => {
         family!(@tier $family $soft [$($better)*]
-            (all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(tachyon_static_dispatch), not(miri)))
+            (all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch), not(miri)))
             (target_arch = "aarch64")
             { $(#[$doc])* $tier $($spec)* } $($rest)*);
     };

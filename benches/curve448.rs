@@ -14,8 +14,8 @@ mod agreement;
 
 use common::{Group, group, random, should_run};
 use criterion::{Criterion, criterion_group, criterion_main};
+use glomar::signature::{ED448, Ed448KeyPair, KeyPair as _, UnparsedPublicKey};
 use std::hint::black_box;
-use tachyon_crypto::signature::{ED448, Ed448KeyPair, KeyPair as _, UnparsedPublicKey};
 
 fn rustcrypto(group: &mut Group<'_>, seed: &[u8; 57], msg: &[u8]) {
     use ed448_goldilocks::SigningKey;
@@ -46,17 +46,17 @@ fn bench(c: &mut Criterion) {
     let mut group = group(c, "Curve448");
     let (seed, msg) = (random::<57>(), random::<32>());
 
-    if should_run("tachyon") {
-        agree!(group, "X448/Tachyon", tachyon_crypto::X448);
+    if should_run("glomar") {
+        agree!(group, "X448/Glomar", glomar::X448);
 
         let key = Ed448KeyPair::from_seed_unchecked(&seed).unwrap();
         let sig = key.sign(&msg);
         let peer = UnparsedPublicKey::new(&ED448, key.public_key().as_ref());
         peer.verify(&msg, sig.as_ref()).unwrap();
-        group.bench_function("Ed448-Sign/Tachyon", |b| {
+        group.bench_function("Ed448-Sign/Glomar", |b| {
             b.iter(|| key.sign(black_box(&msg)));
         });
-        group.bench_function("Ed448-Verify/Tachyon", |b| {
+        group.bench_function("Ed448-Verify/Glomar", |b| {
             b.iter(|| peer.verify(black_box(&msg), sig.as_ref()));
         });
     }

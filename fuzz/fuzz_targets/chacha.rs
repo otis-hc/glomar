@@ -8,9 +8,9 @@
 
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
+use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use glomar::{chacha, poly1305};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use tachyon_crypto::{chacha, poly1305};
 
 fn ours(
     algorithm: &'static aead::Algorithm,
@@ -43,7 +43,7 @@ fn ours(
 /// Raw ChaCha20 or XChaCha20 from block `counter`: ours may reach block
 /// `2^32 - 1`, RustCrypto stops one block short.
 fn stream<C: KeyIvInit + StreamCipher + StreamCipherSeek>(
-    ours: impl Fn(&mut [u8]) -> Result<(), tachyon_crypto::error::Unspecified>,
+    ours: impl Fn(&mut [u8]) -> Result<(), glomar::error::Unspecified>,
     key: &[u8],
     nonce: &[u8],
     counter: u32,

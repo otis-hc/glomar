@@ -48,14 +48,14 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+//! use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 //!
 //! let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, &[0x42; 32])?);
 //! let mut in_out = b"hello, world".to_vec();
 //! key.seal_in_place_append_tag(Nonce::assume_unique_for_key([0; 12]), Aad::from(b"header"), &mut in_out)?;
 //! let plaintext = key.open_in_place(Nonce::assume_unique_for_key([0; 12]), Aad::from(b"header"), &mut in_out)?;
 //! assert_eq!(plaintext, b"hello, world");
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::aes::Aes;

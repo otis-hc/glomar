@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Drop-in API check against ring and aws-lc-rs at the versions Cargo.lock
-# pins for the dev-dependencies: rustdoc JSON (nightly) of all three, then
-# tools/api-compat.py. Differences in tools/api-compat.allow are reported
-# but pass. Arguments go to api-compat.py (e.g. --extra).
+# Drop-in API check against the locked ring and aws-lc-rs (nightly rustdoc JSON).
+# Arguments go to tools/api-compat.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
@@ -14,8 +12,7 @@ locked() {
 target="$(target_dir)/api-compat"
 refs="$target/refs"
 mkdir -p "$refs/src"
-# Cargo cannot document dev-dependencies of a package, so the references
-# come from a stub crate sharing tachyon's lockfile.
+# Cargo cannot document dev-dependencies, so a stub crate depends on them.
 cat >"$refs/Cargo.toml" <<TOML
 [package]
 name = "api-compat-refs"
@@ -34,9 +31,9 @@ cp Cargo.lock "$refs/Cargo.lock"
 
 export RUSTDOCFLAGS="-Z unstable-options --output-format json"
 export CARGO_TARGET_DIR="$target"
-cargo +nightly doc -q --no-deps -p tachyon-crypto
+cargo +nightly doc -q --no-deps -p glomar
 cargo +nightly doc -q --no-deps --manifest-path "$refs/Cargo.toml" -p ring -p aws-lc-rs
 
 doc="$target/doc"
 exec python3 -I tools/api-compat.py --allow tools/api-compat.allow "$@" \
-    "$doc/tachyon_crypto.json" "$doc/ring.json" "$doc/aws_lc_rs.json"
+    "$doc/glomar.json" "$doc/ring.json" "$doc/aws_lc_rs.json"

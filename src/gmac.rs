@@ -9,12 +9,12 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::{aead::Nonce, gmac};
+//! use glomar::{aead::Nonce, gmac};
 //!
 //! let key = gmac::Key::new(gmac::AES_128, &[0x42; 16])?;
 //! let tag = gmac::sign(&key, Nonce::assume_unique_for_key([1; 12]), b"message")?;
 //! gmac::verify(&key, Nonce::assume_unique_for_key([1; 12]), b"message", tag.as_ref())?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::aead::{NONCE_LEN, Nonce};

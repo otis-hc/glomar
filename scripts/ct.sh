@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Constant-time gate. LLVM may compile the same source to branchy or
-# variable-latency code under some settings, so tools/ct-audit is built for
-# each configuration below and checked twice:
-#   - tools/asm-audit.py on its machine code: straight-line kernels, and only
-#     data-operand-independent-timing instructions on every secret path;
-#   - Valgrind memcheck on a run with tainted secrets: no branch or memory
-#     address depends on them.
-# A probe build with planted leaks must fail both checks first.
+# Constant-time gate: tools/ct-audit per configuration, through
+# tools/asm-audit.py and Valgrind. A probe with planted leaks must fail both.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
@@ -15,7 +9,7 @@ export CARGO_TARGET_DIR
 CARGO_TARGET_DIR="$(target_dir)/ct-audit"
 bin="$CARGO_TARGET_DIR/ct/ct-audit"
 
-# opt-level, LTO, codegen units, target CPU.
+# opt-level lto codegen-units target-cpu
 configs=(
     "3 false 16 x86-64" # cargo's default release profile
     "3 fat 1 x86-64"    # this workspace's release profile
@@ -27,20 +21,18 @@ configs=(
     "1 false 16 x86-64"
 )
 
-# build <opt-level> <lto> <codegen-units> <cpu> [cargo args...]
 build() {
     local opt=$1 lto=$2 units=$3 cpu=$4
     shift 4
     CARGO_PROFILE_CT_OPT_LEVEL=$opt CARGO_PROFILE_CT_LTO=$lto \
         CARGO_PROFILE_CT_CODEGEN_UNITS=$units \
-        RUSTFLAGS="--cfg tachyon_audit -C target-cpu=$cpu" \
+        RUSTFLAGS="--cfg glomar_audit -C target-cpu=$cpu" \
         cargo build -q -p ct-audit --profile ct "$@"
 }
 
 echo "ct: probe"
 build 3 fat 1 x86-64 --features probe
 report="$(python3 -I tools/asm-audit.py "$bin" src/audit.rs tools/ct-audit/src/main.rs || true)"
-# Each probe must fail for its own reason, not e.g. for being inlined away.
 for planted in "kernel_probe_branch:conditional branch" "op_probe_division:div " \
     "op_probe_indirect:unresolved indirect (call|jmp)"; do
     probe=${planted%%:*} reason=${planted#*:}
@@ -61,8 +53,7 @@ for config in "${configs[@]}"; do
     read -r opt lto units cpu <<<"$config"
     echo "ct: opt-level=$opt lto=$lto codegen-units=$units target-cpu=$cpu"
     build $config
-    # opt-levels 1 and z keep fixed-count loops, so kernels are not
-    # straight-line there; Valgrind still checks those branches.
+    # opt-levels 1 and z keep fixed-count loops.
     loops=()
     [[ $opt == 1 || $opt == z ]] && loops=(--loops)
     if ! report="$(python3 -I tools/asm-audit.py "${loops[@]}" "$bin" src/audit.rs)"; then

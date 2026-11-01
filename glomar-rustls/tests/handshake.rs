@@ -9,6 +9,9 @@ use std::io::{Read as _, Write as _};
 use std::ops::DerefMut;
 use std::sync::Arc;
 
+use glomar::rand::SystemRandom;
+use glomar::signature::{self, Ed448KeyPair, PqdsaKeyPair};
+use glomar_rustls::kx_group;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
     PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384, PKCS_ECDSA_P521_SHA512, PKCS_ED25519,
@@ -24,9 +27,6 @@ use rustls::{
     RootCertStore, ServerConfig, ServerConnection, Side, SupportedCipherSuite,
     SupportedProtocolVersion,
 };
-use tachyon_crypto::rand::SystemRandom;
-use tachyon_crypto::signature::{self, Ed448KeyPair, PqdsaKeyPair};
-use tachyon_rustls::kx_group;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -40,9 +40,9 @@ type Identity = (
 #[test]
 fn every_suite_and_group_round_trips() -> Result {
     let identities = Identities::new()?;
-    for &suite in tachyon_rustls::ALL_CIPHER_SUITES {
+    for &suite in glomar_rustls::ALL_CIPHER_SUITES {
         let (root, leaf, key) = identities.for_suite(suite);
-        for &group in tachyon_rustls::ALL_KX_GROUPS {
+        for &group in glomar_rustls::ALL_KX_GROUPS {
             if !group.usable_for_version(suite.version().version) {
                 continue;
             }
@@ -197,7 +197,7 @@ fn interoperates_with_aws_lc_rs_over_tls12() -> Result {
         .iter()
         .filter(|suite| suite.version() == &rustls::version::TLS12);
     for &suite in tls12 {
-        let ours = tachyon_rustls::ALL_CIPHER_SUITES
+        let ours = glomar_rustls::ALL_CIPHER_SUITES
             .iter()
             .copied()
             .find(|ours| ours.suite() == suite.suite())
@@ -230,7 +230,7 @@ fn interoperates_with_aws_lc_rs_over_tls12() -> Result {
 
 #[test]
 fn resumes_from_tickets() -> Result {
-    let provider = Arc::new(tachyon_rustls::default_provider());
+    let provider = Arc::new(glomar_rustls::default_provider());
     let (root, leaf, key) = rcgen_chain(&PKCS_ECDSA_P256_SHA256)?;
     for &version in rustls::ALL_VERSIONS {
         let (client, mut server) = configs(
@@ -239,7 +239,7 @@ fn resumes_from_tickets() -> Result {
             (root.clone(), leaf.clone(), key.clone_key()),
             &[version],
         )?;
-        server.ticketer = Arc::new(tachyon_rustls::Ticketer::new()?);
+        server.ticketer = Arc::new(glomar_rustls::Ticketer::new()?);
         server.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         let (client, server) = (Arc::new(client), Arc::new(server));
 
@@ -258,7 +258,7 @@ fn resumes_from_tickets() -> Result {
 #[test]
 fn quic_interoperates_with_aws_lc_rs() -> Result {
     let (root, leaf, key) = rcgen_chain(&PKCS_ECDSA_P256_SHA256)?;
-    let quic_suites = tachyon_rustls::ALL_CIPHER_SUITES
+    let quic_suites = glomar_rustls::ALL_CIPHER_SUITES
         .iter()
         .copied()
         .filter(|suite| suite.tls13().is_some_and(|suite| suite.quic.is_some()));
@@ -287,8 +287,8 @@ fn quic_interoperates_with_aws_lc_rs() -> Result {
                 (root.clone(), leaf.clone(), key.clone_key()),
                 &[&rustls::version::TLS13],
             )?;
-            client.alpn_protocols = vec![b"tachyon".to_vec()];
-            server.alpn_protocols = vec![b"tachyon".to_vec()];
+            client.alpn_protocols = vec![b"glomar".to_vec()];
+            server.alpn_protocols = vec![b"glomar".to_vec()];
 
             let connection_id = random_bytes(8..21);
             let initial = |config: &CryptoProvider, side| -> Result<quic::Keys> {
@@ -362,10 +362,10 @@ fn rejects_chain_signed_by_another_key() -> Result {
 /// Every suite, group and signature algorithm.
 fn all() -> CryptoProvider {
     CryptoProvider {
-        cipher_suites: tachyon_rustls::ALL_CIPHER_SUITES.to_vec(),
-        kx_groups: tachyon_rustls::ALL_KX_GROUPS.to_vec(),
-        signature_verification_algorithms: tachyon_rustls::SUPPORTED_SIG_ALGS,
-        ..tachyon_rustls::default_provider()
+        cipher_suites: glomar_rustls::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: glomar_rustls::ALL_KX_GROUPS.to_vec(),
+        signature_verification_algorithms: glomar_rustls::SUPPORTED_SIG_ALGS,
+        ..glomar_rustls::default_provider()
     }
 }
 
@@ -398,7 +398,7 @@ fn rcgen_chain(alg: &'static SignatureAlgorithm) -> Result<Identity> {
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params
         .distinguished_name
-        .push(DnType::CommonName, "tachyon test CA");
+        .push(DnType::CommonName, "glomar test CA");
     let ca = CertifiedIssuer::self_signed(params, KeyPair::generate_for(alg)?)?;
 
     let key = KeyPair::generate_for(alg)?;
@@ -430,7 +430,7 @@ fn self_signed(pkcs8: &[u8]) -> Result<Identity> {
             0x31,
             &der(
                 0x30,
-                &[der(0x06, &[0x55, 0x04, 0x03]), der(0x0c, b"tachyon test")].concat(),
+                &[der(0x06, &[0x55, 0x04, 0x03]), der(0x0c, b"glomar test")].concat(),
             ),
         ),
     );
@@ -455,7 +455,7 @@ fn self_signed(pkcs8: &[u8]) -> Result<Identity> {
         .concat(),
     );
 
-    let schemes = tachyon_rustls::SUPPORTED_SIG_ALGS.supported_schemes();
+    let schemes = glomar_rustls::SUPPORTED_SIG_ALGS.supported_schemes();
     let signature = signing_key
         .choose_scheme(&schemes)
         .ok_or("no scheme")?

@@ -1,11 +1,11 @@
 use std::fmt;
 
+use glomar::kem::{self, Ciphertext, DecapsulationKey, EncapsulationKey};
 use rustls::crypto::{
     ActiveKeyExchange, CompletedKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup,
 };
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
-use tachyon_crypto::kem::{self, Ciphertext, DecapsulationKey, EncapsulationKey};
 
 /// Pure ML-KEM-512 (draft-ietf-tls-mlkem).
 pub static MLKEM512: &dyn SupportedKxGroup = &MlKem {
@@ -26,7 +26,7 @@ pub static MLKEM1024: &dyn SupportedKxGroup = &MlKem {
 };
 
 /// The client's share is the encapsulation key, the server's the ciphertext.
-/// tachyon checks the key's moduli (FIPS 203 §7.2) and the ciphertext's length.
+/// glomar checks the key's moduli (FIPS 203 §7.2) and the ciphertext's length.
 struct MlKem {
     name: NamedGroup,
     alg: &'static kem::Algorithm,

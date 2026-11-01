@@ -52,18 +52,18 @@ fn bench(c: &mut Criterion) {
     let mut group = group(c, "HKDF");
     let inputs = (random::<32>(), random::<32>(), random::<16>());
 
-    if should_run("tachyon") {
+    if should_run("glomar") {
         derive!(
             group,
-            "HKDF-SHA-256/Tachyon",
-            tachyon_crypto::HKDF_SHA256,
+            "HKDF-SHA-256/Glomar",
+            glomar::HKDF_SHA256,
             32,
             inputs
         );
         derive!(
             group,
-            "HKDF-SHA-512/Tachyon",
-            tachyon_crypto::HKDF_SHA512,
+            "HKDF-SHA-512/Glomar",
+            glomar::HKDF_SHA512,
             64,
             inputs
         );

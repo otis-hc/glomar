@@ -11,12 +11,12 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::poly1305;
+//! use glomar::poly1305;
 //!
 //! let key_bytes = [0x42; 32]; // in practice, fresh for every message
 //! let tag = poly1305::sign(poly1305::Key::new(&key_bytes)?, b"message");
 //! poly1305::verify(poly1305::Key::new(&key_bytes)?, b"message", tag.as_ref())?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 #[cfg(test)]

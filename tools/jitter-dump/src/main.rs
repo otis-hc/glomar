@@ -1,6 +1,6 @@
 //! Raw samples of `Drbg`'s CPU-jitter noise source, for NIST's SP 800-90B
 //! entropy assessment tools (`ea_non_iid`, `ea_restart`). Built with
-//! `--cfg tachyon_audit`; `scripts/jitter.sh` runs both assessments.
+//! `--cfg glomar_audit`; `scripts/jitter.sh` runs both assessments.
 //!
 //! `jitter-dump [count]` writes `count` (default 1 000 000) 8-bit symbols to
 //! stdout, each the low byte of one cycle-counter delta. Every sample is
@@ -17,7 +17,7 @@ fn main() -> ExitCode {
         Some(Err(_)) => return ExitCode::FAILURE,
     };
     let mut samples = vec![0; count];
-    if !tachyon_crypto::audit::jitter_samples(&mut samples) {
+    if !glomar::audit::jitter_samples(&mut samples) {
         return ExitCode::FAILURE;
     }
     let symbols: Vec<u8> = samples

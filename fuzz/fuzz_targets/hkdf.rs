@@ -4,8 +4,8 @@
 
 #![no_main]
 
+use glomar::hkdf::{self as ours, Algorithm};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::hkdf::{self as ours, Algorithm};
 
 fn theirs<D>(salt: &[u8], ikm: &[u8], info: &[&[u8]], okm: &mut [u8]) -> bool
 where

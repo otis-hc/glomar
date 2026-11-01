@@ -1,6 +1,6 @@
 //! Which implementation each primitive runs on this machine.
 //!
-//! The answers come from the same detection tachyon dispatches on (see the
+//! The answers come from the same detection glomar dispatches on (see the
 //! README's "Hardware acceleration"), so they are what the next call
 //! will actually use. A software backend is slower, not weaker: it keeps
 //! the same constant-time design.
@@ -10,7 +10,7 @@
 //! Prefer ChaCha20-Poly1305 where AES-GCM would run in software:
 //!
 //! ```
-//! use tachyon_crypto::{aead, cpu};
+//! use glomar::{aead, cpu};
 //!
 //! let alg = if cpu::has_aes_gcm_hardware() {
 //!     &aead::AES_256_GCM
@@ -199,7 +199,7 @@ pub fn backends() -> [(&'static str, Backend); 9] {
     ]
 }
 
-#[cfg(all(test, target_arch = "x86_64", not(tachyon_static_dispatch), not(miri)))]
+#[cfg(all(test, target_arch = "x86_64", not(glomar_static_dispatch), not(miri)))]
 mod tests {
     use super::*;
 

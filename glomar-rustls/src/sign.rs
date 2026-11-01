@@ -4,16 +4,16 @@ use std::fmt;
 use std::slice;
 use std::sync::Arc;
 
+use glomar::rand::SystemRandom;
+use glomar::signature::{
+    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed448KeyPair, Ed25519KeyPair, KeyPair as _,
+    PqdsaKeyPair, PqdsaSigningAlgorithm, RsaEncoding, RsaKeyPair,
+};
 use rustls::pki_types::{
     AlgorithmIdentifier, PrivateKeyDer, PrivatePkcs8KeyDer, SubjectPublicKeyInfoDer,
 };
 use rustls::sign::{Signer, SigningKey, public_key_to_spki};
 use rustls::{Error, SignatureAlgorithm, SignatureScheme};
-use tachyon_crypto::rand::SystemRandom;
-use tachyon_crypto::signature::{
-    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed448KeyPair, Ed25519KeyPair, KeyPair as _,
-    PqdsaKeyPair, PqdsaSigningAlgorithm, RsaEncoding, RsaKeyPair,
-};
 
 use crate::verify::{alg_id, scheme};
 
@@ -28,12 +28,12 @@ use crate::verify::{alg_id, scheme};
 ///
 /// ```
 /// use rustls::pki_types::PrivateKeyDer;
-/// use tachyon_crypto::rand::SystemRandom;
-/// use tachyon_crypto::signature::Ed25519KeyPair;
+/// use glomar::rand::SystemRandom;
+/// use glomar::signature::Ed25519KeyPair;
 ///
 /// let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?;
 /// let der = PrivateKeyDer::Pkcs8(pkcs8.as_ref().to_vec().into());
-/// let key = tachyon_rustls::sign::any_supported_type(&der)?;
+/// let key = glomar_rustls::sign::any_supported_type(&der)?;
 /// assert_eq!(key.algorithm(), rustls::SignatureAlgorithm::ED25519);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```

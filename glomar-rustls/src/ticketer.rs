@@ -3,11 +3,11 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::thread::Thread;
 use std::time::Duration;
 
+use glomar::{aead, cpu, rand};
 use rustls::Error;
 use rustls::crypto::GetRandomFailed;
 use rustls::pki_types::UnixTime;
 use rustls::server::ProducesTickets;
-use tachyon_crypto::{aead, cpu, rand};
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// 3.5 days: a key lives two periods, within RFC 9325 §3.4's weekly key
@@ -41,12 +41,12 @@ const TAG_LEN: usize = 16;
 /// ```
 /// # use std::sync::Arc;
 /// # let certs = Arc::new(rustls::server::ResolvesServerCertUsingSni::new());
-/// let provider = Arc::new(tachyon_rustls::default_provider());
+/// let provider = Arc::new(glomar_rustls::default_provider());
 /// let mut config = rustls::ServerConfig::builder_with_provider(provider)
 ///     .with_safe_default_protocol_versions()?
 ///     .with_no_client_auth()
 ///     .with_cert_resolver(certs);
-/// config.ticketer = Arc::new(tachyon_rustls::Ticketer::new()?);
+/// config.ticketer = Arc::new(glomar_rustls::Ticketer::new()?);
 /// # Ok::<(), rustls::Error>(())
 /// ```
 pub struct Ticketer {
@@ -79,8 +79,8 @@ impl Ticketer {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use tachyon_crypto::aead;
-    /// use tachyon_rustls::Ticketer;
+    /// use glomar::aead;
+    /// use glomar_rustls::Ticketer;
     ///
     /// let ticketer = Ticketer::builder()
     ///     .aead(&aead::XCHACHA20_POLY1305)
@@ -93,7 +93,7 @@ impl Ticketer {
     pub const fn builder() -> TicketerBuilder {
         TicketerBuilder {
             aead: None,
-            rotation: Duration::from_secs(6 * 60 * 60),
+            rotation: Duration::from_hours(6),
             scheduled_erasure: true,
         }
     }
@@ -318,7 +318,7 @@ impl Rotator {
             }
         };
         std::thread::Builder::new()
-            .name("tachyon-ticket-eraser".into())
+            .name("glomar-ticket-eraser".into())
             .spawn(erase)
             .map(|handle| Eraser(handle.thread().clone()))
             .map_err(|err| Error::General(format!("ticket eraser thread: {err}")))
@@ -416,7 +416,7 @@ mod tests {
 
     use rustls::server::ProducesTickets as _;
 
-    use tachyon_crypto::aead;
+    use glomar::aead;
 
     use super::{MAX_ROTATION_SECS, TAG_LEN, TicketKey, Ticketer};
 

@@ -13,13 +13,13 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::kdf::{self, KbkdfCtrHmacAlgorithmId};
+//! use glomar::kdf::{self, KbkdfCtrHmacAlgorithmId};
 //!
 //! let algorithm = kdf::get_kbkdf_ctr_hmac_algorithm(KbkdfCtrHmacAlgorithmId::Sha256)
-//!     .ok_or(tachyon_crypto::error::Unspecified)?;
+//!     .ok_or(glomar::error::Unspecified)?;
 //! let mut key = [0; 32];
 //! kdf::kbkdf_ctr_hmac(algorithm, b"key derivation key", b"label\0context", &mut key)?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::error::Unspecified;

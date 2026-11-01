@@ -13,7 +13,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::{agreement, rand};
+//! use glomar::{agreement, rand};
 //!
 //! let rng = rand::SystemRandom::new();
 //! let alice = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng)?;
@@ -29,7 +29,7 @@
 //!     |s| s.to_vec(),
 //! )?;
 //! assert_eq!(alice_secret, bob_secret);
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 mod parsed;

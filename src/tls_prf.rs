@@ -11,12 +11,12 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::tls_prf::{P_SHA256, Secret};
+//! use glomar::tls_prf::{P_SHA256, Secret};
 //!
 //! let premaster = Secret::new(&P_SHA256, &[42; 32])?;
 //! let master = premaster.derive(b"extended master secret", &[7; 32], 48)?;
 //! assert_eq!(master.as_ref().len(), 48);
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::error::Unspecified;

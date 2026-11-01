@@ -265,7 +265,7 @@ impl Drop for Hash<'_> {
 }
 
 /// The software POLYVAL product, for `tools/ct-audit`.
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 pub(crate) fn soft_dot(a: u128, b: u128) -> u128 {
     soft::dot(a, b)
 }

@@ -479,8 +479,8 @@ impl Pkcs1PrivateDecryptingKey {
     /// later, when the key does not work.
     ///
     /// ```
-    /// # use tachyon_crypto::rand::{SecureRandom, SystemRandom};
-    /// # use tachyon_crypto::rsa::{KeySize, Pkcs1PrivateDecryptingKey, Pkcs1PublicEncryptingKey, PrivateDecryptingKey};
+    /// # use glomar::rand::{SecureRandom, SystemRandom};
+    /// # use glomar::rsa::{KeySize, Pkcs1PrivateDecryptingKey, Pkcs1PublicEncryptingKey, PrivateDecryptingKey};
     /// # let private = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
     /// # let public = Pkcs1PublicEncryptingKey::new(private.public_key())?;
     /// # let mut ct = [0; 256];
@@ -490,7 +490,7 @@ impl Pkcs1PrivateDecryptingKey {
     /// SystemRandom::new().fill(&mut session_key)?;
     /// key.decrypt_session_key(ct, &mut session_key)?;
     /// # assert_eq!(session_key, [7; 32]);
-    /// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+    /// # Ok::<(), glomar::error::Unspecified>(())
     /// ```
     ///
     /// # Errors

@@ -4,13 +4,13 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::{hmac, rand};
+//! use glomar::{hmac, rand};
 //!
 //! let rng = rand::SystemRandom::new();
 //! let key = hmac::Key::generate(hmac::HMAC_SHA256, &rng)?;
 //! let tag = hmac::sign(&key, b"hello");
 //! hmac::verify(&key, b"hello", tag.as_ref())?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::digest::{self, Digest};

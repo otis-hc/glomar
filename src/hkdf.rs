@@ -4,7 +4,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::{hkdf, hmac};
+//! use glomar::{hkdf, hmac};
 //!
 //! let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"salt");
 //! let prk = salt.extract(b"input key material");
@@ -21,7 +21,7 @@
 //!
 //! // Or a key for another algorithm directly.
 //! let mac_key: hmac::Key = prk.expand(&[b"mac"], hmac::HMAC_SHA256)?.into();
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::error::Unspecified;

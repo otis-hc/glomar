@@ -21,7 +21,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::hpke::{Aead, Kdf, Kem, Suite};
+//! use glomar::hpke::{Aead, Kdf, Kem, Suite};
 //!
 //! let suite = Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::Aes128Gcm);
 //! let (public_key, private_key) = suite.generate_key_pair()?;
@@ -38,7 +38,7 @@
 //! sender.export(b"context", &mut ours)?;
 //! recipient.export(b"context", &mut theirs)?;
 //! assert_eq!(ours, theirs);
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 mod kem;
@@ -95,7 +95,7 @@ macro_rules! registry {
                 }
             }
 
-            #[doc = concat!("The ", $what, " with the IANA identifier `id`, if tachyon has it.")]
+            #[doc = concat!("The ", $what, " with the IANA identifier `id`, if glomar has it.")]
             #[must_use]
             pub fn from_id(id: u16) -> Option<Self> {
                 Self::ALL.into_iter().find(|x| x.id() == id)

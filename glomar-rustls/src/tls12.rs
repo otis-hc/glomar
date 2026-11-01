@@ -1,3 +1,4 @@
+use glomar::aead;
 use rustls::crypto::KeyExchangeAlgorithm;
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, KeyBlockShape, MessageDecrypter,
@@ -9,7 +10,6 @@ use rustls::{
     CipherSuite, CipherSuiteCommon, ConnectionTrafficSecrets, Error, SignatureScheme,
     SupportedCipherSuite, Tls12CipherSuite,
 };
-use tachyon_crypto::aead;
 
 use crate::hash;
 

@@ -1,5 +1,5 @@
 //! Entry points for `tools/ct-audit` and `tools/jitter-dump`. Compiled only
-//! with `--cfg tachyon_audit`; never part of the public API.
+//! with `--cfg glomar_audit`; never part of the public API.
 //!
 //! Each `kernel_*` must compile to straight-line code; each `op_*` is a whole
 //! operation on secrets. `tools/asm-audit.py` finds them by name in the linked

@@ -59,11 +59,11 @@ fn bench(c: &mut Criterion) {
     let mut group = group(c, "ML-DSA");
     let msg = random::<32>();
 
-    if should_run("tachyon") {
+    if should_run("glomar") {
         mldsa!(
             group,
-            "Tachyon",
-            tachyon_crypto,
+            "Glomar",
+            glomar,
             ML_DSA_44_SIGNING,
             ML_DSA_44,
             "44",
@@ -71,8 +71,8 @@ fn bench(c: &mut Criterion) {
         );
         mldsa!(
             group,
-            "Tachyon",
-            tachyon_crypto,
+            "Glomar",
+            glomar,
             ML_DSA_65_SIGNING,
             ML_DSA_65,
             "65",
@@ -80,8 +80,8 @@ fn bench(c: &mut Criterion) {
         );
         mldsa!(
             group,
-            "Tachyon",
-            tachyon_crypto,
+            "Glomar",
+            glomar,
             ML_DSA_87_SIGNING,
             ML_DSA_87,
             "87",

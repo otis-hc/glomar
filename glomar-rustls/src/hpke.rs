@@ -1,4 +1,4 @@
-//! [`tachyon_crypto::hpke`] in base mode, as rustls's HPKE, for Encrypted
+//! [`glomar::hpke`] in base mode, as rustls's HPKE, for Encrypted
 //! Client Hello.
 //!
 //! Every [`Kem`] and [`Kdf`] with AES-128-GCM, AES-256-GCM and
@@ -10,7 +10,7 @@
 //!
 //! ```
 //! use rustls::crypto::hpke::Hpke as _;
-//! use tachyon_rustls::hpke::DH_KEM_X25519_HKDF_SHA256_AES_128 as SUITE;
+//! use glomar_rustls::hpke::DH_KEM_X25519_HKDF_SHA256_AES_128 as SUITE;
 //!
 //! let (public_key, private_key) = SUITE.generate_key_pair()?;
 //! let (enc, ciphertext) = SUITE.seal(b"info", b"aad", b"hello", &public_key)?;
@@ -25,11 +25,11 @@ use rustls::crypto::hpke::{
     EncapsulatedSecret, Hpke, HpkeOpener, HpkePrivateKey, HpkePublicKey, HpkeSealer, HpkeSuite,
 };
 // rustls exports HPKE's codepoints only from its unstable `internal` module.
+use glomar::hpke::{self, RecipientContext, SenderContext};
 use rustls::internal::msgs::enums::{HpkeAead, HpkeKdf, HpkeKem};
 use rustls::internal::msgs::handshake::HpkeSymmetricCipherSuite;
-use tachyon_crypto::hpke::{self, RecipientContext, SenderContext};
 
-pub use tachyon_crypto::hpke::{Aead, Kdf, Kem};
+pub use glomar::hpke::{Aead, Kdf, Kem};
 
 /// An HPKE suite in base mode: any [`Kem`], [`Kdf`] and [`Aead`] but
 /// export-only.
@@ -38,7 +38,7 @@ pub use tachyon_crypto::hpke::{Aead, Kdf, Kem};
 ///
 /// ```
 /// use rustls::crypto::hpke::Hpke as _;
-/// use tachyon_rustls::hpke::{Aead, Kdf, Kem, Suite};
+/// use glomar_rustls::hpke::{Aead, Kdf, Kem, Suite};
 ///
 /// static SUITE: Suite =
 ///     Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::Aes128Gcm).unwrap();
@@ -206,7 +206,7 @@ static SUITES: [Suite; SUITE_COUNT] = {
 };
 
 /// Every suite: each [`Kem`] with each [`Kdf`] and each [`Aead`] but
-/// export-only, so any ECH configuration that tachyon can serve is matched.
+/// export-only, so any ECH configuration that glomar can serve is matched.
 /// The server's configuration, not this order, picks the suite.
 pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &{
     let mut all = [DH_KEM_P256_HKDF_SHA256_AES_128; SUITE_COUNT];

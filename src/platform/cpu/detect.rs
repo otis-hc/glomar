@@ -64,7 +64,7 @@ pub(crate) fn hwcap() -> u64 {
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "linux", target_os = "android"),
-    not(tachyon_static_dispatch),
+    not(glomar_static_dispatch),
     not(miri)
 ))]
 pub(super) fn detected(bits: u64) -> bool {
@@ -74,7 +74,7 @@ pub(super) fn detected(bits: u64) -> bool {
 /// Whether CPUID reports every feature in `bits`.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(tachyon_static_dispatch),
+    not(glomar_static_dispatch),
     not(miri)
 ))]
 pub(super) fn detected(bits: u32) -> bool {
@@ -84,7 +84,7 @@ pub(super) fn detected(bits: u32) -> bool {
 /// CPUID-based detection, cached after the first call.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(tachyon_static_dispatch),
+    not(glomar_static_dispatch),
     not(miri)
 ))]
 mod runtime {

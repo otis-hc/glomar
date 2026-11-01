@@ -101,7 +101,7 @@ mod tests {
     use std::vec;
 
     /// Every ACVP `hmacDRBG` group, with and without prediction resistance,
-    /// for every hash tachyon has.
+    /// for every hash glomar has.
     #[test]
     fn acvp() {
         let set = Acvp::load("hmacDRBG-1.0");

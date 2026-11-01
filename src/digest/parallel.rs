@@ -24,7 +24,7 @@ enum Absorb<const N: usize> {
 /// # Example
 ///
 /// ```
-/// use tachyon_crypto::digest::{ParallelXofContext, SHAKE128};
+/// use glomar::digest::{ParallelXofContext, SHAKE128};
 ///
 /// let mut xof = ParallelXofContext::<4>::new(&SHAKE128);
 /// xof.update([b"seed0", b"seed1", b"seed2", b"seed3"])?;
@@ -32,7 +32,7 @@ enum Absorb<const N: usize> {
 /// let mut out = [[0u8; 168]; 4];
 /// let [a, b, c, d] = &mut out;
 /// reader.squeeze([a, b, c, d])?;
-/// # Ok::<(), tachyon_crypto::error::Unspecified>(())
+/// # Ok::<(), glomar::error::Unspecified>(())
 /// ```
 #[derive(Clone)]
 pub struct ParallelXofContext<const N: usize> {

@@ -13,9 +13,9 @@
 #![no_main]
 
 use aws_lc_rs::kem as theirs;
+use glomar::fuzzing;
+use glomar::kem as ours;
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::fuzzing;
-use tachyon_crypto::kem as ours;
 
 fn flip(bytes: &mut [u8], flips: &[u8]) {
     bytes.iter_mut().zip(flips).for_each(|(b, f)| *b ^= f);

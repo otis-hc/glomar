@@ -12,11 +12,11 @@ mod common;
 
 use common::{group, random, should_run};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use std::hint::black_box;
-use tachyon_crypto::signature::{
+use glomar::signature::{
     self as ours, KeyPair as _, PqdsaKeyPair, PqdsaSigningAlgorithm, PqdsaVerificationAlgorithm,
     UnparsedPublicKey,
 };
+use std::hint::black_box;
 
 const SETS: [(&str, &PqdsaSigningAlgorithm, &PqdsaVerificationAlgorithm); 4] = [
     (
@@ -63,7 +63,7 @@ fn bench(c: &mut Criterion) {
     group.sample_size(10);
     let msg = random::<32>();
 
-    if should_run("tachyon") {
+    if should_run("glomar") {
         for (set, signing, verify) in SETS {
             let key = PqdsaKeyPair::generate(signing).unwrap();
             let mut sig = vec![0; signing.signature_len()];
@@ -71,10 +71,10 @@ fn bench(c: &mut Criterion) {
             let peer = UnparsedPublicKey::new(verify, key.public_key().as_ref());
             peer.verify(&msg, &sig).unwrap();
             let mut out = sig.clone();
-            group.bench_function(BenchmarkId::new("Sign/Tachyon", set), |b| {
+            group.bench_function(BenchmarkId::new("Sign/Glomar", set), |b| {
                 b.iter(|| key.sign(black_box(&msg), &mut out));
             });
-            group.bench_function(BenchmarkId::new("Verify/Tachyon", set), |b| {
+            group.bench_function(BenchmarkId::new("Verify/Glomar", set), |b| {
                 b.iter(|| peer.verify(black_box(&msg), &sig));
             });
         }

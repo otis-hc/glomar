@@ -17,7 +17,7 @@
 //!
 //! ```
 //! # fn sign_and_verify(pkcs8: &[u8]) -> Result<(), Box<dyn core::error::Error>> {
-//! use tachyon_crypto::{rand, signature::{self, KeyPair, RsaKeyPair}};
+//! use glomar::{rand, signature::{self, KeyPair, RsaKeyPair}};
 //!
 //! let key_pair = RsaKeyPair::from_pkcs8(pkcs8)?;
 //! let mut sig = [0; 512];

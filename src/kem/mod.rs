@@ -22,7 +22,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768};
+//! use glomar::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768};
 //!
 //! // Alice generates a decapsulation key, and sends its encapsulation key.
 //! let decapsulation_key = DecapsulationKey::generate(&ML_KEM_768)?;
@@ -234,7 +234,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// # Example
     ///
     /// ```
-    /// use tachyon_crypto::kem::{DecapsulationKey, X_WING};
+    /// use glomar::kem::{DecapsulationKey, X_WING};
     ///
     /// let key = DecapsulationKey::generate(&X_WING)?;
     /// let seed = key.seed_bytes()?;

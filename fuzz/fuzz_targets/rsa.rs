@@ -30,11 +30,11 @@
 
 use aws_lc_rs::encoding::AsDer as _;
 use aws_lc_rs::rsa as lc;
+use glomar::encoding::AsDer as _;
+use glomar::rand::SystemRandom;
+use glomar::rsa;
+use glomar::signature::{self as ours, KeyPair as _};
 use ring::signature as theirs;
-use tachyon_crypto::encoding::AsDer as _;
-use tachyon_crypto::rand::SystemRandom;
-use tachyon_crypto::rsa;
-use tachyon_crypto::signature::{self as ours, KeyPair as _};
 
 const KEYS: [&[u8]; 2] = [
     include_bytes!("common/rsa_2048.pk8"),

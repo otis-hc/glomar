@@ -16,7 +16,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::chacha;
+//! use glomar::chacha;
 //!
 //! let (key, nonce) = ([0x42; 32], [0x24; 12]);
 //! let mut data = *b"attack at dawn";
@@ -24,7 +24,7 @@
 //! assert_ne!(&data, b"attack at dawn");
 //! chacha::chacha20(&key, &nonce, 1, &mut data)?;
 //! assert_eq!(&data, b"attack at dawn");
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 //!
 //! [`aead::CHACHA20_POLY1305`]: crate::aead::CHACHA20_POLY1305

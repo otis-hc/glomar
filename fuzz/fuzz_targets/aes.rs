@@ -5,9 +5,9 @@
 #![no_main]
 
 use aes_gcm::aead::{AeadInOut, KeyInit};
+use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use glomar::cipher::{self, EncryptingKey, EncryptionContext, UnboundCipherKey};
 use libfuzzer_sys::fuzz_target;
-use tachyon_crypto::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use tachyon_crypto::cipher::{self, EncryptingKey, EncryptionContext, UnboundCipherKey};
 
 fn theirs<C: AeadInOut + KeyInit>(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Vec<u8> {
     let mut ct = msg.to_vec();
@@ -85,7 +85,7 @@ fuzz_target!(|input: ([u8; 64], [u8; 16], Vec<u8>, Vec<u8>)| {
 
     // CTR on any length, CBC on whole blocks.
     use aes::cipher::{Array, BlockModeEncrypt, KeyIvInit, StreamCipher};
-    let iv = || EncryptionContext::Iv128(tachyon_crypto::iv::FixedLength::from(nonce));
+    let iv = || EncryptionContext::Iv128(glomar::iv::FixedLength::from(nonce));
     let mut a = msg.clone();
     EncryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_256, &key[..32]).unwrap())
         .unwrap()

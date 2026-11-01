@@ -11,7 +11,7 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::cipher::{self, DecryptingKey, EncryptingKey, UnboundCipherKey};
+//! use glomar::cipher::{self, DecryptingKey, EncryptingKey, UnboundCipherKey};
 //!
 //! let key = EncryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_128, &[0x42; 16])?)?;
 //! let mut data = b"hello, world".to_vec();
@@ -19,7 +19,7 @@
 //!
 //! let key = DecryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_128, &[0x42; 16])?)?;
 //! assert_eq!(key.decrypt(&mut data, context)?, b"hello, world");
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::aes::Aes;
@@ -619,7 +619,7 @@ impl fmt::Debug for PaddedBlockDecryptingKey {
 
 /// XTS both ways, without the key check (which branches on its result),
 /// and PKCS#7 unpadding, for `tools/ct-audit`.
-#[cfg(tachyon_audit)]
+#[cfg(glomar_audit)]
 pub(crate) fn audit_xts_and_unpad(
     key: &[u8],
     tweak: &[u8; 16],

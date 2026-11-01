@@ -4,12 +4,12 @@
 //! # Example
 //!
 //! ```
-//! use tachyon_crypto::cmac;
+//! use glomar::cmac;
 //!
 //! let key = cmac::Key::new(cmac::AES_128, &[0x42; 16])?;
 //! let tag = cmac::sign(&key, b"message")?;
 //! cmac::verify(&key, b"message", tag.as_ref())?;
-//! # Ok::<(), tachyon_crypto::error::Unspecified>(())
+//! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
 use crate::aes::Aes;

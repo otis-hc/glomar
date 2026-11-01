@@ -126,11 +126,11 @@ REVIEWED = {
 # start with one of the given prefixes.
 SCOPED = {
     "xchg": (
-        ("tachyon_crypto::platform::cpu::", "tachyon_crypto::platform::valgrind::"),
+        ("glomar::platform::cpu::", "glomar::platform::valgrind::"),
         "saves rbx, which LLVM reserves, around CPUID; `xchg rbx, rbx` marks a Valgrind client request",
     ),
     "cmpxchg": (
-        ("<tachyon_crypto::aead::limits::", "tachyon_crypto::aead::limits::"),
+        ("<glomar::aead::limits::", "glomar::aead::limits::"),
         "an AEAD key's usage counters, charged from public lengths only",
     ),
 }

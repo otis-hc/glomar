@@ -1,5 +1,5 @@
+use glomar::{digest, hmac};
 use rustls::crypto::{self, hash::HashAlgorithm};
-use tachyon_crypto::{digest, hmac};
 
 pub(crate) static SHA256: Hash = Hash(&digest::SHA256, HashAlgorithm::SHA256);
 pub(crate) static SHA384: Hash = Hash(&digest::SHA384, HashAlgorithm::SHA384);

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Drop-in API check of tachyon against ring and aws-lc-rs.
+"""Drop-in API check of glomar against ring and aws-lc-rs.
 
-    tools/api-compat.py [--allow FILE] [--extra] TACHYON.json REF.json...
+    tools/api-compat.py [--allow FILE] [--extra] GLOMAR.json REF.json...
 
 Each JSON is rustdoc's `--output-format json` for one crate. Every public
 item of a REF (by its public path, re-exports included) must exist in
-tachyon with the same kind and signature: functions, methods, associated
+glomar with the same kind and signature: functions, methods, associated
 items, constants, statics, type aliases, struct fields, enum variants and
 trait members, plus every trait impl of a REF type (Send and Sync
 included; blanket, `!Send`, `!Sync` and `Drop` impls excluded) and every
@@ -16,7 +16,7 @@ parameters renamed by position, bounds flattened into one sorted list,
 lifetimes other than 'static dropped. Parameter names are ignored, and
 `pub type X = Y;` counts as a re-export of `Y`. A type a REF defines in a
 private module matches any type, as callers cannot name it.
-Compatible differences pass: tachyon gaining `const fn`, having fewer
+Compatible differences pass: glomar gaining `const fn`, having fewer
 bounds, a default body for a required trait method, an impl naming its
 type by another of the type's paths, `Self` for the type it names, a
 `From` or `TryFrom` impl for the `Into` or `TryInto` it provides, and `static` for a REF `const` or
@@ -26,7 +26,7 @@ can match both, and `&ALGORITHM` works with either).
 A difference listed in the allow file (`<crate> <path> <reason>`, crate
 as rustdoc names it, e.g. `aws_lc_rs`, and a
 path ending in `::*` covers a subtree) is reported but does not fail the
-check. `--extra` also lists tachyon items neither REF has.
+check. `--extra` also lists glomar items neither REF has.
 """
 
 import json

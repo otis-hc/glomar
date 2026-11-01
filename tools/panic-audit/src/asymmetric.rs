@@ -2,15 +2,15 @@
 
 use crate::{junk_digest, opaque_len, opaque_slice};
 use core::hint::black_box;
-use tachyon_crypto::agreement::{self, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey};
-use tachyon_crypto::digest::{self};
-use tachyon_crypto::encoding::{
+use glomar::agreement::{self, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey};
+use glomar::digest::{self};
+use glomar::encoding::{
     AsBigEndian, AsDer, Curve25519SeedBin, EcPrivateKeyBin, EcPrivateKeyRfc5915Der,
     EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, Pkcs8V1Der, PublicKeyX509Der,
 };
-use tachyon_crypto::rand::{SecureRandom, SystemRandom};
-use tachyon_crypto::rsa;
-use tachyon_crypto::signature::{
+use glomar::rand::{SecureRandom, SystemRandom};
+use glomar::rsa;
+use glomar::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
 };
 
@@ -273,9 +273,9 @@ pub(super) fn exercise_rsa_encryption() {
 
 /// The API shared by the `EdDSA` key pairs.
 trait EdKeyPair: KeyPair {
-    fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document>;
-    fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document>;
-    fn to_pkcs8(&self) -> Option<tachyon_crypto::pkcs8::Document>;
+    fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<glomar::pkcs8::Document>;
+    fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Option<glomar::pkcs8::Document>;
+    fn to_pkcs8(&self) -> Option<glomar::pkcs8::Document>;
     fn from_pkcs8(pkcs8: &[u8]) -> Option<Self>;
     fn from_pkcs8_maybe_unchecked(pkcs8: &[u8]) -> Option<Self>;
     fn from_seed_unchecked(seed: &[u8]) -> Option<Self>;
@@ -287,13 +287,13 @@ trait EdKeyPair: KeyPair {
 macro_rules! ed_key_pair {
     ($($t:ty),+) => {$(
         impl EdKeyPair for $t {
-            fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document> {
+            fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<glomar::pkcs8::Document> {
                 Self::generate_pkcs8(rng).ok()
             }
-            fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Option<tachyon_crypto::pkcs8::Document> {
+            fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Option<glomar::pkcs8::Document> {
                 Self::generate_pkcs8v1(rng).ok()
             }
-            fn to_pkcs8(&self) -> Option<tachyon_crypto::pkcs8::Document> {
+            fn to_pkcs8(&self) -> Option<glomar::pkcs8::Document> {
                 Self::to_pkcs8(self).ok()
             }
             fn from_pkcs8(pkcs8: &[u8]) -> Option<Self> {
@@ -364,7 +364,7 @@ fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], 
 }
 
 pub(super) fn exercise_kem() {
-    use tachyon_crypto::kem::{
+    use glomar::kem::{
         Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024, X_WING,
     };
     let junk = [0x5au8; 3200];
@@ -397,7 +397,7 @@ pub(super) fn exercise_kem() {
 }
 
 pub(super) fn exercise_hpke() {
-    use tachyon_crypto::hpke::{Aead, Kdf, Kem, Psk, Suite};
+    use glomar::hpke::{Aead, Kdf, Kem, Psk, Suite};
     let junk = [0x5au8; 1700];
     let mut buf = [0u8; 64];
     let psk = Psk::new(black_box(&junk[..32]), black_box(&junk[..4])).ok();
@@ -431,8 +431,8 @@ pub(super) fn exercise_hpke() {
 }
 
 pub(super) fn exercise_pqdsa() {
-    use tachyon_crypto::encoding::{AsRawBytes, PqdsaPrivateKeyRaw, PqdsaSeedRaw};
-    use tachyon_crypto::signature::PqdsaKeyPair;
+    use glomar::encoding::{AsRawBytes, PqdsaPrivateKeyRaw, PqdsaSeedRaw};
+    use glomar::signature::PqdsaKeyPair;
     let junk = [0x5au8; 5000];
     let mut sig = [0u8; 7856];
     // Every set runs the same code: signing those that fit in `sig` covers it.

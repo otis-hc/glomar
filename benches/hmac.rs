@@ -42,21 +42,9 @@ fn bench(c: &mut Criterion) {
         let msg = random_vec(size);
         group.throughput(bytes(size));
 
-        if should_run("tachyon") {
-            sign!(
-                group,
-                "HMAC-SHA-256/Tachyon",
-                tachyon_crypto::HMAC_SHA256,
-                &key,
-                msg
-            );
-            sign!(
-                group,
-                "HMAC-SHA-512/Tachyon",
-                tachyon_crypto::HMAC_SHA512,
-                &key,
-                msg
-            );
+        if should_run("glomar") {
+            sign!(group, "HMAC-SHA-256/Glomar", glomar::HMAC_SHA256, &key, msg);
+            sign!(group, "HMAC-SHA-512/Glomar", glomar::HMAC_SHA512, &key, msg);
         }
         if should_run("ring") {
             sign!(group, "HMAC-SHA-256/Ring", ring::HMAC_SHA256, &key, msg);

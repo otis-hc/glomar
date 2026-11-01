@@ -1,10 +1,10 @@
 use std::fmt;
 
+use glomar::agreement;
+use glomar::rand::SystemRandom;
 use rustls::crypto::{ActiveKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved};
-use tachyon_crypto::agreement;
-use tachyon_crypto::rand::SystemRandom;
 
 /// Ephemeral X25519 (RFC 7748).
 pub static X25519: &dyn SupportedKxGroup = &X25519_GROUP;
@@ -46,7 +46,7 @@ impl KxGroup {
 
     /// A u-coordinate, or a point in the uncompressed form, the only one
     /// TLS 1.3 allows (RFC 8446 section 4.2.8.2); the curve check is
-    /// tachyon's.
+    /// glomar's.
     fn peer_key_shape_ok(&self, key: &[u8]) -> bool {
         let u_coordinate = matches!(self.name, NamedGroup::X25519 | NamedGroup::X448);
         key.len() == self.share_len() && (u_coordinate || key.first() == Some(&0x04))

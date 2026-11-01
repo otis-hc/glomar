@@ -1,7 +1,8 @@
 # Security Policy
 
 > [!CAUTION]
-> `tachyon-crypto` is **unaudited** and has no released versions.
+> **No independent audit, not a stable release.** No third party has reviewed
+> this code, and while it is 0.x any release may break the API.
 
 ## Reporting a vulnerability
 
@@ -271,7 +272,7 @@ At least as strong as `ring`.
 |---|---|
 | AEAD lengths | Each standard's plaintext and associated-data limits (e.g. OCB's offsets are defined below `2^32` blocks). |
 | AEAD usage limits | Each key counts sealed data and rejected forgeries, by length, and fails closed once attacker advantage could pass `2^-57`: draft-irtf-cfrg-aead-limits-13 (GCM, ChaCha20-Poly1305, CCM), RFC 8452 §9 (GCM-SIV), OCB3 and SIV birthday bounds. A 4-byte CCM tag cannot meet that bound and gets `2^-20` (2048 failed opens). Past the forgery limit only opens fail, so a key can still seal a rekey or a close. Counters live in the key: a second key from the same bytes starts afresh. |
-| Forgery-limit denial of service | Anyone who can inject messages can spend a key's forgery limit: 64 failed opens for 8-byte tags, 2048 for 4-byte ones. Protocols that drop bad messages and keep the key must rekey before then; TLS over TCP closes on the first. `CCM_8` is not in `tachyon-rustls`'s default suites, and is never offered for QUIC. |
+| Forgery-limit denial of service | Anyone who can inject messages can spend a key's forgery limit: 64 failed opens for 8-byte tags, 2048 for 4-byte ones. Protocols that drop bad messages and keep the key must rekey before then; TLS over TCP closes on the first. `CCM_8` is not in `glomar-rustls`'s default suites, and is never offered for QUIC. |
 | Random nonces | `RandomizedNonceKey` allows `2^32` nonces per key below 128 bits (SP 800-38D §8.3). |
 | Unauthenticated plaintext | Never released. |
 | Nonce reuse | GCM-SIV and SIV reveal only message equality. For GCM, CCM and OCB it is catastrophic; short tags (CCM's 4 and 8 bytes) weaken forgery resistance, as their standards say. |
@@ -311,7 +312,7 @@ fiat proves those branches are never taken, but such builds are outside what
 `scripts/ct.sh` checks. To keep overflow checks elsewhere:
 
 ```toml
-[profile.release.package.tachyon-crypto]
+[profile.release.package.glomar]
 overflow-checks = false
 ```
 
