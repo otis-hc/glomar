@@ -1,6 +1,7 @@
 //! Per-key usage limits (draft-irtf-cfrg-aead-limits-13): past them an
 //! attacker's advantage exceeds `p = 2^-57`, so the key fails closed: every
-//! open once `forgeries` is spent, every seal and open once `data` is.
+//! open once `forgeries` is spent, every seal once `data` is, and every open
+//! too where a failed open charges `data`.
 //!
 //! Each key counts two budgets. `data` is what the confidentiality bound
 //! (and, where the bound has a `(v + q)` term, the integrity one) charges

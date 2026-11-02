@@ -18,9 +18,16 @@ compatible.
   Cross-target builds and the big-endian tests under QEMU moved to
   `scripts/cross.sh`, and AArch64 is tested on real hardware (`c8g`) instead of
   QEMU.
+- AES key expansion no longer depends on how `core`'s `Zip` is specialised.
+- The AES fuzz target decrypts CTR and CFB.
+- `tools/asm-audit.py` accepts `VEXTRACTF32X4`, which Intel's DOIT table lists.
 
 ### Fixed
 
+- One-shot AES-CFB128 decryption returned wrong bytes for the last partial
+  segment of any message not a whole number of blocks.
+- `poly1305::Context::with_key` sets `PSTATE.DIT` while it loads the key.
+- The `aead` docs no longer say that GCM refuses opens past its data limit.
 - secp256k1 ECDSA is no longer listed as missing from `aws-lc-rs`.
 
 ## [0.1.0] - 2026-11-02

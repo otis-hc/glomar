@@ -61,7 +61,7 @@ DOIT = re.compile(
       | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vprol[dq] | vmovdq[au](8|16|32|64)
       | vbroadcasti(32x4|64x2) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
       | vshufi(32x4|64x2) | kmov[wq]
-      | vbroadcastf(128|32x4|64x2) | vinsertf(128|64x4) | vextractf(128|64x4)
+      | vbroadcastf(128|32x4|64x2) | vinsertf(128|64x4) | vextractf(128|32x4|64x4)
       | vperm2f128 | vshuff(32x4|64x2) | vpermilps | vpermpd
       | v?pmov[zs]x(bw|bd|bq|wd|wq|dq) | vmovsd
       | v?movddup | vps(ll|rl|ra)v[wdq]

@@ -92,12 +92,11 @@ pub(crate) fn cfb_decrypt<C: BlockCipher>(cipher: &C, iv: Block, data: &mut [u8]
         let keystream = keystream.get_mut(..blocks).unwrap_or_default();
         // Not `chunks`: zipping it divides by a runtime chunk size.
         let (whole, tail) = batch.as_chunks::<BLOCK_LEN>();
-        let mut inputs = keystream.iter_mut();
-        for (k, segment) in inputs.by_ref().zip(whole) {
+        for (k, segment) in keystream.iter_mut().zip(whole) {
             *k = chain;
             chain = *segment;
         }
-        if let (Some(k), false) = (inputs.next(), tail.is_empty()) {
+        if let (Some(k), false) = (keystream.last_mut(), tail.is_empty()) {
             *k = chain;
         }
         cipher.encrypt_blocks(keystream);

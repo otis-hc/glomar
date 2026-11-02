@@ -304,7 +304,10 @@ fn expand(key: &[u8], sub_word: impl Fn(u32) -> u32) -> [Block; MAX_ROUNDS + 1] 
         *word = u32::from_le_bytes(*bytes);
     }
     let mut out = words.get_mut(..total).unwrap_or_default().iter_mut();
-    out.by_ref().zip(group.iter()).for_each(|(o, w)| *o = *w);
+    out.by_ref()
+        .take(nk)
+        .zip(group.iter())
+        .for_each(|(o, w)| *o = *w);
 
     let mut rcon = 1u8;
     while out.len() > 0 {
@@ -319,7 +322,10 @@ fn expand(key: &[u8], sub_word: impl Fn(u32) -> u32) -> [Block; MAX_ROUNDS + 1] 
             *word ^= running;
             running = *word;
         }
-        out.by_ref().zip(group.iter()).for_each(|(o, w)| *o = *w);
+        out.by_ref()
+            .take(nk)
+            .zip(group.iter())
+            .for_each(|(o, w)| *o = *w);
     }
 
     let mut round_keys = [[0; BLOCK_LEN]; MAX_ROUNDS + 1];

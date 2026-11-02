@@ -250,6 +250,12 @@ fn matches_rustcrypto() {
                 EncryptionContext::None,
             ),
         ];
+        let mut sealed = ours[1].clone();
+        let plain = DecryptingKey::cfb128(key(a, &raw_key))
+            .unwrap()
+            .decrypt(&mut sealed, iv(&raw_iv).into())
+            .unwrap();
+        assert_eq!(plain, tail, "AES-{} CFB decryption", key_len * 8);
         let theirs = match key_len {
             16 => rustcrypto::<::aes::Aes128>(&raw_key, &raw_iv, &tail, &blocks),
             24 => rustcrypto::<::aes::Aes192>(&raw_key, &raw_iv, &tail, &blocks),

@@ -39,9 +39,10 @@
 //! Every key enforces usage limits (draft-irtf-cfrg-aead-limits): it counts
 //! the data it seals and the forgeries it rejects, and stops at the point
 //! where an attacker's advantage could exceed `2^-57` (`2^-20` for 4-byte CCM
-//! tags, which cannot do better). Past the data limit every seal and open
-//! fails; GCM, for example, allows `2^36` blocks (1 TiB) per key. Past the
-//! forgery limit every open fails and seals still work.
+//! tags, which cannot do better). Past the data limit every seal fails, and
+//! so does every open for CCM, OCB, GCM-SIV and SIV, whose bounds count
+//! opens; GCM, for example, allows `2^36` blocks (1 TiB) of seals per key.
+//! Past the forgery limit every open fails and seals still work.
 //!
 //! Anyone who can inject messages can spend the forgery limit, and a short
 //! tag's is small: 64 failed opens for `AES_*_CCM_8` and

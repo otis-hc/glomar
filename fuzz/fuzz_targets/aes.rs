@@ -1,12 +1,13 @@
 //! Differential: every AEAD and the CTR and CBC modes must agree with
 //! RustCrypto on arbitrary keys, nonces, associated data and messages, and a
-//! tampered ciphertext must fail to open and come back zeroed.
+//! tampered ciphertext must fail to open and come back zeroed. CTR and CFB
+//! must decrypt what they encrypt, on any length.
 
 #![no_main]
 
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::cipher::{self, EncryptingKey, EncryptionContext, UnboundCipherKey};
+use glomar::cipher::{self, DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
 use libfuzzer_sys::fuzz_target;
 
 fn theirs<C: AeadInOut + KeyInit>(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -96,6 +97,22 @@ fuzz_target!(|input: ([u8; 64], [u8; 16], Vec<u8>, Vec<u8>)| {
         .unwrap()
         .apply_keystream(&mut b);
     assert_eq!(a, b, "CTR");
+    let plain = DecryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_256, &key[..32]).unwrap())
+        .unwrap()
+        .decrypt(&mut a, iv().into())
+        .unwrap();
+    assert_eq!(plain, msg, "CTR decryption");
+
+    let mut a = msg.clone();
+    EncryptingKey::cfb128(UnboundCipherKey::new(&cipher::AES_128, &key[..16]).unwrap())
+        .unwrap()
+        .less_safe_encrypt(&mut a, iv())
+        .unwrap();
+    let plain = DecryptingKey::cfb128(UnboundCipherKey::new(&cipher::AES_128, &key[..16]).unwrap())
+        .unwrap()
+        .decrypt(&mut a, iv().into())
+        .unwrap();
+    assert_eq!(plain, msg, "CFB decryption");
 
     let whole = msg.len() & !15;
     let mut a = msg[..whole].to_vec();

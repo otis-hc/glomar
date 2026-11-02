@@ -97,6 +97,7 @@ impl Context {
     /// Starts a computation with `key`, which it consumes.
     #[must_use]
     pub fn with_key(key: Key) -> Self {
+        let _dit = crate::platform::dit::enable();
         Self(key.start())
     }
 

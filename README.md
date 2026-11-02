@@ -14,9 +14,9 @@ Cryptography in pure Rust, behind the same API as
 dependency:
 
 ```toml
-ring = { package = "glomar", version = "0.1.0" }
+ring = { package = "glomar", version = "0.1" }
 # or
-aws-lc-rs = { package = "glomar", version = "0.1.0" }
+aws-lc-rs = { package = "glomar", version = "0.1" }
 ```
 
 Code using the algorithms below should keep compiling. A few signatures and
