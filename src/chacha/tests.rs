@@ -1,5 +1,4 @@
 use super::*;
-use crate::platform::cpu;
 use ::chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use std::vec::Vec;
 
@@ -51,16 +50,7 @@ fn theirs<C: KeyIvInit + StreamCipher + StreamCipherSeek>(
 /// sizes, up to the last block.
 #[test]
 fn matches_rustcrypto() {
-    let mut tiers = Vec::new();
-    tiers.extend(cpu::SoftChaCha::get().map(ChaChaTier::SoftChaCha));
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        tiers.extend(cpu::ChaChaSsse3::get().map(ChaChaTier::ChaChaSsse3));
-        tiers.extend(cpu::ChaChaAvx2::get().map(ChaChaTier::ChaChaAvx2));
-        tiers.extend(cpu::ChaChaAvx512::get().map(ChaChaTier::ChaChaAvx512));
-    }
-    #[cfg(target_arch = "aarch64")]
-    tiers.extend(cpu::ChaChaNeon::get().map(ChaChaTier::ChaChaNeon));
+    let tiers = ChaChaTier::available();
     let rounds = if cfg!(miri) { 2 } else { 24 };
     for _ in 0..rounds {
         let (key, nonce): ([u8; KEY_LEN], [u8; NONCE_LEN]) = (rand::random(), rand::random());

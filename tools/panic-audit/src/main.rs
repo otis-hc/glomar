@@ -170,16 +170,4 @@ fn exercise_cpu() {
     for (_, backend) in cpu::backends() {
         black_box((backend.name(), backend.accel()));
     }
-    for backend in [
-        cpu::aes(),
-        cpu::ghash(),
-        cpu::chacha20(),
-        cpu::sha1(),
-        cpu::sha256(),
-        cpu::sha512(),
-        cpu::sha3(),
-        cpu::ml_kem(),
-    ] {
-        black_box(backend);
-    }
 }

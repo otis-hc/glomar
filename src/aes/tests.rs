@@ -1,22 +1,6 @@
 use super::*;
 use std::vec::Vec;
 
-/// Every tier this build and CPU can run.
-pub(crate) fn tiers() -> Vec<AesTier> {
-    let mut tiers = Vec::new();
-    tiers.extend(cpu::SoftAes::get().map(AesTier::SoftAes));
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        tiers.extend(cpu::AesNi::get().map(AesTier::AesNi));
-        tiers.extend(cpu::AesNiAvx::get().map(AesTier::AesNiAvx));
-        tiers.extend(cpu::Vaes256::get().map(AesTier::Vaes256));
-        tiers.extend(cpu::Vaes512::get().map(AesTier::Vaes512));
-    }
-    #[cfg(target_arch = "aarch64")]
-    tiers.extend(cpu::ArmAes::get().map(AesTier::ArmAes));
-    tiers
-}
-
 /// Every tier agrees with `RustCrypto`'s `aes` on random keys and on runs of
 /// blocks long enough to reach every bulk and tail path. Under Miri, 39
 /// blocks: VAES-512's 32-block bulk, a 4-block group and a tail; VAES-256's
@@ -46,7 +30,7 @@ fn tiers_match_rustcrypto() {
                 .encrypt_blocks(&mut expected),
         }
         let expected: Vec<Block> = expected.into_iter().map(Into::into).collect();
-        for tier in tiers() {
+        for tier in AesTier::available() {
             let aes = Aes::with_tier(&key, rounds(key_len).unwrap(), tier);
             let mut ours = blocks.clone();
             aes.encrypt_blocks(&mut ours);
@@ -76,7 +60,7 @@ fn fused_kernels_match_portable() {
         };
         let data = random(16 * blocks + rand::random_range(0..16));
         let h: Block = rand::random();
-        for tier in tiers() {
+        for tier in AesTier::available() {
             let aes = Aes::with_tier(&key, rounds(key_len).unwrap(), tier);
 
             let mut start: Block = rand::random();
@@ -100,7 +84,7 @@ fn fused_kernels_match_portable() {
                 assert_eq!((ours, t1), (theirs, t2), "xex AES-{}", key_len * 8);
             }
 
-            for clmul in crate::polyval::tests::tiers() {
+            for clmul in cpu::ClmulTier::available() {
                 let ghash = HashKey::ghash_with(&h, clmul);
                 for direction in [Direction::Encrypt, Direction::Decrypt] {
                     let (mut ours, mut theirs) = (data.clone(), data.clone());

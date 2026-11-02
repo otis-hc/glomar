@@ -212,7 +212,6 @@ fn equal_len(mut lens: impl Iterator<Item = usize>) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::cpu;
 
     /// Every tier this build and CPU can run, on four and eight random
     /// states, agrees with the single-state permutation.
@@ -230,16 +229,7 @@ mod tests {
                 assert_eq!(&state, expected, "state {j} of {N}");
             }
         }
-        let mut tiers = std::vec::Vec::new();
-        tiers.extend(cpu::SoftKeccak::get().map(KeccakTier::SoftKeccak));
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            tiers.extend(cpu::KeccakAvx2::get().map(KeccakTier::KeccakAvx2));
-            tiers.extend(cpu::KeccakAvx512::get().map(KeccakTier::KeccakAvx512));
-        }
-        #[cfg(target_arch = "aarch64")]
-        tiers.extend(cpu::KeccakSha3::get().map(KeccakTier::KeccakSha3));
-        for tier in tiers {
+        for tier in KeccakTier::available() {
             check::<4>(tier);
             check::<8>(tier);
         }

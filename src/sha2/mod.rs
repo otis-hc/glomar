@@ -258,15 +258,8 @@ impl Sha256 {
             .total
             .wrapping_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         let (state, tier) = (&mut self.state, Sha256Tier::get());
-        self.buffer.update_runs(data, |blocks| match tier {
-            Sha256Tier::SoftSha256(_) => blocks.iter().for_each(|block| compress256(state, block)),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Sha256Tier::ShaNi(t) => x86::sha256(t, state, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Sha256Tier::Sha256Avx2(t) => avx2::sha256(t, state, blocks),
-            #[cfg(target_arch = "aarch64")]
-            Sha256Tier::ArmSha256(t) => aarch64::sha256(t, state, blocks),
-        });
+        self.buffer
+            .update_runs(data, |blocks| sha256_with(tier, state, blocks));
     }
 
     /// The full 32-byte state; SHA-224 keeps the first 28 bytes.
@@ -310,15 +303,8 @@ impl Sha512 {
             .total
             .wrapping_add(u128::try_from(data.len()).unwrap_or(u128::MAX));
         let (state, tier) = (&mut self.state, Sha512Tier::get());
-        self.buffer.update_runs(data, |blocks| match tier {
-            Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Sha512Tier::Sha512Ni(t) => x86::sha512(t, state, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
-            #[cfg(target_arch = "aarch64")]
-            Sha512Tier::ArmSha512(t) => aarch64::sha512(t, state, blocks),
-        });
+        self.buffer
+            .update_runs(data, |blocks| sha512_with(tier, state, blocks));
     }
 
     /// The full 64-byte state; the truncated variants keep a prefix.
@@ -442,6 +428,30 @@ use rounds16;
 
 /// FIPS 180-4 §6.2.2, sixteen rounds at a time. `w` is the schedule window:
 /// once round `16j + i` has used `W_t` in `w[i]`, it becomes `W_{t+16}`.
+fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    match tier {
+        Sha256Tier::SoftSha256(_) => blocks.iter().for_each(|block| compress256(state, block)),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Sha256Tier::ShaNi(t) => x86::sha256(t, state, blocks),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Sha256Tier::Sha256Avx2(t) => avx2::sha256(t, state, blocks),
+        #[cfg(target_arch = "aarch64")]
+        Sha256Tier::ArmSha256(t) => aarch64::sha256(t, state, blocks),
+    }
+}
+
+fn sha512_with(tier: Sha512Tier, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
+    match tier {
+        Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Sha512Tier::Sha512Ni(t) => x86::sha512(t, state, blocks),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
+        #[cfg(target_arch = "aarch64")]
+        Sha512Tier::ArmSha512(t) => aarch64::sha512(t, state, blocks),
+    }
+}
+
 fn compress256(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 16];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
@@ -500,11 +510,10 @@ fn compress512(state: &mut [u64; 8], block: &[u8; 128]) {
 ))]
 mod tests {
     use super::*;
-    use crate::platform::cpu;
     use std::vec::Vec;
 
-    /// Each hardware tier the CPU (or Miri's target features) has, against
-    /// the portable compression, on three random blocks.
+    /// Every tier this build and CPU can run, against the portable
+    /// compression, on three random blocks.
     #[test]
     fn tiers_agree() {
         let blocks: Vec<[u8; 64]> = (0..3).map(|_| rand::random()).collect();
@@ -512,51 +521,21 @@ mod tests {
         for block in &blocks {
             compress256(&mut software, block);
         }
-        let mut hardware = Vec::new();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(token) = cpu::ShaNi::get() {
+        for tier in Sha256Tier::available() {
             let mut state = SHA256_IV;
-            x86::sha256(token, &mut state, &blocks);
-            hardware.push(state);
+            sha256_with(tier, &mut state, &blocks);
+            assert_eq!(state, software);
         }
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(token) = cpu::Sha256Avx2::get() {
-            let mut state = SHA256_IV;
-            avx2::sha256(token, &mut state, &blocks);
-            hardware.push(state);
-        }
-        #[cfg(target_arch = "aarch64")]
-        if let Some(token) = cpu::ArmSha256::get() {
-            let mut state = SHA256_IV;
-            aarch64::sha256(token, &mut state, &blocks);
-            hardware.push(state);
-        }
-        assert!(hardware.iter().all(|state| *state == software));
 
         let blocks: Vec<[u8; 128]> = (0..3).map(|_| rand::random()).collect();
         let mut software = SHA512_IV;
         for block in &blocks {
             compress512(&mut software, block);
         }
-        let mut hardware = Vec::new();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(token) = cpu::Sha512Ni::get() {
+        for tier in Sha512Tier::available() {
             let mut state = SHA512_IV;
-            x86::sha512(token, &mut state, &blocks);
-            hardware.push(state);
+            sha512_with(tier, &mut state, &blocks);
+            assert_eq!(state, software);
         }
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(token) = cpu::Sha512Avx2::get() {
-            let mut state = SHA512_IV;
-            avx2::sha512(token, &mut state, &blocks);
-            hardware.push(state);
-        }
-        #[cfg(target_arch = "aarch64")]
-        if let Some(token) = cpu::ArmSha512::get() {
-            let mut state = SHA512_IV;
-            aarch64::sha512(token, &mut state, &blocks);
-            hardware.push(state);
-        }
-        assert!(hardware.iter().all(|state| *state == software));
     }
 }

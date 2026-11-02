@@ -2,20 +2,6 @@ use super::*;
 use crate::test_vectors::hex_array;
 use std::vec::Vec;
 
-pub(crate) fn tiers() -> Vec<ClmulTier> {
-    let mut tiers = Vec::new();
-    tiers.extend(cpu::SoftClmul::get().map(ClmulTier::SoftClmul));
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        tiers.extend(cpu::Clmul::get().map(ClmulTier::Clmul));
-        tiers.extend(cpu::Vpclmul256::get().map(ClmulTier::Vpclmul256));
-        tiers.extend(cpu::Vpclmul512::get().map(ClmulTier::Vpclmul512));
-    }
-    #[cfg(target_arch = "aarch64")]
-    tiers.extend(cpu::Pmull::get().map(ClmulTier::Pmull));
-    tiers
-}
-
 /// RFC 8452, Appendix A.
 #[test]
 fn rfc8452_example() {
@@ -24,7 +10,7 @@ fn rfc8452_example() {
         hex_array("4f4f95668c83dfb6401762bb2d01a262"),
         hex_array("d1a24ddd2721d006bbe45f20d3c9f362"),
     ];
-    for tier in tiers() {
+    for tier in ClmulTier::available() {
         let key = HashKey::new(u128::from_le_bytes(h), Order::Polyval, tier, usize::MAX);
         let mut hash = key.start();
         hash.update(&x);
@@ -50,7 +36,7 @@ fn tiers_agree() {
         for block in &blocks {
             expected = soft::dot(expected ^ element(block, order), h);
         }
-        for tier in tiers() {
+        for tier in ClmulTier::available() {
             let key = HashKey::new(h, order, tier, rand::random_range(0..160));
             let mut hash = key.start();
             hash.update(&blocks[..cut]);

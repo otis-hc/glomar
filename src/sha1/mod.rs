@@ -53,13 +53,8 @@ impl Sha1 {
             .total
             .wrapping_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         let (state, tier) = (&mut self.state, Sha1Tier::get());
-        self.buffer.update_runs(data, |blocks| match tier {
-            Sha1Tier::SoftSha1(_) => blocks.iter().for_each(|block| compress(state, block)),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
-            #[cfg(target_arch = "aarch64")]
-            Sha1Tier::ArmSha1(t) => aarch64::sha1(t, state, blocks),
-        });
+        self.buffer
+            .update_runs(data, |blocks| compress_with(tier, state, blocks));
     }
 
     pub(crate) fn finish(mut self) -> [u8; 20] {
@@ -87,6 +82,16 @@ impl Drop for Sha1 {
 
 /// FIPS 180-4 §6.1.2. `v` holds `[a, b, c, d, e]`; the schedule is a 16-word
 /// window in which `w[0]` is `W_t`.
+fn compress_with(tier: Sha1Tier, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
+    match tier {
+        Sha1Tier::SoftSha1(_) => blocks.iter().for_each(|block| compress(state, block)),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
+        #[cfg(target_arch = "aarch64")]
+        Sha1Tier::ArmSha1(t) => aarch64::sha1(t, state, blocks),
+    }
+}
+
 fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut w = [0u32; 16];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
@@ -163,30 +168,20 @@ mod tests {
         }
     }
 
-    /// SHA-NI or the Arm SHA-1 instructions, where the CPU (or Miri's
-    /// target features) has them, against the portable compression.
+    /// Every tier this build and CPU can run, against the portable
+    /// compression, on three random blocks.
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     fn tiers_agree() {
         let blocks: std::vec::Vec<[u8; 64]> = (0..3).map(|_| rand::random()).collect();
         let mut software = IV;
         for block in &blocks {
             compress(&mut software, block);
         }
-        let mut hardware = std::vec::Vec::new();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(token) = crate::platform::cpu::Sha1Ni::get() {
+        for tier in Sha1Tier::available() {
             let mut state = IV;
-            x86::sha1(token, &mut state, &blocks);
-            hardware.push(state);
+            compress_with(tier, &mut state, &blocks);
+            assert_eq!(state, software);
         }
-        #[cfg(target_arch = "aarch64")]
-        if let Some(token) = crate::platform::cpu::ArmSha1::get() {
-            let mut state = IV;
-            aarch64::sha1(token, &mut state, &blocks);
-            hardware.push(state);
-        }
-        assert!(hardware.iter().all(|state| *state == software));
     }
 
     /// Agrees with `ring` on random messages fed in two random pieces.

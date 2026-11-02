@@ -216,13 +216,8 @@ mod tests {
     #[test]
     fn scalar_tiers_agree() {
         use super::{KeccakScalarTier, keccak_f1600_with};
-        use crate::platform::cpu;
         let state: [u64; 25] = core::array::from_fn(|_| rand::random());
-        let mut tiers = std::vec::Vec::new();
-        tiers.extend(cpu::SoftKeccakScalar::get().map(KeccakScalarTier::SoftKeccakScalar));
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        tiers.extend(cpu::KeccakBmi1::get().map(KeccakScalarTier::KeccakBmi1));
-        let outputs: std::vec::Vec<[u64; 25]> = tiers
+        let outputs: std::vec::Vec<[u64; 25]> = KeccakScalarTier::available()
             .into_iter()
             .map(|tier| {
                 let mut s = state;

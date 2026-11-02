@@ -21,6 +21,12 @@ compatible.
 - AES key expansion no longer depends on how `core`'s `Zip` is specialised.
 - The AES fuzz target decrypts CTR and CFB.
 - `tools/asm-audit.py` accepts `VEXTRACTF32X4`, which Intel's DOIT table lists.
+- Each dispatch tier now lists its target features, public name and `Accel` in
+  one table. Detection, `glomar::cpu` and the tier tests are derived from it.
+- `cpu::backends()` returns ten entries, adding `cpu::keccak_parallel()` for the
+  multi-state Keccak used by ML-KEM, ML-DSA, SLH-DSA and the parallel XOFs.
+- CPU detection requires everything rustc enables with a target feature,
+  including FMA and F16C for AVX-512, and SSE3, SSE4.1 and SSE4.2 for AVX.
 
 ### Fixed
 

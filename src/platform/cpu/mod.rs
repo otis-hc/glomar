@@ -17,34 +17,36 @@
 //! target features count.
 //!
 //! [`families!`] lists every tier once: its architecture, its target
-//! features, the bits that detect it and the tiers it implies. Everything
+//! features, what `crate::cpu` reports and the tiers it implies. Everything
 //! else is derived from that list: a tier is possible unless a better one is
-//! guaranteed, the fallback is the best guaranteed tier (else software), and
-//! [`kernel!`] enables exactly a tier's features on the functions it guards.
-//! The compiler checks each `implies`, and a test checks each detection
-//! against `std`'s.
+//! guaranteed, the fallback is the best guaranteed tier (else software),
+//! detection asks for exactly the listed features, and [`kernel!`] enables
+//! exactly those on the functions it guards. The compiler checks each
+//! `implies`, and a test checks each detection against `std`'s.
 
 mod detect;
 
+use crate::cpu::{Accel, Backend};
+
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android"),
+    not(glomar_static_dispatch),
+    not(miri)
+))]
+use detect::detected;
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(glomar_static_dispatch),
+    not(miri)
+))]
+use detect::detected;
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "linux", target_os = "android"),
     not(miri)
 ))]
 pub(crate) use detect::hwcap;
-#[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "linux", target_os = "android"),
-    not(glomar_static_dispatch),
-    not(miri)
-))]
-use detect::{arm, detected};
-#[cfg(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    not(glomar_static_dispatch),
-    not(miri)
-))]
-use detect::{bits, detected};
 
 /// A value whose existence proves the target features of tier `T` usable:
 /// `T` itself, a tier that implies `T`, or a [`Proof`] of either.
@@ -81,18 +83,19 @@ impl<T: Proves<U>, U> Proves<U> for Proof<T> {}
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 impl<P: Proves<T>, T> Proves<T> for &P {}
 
-/// Declares every tier family, the [`kernel!`] macro that enters a tier's
-/// target features, and the test of each tier's detection. `$d` is a `$`,
-/// which `kernel!`'s own metavariables need.
+/// Declares every tier family, the public report of each in `crate::cpu`,
+/// the [`kernel!`] macro that enters a tier's target features, and the test
+/// of each tier's detection. `$d` is a `$`, which `kernel!`'s own
+/// metavariables need.
 macro_rules! families {
     ($d:tt $(
-        $(#[$doc:meta])* $family:ident [$($detects:ident),+] {
+        $(#[$doc:meta])* $family:ident $report:ident $label:literal [$($detects:ident),+] {
             $(
                 $(#[$tdoc:meta])*
-                $tier:ident: $arch:ident [$($feature:tt),+] detect($bits:expr)
+                $tier:ident: $arch:ident [$($feature:tt),+] $name:literal $accel:ident
                     $(, implies($($lower:ident),+))?;
             )+
-            _ => $soft:ident;
+            _ => $soft:ident $soft_name:literal;
         }
     )+) => {
         $(
@@ -115,9 +118,51 @@ macro_rules! families {
                 Self::FLOOR
             });
 
+            impl $family {
+                pub(crate) const fn backend(self) -> Backend {
+                    match self {
+                        $(Self::$tier(_) => Backend::new($name, Accel::$accel),)+
+                        Self::$soft(_) => Backend::new($soft_name, Accel::Software),
+                    }
+                }
+
+                /// Every tier this build and CPU can run, for tests.
+                #[cfg(test)]
+                #[allow(dead_code, reason = "ML-KEM and ML-DSA test their one tier directly")]
+                pub(crate) fn available() -> std::vec::Vec<Self> {
+                    [$($tier::get().map(Self::$tier),)+ $soft::get().map(Self::$soft)]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }
+            }
+
             family!(@tiers $family $soft []
-                $({ $(#[$tdoc])* $tier $arch [$($feature),+] ($bits) [$($($lower),+)?] })+);
+                $({ $(#[$tdoc])* $tier $arch [$($feature),+] [$($($lower),+)?] })+);
         )+
+
+        /// The public report, re-exported by `crate::cpu`.
+        #[allow(
+            clippy::missing_const_for_fn,
+            reason = "const only where detection is compiled out; the API must not depend on it"
+        )]
+        pub(crate) mod report {
+            use super::*;
+
+            $(
+                $(#[$doc])*
+                #[must_use]
+                pub fn $report() -> Backend {
+                    $family::get().backend()
+                }
+            )+
+
+            /// Every primitive above with its backend, for logs and diagnostics.
+            #[must_use]
+            pub fn backends() -> [(&'static str, Backend); 10] {
+                [$(($label, $report()),)+]
+            }
+        }
 
         /// Defines a function that runs its body with a tier's target
         /// features, taking a proof of the tier (`Tier =>`), or of two
@@ -257,16 +302,16 @@ macro_rules! family {
         family!(@tier $family $soft [$($better)*]
             (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri)))
             (any(target_arch = "x86", target_arch = "x86_64"))
-            { $(#[$doc])* $tier $($spec)* } $($rest)*);
+            { $(#[$doc])* $tier x86 $($spec)* } $($rest)*);
     };
     (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident arm $($spec:tt)* } $($rest:tt)*) => {
         family!(@tier $family $soft [$($better)*]
             (all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch), not(miri)))
             (target_arch = "aarch64")
-            { $(#[$doc])* $tier $($spec)* } $($rest)*);
+            { $(#[$doc])* $tier arm $($spec)* } $($rest)*);
     };
     (@tier $family:ident $soft:ident [$($better:tt)*] ($($rt:tt)*) ($($arch:tt)*)
-        { $(#[$doc:meta])* $tier:ident [$($feature:tt),+] ($bits:expr) [$($lower:ident),*] }
+        { $(#[$doc:meta])* $tier:ident $arch_name:ident [$($feature:tt),+] [$($lower:ident),*] }
         $($rest:tt)*
     ) => {
         $(#[$doc])*
@@ -282,7 +327,7 @@ macro_rules! family {
         impl $tier {
             #[cfg(all(not(any($($better)*)), $($rt)*))]
             pub(crate) fn get() -> Option<Self> {
-                (cfg!(all($($arch)*, $(target_feature = $feature),+)) || detected($bits)).then_some(Self(()))
+                (cfg!(all($($arch)*, $(target_feature = $feature),+)) || detected(0 $(| detect::feature_bit!($arch_name $feature))+)).then_some(Self(()))
             }
 
             #[cfg(all(not(any($($better)*)), all($($arch)*, $(target_feature = $feature),+), not($($rt)*)))]
@@ -352,125 +397,125 @@ macro_rules! family {
 }
 
 families!($
-    /// AES.
-    AesTier [x86, arm] {
+    /// AES, for every AES-based algorithm.
+    AesTier aes "AES" [x86, arm] {
         /// VAES on 512-bit registers.
-        Vaes512: x86 ["aes", "ssse3", "avx512f", "avx512bw", "vaes"]
-            detect(bits::AES | bits::AVX512 | bits::VAES), implies(Vaes256, AesNiAvx, AesNi);
+        Vaes512: x86 ["aes", "ssse3", "avx512f", "avx512bw", "vaes"] "VAES (512-bit)" Hardware,
+            implies(Vaes256, AesNiAvx, AesNi);
         /// VAES on 256-bit registers.
-        Vaes256: x86 ["aes", "ssse3", "avx2", "vaes"]
-            detect(bits::AES | bits::AVX2 | bits::VAES), implies(AesNiAvx, AesNi);
+        Vaes256: x86 ["aes", "ssse3", "avx2", "vaes"] "VAES (256-bit)" Hardware,
+            implies(AesNiAvx, AesNi);
         /// AES-NI with AVX's three-operand encoding: no register copies
         /// for the destructive SSE forms.
-        AesNiAvx: x86 ["aes", "ssse3", "avx"] detect(bits::AES | bits::AVX), implies(AesNi);
+        AesNiAvx: x86 ["aes", "ssse3", "avx"] "AES-NI (AVX)" Hardware, implies(AesNi);
         /// AES-NI, one 128-bit block per instruction, with SSSE3 (which every
         /// AES-NI CPU has) for byte shuffles.
-        AesNi: x86 ["aes", "ssse3"] detect(bits::AES);
+        AesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
         /// The Armv8 Cryptographic Extension: AESE, AESD, AESMC, AESIMC.
-        ArmAes: arm ["aes"] detect(arm::AES);
+        ArmAes: arm ["aes"] "Armv8 AES" Hardware;
         // Bitsliced AES.
-        _ => SoftAes;
+        _ => SoftAes "bitsliced";
     }
 
-    /// GHASH and POLYVAL's carry-less multiplication.
-    ClmulTier [x86, arm] {
+    /// GHASH and POLYVAL: the authenticators of AES-GCM and AES-GCM-SIV.
+    ClmulTier ghash "GHASH/POLYVAL" [x86, arm] {
         /// VPCLMULQDQ on 512-bit registers.
         Vpclmul512: x86 ["pclmulqdq", "ssse3", "avx512f", "avx512bw", "vpclmulqdq"]
-            detect(bits::CLMUL | bits::AVX512 | bits::VPCLMUL), implies(Vpclmul256, Clmul);
+            "VPCLMULQDQ (512-bit)" Hardware, implies(Vpclmul256, Clmul);
         /// VPCLMULQDQ on 256-bit registers.
         Vpclmul256: x86 ["pclmulqdq", "ssse3", "avx2", "vpclmulqdq"]
-            detect(bits::CLMUL | bits::AVX2 | bits::VPCLMUL), implies(Clmul);
+            "VPCLMULQDQ (256-bit)" Hardware, implies(Clmul);
         /// PCLMULQDQ on 128-bit registers.
-        Clmul: x86 ["pclmulqdq", "ssse3"] detect(bits::CLMUL);
+        Clmul: x86 ["pclmulqdq", "ssse3"] "PCLMULQDQ" Hardware;
         /// PMULL and PMULL2 (64 x 64-bit carry-less products).
-        Pmull: arm ["aes"] detect(arm::AES);
+        Pmull: arm ["aes"] "PMULL" Hardware;
         // Carry-less multiplication with integer multiplies.
-        _ => SoftClmul;
+        _ => SoftClmul "integer multiply";
+    }
+
+    /// `ChaCha20` and `XChaCha20`.
+    ChaChaTier chacha20 "ChaCha20" [x86, arm] {
+        /// Sixteen blocks in 512-bit registers.
+        ChaChaAvx512: x86 ["avx512f", "avx512bw"] "AVX-512" Extension;
+        /// Eight blocks in 256-bit registers.
+        ChaChaAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// Four blocks in 128-bit registers, with PSHUFB for the byte rotations.
+        ChaChaSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// Four blocks in 128-bit Advanced SIMD registers.
+        ChaChaNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // One block at a time.
+        _ => SoftChaCha "portable";
     }
 
     /// SHA-1.
-    Sha1Tier [x86, arm] {
+    Sha1Tier sha1 "SHA-1" [x86, arm] {
         /// SHA-NI (SHA1RNDS4, SHA1NEXTE, SHA1MSG1, SHA1MSG2).
-        Sha1Ni: x86 ["sha", "sse4.1"] detect(bits::SHA);
+        Sha1Ni: x86 ["sha", "sse4.1"] "SHA-NI" Hardware;
         /// SHA1C, SHA1P, SHA1M, SHA1H, SHA1SU0, SHA1SU1.
-        ArmSha1: arm ["sha2"] detect(arm::SHA2);
+        ArmSha1: arm ["sha2"] "Armv8 SHA-1" Hardware;
         // Portable compression.
-        _ => SoftSha1;
+        _ => SoftSha1 "portable";
     }
 
     /// SHA-224 and SHA-256.
-    Sha256Tier [x86, arm] {
+    Sha256Tier sha256 "SHA-256" [x86, arm] {
         /// SHA-NI (SHA256RNDS2, SHA256MSG1, SHA256MSG2).
-        ShaNi: x86 ["sha", "sse4.1"] detect(bits::SHA);
+        ShaNi: x86 ["sha", "sse4.1"] "SHA-NI" Hardware;
         /// The message schedule of two blocks in AVX2 registers, the rounds
         /// with BMI2's RORX and BMI1's ANDN.
-        Sha256Avx2: x86 ["avx2", "bmi1", "bmi2"] detect(bits::AVX2 | bits::BMI1 | bits::BMI2);
+        Sha256Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
         /// SHA256H, SHA256H2, SHA256SU0, SHA256SU1.
-        ArmSha256: arm ["sha2"] detect(arm::SHA2);
+        ArmSha256: arm ["sha2"] "Armv8 SHA-256" Hardware;
         // Portable compression.
-        _ => SoftSha256;
+        _ => SoftSha256 "portable";
     }
 
-    /// SHA-384, SHA-512 and SHA-512/t.
-    Sha512Tier [x86, arm] {
+    /// SHA-384, SHA-512 and SHA-512/256.
+    Sha512Tier sha512 "SHA-512" [x86, arm] {
         /// The SHA512 extension (VSHA512RNDS2, VSHA512MSG1, VSHA512MSG2).
-        Sha512Ni: x86 ["sha512", "avx2"] detect(bits::SHA512 | bits::AVX2);
+        Sha512Ni: x86 ["sha512", "avx2"] "SHA512 extension" Hardware;
         /// As `Sha256Avx2`.
-        Sha512Avx2: x86 ["avx2", "bmi1", "bmi2"] detect(bits::AVX2 | bits::BMI1 | bits::BMI2);
+        Sha512Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
         /// `FEAT_SHA512`: SHA512H, SHA512H2, SHA512SU0, SHA512SU1.
-        ArmSha512: arm ["sha3"] detect(arm::SHA3);
+        ArmSha512: arm ["sha3"] "Armv8 SHA-512" Hardware;
         // Portable compression.
-        _ => SoftSha512;
+        _ => SoftSha512 "portable";
     }
 
-    /// One Keccak-f[1600] permutation.
-    KeccakScalarTier [x86] {
+    /// Keccak-f\[1600\], one state at a time: SHA-3, SHAKE, cSHAKE and KMAC.
+    KeccakScalarTier sha3 "SHA-3" [x86] {
         /// ANDN for χ's `!a & b`.
-        KeccakBmi1: x86 ["bmi1"] detect(bits::BMI1);
-        _ => SoftKeccakScalar;
+        KeccakBmi1: x86 ["bmi1"] "BMI1" Extension;
+        _ => SoftKeccakScalar "portable";
     }
 
-    /// Several Keccak-f[1600] permutations at once.
-    KeccakTier [x86, arm] {
+    /// Keccak-f\[1600\], several states at once: the batched hashing inside
+    /// ML-KEM, ML-DSA and SLH-DSA, and the parallel XOFs.
+    KeccakTier keccak_parallel "Keccak (parallel)" [x86, arm] {
         /// Eight states in 512-bit registers.
-        KeccakAvx512: x86 ["avx512f"] detect(bits::AVX512);
+        KeccakAvx512: x86 ["avx512f", "avx512bw"] "AVX-512" Extension;
         /// Four states in 256-bit registers.
-        KeccakAvx2: x86 ["avx2"] detect(bits::AVX2);
+        KeccakAvx2: x86 ["avx2"] "AVX2" Extension;
         /// Two states in 128-bit registers, with `FEAT_SHA3`'s EOR3, RAX1,
         /// XAR and BCAX.
-        KeccakSha3: arm ["sha3"] detect(arm::SHA3);
+        KeccakSha3: arm ["sha3"] "Armv8 SHA-3" Hardware;
         // One state at a time.
-        _ => SoftKeccak;
+        _ => SoftKeccak "portable";
     }
 
-    /// ML-KEM's polynomial arithmetic, a row of sixteen 16-bit coefficients
-    /// a register.
-    MlKemTier [x86] {
-        /// A row per 256-bit register.
-        MlKemAvx2: x86 ["avx2"] detect(bits::AVX2);
+    /// ML-KEM's polynomial arithmetic.
+    MlKemTier ml_kem "ML-KEM" [x86] {
+        /// A row of sixteen 16-bit coefficients per 256-bit register.
+        MlKemAvx2: x86 ["avx2"] "AVX2" Extension;
         // Portable rows, which LLVM vectorises.
-        _ => SoftMlKem;
+        _ => SoftMlKem "portable";
     }
 
-    /// ML-DSA's polynomial arithmetic, eight 32-bit coefficients a register.
-    MlDsaTier [x86] {
-        /// A row per 256-bit register.
-        MlDsaAvx2: x86 ["avx2"] detect(bits::AVX2);
+    /// ML-DSA's polynomial arithmetic.
+    MlDsaTier ml_dsa "ML-DSA" [x86] {
+        /// A row of eight 32-bit coefficients per 256-bit register.
+        MlDsaAvx2: x86 ["avx2"] "AVX2" Extension;
         // Portable coefficients.
-        _ => SoftMlDsa;
-    }
-
-    /// `ChaCha20` keystream, several blocks at once, a block per 32-bit lane.
-    ChaChaTier [x86, arm] {
-        /// Sixteen blocks in 512-bit registers.
-        ChaChaAvx512: x86 ["avx512f"] detect(bits::AVX512);
-        /// Eight blocks in 256-bit registers.
-        ChaChaAvx2: x86 ["avx2"] detect(bits::AVX2);
-        /// Four blocks in 128-bit registers, with PSHUFB for the byte rotations.
-        ChaChaSsse3: x86 ["ssse3"] detect(bits::SSSE3);
-        /// Four blocks in 128-bit Advanced SIMD registers.
-        ChaChaNeon: arm ["neon"] detect(arm::NEON);
-        // One block at a time.
-        _ => SoftChaCha;
+        _ => SoftMlDsa "portable";
     }
 );
