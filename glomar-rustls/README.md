@@ -1,5 +1,9 @@
 # Glomar Rustls
 
+[![docs.rs](https://img.shields.io/docsrs/glomar-rustls)](https://docs.rs/glomar-rustls)
+[![MSRV](https://img.shields.io/crates/msrv/glomar-rustls)](https://crates.io/crates/glomar-rustls)
+[![License](https://img.shields.io/crates/l/glomar-rustls)](https://crates.io/crates/glomar-rustls)
+
 > [!CAUTION]
 > **No independent audit, not a stable release.** No third party has reviewed
 > this code, and while it is 0.x any release may break the API.

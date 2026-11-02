@@ -1,5 +1,9 @@
 # Glomar
 
+[![docs.rs](https://img.shields.io/docsrs/glomar)](https://docs.rs/glomar)
+[![MSRV](https://img.shields.io/crates/msrv/glomar)](https://crates.io/crates/glomar)
+[![License](https://img.shields.io/crates/l/glomar)](https://crates.io/crates/glomar)
+
 > [!CAUTION]
 > **No independent audit, not a stable release.** No third party has reviewed
 > this code, and while it is 0.x any release may break the API.
