@@ -24,6 +24,7 @@
 //! ```
 
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use crate::{digest, hmac};
 
@@ -107,11 +108,13 @@ impl Salt {
     /// RFC 5869 §2.2: `PRK = HMAC-Hash(salt, secret)`.
     #[must_use]
     pub fn extract(&self, secret: &[u8]) -> Prk {
-        let _dit = crate::platform::dit::enable();
-        let mut prk = hmac::sign(&self.0, secret);
-        let key = hmac::Key::new(self.0.algorithm(), prk.as_ref());
-        prk.zeroize();
-        Prk(key)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let mut prk = hmac::sign(&self.0, secret);
+            let key = hmac::Key::new(self.0.algorithm(), prk.as_ref());
+            prk.zeroize();
+            Prk(key)
+        })
     }
 
     /// The algorithm of this salt.

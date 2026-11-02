@@ -10,6 +10,7 @@ use crate::field::{Field, MAX_LEN};
 use crate::pkcs8;
 use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::dit::Guard;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::weierstrass::ecdsa::sign;
@@ -291,23 +292,25 @@ impl EcdsaKeyPair {
         alg: &'static EcdsaSigningAlgorithm,
         rng: &dyn SecureRandom,
     ) -> Result<pkcs8::Document, Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let curve = alg.curve;
-        let mut private_key = Zeroizing([0; MAX_LEN]);
-        let mut public_key = [0; MAX_POINT_LEN];
-        let (d, q) = (&mut *private_key, &mut public_key);
-        let generated = match curve {
-            CurveId::P256 => generate::<P256>(rng, d, q, &dit),
-            CurveId::P384 => generate::<P384>(rng, d, q, &dit),
-            CurveId::P521 => generate::<P521>(rng, d, q, &dit),
-            CurveId::P256K1 => generate::<Secp256k1>(rng, d, q, &dit),
-        };
-        generated.and_then(|public_len| {
-            pkcs8::ec_document(
-                curve.oid(),
-                private_key.get(..curve.len()).ok_or(Unspecified)?,
-                public_key.get(..public_len).ok_or(Unspecified)?,
-            )
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let curve = alg.curve;
+            let mut private_key = Zeroizing([0; MAX_LEN]);
+            let mut public_key = [0; MAX_POINT_LEN];
+            let (d, q) = (&mut *private_key, &mut public_key);
+            let generated = match curve {
+                CurveId::P256 => generate::<P256>(rng, d, q, &dit),
+                CurveId::P384 => generate::<P384>(rng, d, q, &dit),
+                CurveId::P521 => generate::<P521>(rng, d, q, &dit),
+                CurveId::P256K1 => generate::<Secp256k1>(rng, d, q, &dit),
+            };
+            generated.and_then(|public_len| {
+                pkcs8::ec_document(
+                    curve.oid(),
+                    private_key.get(..curve.len()).ok_or(Unspecified)?,
+                    public_key.get(..public_len).ok_or(Unspecified)?,
+                )
+            })
         })
     }
 
@@ -325,8 +328,15 @@ impl EcdsaKeyPair {
         pkcs8: &[u8],
         rng: &dyn SecureRandom,
     ) -> Result<Self, KeyRejected> {
-        let parsed = pkcs8::parse_ec(pkcs8, alg.curve.oid(), alg.curve.len())?;
-        Self::from_private_key_and_public_key(alg, parsed.private_key(), parsed.public_key(), rng)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let parsed = pkcs8::parse_ec(pkcs8, alg.curve.oid(), alg.curve.len())?;
+            Self::from_private_key_and_public_key(
+                alg,
+                parsed.private_key(),
+                parsed.public_key(),
+                rng,
+            )
+        })
     }
 
     /// Generates a key pair with the system random number generator. As in
@@ -336,17 +346,19 @@ impl EcdsaKeyPair {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(alg: &'static EcdsaSigningAlgorithm) -> Result<Self, Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let rng = SystemRandom::new();
-        let mut d = Zeroizing([0; MAX_LEN]);
-        match alg.curve {
-            CurveId::P256 => weierstrass::generate_scalar::<P256>(&rng, &mut *d, &dit),
-            CurveId::P384 => weierstrass::generate_scalar::<P384>(&rng, &mut *d, &dit),
-            CurveId::P521 => weierstrass::generate_scalar::<P521>(&rng, &mut *d, &dit),
-            CurveId::P256K1 => weierstrass::generate_scalar::<Secp256k1>(&rng, &mut *d, &dit),
-        }?;
-        let d = d.get(..alg.curve.len()).ok_or(Unspecified)?;
-        Self::from_private_key(alg, d).map_err(|_| Unspecified)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let rng = SystemRandom::new();
+            let mut d = Zeroizing([0; MAX_LEN]);
+            match alg.curve {
+                CurveId::P256 => weierstrass::generate_scalar::<P256>(&rng, &mut *d, &dit),
+                CurveId::P384 => weierstrass::generate_scalar::<P384>(&rng, &mut *d, &dit),
+                CurveId::P521 => weierstrass::generate_scalar::<P521>(&rng, &mut *d, &dit),
+                CurveId::P256K1 => weierstrass::generate_scalar::<Secp256k1>(&rng, &mut *d, &dit),
+            }?;
+            let d = d.get(..alg.curve.len()).ok_or(Unspecified)?;
+            Self::from_private_key(alg, d).map_err(|_| Unspecified)
+        })
     }
 
     /// Parses an RFC 5915 `ECPrivateKey`, bare or in a PKCS#8 v1 document,
@@ -361,9 +373,11 @@ impl EcdsaKeyPair {
         alg: &'static EcdsaSigningAlgorithm,
         private_key: &[u8],
     ) -> Result<Self, KeyRejected> {
-        let parsed = pkcs8::parse_ec_der(private_key, alg.curve.oid(), alg.curve.len())?;
-        let public_key = Some(parsed.public_key()).filter(|key| !key.is_empty());
-        Self::from_keys(alg, parsed.private_key(), public_key)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let parsed = pkcs8::parse_ec_der(private_key, alg.curve.oid(), alg.curve.len())?;
+            let public_key = Some(parsed.public_key()).filter(|key| !key.is_empty());
+            Self::from_keys(alg, parsed.private_key(), public_key)
+        })
     }
 
     /// Builds a key pair from a big-endian private key and an uncompressed
@@ -405,31 +419,33 @@ impl EcdsaKeyPair {
         private_key: &[u8],
         public_key: Option<&[u8]>,
     ) -> Result<Self, KeyRejected> {
-        let dit = crate::platform::dit::enable();
-        let mut key = Self {
-            algorithm: alg,
-            private_key: Zeroizing([0; MAX_LEN]),
-            public_key: PublicKey::new(alg.0, ArrayBuf::from_array([])),
-        };
-        if private_key.len() != alg.curve.len() {
-            return Err(KeyRejected::invalid_encoding());
-        }
-        key.private_key
-            .iter_mut()
-            .zip(private_key)
-            .for_each(|(o, &b)| *o = b);
-        let computed = ArrayBuf::from_fn(|out| match alg.curve {
-            CurveId::P256 => public_from::<P256>(private_key, out, &dit),
-            CurveId::P384 => public_from::<P384>(private_key, out, &dit),
-            CurveId::P521 => public_from::<P521>(private_key, out, &dit),
-            CurveId::P256K1 => public_from::<Secp256k1>(private_key, out, &dit),
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let mut key = Self {
+                algorithm: alg,
+                private_key: Zeroizing([0; MAX_LEN]),
+                public_key: PublicKey::new(alg.0, ArrayBuf::from_array([])),
+            };
+            if private_key.len() != alg.curve.len() {
+                return Err(KeyRejected::invalid_encoding());
+            }
+            key.private_key
+                .iter_mut()
+                .zip(private_key)
+                .for_each(|(o, &b)| *o = b);
+            let computed = ArrayBuf::from_fn(|out| match alg.curve {
+                CurveId::P256 => public_from::<P256>(private_key, out, &dit),
+                CurveId::P384 => public_from::<P384>(private_key, out, &dit),
+                CurveId::P521 => public_from::<P521>(private_key, out, &dit),
+                CurveId::P256K1 => public_from::<Secp256k1>(private_key, out, &dit),
+            })
+            .ok_or_else(KeyRejected::invalid_component)?;
+            if public_key.is_some_and(|public_key| computed.as_ref() != public_key) {
+                return Err(KeyRejected::inconsistent_components());
+            }
+            key.public_key = PublicKey::new(alg.0, computed);
+            Ok(key)
         })
-        .ok_or_else(KeyRejected::invalid_component)?;
-        if public_key.is_some_and(|public_key| computed.as_ref() != public_key) {
-            return Err(KeyRejected::inconsistent_components());
-        }
-        key.public_key = PublicKey::new(alg.0, computed);
-        Ok(key)
     }
 
     /// Serializes the key pair as a PKCS#8 v1 document, in `ring`'s format.
@@ -439,11 +455,13 @@ impl EcdsaKeyPair {
     ///
     /// Never fails in practice; the `Result` matches `aws-lc-rs`.
     pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-        pkcs8::ec_document(
-            self.algorithm.curve.oid(),
-            self.private_key_bytes(),
-            self.public_key.as_ref(),
-        )
+        scrubbed::<{ stack::KEY }, _>(|| {
+            pkcs8::ec_document(
+                self.algorithm.curve.oid(),
+                self.private_key_bytes(),
+                self.public_key.as_ref(),
+            )
+        })
     }
 
     /// The private key, for export with [`AsBigEndian`] or [`AsDer`]. As in
@@ -488,45 +506,47 @@ impl EcdsaKeyPair {
         rng: &dyn SecureRandom,
         digest: &digest::Digest,
     ) -> Result<Signature, Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let len = self.algorithm.curve.len();
-        let private_key = self.private_key.get(..len).ok_or(Unspecified)?;
-        let mut noise = [0; MAX_LEN];
-        let noise = noise.get_mut(..len).ok_or(Unspecified)?;
-        let hedge = rng.fill(noise).is_ok().then_some(&*noise);
-        let (mut r, mut s) = ([0; MAX_LEN], [0; MAX_LEN]);
-        let (r, s) = (
-            r.get_mut(..len).ok_or(Unspecified)?,
-            s.get_mut(..len).ok_or(Unspecified)?,
-        );
-        let signed = match self.algorithm.curve {
-            CurveId::P256 => sign::<P256>(private_key, digest, hedge, r, s, &dit),
-            CurveId::P384 => sign::<P384>(private_key, digest, hedge, r, s, &dit),
-            CurveId::P521 => sign::<P521>(private_key, digest, hedge, r, s, &dit),
-            CurveId::P256K1 => sign::<Secp256k1>(private_key, digest, hedge, r, s, &dit),
-        };
-        noise.zeroize();
-        signed.ok_or(Unspecified)?;
-        let encoded = ArrayBuf::from_fn(|out| match self.algorithm.format {
-            Format::Fixed => {
-                let (r_out, s_out) = out.split_at_mut_checked(len)?;
-                copy(r_out, r);
-                copy(s_out, s);
-                len.checked_mul(2)
-            }
-            Format::Asn1 => {
-                let mut pair = [0; super::MAX_LEN];
-                let mut w = Writer::new(&mut pair);
-                w.unsigned(r);
-                w.unsigned(s);
-                let pair_len = w.finish()?;
-                let mut w = Writer::new(out);
-                w.header(der::SEQUENCE, pair_len);
-                w.bytes(pair.get(..pair_len).unwrap_or_default());
-                w.finish()
-            }
-        });
-        encoded.map(Signature).ok_or(Unspecified)
+        scrubbed::<{ stack::PRIVATE_OP }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let len = self.algorithm.curve.len();
+            let private_key = self.private_key.get(..len).ok_or(Unspecified)?;
+            let mut noise = [0; MAX_LEN];
+            let noise = noise.get_mut(..len).ok_or(Unspecified)?;
+            let hedge = rng.fill(noise).is_ok().then_some(&*noise);
+            let (mut r, mut s) = ([0; MAX_LEN], [0; MAX_LEN]);
+            let (r, s) = (
+                r.get_mut(..len).ok_or(Unspecified)?,
+                s.get_mut(..len).ok_or(Unspecified)?,
+            );
+            let signed = match self.algorithm.curve {
+                CurveId::P256 => sign::<P256>(private_key, digest, hedge, r, s, &dit),
+                CurveId::P384 => sign::<P384>(private_key, digest, hedge, r, s, &dit),
+                CurveId::P521 => sign::<P521>(private_key, digest, hedge, r, s, &dit),
+                CurveId::P256K1 => sign::<Secp256k1>(private_key, digest, hedge, r, s, &dit),
+            };
+            noise.zeroize();
+            signed.ok_or(Unspecified)?;
+            let encoded = ArrayBuf::from_fn(|out| match self.algorithm.format {
+                Format::Fixed => {
+                    let (r_out, s_out) = out.split_at_mut_checked(len)?;
+                    copy(r_out, r);
+                    copy(s_out, s);
+                    len.checked_mul(2)
+                }
+                Format::Asn1 => {
+                    let mut pair = [0; super::MAX_LEN];
+                    let mut w = Writer::new(&mut pair);
+                    w.unsigned(r);
+                    w.unsigned(s);
+                    let pair_len = w.finish()?;
+                    let mut w = Writer::new(out);
+                    w.header(der::SEQUENCE, pair_len);
+                    w.bytes(pair.get(..pair_len).unwrap_or_default());
+                    w.finish()
+                }
+            });
+            encoded.map(Signature).ok_or(Unspecified)
+        })
     }
 
     /// The algorithm of this key pair.
@@ -553,22 +573,26 @@ impl crate::encoding::sealed::Sealed for EcdsaPrivateKey<'_> {}
 
 impl AsBigEndian<EcPrivateKeyBin<'static>> for EcdsaPrivateKey<'_> {
     fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
-        EcPrivateKeyBin::from_writer(|w| {
-            w.bytes(self.0.private_key_bytes());
+        scrubbed::<{ stack::KEY }, _>(|| {
+            EcPrivateKeyBin::from_writer(|w| {
+                w.bytes(self.0.private_key_bytes());
+            })
         })
     }
 }
 
 impl AsDer<EcPrivateKeyRfc5915Der<'static>> for EcdsaPrivateKey<'_> {
     fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
-        let key = self.0;
-        EcPrivateKeyRfc5915Der::from_writer(|w| {
-            pkcs8::write_ec_private_key(
-                w,
-                key.algorithm.curve.oid(),
-                key.private_key_bytes(),
-                key.public_key.as_ref(),
-            );
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let key = self.0;
+            EcPrivateKeyRfc5915Der::from_writer(|w| {
+                pkcs8::write_ec_private_key(
+                    w,
+                    key.algorithm.curve.oid(),
+                    key.private_key_bytes(),
+                    key.public_key.as_ref(),
+                );
+            })
         })
     }
 }

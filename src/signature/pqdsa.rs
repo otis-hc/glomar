@@ -9,6 +9,7 @@ use crate::encoding::{
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::array::copy;
 use crate::platform::hex::Hex;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::{der, mldsa, pkcs8, slhdsa};
 use core::fmt;
@@ -291,11 +292,13 @@ impl PqdsaKeyPair {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(algorithm: &'static PqdsaSigningAlgorithm) -> Result<Self, Unspecified> {
-        let mut seed = [0; MAX_SEED_LEN];
-        let seed = seed.get_mut(..algorithm.seed_len()).unwrap_or_default();
-        let key_pair = crate::rand::fill(seed).map(|()| Self::expand(algorithm, seed));
-        seed.zeroize();
-        key_pair
+        scrubbed::<{ stack::DSA_KEY }, _>(|| {
+            let mut seed = [0; MAX_SEED_LEN];
+            let seed = seed.get_mut(..algorithm.seed_len()).unwrap_or_default();
+            let key_pair = crate::rand::fill(seed).map(|()| Self::expand(algorithm, seed));
+            seed.zeroize();
+            key_pair
+        })
     }
 
     /// Parses a PKCS#8 v1 or v2 document. An ML-DSA key may hold the seed,
@@ -311,23 +314,26 @@ impl PqdsaKeyPair {
         algorithm: &'static PqdsaSigningAlgorithm,
         pkcs8: &[u8],
     ) -> Result<Self, KeyRejected> {
-        let (private_key, public_key) = pkcs8::unwrap_pq(pkcs8, algorithm.0.oid())?;
-        let key_pair = match algorithm.0.id {
-            Id::MlDsa(_) => Self::from_ml_dsa_private_key(algorithm, private_key)?,
-            Id::SlhDsa(_) => Self::from_raw_private_key(algorithm, private_key)?,
-        };
-        match public_key {
-            Some(key) if key != key_pair.public_key.as_ref() => {
-                Err(KeyRejected::inconsistent_components())
+        scrubbed::<{ stack::DSA_KEY }, _>(|| {
+            let (private_key, public_key) = pkcs8::unwrap_pq(pkcs8, algorithm.0.oid())?;
+            let key_pair = match algorithm.0.id {
+                Id::MlDsa(_) => Self::from_ml_dsa_private_key(algorithm, private_key)?,
+                Id::SlhDsa(_) => Self::from_raw_private_key(algorithm, private_key)?,
+            };
+            match public_key {
+                Some(key) if key != key_pair.public_key.as_ref() => {
+                    Err(KeyRejected::inconsistent_components())
+                }
+                _ => Ok(key_pair),
             }
-            _ => Ok(key_pair),
-        }
+        })
     }
 
     /// Builds a key pair from its expanded private key, as
     /// [`PqdsaPrivateKey::as_raw_bytes`] gives it. An ML-DSA key's public
     /// key is recomputed, and the key rejected unless its `t0` and `tr`
-    /// match; an SLH-DSA key contains its public key.
+    /// match; an SLH-DSA key is rejected unless its `PK.root` is the one its
+    /// seeds give, which takes as long as generating it.
     ///
     /// # Errors
     ///
@@ -336,34 +342,42 @@ impl PqdsaKeyPair {
         algorithm: &'static PqdsaSigningAlgorithm,
         raw_private_key: &[u8],
     ) -> Result<Self, KeyRejected> {
-        KeyRejected::check_len(raw_private_key.len(), algorithm.private_key_len())?;
-        let mut key_pair = Self::empty(algorithm);
-        key_pair
-            .secret
-            .iter_mut()
-            .zip(raw_private_key)
-            .for_each(|(s, &b)| *s = b);
-        let consistent = match algorithm.0.id {
-            Id::MlDsa(set) => {
-                let dit = crate::platform::dit::enable();
-                set.public_key(raw_private_key, key_pair.public_key.bytes_mut(), &dit)
+        scrubbed::<{ stack::DSA_KEY }, _>(|| {
+            KeyRejected::check_len(raw_private_key.len(), algorithm.private_key_len())?;
+            let mut key_pair = Self::empty(algorithm);
+            key_pair
+                .secret
+                .iter_mut()
+                .zip(raw_private_key)
+                .for_each(|(s, &b)| *s = b);
+            let consistent = match algorithm.0.id {
+                Id::MlDsa(set) => {
+                    let dit = crate::platform::dit::enable();
+                    set.public_key(raw_private_key, key_pair.public_key.bytes_mut(), &dit)
+                }
+                Id::SlhDsa(set) => {
+                    let pk = raw_private_key.get(set.pk_len()..).unwrap_or_default();
+                    key_pair
+                        .public_key
+                        .bytes_mut()
+                        .iter_mut()
+                        .zip(pk)
+                        .for_each(|(o, &b)| *o = b);
+                    let seed = raw_private_key.get(..algorithm.seed_len());
+                    let mut derived = Zeroizing([0; mldsa::MAX_SK_LEN]);
+                    let derived = derived.get_mut(..algorithm.private_key_len());
+                    let derived = derived.unwrap_or_default();
+                    let dit = crate::platform::dit::enable();
+                    set.keygen(seed.unwrap_or_default(), derived, &dit);
+                    crate::platform::ct::bytes_equal(derived, raw_private_key).declassify()
+                }
+            };
+            if consistent {
+                Ok(key_pair)
+            } else {
+                Err(KeyRejected::inconsistent_components())
             }
-            Id::SlhDsa(set) => {
-                let pk = raw_private_key.get(set.pk_len()..).unwrap_or_default();
-                key_pair
-                    .public_key
-                    .bytes_mut()
-                    .iter_mut()
-                    .zip(pk)
-                    .for_each(|(o, &b)| *o = b);
-                true
-            }
-        };
-        if consistent {
-            Ok(key_pair)
-        } else {
-            Err(KeyRejected::inconsistent_components())
-        }
+        })
     }
 
     /// Builds a key pair deterministically from a [`seed_len`]-byte seed.
@@ -377,8 +391,10 @@ impl PqdsaKeyPair {
         algorithm: &'static PqdsaSigningAlgorithm,
         seed: &[u8],
     ) -> Result<Self, KeyRejected> {
-        KeyRejected::check_len(seed.len(), algorithm.seed_len())?;
-        Ok(Self::expand(algorithm, seed))
+        scrubbed::<{ stack::DSA_KEY }, _>(|| {
+            KeyRejected::check_len(seed.len(), algorithm.seed_len())?;
+            Ok(Self::expand(algorithm, seed))
+        })
     }
 
     /// The private key as a PKCS#8 v1 document: an ML-DSA key's seed
@@ -389,20 +405,22 @@ impl PqdsaKeyPair {
     /// [`Unspecified`] for an ML-DSA key made from its expanded form, which
     /// has no seed, as in `aws-lc-rs`.
     pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-        let oid = self.algorithm.0.oid();
-        match self.algorithm.0.id {
-            Id::MlDsa(_) => {
-                let seed = self.seed.as_ref().ok_or(Unspecified)?;
-                let mut tagged = [0; 2 + mldsa::SEED_LEN];
-                let (tag, value) = tagged.split_at_mut(2);
-                tag.copy_from_slice(&[0x80, 0x20]);
-                value.iter_mut().zip(seed).for_each(|(v, &s)| *v = s);
-                let doc = pkcs8::pq_document(oid, &tagged);
-                tagged.zeroize();
-                doc
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let oid = self.algorithm.0.oid();
+            match self.algorithm.0.id {
+                Id::MlDsa(_) => {
+                    let seed = self.seed.as_ref().ok_or(Unspecified)?;
+                    let mut tagged = [0; 2 + mldsa::SEED_LEN];
+                    let (tag, value) = tagged.split_at_mut(2);
+                    tag.copy_from_slice(&[0x80, 0x20]);
+                    value.iter_mut().zip(seed).for_each(|(v, &s)| *v = s);
+                    let doc = pkcs8::pq_document(oid, &tagged);
+                    tagged.zeroize();
+                    doc
+                }
+                Id::SlhDsa(_) => pkcs8::pq_document(oid, self.secret()),
             }
-            Id::SlhDsa(_) => pkcs8::pq_document(oid, self.secret()),
-        }
+        })
     }
 
     /// Signs `msg` into `signature`, which must hold at least
@@ -420,6 +438,13 @@ impl PqdsaKeyPair {
     /// [`Unspecified`] if `signature` is too short, or (with probability
     /// below `2^-256`) ML-DSA rejects every allowed attempt.
     pub fn sign(&self, msg: &[u8], signature: &mut [u8]) -> Result<usize, Unspecified> {
+        match self.algorithm.0.id {
+            Id::MlDsa(_) => scrubbed::<{ stack::DSA_SIGN }, _>(|| self.sign_hedged(msg, signature)),
+            Id::SlhDsa(_) => scrubbed::<{ stack::PQ_OP }, _>(|| self.sign_hedged(msg, signature)),
+        }
+    }
+
+    fn sign_hedged(&self, msg: &[u8], signature: &mut [u8]) -> Result<usize, Unspecified> {
         let len = self.algorithm.signature_len();
         let out = signature.get_mut(..len).ok_or(Unspecified)?;
         let mut rnd = [0; 32];
@@ -592,15 +617,19 @@ impl crate::encoding::sealed::Sealed for PqdsaPrivateKey<'_> {}
 impl AsDer<Pkcs8V1Der<'static>> for PqdsaPrivateKey<'_> {
     /// As [`PqdsaKeyPair::to_pkcs8v1`].
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
-        let doc = self.0.to_pkcs8v1()?;
-        Pkcs8V1Der::from_writer(|w| w.bytes(doc.as_ref()))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let doc = self.0.to_pkcs8v1()?;
+            Pkcs8V1Der::from_writer(|w| w.bytes(doc.as_ref()))
+        })
     }
 }
 
 impl AsRawBytes<PqdsaPrivateKeyRaw<'static>> for PqdsaPrivateKey<'_> {
     /// The expanded private key, for [`PqdsaKeyPair::from_raw_private_key`].
     fn as_raw_bytes(&self) -> Result<PqdsaPrivateKeyRaw<'static>, Unspecified> {
-        PqdsaPrivateKeyRaw::from_writer(|w| w.bytes(self.0.secret()))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            PqdsaPrivateKeyRaw::from_writer(|w| w.bytes(self.0.secret()))
+        })
     }
 }
 
@@ -611,9 +640,11 @@ impl AsRawBytes<PqdsaSeedRaw<'static>> for PqdsaPrivateKey<'_> {
     ///
     /// [`Unspecified`] if the key pair was not built from its seed.
     fn as_raw_bytes(&self) -> Result<PqdsaSeedRaw<'static>, Unspecified> {
-        let seed = self.0.seed.as_ref().ok_or(Unspecified)?;
-        let seed = seed.get(..self.0.algorithm.seed_len()).unwrap_or_default();
-        PqdsaSeedRaw::from_writer(|w| w.bytes(seed))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let seed = self.0.seed.as_ref().ok_or(Unspecified)?;
+            let seed = seed.get(..self.0.algorithm.seed_len()).unwrap_or_default();
+            PqdsaSeedRaw::from_writer(|w| w.bytes(seed))
+        })
     }
 }
 

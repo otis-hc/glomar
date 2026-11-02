@@ -10,6 +10,13 @@ compatible.
 
 ## [Unreleased]
 
+### Added
+
+- `glomar::with_scrubbed_stack` loads a long-lived key so that no copy of it is
+  left on the stack.
+- `tests/stack_residue.rs` scans dead stack for secrets after each public
+  call that handles a key.
+
 ### Changed
 
 - Rewrote the README and `SECURITY.md`, moved reference tables into the crate
@@ -27,6 +34,28 @@ compatible.
   multi-state Keccak used by ML-KEM, ML-DSA, SLH-DSA and the parallel XOFs.
 - CPU detection requires everything rustc enables with a target feature,
   including FMA and F16C for AVX-512, and SSE3, SSE4.1 and SSE4.2 for AVX.
+- `DecapsulationKey::new` applies FIPS 203 §7.2's modulus check to the `ek`
+  inside `dk`.
+- `PqdsaKeyPair::from_raw_private_key` rejects an SLH-DSA key whose `PK.root`
+  doesn't match its seeds. Loading one now costs as much as generating it.
+- `scripts/ct.sh` also audits the portable tier, with detection compiled out.
+- Key generation, loading and export, and private-key operations, use more
+  stack, as they wipe what they used. See the table in `SECURITY.md`.
+
+### Security
+
+- Public calls that handle private keys no longer leave copies of them in dead
+  stack. Whole ML-KEM, ML-DSA, SLH-DSA, RSA and AES keys survived `drop` in
+  moved-from slots, and a working ML-KEM key could be recovered from a dump.
+  Long-lived keys should load through `with_scrubbed_stack`.
+- ML-KEM decapsulation no longer leaves `m` on the stack, which on a forged
+  ciphertext is the value implicit rejection hides.
+- ML-KEM's internal decapsulation rejects wrong lengths itself: an empty
+  ciphertext gave a secret computable from `ek`. No public path reached it.
+- GCM and GMAC keys wipe all of their GHASH key. A smaller variant's unused
+  tail kept stale stack past `drop`, including a copy of the AES key.
+- A `None` seed in an ML-KEM or post-quantum signature key is wiped too.
+- AEAD tag checks reject an empty tag themselves.
 
 ### Fixed
 

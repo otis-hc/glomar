@@ -51,6 +51,7 @@ pub use crate::encoding::{
 use crate::error::{KeyRejected, Unspecified};
 use crate::mlkem::{self, ParameterSet};
 use crate::platform::hex::Hex;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
 use ml_kem::MlKem;
@@ -180,6 +181,9 @@ impl<Id: AlgorithmIdentifier> fmt::Debug for Algorithm<Id> {
 }
 
 /// A decapsulation (private) key. Wiped from memory on drop (best effort).
+///
+/// Moving it copies it, and nothing wipes the old copy. Load a long-lived key
+/// with [`crate::with_scrubbed_stack`], and do not move it afterwards.
 pub struct DecapsulationKey<Id = AlgorithmId>
 where
     Id: AlgorithmIdentifier,
@@ -195,12 +199,15 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// # Errors
     ///
     /// [`KeyRejected`] if `bytes` has the wrong length, or fails FIPS 203
-    /// §7.3's hash check (`aws-lc-rs` checks the length only).
+    /// §7.3's hash check or §7.2's modulus check on its `ek` (`aws-lc-rs`
+    /// checks the length only).
     pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
-        let dit = crate::platform::dit::enable();
-        Ok(Self {
-            algorithm: alg,
-            key: alg.scheme.decapsulation_key(bytes, &dit)?,
+        scrubbed::<{ stack::KEM_KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            Ok(Self {
+                algorithm: alg,
+                key: alg.scheme.decapsulation_key(bytes, &dit)?,
+            })
         })
     }
 
@@ -211,11 +218,13 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(alg: &'static Algorithm<Id>) -> Result<Self, Unspecified> {
-        let mut buffer = [0; MAX_SEED_LEN];
-        let seed = buffer.get_mut(..alg.seed_len()).ok_or(Unspecified)?;
-        let key = crate::rand::fill(seed).and_then(|()| Ok(Self::expand(alg, seed)?));
-        buffer.zeroize();
-        key
+        scrubbed::<{ stack::KEM_KEY }, _>(|| {
+            let mut buffer = [0; MAX_SEED_LEN];
+            let seed = buffer.get_mut(..alg.seed_len()).ok_or(Unspecified)?;
+            let key = crate::rand::fill(seed).and_then(|()| Ok(Self::expand(alg, seed)?));
+            buffer.zeroize();
+            key
+        })
     }
 
     /// Builds a key deterministically from a [`seed_len`]-byte seed:
@@ -249,7 +258,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// ```
     pub fn from_seed(alg: &'static Algorithm<Id>, seed: &[u8]) -> Result<Self, KeyRejected> {
         KeyRejected::check_len(seed.len(), alg.seed_len())?;
-        Self::expand(alg, seed)
+        scrubbed::<{ stack::KEM_KEY }, _>(|| Self::expand(alg, seed))
     }
 
     /// Key generation from a seed of the right length.
@@ -274,7 +283,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     ///
     /// Never, in this implementation.
     pub fn key_bytes(&self) -> Result<DecapsulationKeyBytes<'static>, Unspecified> {
-        DecapsulationKeyBytes::from_writer(|w| self.key.encode(w))
+        scrubbed::<{ stack::KEY }, _>(|| DecapsulationKeyBytes::from_writer(|w| self.key.encode(w)))
     }
 
     /// The seed, for [`Self::from_seed`]. Not in `aws-lc-rs`.
@@ -285,7 +294,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// [`Self::new`], which does not contain the seed.
     pub fn seed_bytes(&self) -> Result<DecapsulationKeySeedBytes<'static>, Unspecified> {
         let seed = self.key.seed().ok_or(Unspecified)?;
-        DecapsulationKeySeedBytes::from_writer(|w| w.bytes(seed))
+        scrubbed::<{ stack::KEY }, _>(|| DecapsulationKeySeedBytes::from_writer(|w| w.bytes(seed)))
     }
 
     /// The matching encapsulation key. Unlike in `aws-lc-rs`, this works for
@@ -318,10 +327,12 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         if ct.len() != self.algorithm.scheme.lengths().ct {
             return Err(Unspecified);
         }
-        let dit = crate::platform::dit::enable();
-        self.key
-            .decapsulate(ct, &dit)
-            .map(|ss| SharedSecret(Zeroizing(ss)))
+        scrubbed::<{ stack::PQ_OP }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            self.key
+                .decapsulate(ct, &dit)
+                .map(|ss| SharedSecret(Zeroizing(ss)))
+        })
     }
 }
 
@@ -380,12 +391,14 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     /// probability below `2^-128`) a NIST-curve hybrid rejects every
     /// scalar candidate.
     pub fn encapsulate(&self) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
-        let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
-        let len = self.algorithm.scheme.lengths().encapsulation_seed;
-        let seed = buffer.get_mut(..len).ok_or(Unspecified)?;
-        let encapsulated = crate::rand::fill(seed).and_then(|()| self.encapsulate_with(seed));
-        buffer.zeroize();
-        encapsulated
+        scrubbed::<{ stack::PQ_OP }, _>(|| {
+            let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
+            let len = self.algorithm.scheme.lengths().encapsulation_seed;
+            let seed = buffer.get_mut(..len).ok_or(Unspecified)?;
+            let encapsulated = crate::rand::fill(seed).and_then(|()| self.encapsulate_with(seed));
+            buffer.zeroize();
+            encapsulated
+        })
     }
 
     /// Encapsulation with the scheme's randomness: ML-KEM's `m`, for

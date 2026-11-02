@@ -1,5 +1,5 @@
-//! Best-effort wiping of secrets (see SECURITY.md: copies in registers and
-//! spilled stack slots are not wiped). The stores are kept by
+//! Best-effort wiping of secrets (see SECURITY.md: copies in registers are
+//! not wiped, and dead stack is [`super::stack`]'s). The stores are kept by
 //! [`super::barrier`].
 
 use core::ops::{Deref, DerefMut};
@@ -28,11 +28,11 @@ impl<const N: usize> Zeroize for [u64; N] {
     }
 }
 
-impl<T: Zeroize> Zeroize for Option<T> {
+impl<const N: usize> Zeroize for Option<[u8; N]> {
+    /// A `None` too: its payload is uninitialised, so a move fills it with
+    /// stale stack.
     fn zeroize(&mut self) {
-        if let Some(value) = self {
-            value.zeroize();
-        }
+        self.get_or_insert([0; N]).zeroize();
     }
 }
 

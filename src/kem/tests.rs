@@ -173,4 +173,12 @@ fn rejects_bad_keys() {
     pk[0] = 0x01;
     pk[1] = (pk[1] & 0xf0) | 0x0d;
     assert!(EncapsulationKey::new(&X_WING, &pk).is_err());
+
+    // The same `ek` inside a `dk`, with the hash fixed up to match.
+    let mut bytes = Vec::from(dk.key_bytes().unwrap().as_ref());
+    let (_, inner) = bytes.split_at_mut(768);
+    let (inner, h) = inner.split_at_mut(800);
+    inner.copy_from_slice(&ek);
+    h[..32].copy_from_slice(&crate::keccak::sponge::sha3_256(&[&ek]));
+    assert!(DecapsulationKey::new(&ML_KEM_512, &bytes).is_err());
 }

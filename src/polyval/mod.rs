@@ -17,6 +17,7 @@ use crate::block::{BLOCK_LEN, Block};
 use crate::platform::cpu::Proof;
 use crate::platform::cpu::{self, ClmulTier};
 use crate::platform::ct::Choice;
+use crate::platform::zeroize::Zeroize;
 
 /// Byte order of input blocks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,21 +241,18 @@ impl<'a> Hash<'a> {
 }
 
 impl Drop for HashKey {
+    /// All of `Key`, not its variant's fields: a smaller variant's unused
+    /// tail is uninitialised, and a move fills it with stale stack.
     fn drop(&mut self) {
-        let wiped = match &mut self.key {
-            Key::Soft(h, _) => core::slice::from_mut(h),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Key::Clmul(p, ..) => p.as_mut_slice(),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Key::Vpclmul256(p, _) => p.as_mut_slice(),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Key::Vpclmul512(p, _) => p.as_mut_slice(),
-            #[cfg(target_arch = "aarch64")]
-            Key::Pmull(h, _) => core::slice::from_mut(h),
-        };
-        for w in wiped {
-            crate::platform::zeroize::overwrite(w, 0);
-        }
+        let key = (&raw mut self.key).cast::<u8>();
+        #[allow(
+            unsafe_code,
+            reason = "a variant's unused tail is reachable only as raw bytes"
+        )]
+        // SAFETY: `key` covers exactly the field, exclusively borrowed. `Key`
+        // has no destructor and is never read again, so its bytes may be zero.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(key, size_of::<Key>()) };
+        bytes.zeroize();
     }
 }
 

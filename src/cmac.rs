@@ -16,6 +16,7 @@ use crate::block::{BLOCK_LEN, BlockCipher};
 use crate::error::Unspecified;
 use crate::modes::cmac::{Cmac, CmacKey};
 use crate::platform::ct;
+use crate::platform::stack::{self, scrubbed};
 use crate::rand;
 use core::fmt;
 
@@ -95,14 +96,16 @@ impl Key {
     ///
     /// [`Unspecified`] if `key_value` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        if key_value.len() != algorithm.key_len {
-            return Err(Unspecified);
-        }
-        let aes = Aes::new(key_value).ok_or(Unspecified)?;
-        Ok(Self {
-            algorithm,
-            inner: CmacKey::new(aes),
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            if key_value.len() != algorithm.key_len {
+                return Err(Unspecified);
+            }
+            let aes = Aes::new(key_value).ok_or(Unspecified)?;
+            Ok(Self {
+                algorithm,
+                inner: CmacKey::new(aes),
+            })
         })
     }
 

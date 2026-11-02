@@ -812,11 +812,13 @@ fn op_ml_kem(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let c = c.get_mut(..set.ct_len()).unwrap_or_default();
         fold(&mut out, &set.encaps(&ek, &m, c, &dit::enable()));
         declassify(c);
-        fold(&mut out, &set.decaps(dk, &ek, c, &dit::enable()));
+        let secret = set.decaps(dk, &ek, c, &dit::enable());
+        fold(&mut out, &secret.unwrap_or_default());
         if let Some(first) = c.first_mut() {
             *first ^= public[0] | 1;
         }
-        fold(&mut out, &set.decaps(dk, &ek, c, &dit::enable()));
+        let secret = set.decaps(dk, &ek, c, &dit::enable());
+        fold(&mut out, &secret.unwrap_or_default());
     }
     out
 }

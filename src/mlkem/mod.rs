@@ -10,6 +10,7 @@ mod tests;
 mod x86;
 
 use crate::bits::poly_len;
+use crate::error::Unspecified;
 use crate::keccak::parallel::Sponge;
 use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
 use crate::platform::buffer::{blocks, blocks_mut};
@@ -101,9 +102,23 @@ impl ParameterSet {
     }
 
     /// `ML-KEM.Decaps_internal(dk, c)` (Algorithm 18). `dk` must have passed
-    /// [`Self::check_dk`], `ek` be its own, and `c` be `ct_len` bytes.
-    pub(crate) fn decaps(self, dk: &[u8], ek: &PublicKey, c: &[u8], _: &Guard) -> [u8; 32] {
-        dispatch!(self, decaps(dk, ek, c))
+    /// [`Self::check_dk`], and `ek` be its own.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] unless `dk` and `c` have their lengths: an empty `c`
+    /// would pass the re-encryption check and give `G(0^32 || h)`, public.
+    pub(crate) fn decaps(
+        self,
+        dk: &[u8],
+        ek: &PublicKey,
+        c: &[u8],
+        _: &Guard,
+    ) -> Result<[u8; 32], Unspecified> {
+        if dk.len() != self.dk_len() || c.len() != self.ct_len() {
+            return Err(Unspecified);
+        }
+        Ok(dispatch!(self, decaps(dk, ek, c)))
     }
 
     /// §7.2's encapsulation key checks: the length, and the modulus check.
@@ -113,12 +128,13 @@ impl ParameterSet {
     }
 
     /// §7.3's decapsulation key checks: the length, and the hash check
-    /// `H(ek) = h`.
+    /// `H(ek) = h`. Also §7.2's modulus check on that `ek`, which §7.3 does
+    /// not ask for, but `dk.encapsulation_key()` hands it out.
     pub(crate) fn check_dk(self, dk: &[u8], _: &Guard) -> bool {
         let Some((ek, h)) = self.ek_and_hash(dk) else {
             return false;
         };
-        dk.len() == self.dk_len() && sha3_256(&[ek]) == *h
+        dk.len() == self.dk_len() && self.check_ek(ek) && sha3_256(&[ek]) == *h
     }
 
     /// The `ek` and `H(ek)` inside `dk`.
@@ -316,9 +332,10 @@ fn pke_encrypt<const K: usize>(p: &Params, ek: &PublicKey, m: &[u8; 32], r: &[u8
     overwrite(&mut v, [0; N]);
 }
 
-/// `K-PKE.Decrypt(dk_PKE, c)` (Algorithm 15).
+/// `K-PKE.Decrypt(dk_PKE, c)` (Algorithm 15), writing `m`: the caller wipes
+/// its only copy, which on a forged `c` is what implicit rejection hides.
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
-fn pke_decrypt<const K: usize>(p: &Params, dk_pke: &[u8], c: &[u8]) -> [u8; 32] {
+fn pke_decrypt<const K: usize>(p: &Params, dk_pke: &[u8], c: &[u8], m: &mut [u8; 32]) {
     let u_len = poly_len(p.du);
     let (c1, c2) = c.split_at(K.wrapping_mul(u_len).min(c.len()));
     let mut u: [Poly; K] = core::array::from_fn(|i| {
@@ -333,12 +350,10 @@ fn pke_decrypt<const K: usize>(p: &Params, dk_pke: &[u8], c: &[u8]) -> [u8; 32] 
     let mut su = poly::inner_product(&s, &u);
     poly::inverse_ntt(&mut su);
     poly::sub_assign(&mut w, &su);
-    let mut m = [0; 32];
-    poly::compress_encode(&w, 1, &mut m);
+    poly::compress_encode(&w, 1, m);
     overwrite(&mut s, [[0; N]; K]);
     overwrite(&mut su, [0; N]);
     overwrite(&mut w, [0; N]);
-    m
 }
 
 fn keygen<const K: usize>(p: &Params, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) -> PublicKey {
@@ -383,7 +398,8 @@ fn decaps<const K: usize>(p: &Params, dk: &[u8], ek: &PublicKey, c: &[u8]) -> [u
     let rest = rest.get(pke_len.wrapping_add(32)..).unwrap_or_default();
     let (h, z) = rest.split_at(32.min(rest.len()));
 
-    let mut m = pke_decrypt::<K>(p, dk_pke, c);
+    let mut m = [0; 32];
+    pke_decrypt::<K>(p, dk_pke, c, &mut m);
     let mut g = sha3_512(&[&m, h]);
     let (shared, r) = g.split_at(32);
     let mut rejected = [0; 32];

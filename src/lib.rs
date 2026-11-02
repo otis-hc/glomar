@@ -100,8 +100,9 @@
 //!   to 8192 bits: private keys are two-prime, 2048 to 8192 bits, with primes a
 //!   multiple of 512 bits and `65537 <= e < 2^33`. Verification takes 1024 to
 //!   8192 bits and `3 <= e < 2^33`.
-//! - `DecapsulationKey::new` runs FIPS 203's hash check, where `aws-lc-rs`
-//!   checks only the length. `encapsulation_key()` works on restored keys.
+//! - `DecapsulationKey::new` runs FIPS 203's hash check, and its modulus check
+//!   on the `ek` inside, where `aws-lc-rs` checks only the length.
+//!   `encapsulation_key()` works on restored keys.
 //! - EC public keys are uncompressed SEC 1 only, as in `ring`, except that
 //!   `agreement::ParsedPublicKey` reads every form. Export can be compressed.
 //! - secp256k1 ECDSA accepts high `s`, as FIPS 186-5 and SEC 1 define it. Low
@@ -221,6 +222,33 @@ mod weierstrass;
 
 /// Does nothing: glomar needs no initialization. As in `aws-lc-rs`.
 pub const fn init() {}
+
+/// Runs `load`, then wipes the stack it used, so that a long-lived key is left
+/// only where `load` put it. Not in `ring` or `aws-lc-rs`.
+///
+/// Every call here wipes its own stack, but a key returned by value still gets
+/// moved in the caller's frame: `new(..)?` copies it out of its `Result`, and
+/// [`Box::new`] off the stack, and nothing wipes those copies. Build the key
+/// and store it inside `load`, whose frames this wipes. It needs 256 KiB of
+/// stack, and clears every copy only in optimised builds.
+///
+/// [`Box::new`]: https://doc.rust-lang.org/std/boxed/struct.Box.html#method.new
+///
+/// # Example
+///
+/// ```
+/// use glomar::kem::{DecapsulationKey, ML_KEM_768};
+///
+/// # let bytes = DecapsulationKey::generate(&ML_KEM_768)?.key_bytes()?;
+/// let key = glomar::with_scrubbed_stack(|| {
+///     DecapsulationKey::new(&ML_KEM_768, bytes.as_ref()).map(Box::new)
+/// })?;
+/// # let _ = key;
+/// # Ok::<(), Box<dyn core::error::Error>>(())
+/// ```
+pub fn with_scrubbed_stack<R>(load: impl FnOnce() -> R) -> R {
+    platform::stack::scrubbed::<{ platform::stack::ALL }, R>(load)
+}
 
 /// Whether glomar runs as a FIPS-validated module: it never does. As in
 /// `aws-lc-rs`.

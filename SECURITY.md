@@ -406,8 +406,11 @@ live on the stack, with no allocator. Measured peaks on x86-64, release build:
 |---|---|
 | ML-DSA-87 signing | ~320 KiB |
 | ML-DSA-87 key generation | ~240 KiB |
-| ML-KEM-1024 | ~120 KiB |
-| SLH-DSA | ~40 KiB |
+| SLH-DSA key generation | ~165 KiB |
+| Hybrid KEM key generation | ~160 KiB |
+| ML-KEM-1024 key generation | ~130 KiB |
+| SLH-DSA signing | ~40 KiB |
+| ML-KEM-1024 encapsulation and decapsulation | ~35 KiB |
 
 Rust's spawned threads get 2 MiB by default. Size embedded and green-thread
 stacks accordingly.
@@ -420,8 +423,25 @@ Keys, shared secrets, hash and sponge states (keyed once HMAC and KDFs use
 them), unexposed `rand::Random` values, and the expanded-key copies AES kernels
 load into vector registers and spill are wiped on drop. Byte buffers get
 `memset` followed by an empty `asm!` that may read them, so they aren't dead
-stores. Fixed-size values get one volatile store. Other copies in registers or
-spilled stack slots are not wiped.
+stores. Fixed-size values get one volatile store.
+
+A Rust move is a `memcpy`, and nothing wipes the place moved from. So each
+public call that handles a private key wipes the stack it used before it
+returns, whatever the compiler did with its frames, and `tests/stack_residue.rs`
+checks that no key is left behind. Symmetric hot paths such as `seal` and `open`
+don't, for speed. Copies in registers are not wiped, and these wipes are sized
+for optimised builds, so debug builds can leave copies behind.
+
+**The library can't wipe your frames.** A key returned by value lands in your
+frame, and moving it there (`?`, `unwrap`, `Box::new`) leaves a copy that lasts
+until something overwrites it. For a long-lived key, build and store it inside
+`glomar::with_scrubbed_stack`:
+
+```rust
+let key = glomar::with_scrubbed_stack(|| {
+    DecapsulationKey::new(&ML_KEM_768, &bytes).map(Box::new)
+})?;
+```
 
 ### Hardware timing modes
 

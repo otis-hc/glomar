@@ -25,13 +25,16 @@ configs=(
     "z false 16 x86-64"
     "1 false 16 x86-64"
 )
+# Dispatch on a modern host never reaches the portable tier, so also audit a
+# build with detection compiled out. Baseline x86-64 has no AVX2 or AES-NI.
+portable="--cfg glomar_static_dispatch"
 
 build() {
     local opt=$1 lto=$2 units=$3 cpu=$4
     shift 4
     CARGO_PROFILE_CT_OPT_LEVEL=$opt CARGO_PROFILE_CT_LTO=$lto \
         CARGO_PROFILE_CT_CODEGEN_UNITS=$units \
-        RUSTFLAGS="--cfg glomar_audit -C target-cpu=$cpu" \
+        RUSTFLAGS="--cfg glomar_audit -C target-cpu=$cpu ${tier_flag:-}" \
         cargo build -q -p ct-audit --profile ct "$@"
 }
 
@@ -54,9 +57,12 @@ if ((status != 99)) || ! rg -qU 'Conditional jump or move depends on uninitialis
     exit 1
 fi
 
-for config in "${configs[@]}"; do
-    read -r opt lto units cpu <<<"$config"
-    echo "ct: opt-level=$opt lto=$lto codegen-units=$units target-cpu=$cpu"
+for config in "${configs[@]}" "3 fat 1 x86-64 portable"; do
+    read -r opt lto units cpu tier <<<"$config"
+    tier_flag=
+    [[ ${tier:-} == portable ]] && tier_flag=$portable
+    config="$opt $lto $units $cpu"
+    echo "ct: opt-level=$opt lto=$lto codegen-units=$units target-cpu=$cpu ${tier:-}"
     build $config
     # opt-levels 1 and z keep fixed-count loops.
     loops=()

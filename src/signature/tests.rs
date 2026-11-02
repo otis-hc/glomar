@@ -539,6 +539,18 @@ fn ml_dsa_pkcs8_forms() {
 /// after `K` (`tr`, `s1`, `s2` or `t0`) is rejected. `K` only seeds
 /// signing, so nothing can check it.
 #[test]
+fn slh_dsa_rejects_a_wrong_root() {
+    let alg = &SLH_DSA_SHA2_128F_SIGNING;
+    let key = PqdsaKeyPair::generate(alg).unwrap();
+    let raw: crate::encoding::PqdsaPrivateKeyRaw<'_> =
+        crate::encoding::AsRawBytes::as_raw_bytes(&key.private_key()).unwrap();
+    let mut raw = Vec::from(raw.as_ref());
+    assert!(PqdsaKeyPair::from_raw_private_key(alg, &raw).is_ok());
+    *raw.last_mut().unwrap() ^= 1;
+    assert!(PqdsaKeyPair::from_raw_private_key(alg, &raw).is_err());
+}
+
+#[test]
 fn ml_dsa_rejects_inconsistent_expanded_keys() {
     use crate::encoding::{AsRawBytes, PqdsaPrivateKeyRaw};
     for alg in [&ML_DSA_44_SIGNING, &ML_DSA_65_SIGNING, &ML_DSA_87_SIGNING] {

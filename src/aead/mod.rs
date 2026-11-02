@@ -71,6 +71,7 @@ use crate::hkdf;
 use crate::modes::{Aead, ccm, chacha20_poly1305, gcm, gcm_siv, ocb, siv};
 use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
@@ -548,15 +549,18 @@ impl UnboundKey {
     ///
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        if key_bytes.len() != algorithm.key_len {
-            return Err(Unspecified);
-        }
-        let inner = Inner::new(algorithm.id, key_bytes, algorithm.tag_len).ok_or(Unspecified)?;
-        Ok(Self {
-            algorithm,
-            inner,
-            usage: Usage::new(),
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            if key_bytes.len() != algorithm.key_len {
+                return Err(Unspecified);
+            }
+            let inner =
+                Inner::new(algorithm.id, key_bytes, algorithm.tag_len).ok_or(Unspecified)?;
+            Ok(Self {
+                algorithm,
+                inner,
+                usage: Usage::new(),
+            })
         })
     }
 
@@ -790,18 +794,20 @@ impl hkdf::KeyType for &'static Algorithm {
 
 impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundKey {
     fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
-        let _dit = crate::platform::dit::enable();
-        let algorithm = *okm.len();
-        let mut bytes = [0; MAX_KEY_LEN];
-        let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
-        okm.fill_exact(key);
-        let inner = Inner::new(algorithm.id, key, algorithm.tag_len).unwrap_or(Inner::Unusable);
-        bytes.zeroize();
-        Self {
-            algorithm,
-            inner,
-            usage: Usage::new(),
-        }
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let algorithm = *okm.len();
+            let mut bytes = [0; MAX_KEY_LEN];
+            let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
+            okm.fill_exact(key);
+            let inner = Inner::new(algorithm.id, key, algorithm.tag_len).unwrap_or(Inner::Unusable);
+            bytes.zeroize();
+            Self {
+                algorithm,
+                inner,
+                usage: Usage::new(),
+            }
+        })
     }
 }
 

@@ -22,6 +22,7 @@ use crate::aes::Aes;
 use crate::block::BLOCK_LEN;
 use crate::error::Unspecified;
 use crate::modes::{Aead as _, gcm};
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::{ct, zeroize::overwrite};
 use core::fmt;
 
@@ -89,13 +90,15 @@ impl Key {
     ///
     /// [`Unspecified`] if `key_value` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        if key_value.len() != algorithm.key_len {
-            return Err(Unspecified);
-        }
-        Ok(Self {
-            algorithm,
-            inner: gcm::Key::new(key_value, TAG_LEN).ok_or(Unspecified)?,
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            if key_value.len() != algorithm.key_len {
+                return Err(Unspecified);
+            }
+            Ok(Self {
+                algorithm,
+                inner: gcm::Key::new(key_value, TAG_LEN).ok_or(Unspecified)?,
+            })
         })
     }
 

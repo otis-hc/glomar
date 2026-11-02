@@ -7,6 +7,7 @@ use crate::encoding::{
 };
 use crate::error::{KeyRejected, Unspecified};
 use crate::platform::array::ArrayBuf;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::{curve448, curve25519, pkcs8};
@@ -103,7 +104,9 @@ macro_rules! key_pair {
             ///
             /// [`Unspecified`] if the random number generator fails.
             pub fn generate() -> Result<Self, Unspecified> {
-                Self::generate_with(&SystemRandom::new())
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Self::generate_with(&SystemRandom::new())
+                })
             }
 
             /// Generates a key pair and returns it as a PKCS#8 v2 document.
@@ -112,7 +115,9 @@ macro_rules! key_pair {
             ///
             /// [`Unspecified`] if `rng` fails.
             pub fn generate_pkcs8(rng: &dyn SecureRandom) -> Result<pkcs8::Document, Unspecified> {
-                Self::generate_with(rng)?.to_pkcs8()
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Self::generate_with(rng)?.to_pkcs8()
+                })
             }
 
             /// Generates a key pair and returns it as a PKCS#8 v1 document,
@@ -122,7 +127,9 @@ macro_rules! key_pair {
             ///
             /// [`Unspecified`] if `rng` fails.
             pub fn generate_pkcs8v1(rng: &dyn SecureRandom) -> Result<pkcs8::Document, Unspecified> {
-                Self::generate_with(rng)?.to_pkcs8v1()
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Self::generate_with(rng)?.to_pkcs8v1()
+                })
             }
 
             /// Serializes the key pair as a PKCS#8 v2 document. As in
@@ -132,7 +139,9 @@ macro_rules! key_pair {
             ///
             /// Never fails in practice; the `Result` matches `aws-lc-rs`.
             pub fn to_pkcs8(&self) -> Result<pkcs8::Document, Unspecified> {
-                $template.document(&*self.seed, Some(self.public_key.as_ref()))
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    $template.document(&*self.seed, Some(self.public_key.as_ref()))
+                })
             }
 
             /// Serializes the key pair as a PKCS#8 v1 document, without the
@@ -142,7 +151,9 @@ macro_rules! key_pair {
             ///
             /// Never fails in practice; the `Result` matches `aws-lc-rs`.
             pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-                $template.document(&*self.seed, None)
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    $template.document(&*self.seed, None)
+                })
             }
 
             /// Parses a PKCS#8 v2 document, checking that its public key
@@ -153,7 +164,9 @@ macro_rules! key_pair {
             /// [`KeyRejected`] for v1 documents, malformed input, or a
             /// mismatched public key.
             pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, KeyRejected> {
-                Self::from_parsed(&$template.parse(pkcs8, false)?)
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Self::from_parsed(&$template.parse(pkcs8, false)?)
+                })
             }
 
             /// Like [`Self::from_pkcs8`], but also accepts PKCS#8 v1
@@ -163,7 +176,9 @@ macro_rules! key_pair {
             ///
             /// [`KeyRejected`] for malformed input or a mismatched public key.
             pub fn from_pkcs8_maybe_unchecked(pkcs8: &[u8]) -> Result<Self, KeyRejected> {
-                Self::from_parsed(&$template.parse(pkcs8, true)?)
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Self::from_parsed(&$template.parse(pkcs8, true)?)
+                })
             }
 
             #[doc = concat!("Builds a key pair from a ", stringify!($len), "-byte seed and checks it")]
@@ -177,14 +192,16 @@ macro_rules! key_pair {
                 seed: &[u8],
                 public_key: &[u8],
             ) -> Result<Self, KeyRejected> {
-                let key_pair = Self::from_seed_unchecked(seed)?;
-                if public_key.len() != $len {
-                    return Err(KeyRejected::invalid_encoding());
-                }
-                if key_pair.public_key.as_ref() != public_key {
-                    return Err(KeyRejected::inconsistent_components());
-                }
-                Ok(key_pair)
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    let key_pair = Self::from_seed_unchecked(seed)?;
+                    if public_key.len() != $len {
+                        return Err(KeyRejected::invalid_encoding());
+                    }
+                    if key_pair.public_key.as_ref() != public_key {
+                        return Err(KeyRejected::inconsistent_components());
+                    }
+                    Ok(key_pair)
+                })
             }
 
             #[doc = concat!("Builds a key pair from a ", stringify!($len), "-byte seed alone.")]
@@ -193,10 +210,12 @@ macro_rules! key_pair {
             ///
             /// [`KeyRejected`] if `seed` has the wrong length.
             pub fn from_seed_unchecked(seed: &[u8]) -> Result<Self, KeyRejected> {
-                let seed: &[u8; $len] = seed
-                    .try_into()
-                    .map_err(|_| KeyRejected::invalid_component())?;
-                Ok(Self::from_seed(seed))
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    let seed: &[u8; $len] = seed
+                        .try_into()
+                        .map_err(|_| KeyRejected::invalid_component())?;
+                    Ok(Self::from_seed(seed))
+                })
             }
 
             #[doc = concat!("Signs `msg`, hedging the nonce with ", stringify!($len), " fresh random")]
@@ -206,20 +225,22 @@ macro_rules! key_pair {
             /// deterministic nonce is used.
             #[must_use]
             pub fn sign(&self, msg: &[u8]) -> Signature {
-                let dit = crate::platform::dit::enable();
-                let public_key: &[u8; $len] = self
-                    .public_key
-                    .as_ref()
-                    .try_into()
-                    .unwrap_or(&[0; $len]);
-                let mut z = [0; $len];
-                let bytes = if crate::rand::fill(&mut z).is_ok() {
-                    self.secret.sign_hedged(public_key, msg, &z, &dit)
-                } else {
-                    self.secret.sign(public_key, msg, &dit)
-                };
-                z.zeroize();
-                Signature(ArrayBuf::from_array(bytes))
+                scrubbed::<{ stack::PRIVATE_OP }, _>(|| {
+                    let dit = crate::platform::dit::enable();
+                    let public_key: &[u8; $len] = self
+                        .public_key
+                        .as_ref()
+                        .try_into()
+                        .unwrap_or(&[0; $len]);
+                    let mut z = [0; $len];
+                    let bytes = if crate::rand::fill(&mut z).is_ok() {
+                        self.secret.sign_hedged(public_key, msg, &z, &dit)
+                    } else {
+                        self.secret.sign(public_key, msg, &dit)
+                    };
+                    z.zeroize();
+                    Signature(ArrayBuf::from_array(bytes))
+                })
             }
 
             /// [`Self::sign`], in `aws-lc-rs`'s fallible form.
@@ -270,16 +291,20 @@ macro_rules! key_pair {
 
         impl AsDer<Pkcs8V1Der<'static>> for $name {
             fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
-                Pkcs8V1Der::from_writer(|w| $template.write(w, &*self.seed, None))
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Pkcs8V1Der::from_writer(|w| $template.write(w, &*self.seed, None))
+                })
             }
         }
 
         impl AsDer<Pkcs8V2Der<'static>> for $name {
             fn as_der(&self) -> Result<Pkcs8V2Der<'static>, Unspecified> {
-                Pkcs8V2Der::from_writer(|w| {
-                    $template.write(w, &*self.seed, Some(self.public_key.as_ref()));
-                })
-            }
+                scrubbed::<{ stack::KEY }, _>(|| {
+                    Pkcs8V2Der::from_writer(|w| {
+                        $template.write(w, &*self.seed, Some(self.public_key.as_ref()));
+                    })
+                    })
+                }
         }
 
         impl fmt::Debug for $name {
@@ -336,7 +361,7 @@ impl Ed448KeyPair {
     ///
     /// Never, in this implementation.
     pub fn seed_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
-        Curve448SeedBin::from_writer(|w| w.bytes(&*self.seed))
+        scrubbed::<{ stack::KEY }, _>(|| Curve448SeedBin::from_writer(|w| w.bytes(&*self.seed)))
     }
 }
 
@@ -352,7 +377,7 @@ impl crate::encoding::sealed::Sealed for Ed25519Seed<'_> {}
 
 impl AsBigEndian<Curve25519SeedBin<'static>> for Ed25519Seed<'_> {
     fn as_be_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
-        Curve25519SeedBin::from_writer(|w| w.bytes(&*self.bytes))
+        scrubbed::<{ stack::KEY }, _>(|| Curve25519SeedBin::from_writer(|w| w.bytes(&*self.bytes)))
     }
 }
 

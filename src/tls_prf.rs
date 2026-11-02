@@ -22,6 +22,7 @@
 use crate::error::Unspecified;
 use crate::hmac;
 use crate::platform::array::{ArrayBuf, copy};
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
 
@@ -59,9 +60,11 @@ impl Secret {
     /// [`Unspecified`] if `secret` is empty or longer than
     /// [`MAX_SECRET_LEN`].
     pub fn new(algorithm: &'static Algorithm, secret: &[u8]) -> Result<Self, Unspecified> {
-        let mut new = Self::empty(algorithm, secret.len())?;
-        copy(new.bytes.as_mut(), secret);
-        Ok(new)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let mut new = Self::empty(algorithm, secret.len())?;
+            copy(new.bytes.as_mut(), secret);
+            Ok(new)
+        })
     }
 
     const fn empty(algorithm: &'static Algorithm, len: usize) -> Result<Self, Unspecified> {
@@ -105,29 +108,31 @@ impl Secret {
 
     /// `P_hash(secret, label || seed)` (RFC 5246 §5).
     fn prf(&self, label_and_seed: [&[u8]; 3], len: usize) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let mut out = Self::empty(self.algorithm, len)?;
-        let key = hmac::Key::new(*self.algorithm.0, self.as_ref());
-        let sign = |parts: &[&[u8]]| {
-            let mut ctx = hmac::Context::with_key(&key);
-            for part in parts {
-                ctx.update(part);
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let mut out = Self::empty(self.algorithm, len)?;
+            let key = hmac::Key::new(*self.algorithm.0, self.as_ref());
+            let sign = |parts: &[&[u8]]| {
+                let mut ctx = hmac::Context::with_key(&key);
+                for part in parts {
+                    ctx.update(part);
+                }
+                ctx.sign()
+            };
+            let [label, seed1, seed2] = label_and_seed;
+            let mut a = sign(&label_and_seed);
+            let tag_len = self.algorithm.0.tag_len().max(1);
+            for chunk in out.bytes.as_mut().chunks_mut(tag_len) {
+                let mut block = sign(&[a.as_ref(), label, seed1, seed2]);
+                copy(chunk, block.as_ref());
+                block.zeroize();
+                let next = sign(&[a.as_ref()]);
+                a.zeroize();
+                a = next;
             }
-            ctx.sign()
-        };
-        let [label, seed1, seed2] = label_and_seed;
-        let mut a = sign(&label_and_seed);
-        let tag_len = self.algorithm.0.tag_len().max(1);
-        for chunk in out.bytes.as_mut().chunks_mut(tag_len) {
-            let mut block = sign(&[a.as_ref(), label, seed1, seed2]);
-            copy(chunk, block.as_ref());
-            block.zeroize();
-            let next = sign(&[a.as_ref()]);
             a.zeroize();
-            a = next;
-        }
-        a.zeroize();
-        Ok(out)
+            Ok(out)
+        })
     }
 }
 

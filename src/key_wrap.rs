@@ -21,6 +21,7 @@ use crate::error::Unspecified;
 use crate::modes::kw::{ICV1, SEMIBLOCK, semiblocks, unwrap, unwrap_padded, wrap, wrap_padded};
 #[cfg(glomar_audit)]
 use crate::platform::ct::Choice;
+use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 
 /// A block cipher identifier.
@@ -161,13 +162,15 @@ impl<Cipher: BlockCipher> KeyEncryptionKey<Cipher> {
     ///
     /// [`Unspecified`] if `key` is not `cipher.key_len()` bytes.
     pub fn new(cipher: &'static Cipher, key: &[u8]) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        if key.len() != cipher.key_len() {
-            return Err(Unspecified);
-        }
-        Ok(Self {
-            cipher,
-            aes: Aes::new(key).ok_or(Unspecified)?,
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            if key.len() != cipher.key_len() {
+                return Err(Unspecified);
+            }
+            Ok(Self {
+                cipher,
+                aes: Aes::new(key).ok_or(Unspecified)?,
+            })
         })
     }
 

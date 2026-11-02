@@ -15,6 +15,7 @@ use crate::hmac;
 use crate::pkcs8;
 use crate::platform::ct::Choice;
 use crate::platform::dit::Guard;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use core::fmt;
@@ -87,7 +88,9 @@ impl KeyPair {
     ///
     /// [`KeyRejected`] for malformed or unsupported input.
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, KeyRejected> {
-        Self::from_der(pkcs8::unwrap_v1(pkcs8, &RSA_ENCRYPTION)?)
+        scrubbed::<{ stack::RSA_KEY }, _>(|| {
+            Self::from_der(pkcs8::unwrap_v1(pkcs8, &RSA_ENCRYPTION)?)
+        })
     }
 
     /// Parses a DER `RSAPrivateKey` (RFC 8017 §A.1.2) of two primes. See
@@ -97,34 +100,36 @@ impl KeyPair {
     ///
     /// [`KeyRejected`] for malformed or unsupported input.
     pub fn from_der(input: &[u8]) -> Result<Self, KeyRejected> {
-        let bad = KeyRejected::invalid_encoding;
-        let mut outer = Reader::new(input);
-        let mut key = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
-        if !outer.is_empty() {
-            return Err(bad());
-        }
-        match key.read(der::INTEGER) {
-            Some([0]) => {}
-            Some([v]) if v & 0x80 == 0 => return Err(KeyRejected::version_not_supported()),
-            _ => return Err(bad()),
-        }
-        let mut next = || key.read_unsigned().ok_or_else(bad);
-        let components = KeyPairComponents {
-            public_key: PublicKeyComponents {
-                n: next()?,
-                e: next()?,
-            },
-            d: next()?,
-            p: next()?,
-            q: next()?,
-            dP: next()?,
-            dQ: next()?,
-            qInv: next()?,
-        };
-        if !key.is_empty() {
-            return Err(bad());
-        }
-        Self::from_components(&components)
+        scrubbed::<{ stack::RSA_KEY }, _>(|| {
+            let bad = KeyRejected::invalid_encoding;
+            let mut outer = Reader::new(input);
+            let mut key = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
+            if !outer.is_empty() {
+                return Err(bad());
+            }
+            match key.read(der::INTEGER) {
+                Some([0]) => {}
+                Some([v]) if v & 0x80 == 0 => return Err(KeyRejected::version_not_supported()),
+                _ => return Err(bad()),
+            }
+            let mut next = || key.read_unsigned().ok_or_else(bad);
+            let components = KeyPairComponents {
+                public_key: PublicKeyComponents {
+                    n: next()?,
+                    e: next()?,
+                },
+                d: next()?,
+                p: next()?,
+                q: next()?,
+                dP: next()?,
+                dQ: next()?,
+                qInv: next()?,
+            };
+            if !key.is_empty() {
+                return Err(bad());
+            }
+            Self::from_components(&components)
+        })
     }
 
     /// Builds a key pair from its components, with `ring`'s checks
@@ -148,9 +153,11 @@ impl KeyPair {
     pub fn from_components<Public: AsRef<[u8]>, Private: AsRef<[u8]>>(
         components: &KeyPairComponents<Public, Private>,
     ) -> Result<Self, KeyRejected> {
-        let dit = crate::platform::dit::enable();
-        let (public, parts) = Self::parse_components(components)?;
-        Self::from_parts(public, parts, &dit)
+        scrubbed::<{ stack::RSA_KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let (public, parts) = Self::parse_components(components)?;
+            Self::from_parts(public, parts, &dit)
+        })
     }
 
     /// The components of [`Self::from_components`], each checked on its own.
@@ -241,7 +248,7 @@ impl KeyPair {
     /// [`Unspecified`] if the RNG fails or no prime is found within FIPS
     /// 186-5's iteration limit (probability about `2^-20`).
     pub fn generate(size: KeySize) -> Result<Self, Unspecified> {
-        super::keygen::generate(size, &SystemRandom::new())
+        scrubbed::<{ stack::RSA_KEY }, _>(|| super::keygen::generate(size, &SystemRandom::new()))
     }
 
     /// The public key.
@@ -305,15 +312,17 @@ impl KeyPair {
         rng: &dyn SecureRandom,
         signature: &mut [u8],
     ) -> Result<(), Unspecified> {
-        let dit = crate::platform::dit::enable();
-        if signature.len() != self.public.modulus_len() {
-            return Err(Unspecified);
-        }
-        let signed = self.sign_into(encoding, hash, rng, signature, &dit);
-        if signed.is_none() {
-            signature.zeroize();
-        }
-        signed.ok_or(Unspecified)
+        scrubbed::<{ stack::RSA_OP }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            if signature.len() != self.public.modulus_len() {
+                return Err(Unspecified);
+            }
+            let signed = self.sign_into(encoding, hash, rng, signature, &dit);
+            if signed.is_none() {
+                signature.zeroize();
+            }
+            signed.ok_or(Unspecified)
+        })
     }
 
     fn sign_into(
@@ -431,33 +440,35 @@ impl AsDer<Pkcs8V1Der<'static>> for KeyPair {
     /// A PKCS#8 v1 document holding the `RSAPrivateKey`, which
     /// [`Self::from_pkcs8`] reads.
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let mut key = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
-        let mut w = Writer::new(&mut key.0);
-        w.bytes(&[der::INTEGER, 1, 0]);
-        let (k, half) = (self.public.modulus_len(), byte_len(self.crt.prime_bits()));
-        integer(&mut w, self.public.n.limbs(), k);
-        w.unsigned(&self.public.e.to_be_bytes());
-        integer(&mut w, &self.d.0, k);
-        for component in self.crt.components() {
-            integer(&mut w, component, half);
-        }
-        let key_len = w.finish().ok_or(Unspecified)?;
-        let mut wrapped = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
-        let mut w = Writer::new(&mut wrapped.0);
-        w.header(der::SEQUENCE, key_len);
-        w.bytes(key.0.get(..key_len).unwrap_or_default());
-        let wrapped_len = w.finish().ok_or(Unspecified)?;
-        let info_len = 3usize
-            .saturating_add(der::tlv_len(RSA_ENCRYPTION.len()))
-            .saturating_add(der::tlv_len(wrapped_len));
-        Pkcs8V1Der::from_writer(|w| {
-            w.header(der::SEQUENCE, info_len);
+        scrubbed::<{ stack::RSA_KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let mut key = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
+            let mut w = Writer::new(&mut key.0);
             w.bytes(&[der::INTEGER, 1, 0]);
-            w.header(der::SEQUENCE, RSA_ENCRYPTION.len());
-            w.bytes(&RSA_ENCRYPTION);
-            w.header(der::OCTET_STRING, wrapped_len);
-            w.bytes(wrapped.0.get(..wrapped_len).unwrap_or_default());
+            let (k, half) = (self.public.modulus_len(), byte_len(self.crt.prime_bits()));
+            integer(&mut w, self.public.n.limbs(), k);
+            w.unsigned(&self.public.e.to_be_bytes());
+            integer(&mut w, &self.d.0, k);
+            for component in self.crt.components() {
+                integer(&mut w, component, half);
+            }
+            let key_len = w.finish().ok_or(Unspecified)?;
+            let mut wrapped = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
+            let mut w = Writer::new(&mut wrapped.0);
+            w.header(der::SEQUENCE, key_len);
+            w.bytes(key.0.get(..key_len).unwrap_or_default());
+            let wrapped_len = w.finish().ok_or(Unspecified)?;
+            let info_len = 3usize
+                .saturating_add(der::tlv_len(RSA_ENCRYPTION.len()))
+                .saturating_add(der::tlv_len(wrapped_len));
+            Pkcs8V1Der::from_writer(|w| {
+                w.header(der::SEQUENCE, info_len);
+                w.bytes(&[der::INTEGER, 1, 0]);
+                w.header(der::SEQUENCE, RSA_ENCRYPTION.len());
+                w.bytes(&RSA_ENCRYPTION);
+                w.header(der::OCTET_STRING, wrapped_len);
+                w.bytes(wrapped.0.get(..wrapped_len).unwrap_or_default());
+            })
         })
     }
 }

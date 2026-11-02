@@ -50,6 +50,7 @@ use crate::aead;
 use crate::error::Unspecified;
 use crate::platform::array::ArrayBuf;
 use crate::platform::hex::Hex;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroizing;
 use crate::weierstrass::MAX_POINT_LEN;
 use crate::{digest, field};
@@ -220,7 +221,7 @@ impl Suite {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate_key_pair(self) -> Result<(PublicKey, PrivateKey), Unspecified> {
-        self.kem.generate_key_pair()
+        scrubbed::<{ stack::KEM_KEY }, _>(|| self.kem.generate_key_pair())
     }
 
     /// `SetupBaseS` or, with `psk`, `SetupPSKS`: encapsulates a secret to
@@ -237,9 +238,11 @@ impl Suite {
         info: &[u8],
         psk: Option<Psk<'_>>,
     ) -> Result<(EncapsulatedKey, SenderContext), Unspecified> {
-        let (shared_secret, enc) = self.kem.encap(recipient)?;
-        let context = key_schedule::key_schedule(self, shared_secret.as_ref(), info, psk)?;
-        Ok((enc, SenderContext(context)))
+        scrubbed::<{ stack::PQ_OP }, _>(|| {
+            let (shared_secret, enc) = self.kem.encap(recipient)?;
+            let context = key_schedule::key_schedule(self, shared_secret.as_ref(), info, psk)?;
+            Ok((enc, SenderContext(context)))
+        })
     }
 
     /// `SetupBaseR` or, with `psk`, `SetupPSKR`: decapsulates the sender's
@@ -257,9 +260,11 @@ impl Suite {
         info: &[u8],
         psk: Option<Psk<'_>>,
     ) -> Result<RecipientContext, Unspecified> {
-        let shared_secret = self.kem.decap(enc, private_key)?;
-        let context = key_schedule::key_schedule(self, shared_secret.as_ref(), info, psk)?;
-        Ok(RecipientContext(context))
+        scrubbed::<{ stack::PQ_OP }, _>(|| {
+            let shared_secret = self.kem.decap(enc, private_key)?;
+            let context = key_schedule::key_schedule(self, shared_secret.as_ref(), info, psk)?;
+            Ok(RecipientContext(context))
+        })
     }
 
     /// `"HPKE" || I2OSP(kem_id, 2) || I2OSP(kdf_id, 2) || I2OSP(aead_id, 2)`.

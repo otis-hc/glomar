@@ -21,6 +21,8 @@ done
 CARGO_TARGET_DIR="$(target_dir)/ct-audit-clippy" RUSTFLAGS="--cfg glomar_audit" \
     cargo clippy -p jitter-dump --all-targets
 cargo test --workspace --exclude panic-audit --exclude ct-audit --exclude jitter-dump
+# Compiled out in debug builds, which keep every move.
+cargo test -p glomar --release --test stack_residue
 
 # Software tiers: every module with a tier in src/platform/cpu/mod.rs, and
 # those built on them.

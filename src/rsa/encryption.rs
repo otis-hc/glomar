@@ -15,6 +15,7 @@ use crate::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
 use crate::platform::ct::Choice;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::SystemRandom;
 use core::fmt;
@@ -89,7 +90,7 @@ impl PrivateDecryptingKey {
     ///
     /// As [`KeyPair::generate`].
     pub fn generate(size: KeySize) -> Result<Self, Unspecified> {
-        KeyPair::generate(size).map(Self)
+        scrubbed::<{ stack::RSA_KEY }, _>(|| KeyPair::generate(size).map(Self))
     }
 
     /// Parses a PKCS#8 v1 document, as [`KeyPair::from_pkcs8`] does.
@@ -98,7 +99,7 @@ impl PrivateDecryptingKey {
     ///
     /// As [`KeyPair::from_pkcs8`].
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, KeyRejected> {
-        KeyPair::from_pkcs8(pkcs8).map(Self)
+        scrubbed::<{ stack::RSA_KEY }, _>(|| KeyPair::from_pkcs8(pkcs8).map(Self))
     }
 
     /// The length of the modulus in bytes.
@@ -152,7 +153,7 @@ impl crate::encoding::sealed::Sealed for PrivateDecryptingKey {}
 
 impl AsDer<Pkcs8V1Der<'static>> for PrivateDecryptingKey {
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
-        self.0.as_der()
+        scrubbed::<{ stack::RSA_KEY }, _>(|| self.0.as_der())
     }
 }
 
@@ -329,8 +330,10 @@ impl OaepPrivateDecryptingKey {
         label: Option<&[u8]>,
     ) -> Result<&'plaintext mut [u8], Unspecified> {
         let label = label.unwrap_or_default();
-        self.private_key.decrypt(ciphertext, plaintext, |em| {
-            eme::oaep_decode(algorithm.digest, label, em)
+        scrubbed::<{ stack::RSA_OP }, _>(|| {
+            self.private_key.decrypt(ciphertext, plaintext, |em| {
+                eme::oaep_decode(algorithm.digest, label, em)
+            })
         })
     }
 
@@ -458,16 +461,18 @@ impl Pkcs1PrivateDecryptingKey {
         ciphertext: &[u8],
         plaintext: &'plaintext mut [u8],
     ) -> Result<&'plaintext mut [u8], Unspecified> {
-        let mut kdk = self
-            .private_key
-            .0
-            .rejection_key(ciphertext)
-            .ok_or(Unspecified)?;
-        let result = self.private_key.decrypt(ciphertext, plaintext, |em| {
-            (Choice::from_bit(1), eme::pkcs1_decode_implicit(em, &kdk))
-        });
-        kdk.zeroize();
-        result
+        scrubbed::<{ stack::RSA_OP }, _>(|| {
+            let mut kdk = self
+                .private_key
+                .0
+                .rejection_key(ciphertext)
+                .ok_or(Unspecified)?;
+            let result = self.private_key.decrypt(ciphertext, plaintext, |em| {
+                (Choice::from_bit(1), eme::pkcs1_decode_implicit(em, &kdk))
+            });
+            kdk.zeroize();
+            result
+        })
     }
 
     /// Decrypts `ciphertext`, as long as the modulus, into `session_key`
@@ -503,19 +508,21 @@ impl Pkcs1PrivateDecryptingKey {
         ciphertext: &[u8],
         session_key: &mut [u8],
     ) -> Result<(), Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let k = self.key_size_bytes();
-        if session_key.len() > k.saturating_sub(11) {
-            return Err(Unspecified);
-        }
-        let mut em = Zeroizing([0; MAX_LEN]);
-        let em = em.0.get_mut(..k).ok_or(Unspecified)?;
-        self.private_key
-            .0
-            .decrypt_raw(ciphertext, em, &dit)
-            .ok_or(Unspecified)?;
-        eme::pkcs1_decode_session_key(em, session_key);
-        Ok(())
+        scrubbed::<{ stack::RSA_OP }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let k = self.key_size_bytes();
+            if session_key.len() > k.saturating_sub(11) {
+                return Err(Unspecified);
+            }
+            let mut em = Zeroizing([0; MAX_LEN]);
+            let em = em.0.get_mut(..k).ok_or(Unspecified)?;
+            self.private_key
+                .0
+                .decrypt_raw(ciphertext, em, &dit)
+                .ok_or(Unspecified)?;
+            eme::pkcs1_decode_session_key(em, session_key);
+            Ok(())
+        })
     }
 
     /// The length of the modulus in bytes.

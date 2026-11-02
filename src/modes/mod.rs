@@ -97,7 +97,20 @@ fn split_blocks<const B: usize>(first: &mut [u8], second: &mut [u8], mut f: impl
 fn tag_matches(mut computed: Block, tag: &[u8]) -> Choice {
     let ok = crate::platform::ct::bytes_equal(computed.get(..tag.len()).unwrap_or_default(), tag);
     crate::platform::zeroize::overwrite(&mut computed, [0; crate::block::BLOCK_LEN]);
-    ok
+    // An empty tag would match an empty cut of any tag.
+    if tag.is_empty() {
+        Choice::from_bit(0)
+    } else {
+        ok
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn empty_tag_never_matches() {
+    let computed: Block = rand::random();
+    assert_eq!(tag_matches(computed, &[]).bit(), 0);
+    assert_eq!(tag_matches(computed, &computed).bit(), 1);
 }
 
 /// Bit lengths for the GCM and GCM-SIV length blocks. Inputs are bounded

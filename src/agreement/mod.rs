@@ -48,6 +48,7 @@ use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct;
 use crate::platform::dit::Guard;
 use crate::platform::hex::Hex;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::weierstrass::{
@@ -200,21 +201,23 @@ impl PrivateKey {
     }
 
     fn generate_with(alg: &'static Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let mut key = Self::zero(alg);
-        let scalar = &mut *key.scalar;
-        match alg.id {
-            Id::X25519 | Id::X448 => rng.fill(
-                scalar
-                    .get_mut(..alg.id.private_key_len())
-                    .ok_or(Unspecified)?,
-            )?,
-            Id::P256 => weierstrass::generate_scalar::<P256>(rng, scalar, &dit)?,
-            Id::P384 => weierstrass::generate_scalar::<P384>(rng, scalar, &dit)?,
-            Id::P521 => weierstrass::generate_scalar::<P521>(rng, scalar, &dit)?,
-            Id::P256K1 => weierstrass::generate_scalar::<Secp256k1>(rng, scalar, &dit)?,
-        }
-        Ok(key)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let mut key = Self::zero(alg);
+            let scalar = &mut *key.scalar;
+            match alg.id {
+                Id::X25519 | Id::X448 => rng.fill(
+                    scalar
+                        .get_mut(..alg.id.private_key_len())
+                        .ok_or(Unspecified)?,
+                )?,
+                Id::P256 => weierstrass::generate_scalar::<P256>(rng, scalar, &dit)?,
+                Id::P384 => weierstrass::generate_scalar::<P384>(rng, scalar, &dit)?,
+                Id::P521 => weierstrass::generate_scalar::<P521>(rng, scalar, &dit)?,
+                Id::P256K1 => weierstrass::generate_scalar::<Secp256k1>(rng, scalar, &dit)?,
+            }
+            Ok(key)
+        })
     }
 
     const fn zero(algorithm: &'static Algorithm) -> Self {
@@ -236,23 +239,25 @@ impl PrivateKey {
         alg: &'static Algorithm,
         key_bytes: &[u8],
     ) -> Result<Self, KeyRejected> {
-        if key_bytes.len() != alg.id.private_key_len() {
-            return Err(KeyRejected::wrong_algorithm());
-        }
-        let dit = crate::platform::dit::enable();
-        let valid = match alg.id {
-            Id::X25519 | Id::X448 => true,
-            Id::P256 => weierstrass::in_range::<P256>(key_bytes, &dit),
-            Id::P384 => weierstrass::in_range::<P384>(key_bytes, &dit),
-            Id::P521 => weierstrass::in_range::<P521>(key_bytes, &dit),
-            Id::P256K1 => weierstrass::in_range::<Secp256k1>(key_bytes, &dit),
-        };
-        if !valid {
-            return Err(KeyRejected::invalid_component());
-        }
-        let mut key = Self::zero(alg);
-        copy(&mut *key.scalar, key_bytes);
-        Ok(key)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            if key_bytes.len() != alg.id.private_key_len() {
+                return Err(KeyRejected::wrong_algorithm());
+            }
+            let dit = crate::platform::dit::enable();
+            let valid = match alg.id {
+                Id::X25519 | Id::X448 => true,
+                Id::P256 => weierstrass::in_range::<P256>(key_bytes, &dit),
+                Id::P384 => weierstrass::in_range::<P384>(key_bytes, &dit),
+                Id::P521 => weierstrass::in_range::<P521>(key_bytes, &dit),
+                Id::P256K1 => weierstrass::in_range::<Secp256k1>(key_bytes, &dit),
+            };
+            if !valid {
+                return Err(KeyRejected::invalid_component());
+            }
+            let mut key = Self::zero(alg);
+            copy(&mut *key.scalar, key_bytes);
+            Ok(key)
+        })
     }
 
     /// Parses an ECDH key from an RFC 5915 `ECPrivateKey`, bare or in a
@@ -267,16 +272,19 @@ impl PrivateKey {
         alg: &'static Algorithm,
         key_bytes: &[u8],
     ) -> Result<Self, KeyRejected> {
-        if !alg.id.is_ecdh() {
-            return Err(KeyRejected::invalid_encoding());
-        }
-        let parsed = pkcs8::parse_ec_der(key_bytes, alg.id.curve_oid(), alg.id.private_key_len())?;
-        let key = Self::from_private_key(alg, parsed.private_key())?;
-        let public_key = parsed.public_key();
-        if !public_key.is_empty() && key.compute_public_key()?.as_ref() != public_key {
-            return Err(KeyRejected::inconsistent_components());
-        }
-        Ok(key)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            if !alg.id.is_ecdh() {
+                return Err(KeyRejected::invalid_encoding());
+            }
+            let parsed =
+                pkcs8::parse_ec_der(key_bytes, alg.id.curve_oid(), alg.id.private_key_len())?;
+            let key = Self::from_private_key(alg, parsed.private_key())?;
+            let public_key = parsed.public_key();
+            if !public_key.is_empty() && key.compute_public_key()?.as_ref() != public_key {
+                return Err(KeyRejected::inconsistent_components());
+            }
+            Ok(key)
+        })
     }
 
     /// Computes the public key to send to the peer.
@@ -285,21 +293,23 @@ impl PrivateKey {
     ///
     /// Never fails in practice; the `Result` matches `ring`.
     pub fn compute_public_key(&self) -> Result<PublicKey, Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let mut public = PublicKey {
-            bytes: ArrayBuf::zeroed(self.algorithm.id.public_key_len()).ok_or(Unspecified)?,
-            algorithm: self.algorithm,
-        };
-        let (d, out) = (&self.scalar, public.bytes.as_mut());
-        match self.algorithm.id {
-            Id::X25519 => copy(out, &curve25519::x25519_base(prefix(d), &dit)),
-            Id::X448 => copy(out, &curve448::x448_base(prefix(d), &dit)),
-            Id::P256 => ec_public::<P256>(d, out, &dit)?,
-            Id::P384 => ec_public::<P384>(d, out, &dit)?,
-            Id::P521 => ec_public::<P521>(d, out, &dit)?,
-            Id::P256K1 => ec_public::<Secp256k1>(d, out, &dit)?,
-        }
-        Ok(public)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let mut public = PublicKey {
+                bytes: ArrayBuf::zeroed(self.algorithm.id.public_key_len()).ok_or(Unspecified)?,
+                algorithm: self.algorithm,
+            };
+            let (d, out) = (&self.scalar, public.bytes.as_mut());
+            match self.algorithm.id {
+                Id::X25519 => copy(out, &curve25519::x25519_base(prefix(d), &dit)),
+                Id::X448 => copy(out, &curve448::x448_base(prefix(d), &dit)),
+                Id::P256 => ec_public::<P256>(d, out, &dit)?,
+                Id::P384 => ec_public::<P384>(d, out, &dit)?,
+                Id::P521 => ec_public::<P521>(d, out, &dit)?,
+                Id::P256K1 => ec_public::<Secp256k1>(d, out, &dit)?,
+            }
+            Ok(public)
+        })
     }
 
     /// The algorithm this key is for.
@@ -318,28 +328,30 @@ impl PrivateKey {
     /// Agrees on a secret with `peer`, an X25519 or X448 u-coordinate or an
     /// uncompressed point, and passes it to `kdf`, then wipes it.
     fn agree_with<R>(&self, peer: &[u8], kdf: impl FnOnce(&[u8]) -> R) -> Result<R, Unspecified> {
-        let dit = crate::platform::dit::enable();
-        let id = self.algorithm.id;
-        let d = &self.scalar;
-        let mut shared = [0; MAX_LEN];
-        let agreed = match id {
-            Id::X25519 => x_agree(&mut shared, peer, |p| {
-                curve25519::x25519(prefix(d), p, &dit)
-            }),
-            Id::X448 => x_agree(&mut shared, peer, |p| curve448::x448(prefix(d), p, &dit)),
-            Id::P256 => ecdh::<P256>(d, peer, &mut shared, &dit),
-            Id::P384 => ecdh::<P384>(d, peer, &mut shared, &dit),
-            Id::P521 => ecdh::<P521>(d, peer, &mut shared, &dit),
-            Id::P256K1 => ecdh::<Secp256k1>(d, peer, &mut shared, &dit),
-        };
-        let result = agreed.and_then(|()| {
-            shared
-                .get(..id.private_key_len())
-                .map(kdf)
-                .ok_or(Unspecified)
-        });
-        shared.zeroize();
-        result
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let id = self.algorithm.id;
+            let d = &self.scalar;
+            let mut shared = [0; MAX_LEN];
+            let agreed = match id {
+                Id::X25519 => x_agree(&mut shared, peer, |p| {
+                    curve25519::x25519(prefix(d), p, &dit)
+                }),
+                Id::X448 => x_agree(&mut shared, peer, |p| curve448::x448(prefix(d), p, &dit)),
+                Id::P256 => ecdh::<P256>(d, peer, &mut shared, &dit),
+                Id::P384 => ecdh::<P384>(d, peer, &mut shared, &dit),
+                Id::P521 => ecdh::<P521>(d, peer, &mut shared, &dit),
+                Id::P256K1 => ecdh::<Secp256k1>(d, peer, &mut shared, &dit),
+            };
+            let result = agreed.and_then(|()| {
+                shared
+                    .get(..id.private_key_len())
+                    .map(kdf)
+                    .ok_or(Unspecified)
+            });
+            shared.zeroize();
+            result
+        })
     }
 }
 
@@ -360,14 +372,16 @@ impl AsDer<EcPrivateKeyRfc5915Der<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] for X25519 and X448.
     fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
-        let public_key = self.ec_public_key()?;
-        EcPrivateKeyRfc5915Der::from_writer(|w| {
-            pkcs8::write_ec_private_key(
-                w,
-                self.algorithm.id.curve_oid(),
-                self.bytes(),
-                public_key.as_ref(),
-            );
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let public_key = self.ec_public_key()?;
+            EcPrivateKeyRfc5915Der::from_writer(|w| {
+                pkcs8::write_ec_private_key(
+                    w,
+                    self.algorithm.id.curve_oid(),
+                    self.bytes(),
+                    public_key.as_ref(),
+                );
+            })
         })
     }
 }
@@ -379,13 +393,15 @@ impl AsDer<Pkcs8V1Der<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] for X25519 and X448.
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
-        let public_key = self.ec_public_key()?;
-        let doc = pkcs8::ec_document(
-            self.algorithm.id.curve_oid(),
-            self.bytes(),
-            public_key.as_ref(),
-        )?;
-        Pkcs8V1Der::from_writer(|w| w.bytes(doc.as_ref()))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let public_key = self.ec_public_key()?;
+            let doc = pkcs8::ec_document(
+                self.algorithm.id.curve_oid(),
+                self.bytes(),
+                public_key.as_ref(),
+            )?;
+            Pkcs8V1Der::from_writer(|w| w.bytes(doc.as_ref()))
+        })
     }
 }
 
@@ -394,10 +410,12 @@ impl AsBigEndian<EcPrivateKeyBin<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] for X25519 and X448.
     fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
-        if !self.algorithm.id.is_ecdh() {
-            return Err(Unspecified);
-        }
-        EcPrivateKeyBin::from_writer(|w| w.bytes(self.bytes()))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            if !self.algorithm.id.is_ecdh() {
+                return Err(Unspecified);
+            }
+            EcPrivateKeyBin::from_writer(|w| w.bytes(self.bytes()))
+        })
     }
 }
 
@@ -408,10 +426,12 @@ impl AsBigEndian<Curve25519SeedBin<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] unless the key is for X25519.
     fn as_be_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
-        if self.algorithm.id != Id::X25519 {
-            return Err(Unspecified);
-        }
-        Curve25519SeedBin::from_writer(|w| w.bytes(self.bytes()))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            if self.algorithm.id != Id::X25519 {
+                return Err(Unspecified);
+            }
+            Curve25519SeedBin::from_writer(|w| w.bytes(self.bytes()))
+        })
     }
 }
 
@@ -423,10 +443,12 @@ impl AsBigEndian<Curve448SeedBin<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] unless the key is for X448.
     fn as_be_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
-        if self.algorithm.id != Id::X448 {
-            return Err(Unspecified);
-        }
-        Curve448SeedBin::from_writer(|w| w.bytes(self.bytes()))
+        scrubbed::<{ stack::KEY }, _>(|| {
+            if self.algorithm.id != Id::X448 {
+                return Err(Unspecified);
+            }
+            Curve448SeedBin::from_writer(|w| w.bytes(self.bytes()))
+        })
     }
 }
 
@@ -453,7 +475,7 @@ impl EphemeralPrivateKey {
     ///
     /// [`Unspecified`] if `rng` fails.
     pub fn generate(alg: &'static Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        PrivateKey::generate_with(alg, rng).map(Self)
+        scrubbed::<{ stack::KEY }, _>(|| PrivateKey::generate_with(alg, rng).map(Self))
     }
 
     /// Computes the public key to send to the peer.

@@ -28,6 +28,7 @@ use crate::hkdf;
 use crate::iv::{FixedLength, IV_LEN_128_BIT};
 use crate::modes::sp800_38a as modes;
 use crate::modes::{pkcs7, xts};
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
 
@@ -224,12 +225,14 @@ impl UnboundCipherKey {
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes, or
     /// for XTS, if its two halves are equal.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        if key_bytes.len() != algorithm.key_len {
-            return Err(Unspecified);
-        }
-        let key = Self::key(algorithm, key_bytes).ok_or(Unspecified)?;
-        Ok(Self { algorithm, key })
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            if key_bytes.len() != algorithm.key_len {
+                return Err(Unspecified);
+            }
+            let key = Self::key(algorithm, key_bytes).ok_or(Unspecified)?;
+            Ok(Self { algorithm, key })
+        })
     }
 
     /// The algorithm of this key.

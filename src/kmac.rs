@@ -23,6 +23,7 @@ use crate::error::Unspecified;
 use crate::keccak::sp800_185::{CSHAKE_SUFFIX, bytepad_strings, cshake, right_encode};
 use crate::keccak::sponge::{RATE_128, RATE_256, Sponge};
 use crate::platform::ct::Choice;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
 use core::fmt;
@@ -125,13 +126,15 @@ impl Key {
     /// weaken the MAC (§8.4.1).
     #[must_use]
     pub fn new(algorithm: &'static Algorithm, key_value: &[u8], customization: &[u8]) -> Self {
-        let _dit = crate::platform::dit::enable();
-        let state = if algorithm.wide {
-            State::Kmac256(keyed(key_value, customization))
-        } else {
-            State::Kmac128(keyed(key_value, customization))
-        };
-        Self { algorithm, state }
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let state = if algorithm.wide {
+                State::Kmac256(keyed(key_value, customization))
+            } else {
+                State::Kmac128(keyed(key_value, customization))
+            };
+            Self { algorithm, state }
+        })
     }
 
     /// A random key of [`Algorithm::key_len`] bytes.

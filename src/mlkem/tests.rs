@@ -2,6 +2,7 @@ use super::poly::{self, Q};
 use super::*;
 use crate::platform::dit;
 use crate::test_vectors::{Acvp, hex, wycheproof};
+use std::vec;
 use std::vec::Vec;
 
 fn parameter_set(name: &str) -> ParameterSet {
@@ -37,7 +38,23 @@ fn encaps_vec(set: ParameterSet, ek: &[u8], m: &[u8]) -> (Vec<u8>, [u8; 32]) {
 
 fn decaps(set: ParameterSet, dk: &[u8], c: &[u8]) -> [u8; 32] {
     let ek = set.public_key(set.ek_and_hash(dk).unwrap().0);
-    set.decaps(dk, &ek, c, &dit::enable())
+    set.decaps(dk, &ek, c, &dit::enable()).unwrap()
+}
+
+/// An empty `c` would otherwise pass re-encryption, and yield a secret that
+/// anyone with `ek` can compute.
+#[test]
+fn decaps_rejects_wrong_lengths() {
+    let set = ParameterSet::MlKem768;
+    let (d, z): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let dk = keygen_vec(set, &d, &z);
+    let ek = set.public_key(set.ek_and_hash(&dk).unwrap().0);
+    let c = vec![0; set.ct_len()];
+    let dit = dit::enable();
+    assert!(set.decaps(&dk, &ek, &c, &dit).is_ok());
+    assert!(set.decaps(&dk, &ek, &[], &dit).is_err());
+    assert!(set.decaps(&dk, &ek, &c[1..], &dit).is_err());
+    assert!(set.decaps(&dk[1..], &ek, &c, &dit).is_err());
 }
 
 /// FIPS 203 Appendix A's tables, from their definitions, times `R = 2^16`

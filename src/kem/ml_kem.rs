@@ -116,7 +116,7 @@ impl Decapsulate for DecapsulationKey {
 
     /// `ML-KEM.Decaps_internal(dk, c)` (Algorithm 18).
     fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified> {
-        Ok(self.set.decaps(self.dk(), &self.public, ct, dit))
+        self.set.decaps(self.dk(), &self.public, ct, dit)
     }
 }
 

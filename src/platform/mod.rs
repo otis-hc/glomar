@@ -14,6 +14,7 @@ pub(crate) mod hex;
 pub(crate) mod neon;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) mod simd;
+pub(crate) mod stack;
 #[cfg(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) mod valgrind;
 pub(crate) mod zeroize;
