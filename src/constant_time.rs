@@ -1,5 +1,4 @@
-//! Constant-time comparison, API-compatible with `ring::constant_time` and
-//! `aws_lc_rs::constant_time`.
+//! Constant-time comparison.
 
 use crate::error::Unspecified;
 use crate::platform::ct;

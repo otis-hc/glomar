@@ -1,4 +1,14 @@
 //! Signing keys, for loading a key outside [`crate::default_provider`].
+//!
+//! `KeyProvider::load_private_key` accepts:
+//!
+//! | Format | Key types |
+//! |---|---|
+//! | PKCS #8 | RSA, ECDSA (P-256, P-384, P-521), Ed25519, Ed448, ML-DSA, SLH-DSA |
+//! | PKCS #1 | RSA |
+//! | SEC 1 (RFC 5915 `ECPrivateKey`) | ECDSA |
+//!
+//! The key's DER encoding is wiped once parsed.
 
 use std::fmt;
 use std::slice;

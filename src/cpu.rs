@@ -1,9 +1,42 @@
 //! Which implementation each primitive runs on this machine.
 //!
-//! The answers come from the same detection glomar dispatches on (see the
-//! README's "Hardware acceleration"), so they are what the next call
-//! will actually use. A software backend is slower, not weaker: it keeps
-//! the same constant-time design.
+//! The answers come from the same detection glomar dispatches on, so they
+//! are what the next call will actually use. A software backend is slower
+//! but no weaker: it keeps the same constant-time design.
+//!
+//! # Hardware acceleration
+//!
+//! | Family | x86 / x86-64 | `AArch64` | Fallback |
+//! |---|---|---|---|
+//! | AES | VAES-512, VAES-256, AES-NI | AESE, AESD, AESMC, AESIMC | Bitsliced software |
+//! | GHASH, POLYVAL | VPCLMULQDQ-512, VPCLMULQDQ-256, PCLMULQDQ | PMULL | Integer multiply (32-bit multiplies on 32-bit targets) |
+//! | `ChaCha20`, `XChaCha20` | AVX-512 (16 blocks), AVX2 (8), SSSE3 (4) | Advanced SIMD (4) | Software |
+//! | SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | Software |
+//! | SHA-224, SHA-256 | SHA-NI, AVX2 + BMI2 | SHA256H/H2/SU0/SU1 | Software |
+//! | SHA-384, SHA-512 | SHA512 extension, AVX2 + BMI2 | `FEAT_SHA512` | Software |
+//! | Keccak-f\[1600\] | BMI1 (ANDN) | | Software |
+//! | Keccak-f\[1600\], 4 or 8 lanes | AVX-512 (8), AVX2 (4) | `FEAT_SHA3` (2 lanes: EOR3, RAX1, XAR, BCAX) | Software |
+//!
+//! Other architectures use the software implementations. Each family picks
+//! its tier like this:
+//!
+//! 1. A feature the target enables (`-C target-cpu`, `-C target-feature`) is
+//!    used unconditionally, and lower tiers are not compiled in.
+//! 2. Otherwise features are detected once at runtime, without `std`: CPUID
+//!    on x86, `AT_HWCAP` on `AArch64` Linux and Android. Elsewhere (macOS,
+//!    Windows, the BSDs) only target features count; Apple's `AArch64` targets
+//!    enable all of the above.
+//! 3. `--cfg glomar_static_dispatch` turns runtime detection off entirely.
+//!    Use it when the build targets exactly the machine it runs on.
+//!
+//! On `AArch64` (Linux, Android, Apple platforms), every operation on secrets
+//! runs with `PSTATE.DIT` set where the CPU has `FEAT_DIT`, and restores the
+//! caller's value afterwards.
+//!
+//! Intel's DOIT list (revision 2026-02-23) doesn't include the SHA512
+//! extension (`VSHA512RNDS2`, `VSHA512MSG1`, `VSHA512MSG2`). Nothing is known
+//! to leak, but Intel makes no promise either; the extension is used where
+//! available.
 //!
 //! # Example
 //!

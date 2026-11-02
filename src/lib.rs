@@ -1,22 +1,156 @@
-//! Constant-time cryptography in pure Rust, with formally verified
-//! (fiat-crypto) field arithmetic for elliptic curves, and a
-//! [`ring`]-compatible API.
+//! Constant-time cryptography in pure Rust, behind the API of [`ring`] and
+//! [`aws-lc-rs`].
 //!
-//! Named after the *Hughes Glomar Explorer*, the ship the CIA built to raise a
-//! Soviet submarine in secret (Project Azorian), and the "neither confirm nor
-//! deny" Glomar response that came out of it.
+//! **Nobody independent has audited this code yet, and while it's on 0.x any
+//! release may break the API.** [`SECURITY.md`] says what is guaranteed, what
+//! is best effort and what is out of scope.
 //!
-//! Module paths and types mirror `ring` 0.17 and `aws-lc-rs` 1.x, so existing
-//! code can switch with a dependency rename:
+//! Module paths, types and signatures follow `ring` 0.17 and `aws-lc-rs` 1.x,
+//! so existing code can switch with a dependency rename:
 //!
 //! ```toml
 //! ring = { package = "glomar", version = "0.1.0" }
+//! # or
+//! aws-lc-rs = { package = "glomar", version = "0.1.0" }
 //! ```
 //!
-//! **Status: no independent audit, and 0.x, so any release may break the API.**
-//! See `SECURITY.md` for what is and is not guaranteed.
+//! # Example
+//!
+//! HPKE with a hybrid post-quantum KEM, which neither of those crates has:
+//!
+//! ```
+//! use glomar::hpke::{Aead, Kdf, Kem, Suite};
+//!
+//! let suite = Suite::new(Kem::MlKem768X25519, Kdf::HkdfSha256, Aead::Aes128Gcm);
+//! let (public_key, private_key) = suite.generate_key_pair()?;
+//!
+//! let (enc, mut sender) = suite.setup_sender(public_key.as_ref(), b"info", None)?;
+//! let mut message = b"hello".to_vec();
+//! sender.seal_in_place_append_tag(b"aad", &mut message)?;
+//!
+//! let mut recipient = suite.setup_recipient(enc.as_ref(), private_key.as_ref(), b"info", None)?;
+//! assert_eq!(recipient.open_in_place(b"aad", &mut message)?, b"hello");
+//! # Ok::<(), glomar::error::Unspecified>(())
+//! ```
+//!
+//! # Where things are
+//!
+//! | Need | Module |
+//! |---|---|
+//! | Encrypt and authenticate | [`aead`], or [`hpke`] to a public key |
+//! | Encrypt without authenticating | [`cipher`], [`chacha`] |
+//! | Hash, or stretch output with an XOF | [`digest`] |
+//! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`poly1305`] |
+//! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`] |
+//! | Wrap keys | [`key_wrap`] |
+//! | Agree on a secret | [`agreement`], [`kem`] for post-quantum |
+//! | Sign and verify | [`signature`], [`rsa`] |
+//! | Encrypt with RSA | [`rsa`] |
+//! | Get random bytes | [`rand`] |
+//! | See which CPU paths are in use | [`cpu`] |
+//!
+//! Most of this follows both crates. Some modules have only one model:
+//! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
+//! `aws-lc-rs`, and neither has [`chacha`], [`gmac`], [`hpke`], [`kmac`] or
+//! [`poly1305`]. Inside the shared modules, the additions are
+//! XChaCha20-Poly1305, cSHAKE, `TurboSHAKE`, parallel SHAKE, X448, ECDH on
+//! secp256k1, Ed448, SLH-DSA and the hybrid KEMs.
+//!
+//! # Hashes in each MAC and KDF
+//!
+//! | Hash | [`hmac`] | [`hkdf`] | [`pbkdf2`] | [`kdf`] |
+//! |---|:---:|:---:|:---:|:---:|
+//! | SHA-1 (legacy) | ✓ | ✓ | ✓ | |
+//! | SHA-224 | ✓ | ✓ | ✓ | ✓ |
+//! | SHA-256, SHA-384, SHA-512 | ✓ | ✓ | ✓ | ✓ |
+//! | SHA-512/224, SHA-512/256 | ✓ | ✓ | ✓ | ✓ |
+//! | SHA3-224, SHA3-256, SHA3-384, SHA3-512 | ✓ | ✓ | ✓ | ✓ |
+//!
+//! # Differences from `ring` and `aws-lc-rs`
+//!
+//! Signatures that differ:
+//!
+//! - `EcdsaKeyPair::from_pkcs8` and `from_private_key_and_public_key` take an
+//!   RNG, as in `ring` 0.17. `aws-lc-rs`'s don't.
+//! - `open_in_place_separate_tag` takes `ring`'s `Tag` and ciphertext range
+//!   rather than `aws-lc-rs`'s tag slice.
+//! - `LessSafeKey` isn't `Clone`, since a clone would carry its own copy of the
+//!   usage limits.
+//! - `Nonce` has no `AsRef<[u8; 12]>`, because it holds 1 to 128 bytes.
+//! - Only GCM and (X)ChaCha20-Poly1305 take `extra_in` in scatter seals. Other
+//!   modes return `Err` if it isn't empty.
+//!
+//! Signing and encryption:
+//!
+//! - Ed25519 and Ed448 hedge their nonces per
+//!   draft-irtf-cfrg-det-sigs-with-noise-05 §3, and ECDSA per §4 on top of
+//!   RFC 6979. They fall back to the deterministic nonce if the RNG fails.
+//! - RSA PKCS#1 v1.5 decryption uses implicit rejection, as OpenSSL ≥ 3.2 does.
+//!   Bad padding yields a pseudo-random message, byte-identical to OpenSSL's,
+//!   instead of `Err`. Prefer OAEP.
+//! - ML-DSA and SLH-DSA are pure with an empty context, as in `aws-lc-rs`:
+//!   no HashML-DSA, HashSLH-DSA or external `μ`.
+//!
+//! Stricter or different checks:
+//!
+//! - Ed25519 and Ed448 verification rejects non-canonical keys and small-order
+//!   `A` and `R`, which `ring` accepts.
+//! - RSA keys go through one trial private operation at import, so a key `ring`
+//!   would accept but never sign with fails early. `ring`'s rules are extended
+//!   to 8192 bits: private keys are two-prime, 2048 to 8192 bits, with primes a
+//!   multiple of 512 bits and `65537 <= e < 2^33`. Verification takes 1024 to
+//!   8192 bits and `3 <= e < 2^33`.
+//! - `DecapsulationKey::new` runs FIPS 203's hash check, where `aws-lc-rs`
+//!   checks only the length. `encapsulation_key()` works on restored keys.
+//! - EC public keys are uncompressed SEC 1 only, as in `ring`, except that
+//!   `agreement::ParsedPublicKey` reads every form. Export can be compressed.
+//! - secp256k1 ECDSA accepts high `s`, as FIPS 186-5 and SEC 1 define it. Low
+//!   `s` is Bitcoin's protocol rule.
+//! - `pbkdf2::derive` and OpenSSH's `seal_in_place` zero their output (and tag)
+//!   where `ring` panics: past `(2^32 - 1) * HashLen` bytes, or on a packet
+//!   shorter than its length field. The matching `verify` and `open_in_place`
+//!   return `Err`.
+//!
+//! # Left out on purpose
+//!
+//! - 3DES: it's withdrawn, and not constant time without bitslicing.
+//! - `untrusted` types in any signature.
+//! - AWS-LC and FIPS introspection (`awslc_version`, `fips_version`, NIDs),
+//!   which glomar could only answer falsely. `try_fips_mode` always fails and
+//!   `init` does nothing.
+//!
+//! # Seeds go in, randomness doesn't
+//!
+//! Every private key can be built from and exported as the key material its
+//! standard defines: ML-KEM's `d || z`, hybrid KEM and `EdDSA` seeds, ML-DSA's
+//! `ξ`, SLH-DSA's seeds, raw X25519, X448 and EC scalars. `generate()` is the
+//! same path with a random seed.
+//!
+//! Per-operation randomness (ML-KEM's encapsulation `m`, ML-DSA's `rnd`,
+//! ECDSA's nonce) is never an input, since reusing one leaks the shared secret
+//! or the key. `SecureRandom` stays sealed for the same reason, so callers can't
+//! supply their own "randomness". secp256r1, secp384r1 and secp521r1 are P-256,
+//! P-384 and P-521 and have no separate API.
+//!
+//! # Feature flags
+//!
+//! - `std` (default): a per-thread [`rand::Drbg`] behind `SystemRandom`. Turn
+//!   it off for `no_std`.
+//! - `wasm-js`: Web Crypto randomness on `wasm32-unknown-unknown`.
+//!
+//! Two `--cfg` options stay out of Cargo's reach, so no dependency can set them
+//! for you: `glomar_rng` (see [`rand`]) and `glomar_static_dispatch` (see
+//! [`cpu`]).
+//!
+//! # The name
+//!
+//! After the *Hughes Glomar Explorer*, the ship the CIA built to raise a Soviet
+//! submarine in secret (Project Azorian), and the "neither confirm nor deny"
+//! Glomar response that came out of it.
 //!
 //! [`ring`]: https://docs.rs/ring
+//! [`aws-lc-rs`]: https://docs.rs/aws-lc-rs
+//! [`SECURITY.md`]: https://docs.rs/crate/glomar/latest/source/SECURITY.md
 
 #![no_std]
 #![cfg_attr(

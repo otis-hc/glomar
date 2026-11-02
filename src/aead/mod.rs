@@ -1,5 +1,4 @@
-//! Authenticated encryption with associated data, API-compatible with
-//! `ring::aead` and `aws-lc-rs::aead`.
+//! Authenticated encryption with associated data.
 //!
 //! | Algorithm | Standard | Key | Nonce | Tag |
 //! |---|---|---|---|---|
@@ -30,6 +29,12 @@
 //!
 //! When opening fails, the buffer is zeroed: unauthenticated plaintext is
 //! never released.
+//!
+//! [`TlsRecordSealingKey`] and [`TlsRecordOpeningKey`] (TLS 1.2 and 1.3,
+//! AES-GCM) refuse a sequence number that doesn't increase.
+//! [`RandomizedNonceKey`] draws every nonce itself, at most `2^32` per key
+//! for nonces under 128 bits (SP 800-38D §8.3). Keys can come straight from
+//! HKDF with `UnboundKey::from(okm)`, as in `ring`.
 //!
 //! Every key enforces usage limits (draft-irtf-cfrg-aead-limits): it counts
 //! the data it seals and the forgeries it rejects, and stops at the point

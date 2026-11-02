@@ -1,7 +1,7 @@
 # Deliberate API differences, read by tools/api-compat.py:
 #   <crate as rustdoc names it> <public path> <reason>
 
-# README "Deliberate differences": EcdsaKeyPair follows ring 0.17 and takes an RNG.
+# Crate docs, "Differences": EcdsaKeyPair follows ring 0.17 and takes an RNG.
 aws_lc_rs signature::EcdsaKeyPair::from_pkcs8 follows ring
 aws_lc_rs signature::EcdsaKeyPair::from_private_key_and_public_key follows ring
 

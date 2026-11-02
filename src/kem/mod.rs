@@ -1,4 +1,4 @@
-//! Key-encapsulation mechanisms, API-compatible with `aws_lc_rs::kem`.
+//! Key-encapsulation mechanisms. The API follows `aws_lc_rs::kem`.
 //!
 //! ML-KEM-512, ML-KEM-768 and ML-KEM-1024 (FIPS 203), and three hybrids of
 //! ML-KEM with an elliptic curve: X-Wing (ML-KEM-768 and X25519,

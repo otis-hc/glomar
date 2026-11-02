@@ -1,5 +1,4 @@
-//! HKDF (RFC 5869), API-compatible with `ring::hkdf` and `aws-lc-rs`, plus
-//! HKDF over SHA-3, which neither has.
+//! HKDF (RFC 5869), including over SHA-3.
 //!
 //! # Example
 //!

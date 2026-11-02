@@ -1,4 +1,4 @@
-//! Integer serialization, API-compatible with `ring::io`.
+//! Integer serialization. The API follows `ring::io`.
 
 /// A big-endian positive integer, non-empty and without leading zeros.
 #[derive(Clone, Copy, Debug)]

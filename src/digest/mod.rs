@@ -1,11 +1,12 @@
-//! Hash functions, API-compatible with `ring::digest` and `aws-lc-rs`.
+//! Hash functions and XOFs.
 //!
 //! SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256 (FIPS
-//! 180-4); SHA3-224/256/384/512 and, through [`XofContext`], SHAKE128/256
-//! (FIPS 202) and TurboSHAKE128/256 (RFC 9861). SHA-1 only for legacy
-//! protocols, as
-//! [`SHA1_FOR_LEGACY_USE_ONLY`]. [`ParallelXofContext`] runs 4 or 8 SHAKE
-//! computations at once, in SIMD lanes.
+//! 180-4), and SHA3-224/256/384/512 (FIPS 202). SHA-1 is there for legacy
+//! protocols only, as [`SHA1_FOR_LEGACY_USE_ONLY`].
+//!
+//! [`XofContext`] does SHAKE128/256 (FIPS 202), cSHAKE128/256 (SP 800-185)
+//! and TurboSHAKE128/256 (RFC 9861). [`ParallelXofContext`] runs 4 or 8
+//! SHAKE computations at once, in SIMD lanes.
 //!
 //! # Example
 //!

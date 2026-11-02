@@ -1,5 +1,4 @@
-//! CMAC with AES (SP 800-38B, RFC 4493), API-compatible with
-//! `aws-lc-rs::cmac`.
+//! CMAC with AES (SP 800-38B, RFC 4493). The API follows `aws-lc-rs::cmac`.
 //!
 //! # Example
 //!

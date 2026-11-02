@@ -1,13 +1,29 @@
-//! Signatures, API-compatible with `ring::signature` and `aws-lc-rs`.
+//! Digital signatures.
 //!
-//! Ed25519 and Ed448 (RFC 8032), ECDSA (FIPS 186-5) on P-256, P-384, P-521
-//! and secp256k1, with fixed-length (`r || s`) or ASN.1 DER signatures, and
-//! RSA PKCS#1 v1.5 and PSS (RFC 8017; see [`crate::rsa`]).
+//! | Algorithm | Standard | Key formats | Notes |
+//! |---|---|---|---|
+//! | Ed25519 | RFC 8032 | PKCS#8 v1 and v2, raw seed | |
+//! | Ed448 | RFC 8032 | PKCS#8, raw seed | Empty context |
+//! | ECDSA P-256, P-384, P-521 | FIPS 186-5 | PKCS#8, RFC 5915, raw scalar | Fixed-length (`r \|\| s`) or ASN.1 DER |
+//! | ECDSA secp256k1 | SEC 1 | PKCS#8, RFC 5915, raw scalar | As above; accepts high `s` |
+//! | RSA PKCS#1 v1.5, PSS | RFC 8017 | PKCS#8, PKCS#1, components | See [`crate::rsa`] |
+//! | ML-DSA-44, -65, -87 | FIPS 204 | PKCS#8 seed, expanded or both (RFC 9881) | [`PqdsaKeyPair`] |
+//! | SLH-DSA, all 12 sets | FIPS 205 | RFC 9909 | SHA2 and SHAKE, 128/192/256, `s` and `f` |
 //!
-//! Every signing operation hedges its nonce with fresh randomness
+//! Ed25519, Ed448 and ECDSA signing hedges the nonce with fresh randomness
 //! (draft-irtf-cfrg-det-sigs-with-noise), against fault and side-channel
 //! attacks on deterministic nonces. The signatures are standard ones that
 //! any verifier accepts; signing a message twice gives two different ones.
+//!
+//! `aws-lc-rs`'s precomputed-digest calls are here too:
+//! [`EcdsaKeyPair::sign_digest`], RSA's `sign_digest`, and `verify_digest`
+//! and `verify_digest_sig` for ECDSA and RSA.
+//!
+//! So is its key import and export: `generate`, `from_private_key_der`,
+//! `to_pkcs8`, `to_pkcs8v1`, `private_key()` and `seed()`, with public keys
+//! as X.509 `SubjectPublicKeyInfo` or SEC 1 points
+//! ([`AsDer`], [`AsBigEndian`]). [`ParsedPublicKey`] validates a key once,
+//! for repeated verification.
 //!
 //! # Example
 //!

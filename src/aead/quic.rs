@@ -1,5 +1,4 @@
-//! QUIC header protection (RFC 9001 §5.4), API-compatible with
-//! `ring::aead::quic` and `aws-lc-rs`.
+//! QUIC header protection (RFC 9001 §5.4).
 //!
 //! # Example
 //!

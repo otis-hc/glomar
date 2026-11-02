@@ -1,5 +1,4 @@
-//! HMAC (RFC 2104, FIPS 198-1), API-compatible with `ring::hmac` and
-//! `aws-lc-rs`, plus HMAC over SHA-3, which neither has.
+//! HMAC (RFC 2104, FIPS 198-1), including over SHA-3.
 //!
 //! # Example
 //!

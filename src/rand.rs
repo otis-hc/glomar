@@ -1,6 +1,23 @@
 //! Cryptographically secure randomness: [`SystemRandom`], the crate's
-//! default (a per-thread [`Drbg`] with `std`, else the operating system's
-//! CSPRNG), or a [`Drbg`] of your own.
+//! default, or a [`Drbg`] of your own.
+//!
+//! Every random value glomar draws itself (keys, nonces, IVs, blinding,
+//! signature hedging) and every [`SystemRandom`] comes from one source:
+//!
+//! | Build | Default | Override, in the final binary only |
+//! |---|---|---|
+//! | `std` | Per-thread [`Drbg`], reseeded from the OS before every request | `--cfg glomar_rng="os"`: the OS CSPRNG directly |
+//! | `no_std` | The OS CSPRNG directly | `--cfg glomar_rng="drbg"`: a fresh [`Drbg`] per call, slower since each collects about 5-8 ms of CPU jitter |
+//!
+//! [`Drbg`] is SP 800-90A `HMAC_DRBG` with SHA-512 and prediction
+//! resistance, over-seeded from the OS and personalized with zero-credit
+//! CPU jitter, machine identifiers and the caller's bytes
+//! ([`Drbg::with_personalization`]).
+//!
+//! The OS CSPRNG is `getrandom`'s. Where there is none
+//! (`wasm32-unknown-unknown`, bare metal), enable the `wasm-js` feature for
+//! Web Crypto or register a
+//! [custom backend](https://docs.rs/getrandom/latest/getrandom/#custom-backend).
 //!
 //! # Example
 //!

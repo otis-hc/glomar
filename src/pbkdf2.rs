@@ -1,5 +1,4 @@
-//! PBKDF2 (RFC 8018 §5.2, SP 800-132), API-compatible with `ring::pbkdf2`
-//! and `aws-lc-rs`, plus PBKDF2 over HMAC-SHA-3, which neither has.
+//! PBKDF2 (RFC 8018 §5.2, SP 800-132), including over HMAC-SHA-3.
 //!
 //! # Example
 //!

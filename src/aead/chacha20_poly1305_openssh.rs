@@ -1,5 +1,4 @@
-//! `chacha20-poly1305@openssh.com` (OpenSSH `PROTOCOL.chacha20poly1305`),
-//! API-compatible with `ring::aead::chacha20_poly1305_openssh`.
+//! `chacha20-poly1305@openssh.com` (OpenSSH `PROTOCOL.chacha20poly1305`).
 //!
 //! The key is two `ChaCha20` keys: the first encrypts the payload and keys
 //! Poly1305, the second encrypts the 4-byte packet length on its own, so a

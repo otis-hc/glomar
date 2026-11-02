@@ -2,9 +2,30 @@
 //! Client Hello.
 //!
 //! Every [`Kem`] and [`Kdf`] with AES-128-GCM, AES-256-GCM and
-//! ChaCha20-Poly1305, in every combination: [`ALL_SUPPORTED_SUITES`], or
-//! one [`Suite`] at a time. Export-only is left out, as rustls's HPKE API
-//! has no exporter.
+//! ChaCha20-Poly1305, in every combination: [`ALL_SUPPORTED_SUITES`], 231
+//! suites for `rustls::client::EchConfig`, so any ECH configuration glomar
+//! can serve matches. [`Suite::new`] builds one at a time. The 15 suites
+//! rustls's AWS-LC provider names keep their names, such as
+//! [`DH_KEM_X25519_HKDF_SHA256_AES_128`].
+//!
+//! | | Algorithms | Specification |
+//! |---|---|---|
+//! | KEM | DHKEM with P-256, P-384, P-521, X25519, X448 | RFC 9180 |
+//! | KEM | ML-KEM-512, ML-KEM-768, ML-KEM-1024 | draft-ietf-hpke-pq-05 |
+//! | KEM | MLKEM768-P256, MLKEM1024-P384, MLKEM768-X25519 (X-Wing) | draft-ietf-hpke-pq-05 |
+//! | KDF | HKDF-SHA256, HKDF-SHA384, HKDF-SHA512 | RFC 9180 |
+//! | KDF | SHAKE128, SHAKE256, `TurboSHAKE128`, `TurboSHAKE256` (single-stage) | draft-ietf-hpke-pq-05, draft-ietf-hpke-hpke-05 |
+//! | AEAD | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | RFC 9180 |
+//!
+//! A post-quantum KEM's private key is its seed, 64 bytes for ML-KEM and 32
+//! for the hybrids, per draft-ietf-hpke-pq. ML-KEM-512 is there for
+//! completeness; the draft advises ML-KEM-768 or a hybrid instead.
+//!
+//! Export-only suites and PSK mode are left out because rustls's HPKE API
+//! uses neither. For those, use [`glomar::hpke`] directly.
+//!
+//! Tested against RFC 9180 and draft-ietf-hpke-pq-05 vectors, and against
+//! rustls's AWS-LC HPKE where it has the suite.
 //!
 //! # Example
 //!

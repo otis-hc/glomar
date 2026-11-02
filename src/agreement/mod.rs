@@ -1,6 +1,5 @@
-//! Key agreement, API-compatible with `ring::agreement` and `aws-lc-rs`:
-//! X25519 and X448 (RFC 7748), and ECDH (SEC 1 §3.3.1, SP 800-56A
-//! §5.7.1.2) on P-256, P-384, P-521 and secp256k1.
+//! Key agreement: X25519 and X448 (RFC 7748), and ECDH (SEC 1 §3.3.1,
+//! SP 800-56A §5.7.1.2) on P-256, P-384, P-521 and secp256k1.
 //!
 //! ECDH public keys are uncompressed SEC 1 points, `0x04 || X || Y`, and
 //! shared secrets the big-endian x-coordinate, as in `ring`. Peer keys are
@@ -8,7 +7,8 @@
 //!
 //! `aws-lc-rs`'s reusable [`PrivateKey`] and [`agree`] take peer keys in
 //! more encodings, through [`ParsedPublicKey`]: X.509 `SubjectPublicKeyInfo`,
-//! and compressed and hybrid SEC 1 points.
+//! and compressed and hybrid SEC 1 points. Keys import and export through
+//! [`crate::encoding`].
 //!
 //! # Example
 //!

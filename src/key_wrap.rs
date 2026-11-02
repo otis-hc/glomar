@@ -1,5 +1,5 @@
 //! AES Key Wrap: KW (SP 800-38F §6.2, RFC 3394) and KWP, with padding
-//! (§6.3, RFC 5649), API-compatible with `aws-lc-rs::key_wrap`.
+//! (§6.3, RFC 5649). The API follows `aws-lc-rs::key_wrap`.
 //!
 //! # Example
 //!

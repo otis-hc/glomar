@@ -1,4 +1,4 @@
-//! Serializations of keys, API-compatible with `aws_lc_rs::encoding`.
+//! Key serializations. The API follows `aws_lc_rs::encoding`.
 //!
 //! The types own fixed-size buffers; their lifetime parameter is unused and
 //! there only to match `aws-lc-rs`'s `Pkcs8V1Der<'static>` and the like.

@@ -1,5 +1,4 @@
-//! Unauthenticated block cipher modes, API-compatible with
-//! `aws-lc-rs::cipher`.
+//! Unauthenticated block cipher modes. The API follows `aws-lc-rs::cipher`.
 //!
 //! AES-128/192/256 in CTR, CFB128, CBC and ECB (SP 800-38A), CBC and ECB
 //! with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619, SP 800-38E).

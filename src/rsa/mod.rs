@@ -1,13 +1,19 @@
-//! RSA (RFC 8017), API-compatible with `ring::rsa` and `aws_lc_rs::rsa`.
+//! RSA (RFC 8017).
 //!
 //! PKCS#1 v1.5 and PSS signatures (verification with moduli of 1024 to 8192
-//! bits), OAEP and PKCS#1 v1.5 encryption, and key generation (FIPS 186-5
-//! §A.1.3), with two-prime private keys of 2048 to 8192 bits.
+//! bits), and two-prime private keys of 2048 to 8192 bits. PKCS#1 v1.5
+//! signatures are byte-identical to `ring`'s.
+//!
+//! | Operation | Variants | API |
+//! |---|---|---|
+//! | OAEP | SHA-1, SHA-256, SHA-384, SHA-512 | [`OaepPublicEncryptingKey`], [`OaepPrivateDecryptingKey`] |
+//! | PKCS#1 v1.5 encryption (legacy) | Implicit rejection on decryption | [`Pkcs1PublicEncryptingKey`], [`Pkcs1PrivateDecryptingKey`] |
+//! | Key generation (FIPS 186-5 §A.1.3) | 2048, 3072, 4096, 8192 bits, `e = 65537` | `RsaKeyPair::generate`, [`PrivateDecryptingKey::generate`] |
 //!
 //! Keys are validated as `ring` validates them, and every private-key
-//! operation is constant time. Each result is checked against the public
-//! key before it is used, so a fault in the CRT computation cannot reveal a
-//! prime (the Bellcore attack).
+//! operation runs on constant-time Montgomery arithmetic. Each result is
+//! checked against the public key before it is used, so a fault in the CRT
+//! computation cannot reveal a prime (the Bellcore attack).
 //!
 //! The verification algorithms (`RSA_PKCS1_2048_8192_SHA256`, ...) and
 //! signing encodings (`RSA_PKCS1_SHA256`, ...) are in

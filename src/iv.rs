@@ -1,4 +1,4 @@
-//! Initialization vectors, API-compatible with `aws-lc-rs::iv`.
+//! Initialization vectors. The API follows `aws-lc-rs::iv`.
 
 use crate::error::Unspecified;
 use core::fmt;
