@@ -14,6 +14,10 @@ compatible.
 
 - Rewrote the README and `SECURITY.md`, moved reference tables into the crate
   docs, and added `CONTRIBUTING.md` for the checks and benchmarks.
+- `scripts/check.sh` now covers only the machine it runs on, x86-64 or AArch64.
+  Cross-target builds and the big-endian tests under QEMU moved to
+  `scripts/cross.sh`, and AArch64 is tested on real hardware (`c8g`) instead of
+  QEMU.
 
 ### Fixed
 

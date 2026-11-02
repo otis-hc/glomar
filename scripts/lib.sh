@@ -11,10 +11,6 @@ aarch64_env() {
     export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 }
 
-aarch64_runner() {
-    echo "qemu-aarch64 -cpu $1 -L /usr/aarch64-linux-gnu"
-}
-
 # $1: s390x or powerpc64
 big_endian_env() {
     local triple="$1-unknown-linux-gnu" var

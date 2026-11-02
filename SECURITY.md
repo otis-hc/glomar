@@ -32,8 +32,9 @@ an SMT sibling, runs cache attacks and has precise timers.
 
 Claims in this document come in three levels:
 
-- **Guaranteed** claims are enforced by `scripts/check.sh`, `scripts/ct.sh` and
-  `scripts/fuzz.sh`. If no script checks it, it doesn't get this label.
+- **Guaranteed** claims are enforced by `scripts/check.sh`, `scripts/cross.sh`,
+  `scripts/ct.sh` and `scripts/fuzz.sh`. If no script checks it, it doesn't get
+  this label.
 - **Best effort** means it's built to hold, but no machine checks it.
 - **Out of scope** means it isn't defended against.
 
@@ -71,10 +72,10 @@ Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts and
 integer division. Only the vendored fiat-crypto modules may use `as`.
 
 `tools/panic-audit` links the whole public API only if no panic path survives
-optimisation. It runs with 1 and 16 codegen units, software-only dispatch, the
-`x86-64-v3` floor, opt-level `s`, and on AArch64. Every public function must be
-called there (`scripts/check.sh` checks by name), and a probe with a deliberate
-panic must fail to link.
+optimisation. It runs natively on x86-64 and AArch64, with 1 and 16 codegen
+units, software-only dispatch, opt-level `s`, and the `x86-64-v3` floor on
+x86-64. Every public function must be called there (`scripts/check.sh` checks by name),
+and a probe with a deliberate panic must fail to link.
 
 ### Timing side channels
 
@@ -199,7 +200,7 @@ These checks have limits:
 - They cover x86-64 only, with the toolchain they ran on, so rerun them after
   every toolchain upgrade.
 - AArch64 machine code isn't checked. It uses the same constant-time
-  constructions and runs for correctness under QEMU and Miri.
+  constructions and runs for correctness on `c8g` hardware and under Miri.
 - Valgrind runs only the implementations the host CPU has (and Valgrind
   supports). The others (VAES, VPCLMULQDQ, AVX-512 and SHA-NI on the current
   machine) are linked into the runtime-dispatch builds, so asm-audit checks
@@ -246,9 +247,9 @@ Everything hand-written on top of the proven arithmetic:
   and GCM kernel against the portable code.
 - **KWP, GMAC:** ACVP and Wycheproof, and RustCrypto for KWP.
 - **KMAC, cSHAKE:** SP 800-185 samples, Wycheproof, ACVP byte-aligned cases.
-- **AArch64 tiers:** QEMU user mode (every extension; Cortex-A53 without SHA-3
-  and SHA-512; software only), and Miri, via line-by-line transcriptions of
-  Arm's pseudocode for instructions Miri lacks.
+- **AArch64 tiers:** `scripts/check.sh` on AWS `c8g.large` hardware (the tiers its CPU
+  has; software only), and Miri, via line-by-line transcriptions of Arm's
+  pseudocode for instructions Miri lacks.
 
 Differential fuzzing runs against independent implementations for X25519,
 Ed25519, every hash, the AES modes, RSA (parsing, signing and verification vs
@@ -434,9 +435,9 @@ Intel's DOIT list (2026-02-23) doesn't include `VSHA512RNDS2`, `VSHA512MSG1` or
 
 ### AArch64
 
-It uses the same constant-time constructions. Hardware tiers are tested under
-QEMU and Miri, not on silicon by the check scripts. `PSTATE.DIT` is set for every
-operation on secrets where the CPU has `FEAT_DIT` (Linux and Android:
+It uses the same constant-time constructions. Hardware tiers are tested by
+`scripts/check.sh` on `c8g` hardware, and under Miri.
+`PSTATE.DIT` is set for every operation on secrets where the CPU has `FEAT_DIT` (Linux and Android:
 `HWCAP_DIT`; Apple: `hw.optional.arm.FEAT_DIT`, every Apple silicon Mac), and
 the caller's value is restored. It's not set on Windows or the BSDs.
 
@@ -449,7 +450,7 @@ Targets without stable inline asm (WebAssembly, PowerPC, MIPS, SPARC, …) fall
 back to volatile accesses: a volatile read in place of the empty `asm!`, whose
 value LLVM may not assume but whose machine code nothing checks, and a volatile
 write per byte for wiping. Big-endian correctness is tested on s390x and PowerPC
-under QEMU.
+under QEMU by `scripts/cross.sh`.
 
 On WebAssembly the engine recompiles the module with its own optimiser, which no
 Rust-side barrier reaches. **Treat constant time as absent there.**
