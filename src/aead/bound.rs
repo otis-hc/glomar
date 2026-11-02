@@ -56,7 +56,7 @@ impl<N: NonceSequence> SealingKey<N> {
     /// # Errors
     ///
     /// As [`Self::seal_in_place_append_tag`].
-    #[deprecated = "renamed to `seal_in_place_append_tag`"]
+    #[deprecated(since = "0.1.0", note = "renamed to `seal_in_place_append_tag`")]
     pub fn seal_in_place<A, InOut>(
         &mut self,
         aad: Aad<A>,

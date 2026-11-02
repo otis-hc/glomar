@@ -9,6 +9,11 @@ export CARGO_TARGET_DIR
 CARGO_TARGET_DIR="$(target_dir)/ct-audit"
 bin="$CARGO_TARGET_DIR/ct/ct-audit"
 
+# A block ending between `bt` and its `jcc` leaves VEX unable to fold the flags
+# thunk, so Memcheck taints the branch with the flags `bt` preserves. VEX's
+# longest blocks make that split rarest; the probe below proves detection holds.
+valgrind=(valgrind -q --vex-guest-max-insns=100)
+
 # opt-level lto codegen-units target-cpu
 configs=(
     "3 false 16 x86-64" # cargo's default release profile
@@ -43,7 +48,7 @@ for planted in "kernel_probe_branch:conditional branch" "op_probe_division:div "
 done
 # A distinct exit code: the binary's own failures exit with 1.
 status=0
-leaks="$(valgrind -q --error-exitcode=99 "$bin" 2>&1)" || status=$?
+leaks="$("${valgrind[@]}" --error-exitcode=99 "$bin" 2>&1)" || status=$?
 if ((status != 99)) || ! rg -qU 'Conditional jump or move depends on uninitialised[^\n]*\n[^\n]*kernel_probe_branch' <<<"$leaks"; then
     echo "ct: Valgrind missed the planted secret branch (exit $status)" >&2
     exit 1
@@ -61,7 +66,7 @@ for config in "${configs[@]}"; do
         exit 1
     fi
     rg '^asm-audit: reviewed' <<<"$report" || true
-    valgrind -q --error-exitcode=1 "$bin"
+    "${valgrind[@]}" --error-exitcode=1 "$bin"
 done
 
 echo "ct: ok"

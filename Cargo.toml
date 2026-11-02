@@ -173,8 +173,8 @@ p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 # Benches, unaudited
 ed448-goldilocks = "=0.14.0-pre.15"
-ml-dsa = "0.1.1"
-ml-kem = { version = "0.3.3", features = ["getrandom"] }
+ml-dsa = "0.1"
+ml-kem = { version = "0.3", features = ["getrandom"] }
 slh-dsa = "=0.2.0-rc.5"
 x448 = "=0.14.0-pre.12"
 

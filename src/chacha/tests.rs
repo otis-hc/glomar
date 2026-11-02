@@ -86,7 +86,7 @@ fn matches_rustcrypto() {
         if let Some(theirs) = theirs::<::chacha20::XChaCha20>(&key, &xnonce, counter, &data) {
             assert_eq!(expected, theirs);
         }
-        let mut ours = data.clone();
+        let mut ours = data;
         xchacha20(&key, &xnonce, counter, &mut ours).unwrap();
         assert_eq!(ours, expected);
     }

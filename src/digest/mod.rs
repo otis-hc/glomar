@@ -143,29 +143,84 @@ macro_rules! algorithm {
     };
 }
 
-algorithm!(/// SHA-1 (FIPS 180-4), broken for collision resistance: only for
+algorithm!(
+    /// SHA-1 (FIPS 180-4), broken for collision resistance: only for
     /// legacy protocols that require it, such as HMAC-SHA-1.
-    SHA1_FOR_LEGACY_USE_ONLY, Sha1, SHA1_OUTPUT_LEN, 64);
-algorithm!(/// SHA-224 (FIPS 180-4).
-    SHA224, Sha224, SHA224_OUTPUT_LEN, 64);
-algorithm!(/// SHA-256 (FIPS 180-4).
-    SHA256, Sha256, SHA256_OUTPUT_LEN, 64);
-algorithm!(/// SHA-384 (FIPS 180-4).
-    SHA384, Sha384, SHA384_OUTPUT_LEN, 128);
-algorithm!(/// SHA-512 (FIPS 180-4).
-    SHA512, Sha512, SHA512_OUTPUT_LEN, 128);
-algorithm!(/// SHA-512/224 (FIPS 180-4).
-    SHA512_224, Sha512_224, 28, 128);
-algorithm!(/// SHA-512/256 (FIPS 180-4).
-    SHA512_256, Sha512_256, SHA512_256_OUTPUT_LEN, 128);
-algorithm!(/// SHA3-224 (FIPS 202).
-    SHA3_224, Sha3_224, SHA3_224_OUTPUT_LEN, SHA3_224_RATE);
-algorithm!(/// SHA3-256 (FIPS 202).
-    SHA3_256, Sha3_256, SHA3_256_OUTPUT_LEN, SHA3_256_RATE);
-algorithm!(/// SHA3-384 (FIPS 202).
-    SHA3_384, Sha3_384, SHA3_384_OUTPUT_LEN, SHA3_384_RATE);
-algorithm!(/// SHA3-512 (FIPS 202).
-    SHA3_512, Sha3_512, SHA3_512_OUTPUT_LEN, SHA3_512_RATE);
+    SHA1_FOR_LEGACY_USE_ONLY,
+    Sha1,
+    SHA1_OUTPUT_LEN,
+    64
+);
+algorithm!(
+    /// SHA-224 (FIPS 180-4).
+    SHA224,
+    Sha224,
+    SHA224_OUTPUT_LEN,
+    64
+);
+algorithm!(
+    /// SHA-256 (FIPS 180-4).
+    SHA256,
+    Sha256,
+    SHA256_OUTPUT_LEN,
+    64
+);
+algorithm!(
+    /// SHA-384 (FIPS 180-4).
+    SHA384,
+    Sha384,
+    SHA384_OUTPUT_LEN,
+    128
+);
+algorithm!(
+    /// SHA-512 (FIPS 180-4).
+    SHA512,
+    Sha512,
+    SHA512_OUTPUT_LEN,
+    128
+);
+algorithm!(
+    /// SHA-512/224 (FIPS 180-4).
+    SHA512_224,
+    Sha512_224,
+    28,
+    128
+);
+algorithm!(
+    /// SHA-512/256 (FIPS 180-4).
+    SHA512_256,
+    Sha512_256,
+    SHA512_256_OUTPUT_LEN,
+    128
+);
+algorithm!(
+    /// SHA3-224 (FIPS 202).
+    SHA3_224,
+    Sha3_224,
+    SHA3_224_OUTPUT_LEN,
+    SHA3_224_RATE
+);
+algorithm!(
+    /// SHA3-256 (FIPS 202).
+    SHA3_256,
+    Sha3_256,
+    SHA3_256_OUTPUT_LEN,
+    SHA3_256_RATE
+);
+algorithm!(
+    /// SHA3-384 (FIPS 202).
+    SHA3_384,
+    Sha3_384,
+    SHA3_384_OUTPUT_LEN,
+    SHA3_384_RATE
+);
+algorithm!(
+    /// SHA3-512 (FIPS 202).
+    SHA3_512,
+    Sha3_512,
+    SHA3_512_OUTPUT_LEN,
+    SHA3_512_RATE
+);
 
 #[derive(Clone)]
 enum State {

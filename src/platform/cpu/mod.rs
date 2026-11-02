@@ -277,7 +277,7 @@ macro_rules! family {
         $(#[$doc])*
         #[cfg(not(all(not(any($($better)*)), any(all($($arch)*, $(target_feature = $feature),+), $($rt)*))))]
         #[derive(Clone, Copy)]
-        pub(crate) enum $tier {}
+        pub(crate) struct $tier(pub(crate) core::convert::Infallible);
 
         impl $tier {
             #[cfg(all(not(any($($better)*)), $($rt)*))]
@@ -330,7 +330,7 @@ macro_rules! family {
         /// The portable implementation.
         #[cfg(any($($better)*))]
         #[derive(Clone, Copy)]
-        pub(crate) enum $soft {}
+        pub(crate) struct $soft(pub(crate) core::convert::Infallible);
 
         impl $soft {
             #[cfg(not(any($($better)*)))]

@@ -289,8 +289,13 @@ At least as strong as `ring`.
   (prediction resistance), so a copied state (`fork`) does not repeat output.
 - CPU-jitter samples, the cycle counter, ASLR addresses, the x86 CPUID identity
   and the caller's bytes form the personalization string, credited with **no**
-  entropy. The jitter's min-entropy is unmeasured; `scripts/jitter.sh` gathers
-  the SP 800-90B data.
+  entropy. `scripts/jitter.sh` gathers the SP 800-90B data. Measured on one
+  quiet EC2 instance of each type in November 2026, in min-entropy per 8-bit
+  sample, with `ea_non_iid` and `ea_restart` passing on all four: 0.98 on
+  `c8a.large` (EPYC 9R45, whose TSC moves in steps of 26), 4.22 on `c8i.large`,
+  4.32 on `c8g.large` and 4.78 on `c7i.large`. These figures describe those
+  setups only, and a hypervisor can control the counter, so they justify no
+  entropy credit.
 - Checked against NIST ACVP `hmacDRBG` vectors, with and without prediction
   resistance.
 

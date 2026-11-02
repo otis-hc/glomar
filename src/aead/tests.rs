@@ -323,7 +323,7 @@ fn matches_rustcrypto() {
             .unwrap();
         assert_eq!(opened, msg, "{algorithm:?}");
 
-        let mut sealed = [msg.clone(), Vec::new()].concat();
+        let mut sealed = msg;
         key.seal_in_place_append_tag(nonce_for(), Aad::from(&aad), &mut sealed)
             .unwrap();
         let bit = rand::random_range(0..sealed.len() * 8);

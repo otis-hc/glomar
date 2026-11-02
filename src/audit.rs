@@ -23,7 +23,6 @@ use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
 use crate::montgomery::ladder_step;
 use crate::platform::ct::{Choice, Select, declassify};
 use crate::platform::dit;
-#[cfg(target_arch = "x86_64")]
 pub use crate::platform::valgrind::{poison, running_on_valgrind, unpoison};
 use crate::rand::hmac_drbg::HmacDrbg;
 use crate::rsa::crt::{Crt, N_LIMBS, PRIME_LIMBS};

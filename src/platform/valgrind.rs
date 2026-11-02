@@ -1,12 +1,12 @@
 //! Valgrind memcheck client requests for constant-time testing (the
-//! "ctgrind" technique), in `--cfg glomar_audit` builds on x86-64 only.
+//! "ctgrind" technique), in `--cfg glomar_audit` builds on x86-64 and `AArch64`.
 //!
 //! [`poison`] marks secret bytes as undefined. Memcheck then reports every
 //! branch, memory address or syscall argument computed from them;
 //! [`unpoison`] marks a value public again, e.g. one the algorithm reveals.
 //! Outside Valgrind every request is a no-op.
 //!
-//! Request encoding follows `valgrind.h` and `memcheck.h` for amd64.
+//! Request encoding follows `valgrind.h` and `memcheck.h` for amd64 and arm64.
 
 const RUNNING_ON_VALGRIND: usize = 0x1001;
 /// `VG_USERREQ_TOOL_BASE('M', 'C')`.
@@ -39,6 +39,29 @@ fn client_request<T: ?Sized>(code: usize, value: &mut T) {
     request([code, addr, len, 0, 0, 0]);
 }
 
+#[cfg(target_arch = "aarch64")]
+fn request(args: [usize; 6]) -> usize {
+    let result: usize;
+    #[allow(unsafe_code, reason = "Valgrind client requests are inline asm")]
+    // SAFETY: valgrind.h's arm64 preamble: rotations summing to 128 leave x12
+    // unchanged and `orr x10, x10, x10` is a no-op.
+    unsafe {
+        core::arch::asm!(
+            "ror x12, x12, #3",
+            "ror x12, x12, #13",
+            "ror x12, x12, #51",
+            "ror x12, x12, #61",
+            "orr x10, x10, x10",
+            in("x4") args.as_ptr(),
+            inout("x3") 0usize => result,
+            out("x12") _,
+            options(nostack),
+        );
+    }
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
 fn request(args: [usize; 6]) -> usize {
     let result: usize;
     #[allow(unsafe_code, reason = "Valgrind client requests are inline asm")]

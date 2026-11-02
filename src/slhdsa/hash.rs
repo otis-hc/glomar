@@ -168,16 +168,21 @@ impl TweakX {
     }
 
     pub(super) fn finish(self, n: usize) -> Nodes {
+        let mut out = [[0; 32]; WAYS];
         match self {
             Self::Shake(sponge) => {
-                let mut out = [[0; 32]; WAYS];
                 sponge
                     .finish(SHAKE_SUFFIX)
                     .squeeze(out.each_mut().map(|o| o.get_mut(..n).unwrap_or_default()));
-                out
             }
-            Self::Sha2(tweaks) => tweaks.map(|t| t.finish(n)),
+            // Not `array::map`: its drain leaves a `div` at `opt-level = "z"`.
+            Self::Sha2(tweaks) => {
+                for (o, t) in out.iter_mut().zip(tweaks) {
+                    *o = t.finish(n);
+                }
+            }
         }
+        out
     }
 }
 

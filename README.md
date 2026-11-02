@@ -227,7 +227,7 @@ signature hedging) and every `SystemRandom` comes from one source:
 | Build | Default | Override (final binary only) |
 |---|---|---|
 | `std` (default) | Per-thread `rand::Drbg`: SP 800-90A `HMAC_DRBG`, reseeded from the OS before every request | `--cfg glomar_rng="os"`: the OS CSPRNG directly |
-| `no_std` | The OS CSPRNG directly | `--cfg glomar_rng="drbg"`: a fresh `Drbg` per call (slower: each collects CPU jitter) |
+| `no_std` | The OS CSPRNG directly | `--cfg glomar_rng="drbg"`: a fresh `Drbg` per call (slower: each collects about 5-8 ms of CPU jitter) |
 
 `Drbg` is `HMAC_DRBG` with SHA-512 and prediction resistance, over-seeded from
 the OS and personalized with zero-credit CPU jitter, machine identifiers and

@@ -117,17 +117,23 @@ macro_rules! family {
 
 family!(
     /// KBKDF in counter mode with HMAC.
-    KbkdfCtrHmacAlgorithm, KbkdfCtrHmacAlgorithmId, get_kbkdf_ctr_hmac_algorithm,
+    KbkdfCtrHmacAlgorithm,
+    KbkdfCtrHmacAlgorithmId,
+    get_kbkdf_ctr_hmac_algorithm,
     "KBKDF in counter mode with HMAC"
 );
 family!(
     /// The one-step KDF over a hash.
-    SskdfDigestAlgorithm, SskdfDigestAlgorithmId, get_sskdf_digest_algorithm,
+    SskdfDigestAlgorithm,
+    SskdfDigestAlgorithmId,
+    get_sskdf_digest_algorithm,
     "the one-step KDF over a hash"
 );
 family!(
     /// The one-step KDF over HMAC.
-    SskdfHmacAlgorithm, SskdfHmacAlgorithmId, get_sskdf_hmac_algorithm,
+    SskdfHmacAlgorithm,
+    SskdfHmacAlgorithmId,
+    get_sskdf_hmac_algorithm,
     "the one-step KDF over HMAC"
 );
 

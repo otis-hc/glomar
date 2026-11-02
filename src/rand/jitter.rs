@@ -3,11 +3,12 @@
 //! (Müller, "CPU Time Jitter Based Non-Physical True Random Number
 //! Generator").
 //!
-//! Its min-entropy is unmeasured, so [`super::Drbg`] credits it with none
-//! and feeds it only as personalization and additional input (SP 800-90A
-//! §8.7). `tools/jitter-dump` records [`samples`] for SP 800-90B's
-//! `ea_non_iid` and `ea_restart`; health tests (§4.4) belong with any
-//! entropy claim made from those results.
+//! A hypervisor controls the counter, and SP 800-90B's estimates hold only
+//! for the setup measured, so [`super::Drbg`] credits it with no entropy and
+//! feeds it only as personalization and additional input (SP 800-90A §8.7).
+//! `tools/jitter-dump` records [`samples`] for SP 800-90B's `ea_non_iid` and
+//! `ea_restart`; health tests (§4.4) belong with any entropy claim made from
+//! those results.
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
@@ -15,8 +16,10 @@ use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 /// state. A power of two: a `u16` indexes it.
 const MEMORY_LEN: usize = 1 << 16;
 
-/// Memory updates per sample.
-const ACCESSES: usize = 256;
+/// Memory updates per sample. Walks must span many counter steps: AMD EPYC
+/// 9R45's TSC moves 26 ticks at a time, and at 256 updates one delta covered
+/// 90% of samples. See `SECURITY.md` for the measurements.
+const ACCESSES: usize = 1 << 14;
 
 /// The walked memory. Its contents never matter; relaxed atomics make
 /// concurrent walks sound and compile to plain loads and stores.

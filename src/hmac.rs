@@ -74,16 +74,16 @@ pub static HMAC_SHA3_384: Algorithm = Algorithm(&digest::SHA3_384);
 pub static HMAC_SHA3_512: Algorithm = Algorithm(&digest::SHA3_512);
 
 /// Renamed to [`Tag`].
-#[deprecated = "renamed to `Tag`"]
+#[deprecated(since = "0.1.0", note = "renamed to `Tag`")]
 pub type Signature = Tag;
 /// Renamed to [`Context`].
-#[deprecated = "renamed to `Context`"]
+#[deprecated(since = "0.1.0", note = "renamed to `Context`")]
 pub type SigningContext = Context;
 /// Renamed to [`Key`].
-#[deprecated = "renamed to `Key`"]
+#[deprecated(since = "0.1.0", note = "renamed to `Key`")]
 pub type SigningKey = Key;
 /// Merged into [`Key`].
-#[deprecated = "merged into `Key`"]
+#[deprecated(since = "0.1.0", note = "merged into `Key`")]
 pub type VerificationKey = Key;
 
 /// An HMAC tag. Its `Debug` omits the value, which callers may use as a

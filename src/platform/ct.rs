@@ -58,14 +58,14 @@ impl Choice {
 /// Marks a secret-derived value that the algorithm reveals (a signature
 /// byte, a rejection verdict) as public for `tools/ct-audit`'s Valgrind run.
 /// `&mut`, so LLVM reloads `value` afterwards.
-#[cfg(all(glomar_audit, target_arch = "x86_64"))]
+#[cfg(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline]
 pub(crate) fn declassify<T: ?Sized>(value: &mut T) {
     super::valgrind::unpoison(value);
 }
 
 /// A no-op outside `tools/ct-audit`'s builds.
-#[cfg(not(all(glomar_audit, target_arch = "x86_64")))]
+#[cfg(not(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[inline]
 pub(crate) const fn declassify<T: ?Sized>(_: &mut T) {}
 
