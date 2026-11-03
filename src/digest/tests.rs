@@ -189,7 +189,7 @@ fn shake_mct(algorithm: &'static XofAlgorithm, seed: Vec<u8>, min: u64, max: u64
         .collect()
 }
 
-/// Agrees with `RustCrypto`'s `sha2` and `sha3` (Keccak-256 too) on random messages fed in
+/// Agrees with `RustCrypto`'s `sha2` and `sha3` (Keccak too) on random messages fed in
 /// random pieces.
 #[test]
 fn matches_rustcrypto_incrementally() {
@@ -236,8 +236,20 @@ fn matches_rustcrypto_incrementally() {
             ::sha3::Sha3_512::digest(&msg).to_vec()
         );
         assert_eq!(
+            incremental(&KECCAK224),
+            ::sha3::Keccak224::digest(&msg).to_vec()
+        );
+        assert_eq!(
             incremental(&KECCAK256),
             ::sha3::Keccak256::digest(&msg).to_vec()
+        );
+        assert_eq!(
+            incremental(&KECCAK384),
+            ::sha3::Keccak384::digest(&msg).to_vec()
+        );
+        assert_eq!(
+            incremental(&KECCAK512),
+            ::sha3::Keccak512::digest(&msg).to_vec()
         );
 
         // SHAKE output read in two random pieces crosses block boundaries.

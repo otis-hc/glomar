@@ -2,8 +2,9 @@
 //!
 //! SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256 (FIPS
 //! 180-4), and SHA3-224/256/384/512 (FIPS 202). SHA-1 is there for legacy
-//! protocols only, as [`SHA1_FOR_LEGACY_USE_ONLY`]. [`KECCAK256`] is
-//! Ethereum's pre-standard Keccak-256, which `aws-lc-rs` has only behind its
+//! protocols only, as [`SHA1_FOR_LEGACY_USE_ONLY`]. [`KECCAK224`],
+//! [`KECCAK256`], [`KECCAK384`] and [`KECCAK512`] are the pre-standard Keccak
+//! (Ethereum uses Keccak-256), which `aws-lc-rs` has only behind its
 //! `unstable` feature.
 //!
 //! [`XofContext`] does SHAKE128/256 (FIPS 202), cSHAKE128/256 (SP 800-185)
@@ -64,8 +65,14 @@ pub const SHA3_256_OUTPUT_LEN: usize = 32;
 pub const SHA3_384_OUTPUT_LEN: usize = 48;
 /// The output length of [`SHA3_512`], in bytes.
 pub const SHA3_512_OUTPUT_LEN: usize = 64;
+/// The output length of [`KECCAK224`], in bytes.
+pub const KECCAK224_OUTPUT_LEN: usize = 28;
 /// The output length of [`KECCAK256`], in bytes.
 pub const KECCAK256_OUTPUT_LEN: usize = 32;
+/// The output length of [`KECCAK384`], in bytes.
+pub const KECCAK384_OUTPUT_LEN: usize = 48;
+/// The output length of [`KECCAK512`], in bytes.
+pub const KECCAK512_OUTPUT_LEN: usize = 64;
 
 const SHA3_224_RATE: usize = rate(SHA3_224_OUTPUT_LEN);
 const SHA3_256_RATE: usize = rate(SHA3_256_OUTPUT_LEN);
@@ -93,7 +100,10 @@ enum Id {
     Sha3_256,
     Sha3_384,
     Sha3_512,
+    Keccak224,
     Keccak256,
+    Keccak384,
+    Keccak512,
 }
 
 impl Algorithm {
@@ -228,7 +238,17 @@ algorithm!(
     SHA3_512_RATE
 );
 algorithm!(
-    /// Keccak-256, the original Keccak variant used by Ethereum.
+    /// Keccak-224, the pre-standard Keccak.
+    ///
+    /// Not SHA3-224: it pads with `0x01` rather than FIPS 202's `0x06`, so
+    /// the digests differ. Prefer [`SHA3_224`] unless a protocol requires it.
+    KECCAK224,
+    Keccak224,
+    KECCAK224_OUTPUT_LEN,
+    SHA3_224_RATE
+);
+algorithm!(
+    /// Keccak-256, the pre-standard Keccak used by Ethereum.
     ///
     /// Not SHA3-256: it pads with `0x01` rather than FIPS 202's `0x06`, so
     /// the digests differ. Prefer [`SHA3_256`] outside Ethereum.
@@ -236,6 +256,26 @@ algorithm!(
     Keccak256,
     KECCAK256_OUTPUT_LEN,
     SHA3_256_RATE
+);
+algorithm!(
+    /// Keccak-384, the pre-standard Keccak.
+    ///
+    /// Not SHA3-384: it pads with `0x01` rather than FIPS 202's `0x06`, so
+    /// the digests differ. Prefer [`SHA3_384`] unless a protocol requires it.
+    KECCAK384,
+    Keccak384,
+    KECCAK384_OUTPUT_LEN,
+    SHA3_384_RATE
+);
+algorithm!(
+    /// Keccak-512, the pre-standard Keccak.
+    ///
+    /// Not SHA3-512: it pads with `0x01` rather than FIPS 202's `0x06`, so
+    /// the digests differ. Prefer [`SHA3_512`] unless a protocol requires it.
+    KECCAK512,
+    Keccak512,
+    KECCAK512_OUTPUT_LEN,
+    SHA3_512_RATE
 );
 
 #[derive(Clone)]
@@ -268,10 +308,10 @@ impl Context {
             Id::Sha512 => State::Sha512(Sha512::new(sha2::SHA512_IV)),
             Id::Sha512_224 => State::Sha512(Sha512::new(sha2::SHA512_224_IV)),
             Id::Sha512_256 => State::Sha512(Sha512::new(sha2::SHA512_256_IV)),
-            Id::Sha3_224 => State::Sha3_224(Sponge::new()),
+            Id::Sha3_224 | Id::Keccak224 => State::Sha3_224(Sponge::new()),
             Id::Sha3_256 | Id::Keccak256 => State::Sha3_256(Sponge::new()),
-            Id::Sha3_384 => State::Sha3_384(Sponge::new()),
-            Id::Sha3_512 => State::Sha3_512(Sponge::new()),
+            Id::Sha3_384 | Id::Keccak384 => State::Sha3_384(Sponge::new()),
+            Id::Sha3_512 | Id::Keccak512 => State::Sha3_512(Sponge::new()),
         };
         Self { algorithm, state }
     }
@@ -295,10 +335,9 @@ impl Context {
     pub fn finish(self) -> Digest {
         let _dit = crate::platform::dit::enable();
         let mut value = [0; MAX_OUTPUT_LEN];
-        let sha3_suffix = if self.algorithm.id == Id::Keccak256 {
-            KECCAK_SUFFIX
-        } else {
-            SHA3_SUFFIX
+        let sha3_suffix = match self.algorithm.id {
+            Id::Keccak224 | Id::Keccak256 | Id::Keccak384 | Id::Keccak512 => KECCAK_SUFFIX,
+            _ => SHA3_SUFFIX,
         };
         match self.state {
             State::Sha1(s) => copy(&mut value, &s.finish()),

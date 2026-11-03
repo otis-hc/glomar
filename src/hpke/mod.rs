@@ -4,7 +4,8 @@
 //!
 //! Every [`Kem`], [`Kdf`] and [`Aead`] combines into a [`Suite`]:
 //!
-//! - [`Kem`]: DHKEM with P-256, P-384, P-521, X25519 and X448 (RFC 9180);
+//! - [`Kem`]: DHKEM with P-256, P-384, P-521, X25519 and X448 (RFC 9180),
+//!   and secp256k1 (draft-wahby-cfrg-hpke-kem-secp256k1-01);
 //!   ML-KEM-512, ML-KEM-768 and ML-KEM-1024, and the hybrids MLKEM768-P256,
 //!   MLKEM1024-P384 and MLKEM768-X25519 (X-Wing) (draft-ietf-hpke-pq-05).
 //! - [`Kdf`]: HKDF-SHA256, HKDF-SHA384 and HKDF-SHA512 (RFC 9180);
@@ -114,6 +115,9 @@ registry! {
         DhKemP384 = 0x0011,
         /// `DHKEM(P-521, HKDF-SHA512)` (RFC 9180).
         DhKemP521 = 0x0012,
+        /// `DHKEM(secp256k1, HKDF-SHA256)`
+        /// (draft-wahby-cfrg-hpke-kem-secp256k1-01).
+        DhKemSecp256k1 = 0x0016,
         /// `DHKEM(X25519, HKDF-SHA256)` (RFC 9180).
         DhKemX25519 = 0x0020,
         /// `DHKEM(X448, HKDF-SHA512)` (RFC 9180).

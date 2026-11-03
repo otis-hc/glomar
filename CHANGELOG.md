@@ -12,6 +12,11 @@ compatible.
 
 ### Added
 
+- `digest::KECCAK224`, `KECCAK384` and `KECCAK512` with their `_OUTPUT_LEN`
+  constants, next to `KECCAK256`.
+- HPKE `Kem::DhKemSecp256k1`, `DHKEM(secp256k1, HKDF-SHA256)` (0x0016,
+  draft-wahby-cfrg-hpke-kem-secp256k1-01). glomar-rustls offers it through
+  `ALL_SUPPORTED_SUITES`.
 - The RSA bench also measures RustCrypto's `rsa`.
 - `glomar::with_scrubbed_stack` loads a long-lived key so that no copy of it is
   left on the stack.

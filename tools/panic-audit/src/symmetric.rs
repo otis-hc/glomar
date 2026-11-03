@@ -29,7 +29,10 @@ pub(super) fn exercise_digest() {
         &digest::SHA3_256,
         &digest::SHA3_384,
         &digest::SHA3_512,
+        &digest::KECCAK224,
         &digest::KECCAK256,
+        &digest::KECCAK384,
+        &digest::KECCAK512,
     ];
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);

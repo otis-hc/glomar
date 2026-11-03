@@ -18,7 +18,7 @@ fn every_suite_once() {
         .collect();
     assert_eq!(
         (ALL_SUPPORTED_SUITES.len(), ids.len()),
-        (11 * 7 * 3, 11 * 7 * 3)
+        (12 * 7 * 3, 12 * 7 * 3)
     );
 }
 

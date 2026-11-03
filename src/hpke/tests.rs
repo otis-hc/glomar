@@ -155,11 +155,31 @@ fn round_trips_every_suite() {
     }
 }
 
+/// The base-mode vector of draft-wahby-cfrg-hpke-kem-secp256k1-01 §B.1.1.
+#[test]
+fn secp256k1_decaps_draft_vector() {
+    let enc = hex(
+        "04591775168f328a2adbcb887acd287d55a1025d7d2b15e1937278a5efd1d48b19\
+         c00cf07559320e6d278a71c9e58bae5d9ab041d7905c66291f4d08459c946e18",
+    );
+    let sk_rm = hex("a795c287c132154a8b96dc81dc8b4e2f02bbbad78dab0567b59db1d1540751f6");
+    let shared_secret = Kem::DhKemSecp256k1.decap(&enc, &sk_rm).unwrap();
+    assert_eq!(
+        shared_secret.as_ref(),
+        hex("7eabf4bab973fc9cc8b3bb2fdaa4d7f154309c31d11214cc48b4a8f3d65236f7")
+    );
+}
+
 /// A DHKEM point in any form but `SerializePublicKey`'s, uncompressed, is
 /// rejected on both sides: it enters `kem_context` as given.
 #[test]
 fn dhkem_rejects_other_point_encodings() {
-    let kems = [Kem::DhKemP256, Kem::DhKemP384, Kem::DhKemP521];
+    let kems = [
+        Kem::DhKemP256,
+        Kem::DhKemP384,
+        Kem::DhKemP521,
+        Kem::DhKemSecp256k1,
+    ];
     let suite = Suite::new(
         kems[rand::random_range(0..kems.len())],
         Kdf::HkdfSha256,

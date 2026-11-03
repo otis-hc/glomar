@@ -25,6 +25,7 @@ impl Kem {
             Self::DhKemP256 => (&agreement::ECDH_P256, hkdf::HKDF_SHA256),
             Self::DhKemP384 => (&agreement::ECDH_P384, hkdf::HKDF_SHA384),
             Self::DhKemP521 => (&agreement::ECDH_P521, hkdf::HKDF_SHA512),
+            Self::DhKemSecp256k1 => (&agreement::ECDH_P256K1, hkdf::HKDF_SHA256),
             Self::DhKemX25519 => (&agreement::X25519, hkdf::HKDF_SHA256),
             Self::DhKemX448 => (&agreement::X448, hkdf::HKDF_SHA512),
             Self::MlKem512 => return Scheme::Pq(&pq::ML_KEM_512),
