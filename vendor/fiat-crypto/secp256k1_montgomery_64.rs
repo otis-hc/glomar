@@ -143,7 +143,7 @@ impl<'a, 'b> IndexConst<&'a mut &'b mut fiat_secp256k1_montgomery_non_montgomery
 /// ```
 #[inline]
 pub const fn fiat_secp256k1_montgomery_addcarryx_u64(out1: &mut u64, out2: &mut fiat_secp256k1_montgomery_u1, arg1: fiat_secp256k1_montgomery_u1, arg2: u64, arg3: u64) {
-  let x1: u128 = (((arg1 as u128) + (arg2 as u128)) + (arg3 as u128));
+  let x1: u128 = (((arg1 as u128).wrapping_add(arg2 as u128)).wrapping_add(arg3 as u128));
   let x2: u64 = ((x1 & (0xffffffffffffffff as u128)) as u64);
   let x3: fiat_secp256k1_montgomery_u1 = ((x1 >> 64) as fiat_secp256k1_montgomery_u1);
   *out1 = x2;
@@ -171,11 +171,11 @@ pub const fn fiat_secp256k1_montgomery_addcarryx_u64(out1: &mut u64, out2: &mut 
 /// ```
 #[inline]
 pub const fn fiat_secp256k1_montgomery_subborrowx_u64(out1: &mut u64, out2: &mut fiat_secp256k1_montgomery_u1, arg1: fiat_secp256k1_montgomery_u1, arg2: u64, arg3: u64) {
-  let x1: i128 = (((arg2 as i128) - (arg1 as i128)) - (arg3 as i128));
+  let x1: i128 = (((arg2 as i128).wrapping_sub(arg1 as i128)).wrapping_sub(arg3 as i128));
   let x2: fiat_secp256k1_montgomery_i1 = ((x1 >> 64) as fiat_secp256k1_montgomery_i1);
   let x3: u64 = ((x1 & (0xffffffffffffffff as i128)) as u64);
   *out1 = x3;
-  *out2 = (((0x0 as fiat_secp256k1_montgomery_i2) - (x2 as fiat_secp256k1_montgomery_i2)) as fiat_secp256k1_montgomery_u1);
+  *out2 = (((0x0 as fiat_secp256k1_montgomery_i2).wrapping_sub(x2 as fiat_secp256k1_montgomery_i2)) as fiat_secp256k1_montgomery_u1);
 }
 
 /// The function fiat_secp256k1_montgomery_mulx_u64 is a multiplication, returning the full double-width result.
@@ -198,7 +198,7 @@ pub const fn fiat_secp256k1_montgomery_subborrowx_u64(out1: &mut u64, out2: &mut
 /// ```
 #[inline]
 pub const fn fiat_secp256k1_montgomery_mulx_u64(out1: &mut u64, out2: &mut u64, arg1: u64, arg2: u64) {
-  let x1: u128 = ((arg1 as u128) * (arg2 as u128));
+  let x1: u128 = ((arg1 as u128).wrapping_mul(arg2 as u128));
   let x2: u64 = ((x1 & (0xffffffffffffffff as u128)) as u64);
   let x3: u64 = ((x1 >> 64) as u64);
   *out1 = x2;
@@ -225,7 +225,7 @@ pub const fn fiat_secp256k1_montgomery_mulx_u64(out1: &mut u64, out2: &mut u64, 
 #[inline]
 pub const fn fiat_secp256k1_montgomery_cmovznz_u64(out1: &mut u64, arg1: fiat_secp256k1_montgomery_u1, arg2: u64, arg3: u64) {
   let x1: fiat_secp256k1_montgomery_u1 = (!(!arg1));
-  let x2: u64 = ((((((0x0 as fiat_secp256k1_montgomery_i2) - (x1 as fiat_secp256k1_montgomery_i2)) as fiat_secp256k1_montgomery_i1) as i128) & (0xffffffffffffffff as i128)) as u64);
+  let x2: u64 = ((((((0x0 as fiat_secp256k1_montgomery_i2).wrapping_sub(x1 as fiat_secp256k1_montgomery_i2)) as fiat_secp256k1_montgomery_i1) as i128) & (0xffffffffffffffff as i128)) as u64);
   let x3: u64 = ((x2 & arg3) | ((!x2) & arg2));
   *out1 = x3;
 }
@@ -268,7 +268,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x17: u64 = 0;
   let mut x18: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x17, &mut x18, x16, x8, x5);
-  let x19: u64 = ((x18 as u64) + x6);
+  let x19: u64 = ((x18 as u64).wrapping_add(x6));
   let mut x20: u64 = 0;
   let mut x21: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x20, &mut x21, x11, 0xd838091dd2253531);
@@ -293,7 +293,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x34: u64 = 0;
   let mut x35: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x34, &mut x35, x33, x25, x22);
-  let x36: u64 = ((x35 as u64) + x23);
+  let x36: u64 = ((x35 as u64).wrapping_add(x23));
   let mut x37: u64 = 0;
   let mut x38: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x37, &mut x38, 0x0, x11, x28);
@@ -330,7 +330,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x59: u64 = 0;
   let mut x60: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x59, &mut x60, x58, x50, x47);
-  let x61: u64 = ((x60 as u64) + x48);
+  let x61: u64 = ((x60 as u64).wrapping_add(x48));
   let mut x62: u64 = 0;
   let mut x63: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x62, &mut x63, 0x0, x39, x53);
@@ -370,7 +370,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x86: u64 = 0;
   let mut x87: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x86, &mut x87, x85, x77, x74);
-  let x88: u64 = ((x87 as u64) + x75);
+  let x88: u64 = ((x87 as u64).wrapping_add(x75));
   let mut x89: u64 = 0;
   let mut x90: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x89, &mut x90, 0x0, x62, x80);
@@ -386,7 +386,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x97: u64 = 0;
   let mut x98: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x97, &mut x98, x96, x70, x88);
-  let x99: u64 = ((x98 as u64) + (x71 as u64));
+  let x99: u64 = ((x98 as u64).wrapping_add(x71 as u64));
   let mut x100: u64 = 0;
   let mut x101: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x100, &mut x101, x2, (*IndexConst(arg2).index(3)));
@@ -408,7 +408,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x112: u64 = 0;
   let mut x113: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x112, &mut x113, x111, x103, x100);
-  let x114: u64 = ((x113 as u64) + x101);
+  let x114: u64 = ((x113 as u64).wrapping_add(x101));
   let mut x115: u64 = 0;
   let mut x116: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x115, &mut x116, 0x0, x91, x106);
@@ -448,7 +448,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x139: u64 = 0;
   let mut x140: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x139, &mut x140, x138, x130, x127);
-  let x141: u64 = ((x140 as u64) + x128);
+  let x141: u64 = ((x140 as u64).wrapping_add(x128));
   let mut x142: u64 = 0;
   let mut x143: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x142, &mut x143, 0x0, x115, x133);
@@ -464,7 +464,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x150: u64 = 0;
   let mut x151: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x150, &mut x151, x149, x123, x141);
-  let x152: u64 = ((x151 as u64) + (x124 as u64));
+  let x152: u64 = ((x151 as u64).wrapping_add(x124 as u64));
   let mut x153: u64 = 0;
   let mut x154: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x153, &mut x154, x3, (*IndexConst(arg2).index(3)));
@@ -486,7 +486,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x165: u64 = 0;
   let mut x166: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x165, &mut x166, x164, x156, x153);
-  let x167: u64 = ((x166 as u64) + x154);
+  let x167: u64 = ((x166 as u64).wrapping_add(x154));
   let mut x168: u64 = 0;
   let mut x169: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x168, &mut x169, 0x0, x144, x159);
@@ -526,7 +526,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x192: u64 = 0;
   let mut x193: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x192, &mut x193, x191, x183, x180);
-  let x194: u64 = ((x193 as u64) + x181);
+  let x194: u64 = ((x193 as u64).wrapping_add(x181));
   let mut x195: u64 = 0;
   let mut x196: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x195, &mut x196, 0x0, x168, x186);
@@ -542,7 +542,7 @@ pub const fn fiat_secp256k1_montgomery_mul(mut out1: &mut fiat_secp256k1_montgom
   let mut x203: u64 = 0;
   let mut x204: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x203, &mut x204, x202, x176, x194);
-  let x205: u64 = ((x204 as u64) + (x177 as u64));
+  let x205: u64 = ((x204 as u64).wrapping_add(x177 as u64));
   let mut x206: u64 = 0;
   let mut x207: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_subborrowx_u64(&mut x206, &mut x207, 0x0, x197, 0xfffffffefffffc2f);
@@ -609,7 +609,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x17: u64 = 0;
   let mut x18: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x17, &mut x18, x16, x8, x5);
-  let x19: u64 = ((x18 as u64) + x6);
+  let x19: u64 = ((x18 as u64).wrapping_add(x6));
   let mut x20: u64 = 0;
   let mut x21: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x20, &mut x21, x11, 0xd838091dd2253531);
@@ -634,7 +634,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x34: u64 = 0;
   let mut x35: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x34, &mut x35, x33, x25, x22);
-  let x36: u64 = ((x35 as u64) + x23);
+  let x36: u64 = ((x35 as u64).wrapping_add(x23));
   let mut x37: u64 = 0;
   let mut x38: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x37, &mut x38, 0x0, x11, x28);
@@ -671,7 +671,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x59: u64 = 0;
   let mut x60: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x59, &mut x60, x58, x50, x47);
-  let x61: u64 = ((x60 as u64) + x48);
+  let x61: u64 = ((x60 as u64).wrapping_add(x48));
   let mut x62: u64 = 0;
   let mut x63: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x62, &mut x63, 0x0, x39, x53);
@@ -711,7 +711,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x86: u64 = 0;
   let mut x87: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x86, &mut x87, x85, x77, x74);
-  let x88: u64 = ((x87 as u64) + x75);
+  let x88: u64 = ((x87 as u64).wrapping_add(x75));
   let mut x89: u64 = 0;
   let mut x90: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x89, &mut x90, 0x0, x62, x80);
@@ -727,7 +727,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x97: u64 = 0;
   let mut x98: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x97, &mut x98, x96, x70, x88);
-  let x99: u64 = ((x98 as u64) + (x71 as u64));
+  let x99: u64 = ((x98 as u64).wrapping_add(x71 as u64));
   let mut x100: u64 = 0;
   let mut x101: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x100, &mut x101, x2, (*IndexConst(arg1).index(3)));
@@ -749,7 +749,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x112: u64 = 0;
   let mut x113: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x112, &mut x113, x111, x103, x100);
-  let x114: u64 = ((x113 as u64) + x101);
+  let x114: u64 = ((x113 as u64).wrapping_add(x101));
   let mut x115: u64 = 0;
   let mut x116: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x115, &mut x116, 0x0, x91, x106);
@@ -789,7 +789,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x139: u64 = 0;
   let mut x140: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x139, &mut x140, x138, x130, x127);
-  let x141: u64 = ((x140 as u64) + x128);
+  let x141: u64 = ((x140 as u64).wrapping_add(x128));
   let mut x142: u64 = 0;
   let mut x143: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x142, &mut x143, 0x0, x115, x133);
@@ -805,7 +805,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x150: u64 = 0;
   let mut x151: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x150, &mut x151, x149, x123, x141);
-  let x152: u64 = ((x151 as u64) + (x124 as u64));
+  let x152: u64 = ((x151 as u64).wrapping_add(x124 as u64));
   let mut x153: u64 = 0;
   let mut x154: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x153, &mut x154, x3, (*IndexConst(arg1).index(3)));
@@ -827,7 +827,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x165: u64 = 0;
   let mut x166: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x165, &mut x166, x164, x156, x153);
-  let x167: u64 = ((x166 as u64) + x154);
+  let x167: u64 = ((x166 as u64).wrapping_add(x154));
   let mut x168: u64 = 0;
   let mut x169: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x168, &mut x169, 0x0, x144, x159);
@@ -867,7 +867,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x192: u64 = 0;
   let mut x193: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x192, &mut x193, x191, x183, x180);
-  let x194: u64 = ((x193 as u64) + x181);
+  let x194: u64 = ((x193 as u64).wrapping_add(x181));
   let mut x195: u64 = 0;
   let mut x196: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x195, &mut x196, 0x0, x168, x186);
@@ -883,7 +883,7 @@ pub const fn fiat_secp256k1_montgomery_square(mut out1: &mut fiat_secp256k1_mont
   let mut x203: u64 = 0;
   let mut x204: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x203, &mut x204, x202, x176, x194);
-  let x205: u64 = ((x204 as u64) + (x177 as u64));
+  let x205: u64 = ((x204 as u64).wrapping_add(x177 as u64));
   let mut x206: u64 = 0;
   let mut x207: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_subborrowx_u64(&mut x206, &mut x207, 0x0, x197, 0xfffffffefffffc2f);
@@ -1107,7 +1107,7 @@ pub const fn fiat_secp256k1_montgomery_from_montgomery(mut out1: &mut fiat_secp2
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x24, &mut x25, x23, (0x0 as u64), x16);
   let mut x26: u64 = 0;
   let mut x27: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x26, &mut x27, x25, (0x0 as u64), ((x17 as u64) + x5));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x26, &mut x27, x25, (0x0 as u64), ((x17 as u64).wrapping_add(x5)));
   let mut x28: u64 = 0;
   let mut x29: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x28, &mut x29, 0x0, x20, (*IndexConst(arg1).index(1)));
@@ -1158,7 +1158,7 @@ pub const fn fiat_secp256k1_montgomery_from_montgomery(mut out1: &mut fiat_secp2
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x58, &mut x59, x57, x34, x50);
   let mut x60: u64 = 0;
   let mut x61: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x60, &mut x61, x59, ((x35 as u64) + (x27 as u64)), ((x51 as u64) + x39));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x60, &mut x61, x59, ((x35 as u64).wrapping_add(x27 as u64)), ((x51 as u64).wrapping_add(x39)));
   let mut x62: u64 = 0;
   let mut x63: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x62, &mut x63, 0x0, x54, (*IndexConst(arg1).index(2)));
@@ -1209,7 +1209,7 @@ pub const fn fiat_secp256k1_montgomery_from_montgomery(mut out1: &mut fiat_secp2
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x92, &mut x93, x91, x68, x84);
   let mut x94: u64 = 0;
   let mut x95: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x94, &mut x95, x93, ((x69 as u64) + (x61 as u64)), ((x85 as u64) + x73));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x94, &mut x95, x93, ((x69 as u64).wrapping_add(x61 as u64)), ((x85 as u64).wrapping_add(x73)));
   let mut x96: u64 = 0;
   let mut x97: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x96, &mut x97, 0x0, x88, (*IndexConst(arg1).index(3)));
@@ -1260,7 +1260,7 @@ pub const fn fiat_secp256k1_montgomery_from_montgomery(mut out1: &mut fiat_secp2
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x126, &mut x127, x125, x102, x118);
   let mut x128: u64 = 0;
   let mut x129: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x128, &mut x129, x127, ((x103 as u64) + (x95 as u64)), ((x119 as u64) + x107));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x128, &mut x129, x127, ((x103 as u64).wrapping_add(x95 as u64)), ((x119 as u64).wrapping_add(x107)));
   let mut x130: u64 = 0;
   let mut x131: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_subborrowx_u64(&mut x130, &mut x131, 0x0, x122, 0xfffffffefffffc2f);
@@ -1350,7 +1350,7 @@ pub const fn fiat_secp256k1_montgomery_to_montgomery(mut out1: &mut fiat_secp256
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x31, &mut x32, x30, (0x0 as u64), x23);
   let mut x33: u64 = 0;
   let mut x34: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x33, &mut x34, x32, (0x0 as u64), ((x24 as u64) + x12));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x33, &mut x34, x32, (0x0 as u64), ((x24 as u64).wrapping_add(x12)));
   let mut x35: u64 = 0;
   let mut x36: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x35, &mut x36, x1, 0x7a2000e90a1);
@@ -1407,7 +1407,7 @@ pub const fn fiat_secp256k1_montgomery_to_montgomery(mut out1: &mut fiat_secp256
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x69, &mut x70, x68, x45, x61);
   let mut x71: u64 = 0;
   let mut x72: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x71, &mut x72, x70, ((x46 as u64) + (x34 as u64)), ((x62 as u64) + x50));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x71, &mut x72, x70, ((x46 as u64).wrapping_add(x34 as u64)), ((x62 as u64).wrapping_add(x50)));
   let mut x73: u64 = 0;
   let mut x74: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x73, &mut x74, x2, 0x7a2000e90a1);
@@ -1464,7 +1464,7 @@ pub const fn fiat_secp256k1_montgomery_to_montgomery(mut out1: &mut fiat_secp256
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x107, &mut x108, x106, x83, x99);
   let mut x109: u64 = 0;
   let mut x110: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x109, &mut x110, x108, ((x84 as u64) + (x72 as u64)), ((x100 as u64) + x88));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x109, &mut x110, x108, ((x84 as u64).wrapping_add(x72 as u64)), ((x100 as u64).wrapping_add(x88)));
   let mut x111: u64 = 0;
   let mut x112: u64 = 0;
   fiat_secp256k1_montgomery_mulx_u64(&mut x111, &mut x112, x3, 0x7a2000e90a1);
@@ -1521,7 +1521,7 @@ pub const fn fiat_secp256k1_montgomery_to_montgomery(mut out1: &mut fiat_secp256
   fiat_secp256k1_montgomery_addcarryx_u64(&mut x145, &mut x146, x144, x121, x137);
   let mut x147: u64 = 0;
   let mut x148: fiat_secp256k1_montgomery_u1 = 0;
-  fiat_secp256k1_montgomery_addcarryx_u64(&mut x147, &mut x148, x146, ((x122 as u64) + (x110 as u64)), ((x138 as u64) + x126));
+  fiat_secp256k1_montgomery_addcarryx_u64(&mut x147, &mut x148, x146, ((x122 as u64).wrapping_add(x110 as u64)), ((x138 as u64).wrapping_add(x126)));
   let mut x149: u64 = 0;
   let mut x150: fiat_secp256k1_montgomery_u1 = 0;
   fiat_secp256k1_montgomery_subborrowx_u64(&mut x149, &mut x150, 0x0, x141, 0xfffffffefffffc2f);
@@ -1772,34 +1772,34 @@ pub const fn fiat_secp256k1_montgomery_from_bytes(mut out1: &mut [u64; 4], arg1:
   let x30: u64 = (((*IndexConst(arg1).index(2)) as u64) << 16);
   let x31: u64 = (((*IndexConst(arg1).index(1)) as u64) << 8);
   let x32: u8 = (*IndexConst(arg1).index(0));
-  let x33: u64 = (x31 + (x32 as u64));
-  let x34: u64 = (x30 + x33);
-  let x35: u64 = (x29 + x34);
-  let x36: u64 = (x28 + x35);
-  let x37: u64 = (x27 + x36);
-  let x38: u64 = (x26 + x37);
-  let x39: u64 = (x25 + x38);
-  let x40: u64 = (x23 + (x24 as u64));
-  let x41: u64 = (x22 + x40);
-  let x42: u64 = (x21 + x41);
-  let x43: u64 = (x20 + x42);
-  let x44: u64 = (x19 + x43);
-  let x45: u64 = (x18 + x44);
-  let x46: u64 = (x17 + x45);
-  let x47: u64 = (x15 + (x16 as u64));
-  let x48: u64 = (x14 + x47);
-  let x49: u64 = (x13 + x48);
-  let x50: u64 = (x12 + x49);
-  let x51: u64 = (x11 + x50);
-  let x52: u64 = (x10 + x51);
-  let x53: u64 = (x9 + x52);
-  let x54: u64 = (x7 + (x8 as u64));
-  let x55: u64 = (x6 + x54);
-  let x56: u64 = (x5 + x55);
-  let x57: u64 = (x4 + x56);
-  let x58: u64 = (x3 + x57);
-  let x59: u64 = (x2 + x58);
-  let x60: u64 = (x1 + x59);
+  let x33: u64 = (x31.wrapping_add(x32 as u64));
+  let x34: u64 = (x30.wrapping_add(x33));
+  let x35: u64 = (x29.wrapping_add(x34));
+  let x36: u64 = (x28.wrapping_add(x35));
+  let x37: u64 = (x27.wrapping_add(x36));
+  let x38: u64 = (x26.wrapping_add(x37));
+  let x39: u64 = (x25.wrapping_add(x38));
+  let x40: u64 = (x23.wrapping_add(x24 as u64));
+  let x41: u64 = (x22.wrapping_add(x40));
+  let x42: u64 = (x21.wrapping_add(x41));
+  let x43: u64 = (x20.wrapping_add(x42));
+  let x44: u64 = (x19.wrapping_add(x43));
+  let x45: u64 = (x18.wrapping_add(x44));
+  let x46: u64 = (x17.wrapping_add(x45));
+  let x47: u64 = (x15.wrapping_add(x16 as u64));
+  let x48: u64 = (x14.wrapping_add(x47));
+  let x49: u64 = (x13.wrapping_add(x48));
+  let x50: u64 = (x12.wrapping_add(x49));
+  let x51: u64 = (x11.wrapping_add(x50));
+  let x52: u64 = (x10.wrapping_add(x51));
+  let x53: u64 = (x9.wrapping_add(x52));
+  let x54: u64 = (x7.wrapping_add(x8 as u64));
+  let x55: u64 = (x6.wrapping_add(x54));
+  let x56: u64 = (x5.wrapping_add(x55));
+  let x57: u64 = (x4.wrapping_add(x56));
+  let x58: u64 = (x3.wrapping_add(x57));
+  let x59: u64 = (x2.wrapping_add(x58));
+  let x60: u64 = (x1.wrapping_add(x59));
   *IndexConst(&mut out1).index_mut(0) = x39;
   *IndexConst(&mut out1).index_mut(1) = x46;
   *IndexConst(&mut out1).index_mut(2) = x53;

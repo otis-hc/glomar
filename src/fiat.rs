@@ -1,7 +1,9 @@
 //! fiat-crypto's generated field and scalar arithmetic, machine-checked in
 //! Coq for functional correctness. The files in `vendor/fiat-crypto/` are
-//! kept as generated (see `tools/vendor.sh`), so rustfmt skips them and
-//! `scripts/check.sh` checks their hashes.
+//! kept as generated but for wrapping arithmetic (see `tools/vendor.sh`), so
+//! rustfmt skips them and `scripts/check.sh` checks their hashes. fiat proves
+//! no operation overflows, so overflow checks would only add dead branches on
+//! secrets.
 
 #![allow(
     unreachable_pub,
@@ -10,7 +12,6 @@
     trivial_numeric_casts,
     dead_code,
     clippy::as_conversions,
-    clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -26,7 +27,7 @@
     clippy::too_many_lines,
     clippy::unnecessary_cast,
     clippy::unreadable_literal,
-    reason = "generated, proven code; kept byte-identical to upstream"
+    reason = "generated, proven code; kept as generated"
 )]
 
 #[path = "../vendor/fiat-crypto/curve25519_64.rs"]

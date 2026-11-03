@@ -343,7 +343,8 @@ fn wots_pk_from_sig(hs: &Hasher<'_>, sig: &[u8], m: &Node, adrs: &Adrs) -> Node 
     };
     // A bucket pass over the 16 digits: `sort` keeps a panic path.
     let mut order = [0; MAX_WOTS_LEN];
-    let by_digit = (0..=W_MAX).flat_map(|d| (0u32..).take(len).filter(move |&c| digit(c) == d));
+    let by_digit =
+        (0..=W_MAX).flat_map(|d| (0..=u32::MAX).take(len).filter(move |&c| digit(c) == d));
     order.iter_mut().zip(by_digit).for_each(|(o, c)| *o = c);
     let mut ends = [[0; 32]; MAX_WOTS_LEN];
     for batch in order.get(..len).unwrap_or_default().chunks(WAYS) {
@@ -448,7 +449,7 @@ fn treehash(
         }
         count >>= 1;
         let pairs = nodes;
-        let numbers = (first.wrapping_shr(h.wrapping_add(1)))..;
+        let numbers = first.wrapping_shr(h.wrapping_add(1))..=u32::MAX;
         for ((i, out), [left, right]) in numbers
             .zip(&mut nodes)
             .zip(pairs.as_chunks::<2>().0)

@@ -143,7 +143,7 @@ impl<'a, 'b> IndexConst<&'a mut &'b mut fiat_curve448_scalar_non_montgomery_doma
 /// ```
 #[inline]
 pub const fn fiat_curve448_scalar_addcarryx_u64(out1: &mut u64, out2: &mut fiat_curve448_scalar_u1, arg1: fiat_curve448_scalar_u1, arg2: u64, arg3: u64) {
-  let x1: u128 = (((arg1 as u128) + (arg2 as u128)) + (arg3 as u128));
+  let x1: u128 = (((arg1 as u128).wrapping_add(arg2 as u128)).wrapping_add(arg3 as u128));
   let x2: u64 = ((x1 & (0xffffffffffffffff as u128)) as u64);
   let x3: fiat_curve448_scalar_u1 = ((x1 >> 64) as fiat_curve448_scalar_u1);
   *out1 = x2;
@@ -171,11 +171,11 @@ pub const fn fiat_curve448_scalar_addcarryx_u64(out1: &mut u64, out2: &mut fiat_
 /// ```
 #[inline]
 pub const fn fiat_curve448_scalar_subborrowx_u64(out1: &mut u64, out2: &mut fiat_curve448_scalar_u1, arg1: fiat_curve448_scalar_u1, arg2: u64, arg3: u64) {
-  let x1: i128 = (((arg2 as i128) - (arg1 as i128)) - (arg3 as i128));
+  let x1: i128 = (((arg2 as i128).wrapping_sub(arg1 as i128)).wrapping_sub(arg3 as i128));
   let x2: fiat_curve448_scalar_i1 = ((x1 >> 64) as fiat_curve448_scalar_i1);
   let x3: u64 = ((x1 & (0xffffffffffffffff as i128)) as u64);
   *out1 = x3;
-  *out2 = (((0x0 as fiat_curve448_scalar_i2) - (x2 as fiat_curve448_scalar_i2)) as fiat_curve448_scalar_u1);
+  *out2 = (((0x0 as fiat_curve448_scalar_i2).wrapping_sub(x2 as fiat_curve448_scalar_i2)) as fiat_curve448_scalar_u1);
 }
 
 /// The function fiat_curve448_scalar_mulx_u64 is a multiplication, returning the full double-width result.
@@ -198,7 +198,7 @@ pub const fn fiat_curve448_scalar_subborrowx_u64(out1: &mut u64, out2: &mut fiat
 /// ```
 #[inline]
 pub const fn fiat_curve448_scalar_mulx_u64(out1: &mut u64, out2: &mut u64, arg1: u64, arg2: u64) {
-  let x1: u128 = ((arg1 as u128) * (arg2 as u128));
+  let x1: u128 = ((arg1 as u128).wrapping_mul(arg2 as u128));
   let x2: u64 = ((x1 & (0xffffffffffffffff as u128)) as u64);
   let x3: u64 = ((x1 >> 64) as u64);
   *out1 = x2;
@@ -225,7 +225,7 @@ pub const fn fiat_curve448_scalar_mulx_u64(out1: &mut u64, out2: &mut u64, arg1:
 #[inline]
 pub const fn fiat_curve448_scalar_cmovznz_u64(out1: &mut u64, arg1: fiat_curve448_scalar_u1, arg2: u64, arg3: u64) {
   let x1: fiat_curve448_scalar_u1 = (!(!arg1));
-  let x2: u64 = ((((((0x0 as fiat_curve448_scalar_i2) - (x1 as fiat_curve448_scalar_i2)) as fiat_curve448_scalar_i1) as i128) & (0xffffffffffffffff as i128)) as u64);
+  let x2: u64 = ((((((0x0 as fiat_curve448_scalar_i2).wrapping_sub(x1 as fiat_curve448_scalar_i2)) as fiat_curve448_scalar_i1) as i128) & (0xffffffffffffffff as i128)) as u64);
   let x3: u64 = ((x2 & arg3) | ((!x2) & arg2));
   *out1 = x3;
 }
@@ -289,7 +289,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x32: u64 = 0;
   let mut x33: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x32, &mut x33, x31, x11, x8);
-  let x34: u64 = ((x33 as u64) + x9);
+  let x34: u64 = ((x33 as u64).wrapping_add(x9));
   let mut x35: u64 = 0;
   let mut x36: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x35, &mut x36, x20, 0x3bd440fae918bc5);
@@ -332,7 +332,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x61: u64 = 0;
   let mut x62: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x61, &mut x62, x60, x40, x37);
-  let x63: u64 = ((x62 as u64) + x38);
+  let x63: u64 = ((x62 as u64).wrapping_add(x38));
   let mut x64: u64 = 0;
   let mut x65: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x64, &mut x65, 0x0, x20, x49);
@@ -396,7 +396,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x104: u64 = 0;
   let mut x105: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x104, &mut x105, x103, x83, x80);
-  let x106: u64 = ((x105 as u64) + x81);
+  let x106: u64 = ((x105 as u64).wrapping_add(x81));
   let mut x107: u64 = 0;
   let mut x108: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x107, &mut x108, 0x0, x66, x92);
@@ -463,7 +463,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x149: u64 = 0;
   let mut x150: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x149, &mut x150, x148, x128, x125);
-  let x151: u64 = ((x150 as u64) + x126);
+  let x151: u64 = ((x150 as u64).wrapping_add(x126));
   let mut x152: u64 = 0;
   let mut x153: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x152, &mut x153, 0x0, x107, x137);
@@ -488,7 +488,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x166: u64 = 0;
   let mut x167: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x166, &mut x167, x165, x121, x151);
-  let x168: u64 = ((x167 as u64) + (x122 as u64));
+  let x168: u64 = ((x167 as u64).wrapping_add(x122 as u64));
   let mut x169: u64 = 0;
   let mut x170: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x169, &mut x170, x2, (*IndexConst(arg2).index(6)));
@@ -528,7 +528,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x193: u64 = 0;
   let mut x194: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x193, &mut x194, x192, x172, x169);
-  let x195: u64 = ((x194 as u64) + x170);
+  let x195: u64 = ((x194 as u64).wrapping_add(x170));
   let mut x196: u64 = 0;
   let mut x197: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x196, &mut x197, 0x0, x154, x181);
@@ -595,7 +595,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x238: u64 = 0;
   let mut x239: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x238, &mut x239, x237, x217, x214);
-  let x240: u64 = ((x239 as u64) + x215);
+  let x240: u64 = ((x239 as u64).wrapping_add(x215));
   let mut x241: u64 = 0;
   let mut x242: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x241, &mut x242, 0x0, x196, x226);
@@ -620,7 +620,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x255: u64 = 0;
   let mut x256: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x255, &mut x256, x254, x210, x240);
-  let x257: u64 = ((x256 as u64) + (x211 as u64));
+  let x257: u64 = ((x256 as u64).wrapping_add(x211 as u64));
   let mut x258: u64 = 0;
   let mut x259: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x258, &mut x259, x3, (*IndexConst(arg2).index(6)));
@@ -660,7 +660,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x282: u64 = 0;
   let mut x283: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x282, &mut x283, x281, x261, x258);
-  let x284: u64 = ((x283 as u64) + x259);
+  let x284: u64 = ((x283 as u64).wrapping_add(x259));
   let mut x285: u64 = 0;
   let mut x286: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x285, &mut x286, 0x0, x243, x270);
@@ -727,7 +727,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x327: u64 = 0;
   let mut x328: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x327, &mut x328, x326, x306, x303);
-  let x329: u64 = ((x328 as u64) + x304);
+  let x329: u64 = ((x328 as u64).wrapping_add(x304));
   let mut x330: u64 = 0;
   let mut x331: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x330, &mut x331, 0x0, x285, x315);
@@ -752,7 +752,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x344: u64 = 0;
   let mut x345: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x344, &mut x345, x343, x299, x329);
-  let x346: u64 = ((x345 as u64) + (x300 as u64));
+  let x346: u64 = ((x345 as u64).wrapping_add(x300 as u64));
   let mut x347: u64 = 0;
   let mut x348: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x347, &mut x348, x4, (*IndexConst(arg2).index(6)));
@@ -792,7 +792,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x371: u64 = 0;
   let mut x372: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x371, &mut x372, x370, x350, x347);
-  let x373: u64 = ((x372 as u64) + x348);
+  let x373: u64 = ((x372 as u64).wrapping_add(x348));
   let mut x374: u64 = 0;
   let mut x375: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x374, &mut x375, 0x0, x332, x359);
@@ -859,7 +859,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x416: u64 = 0;
   let mut x417: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x416, &mut x417, x415, x395, x392);
-  let x418: u64 = ((x417 as u64) + x393);
+  let x418: u64 = ((x417 as u64).wrapping_add(x393));
   let mut x419: u64 = 0;
   let mut x420: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x419, &mut x420, 0x0, x374, x404);
@@ -884,7 +884,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x433: u64 = 0;
   let mut x434: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x433, &mut x434, x432, x388, x418);
-  let x435: u64 = ((x434 as u64) + (x389 as u64));
+  let x435: u64 = ((x434 as u64).wrapping_add(x389 as u64));
   let mut x436: u64 = 0;
   let mut x437: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x436, &mut x437, x5, (*IndexConst(arg2).index(6)));
@@ -924,7 +924,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x460: u64 = 0;
   let mut x461: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x460, &mut x461, x459, x439, x436);
-  let x462: u64 = ((x461 as u64) + x437);
+  let x462: u64 = ((x461 as u64).wrapping_add(x437));
   let mut x463: u64 = 0;
   let mut x464: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x463, &mut x464, 0x0, x421, x448);
@@ -991,7 +991,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x505: u64 = 0;
   let mut x506: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x505, &mut x506, x504, x484, x481);
-  let x507: u64 = ((x506 as u64) + x482);
+  let x507: u64 = ((x506 as u64).wrapping_add(x482));
   let mut x508: u64 = 0;
   let mut x509: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x508, &mut x509, 0x0, x463, x493);
@@ -1016,7 +1016,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x522: u64 = 0;
   let mut x523: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x522, &mut x523, x521, x477, x507);
-  let x524: u64 = ((x523 as u64) + (x478 as u64));
+  let x524: u64 = ((x523 as u64).wrapping_add(x478 as u64));
   let mut x525: u64 = 0;
   let mut x526: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x525, &mut x526, x6, (*IndexConst(arg2).index(6)));
@@ -1056,7 +1056,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x549: u64 = 0;
   let mut x550: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x549, &mut x550, x548, x528, x525);
-  let x551: u64 = ((x550 as u64) + x526);
+  let x551: u64 = ((x550 as u64).wrapping_add(x526));
   let mut x552: u64 = 0;
   let mut x553: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x552, &mut x553, 0x0, x510, x537);
@@ -1123,7 +1123,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x594: u64 = 0;
   let mut x595: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x594, &mut x595, x593, x573, x570);
-  let x596: u64 = ((x595 as u64) + x571);
+  let x596: u64 = ((x595 as u64).wrapping_add(x571));
   let mut x597: u64 = 0;
   let mut x598: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x597, &mut x598, 0x0, x552, x582);
@@ -1148,7 +1148,7 @@ pub const fn fiat_curve448_scalar_mul(mut out1: &mut fiat_curve448_scalar_montgo
   let mut x611: u64 = 0;
   let mut x612: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x611, &mut x612, x610, x566, x596);
-  let x613: u64 = ((x612 as u64) + (x567 as u64));
+  let x613: u64 = ((x612 as u64).wrapping_add(x567 as u64));
   let mut x614: u64 = 0;
   let mut x615: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_subborrowx_u64(&mut x614, &mut x615, 0x0, x599, 0x2378c292ab5844f3);
@@ -1254,7 +1254,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x32: u64 = 0;
   let mut x33: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x32, &mut x33, x31, x11, x8);
-  let x34: u64 = ((x33 as u64) + x9);
+  let x34: u64 = ((x33 as u64).wrapping_add(x9));
   let mut x35: u64 = 0;
   let mut x36: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x35, &mut x36, x20, 0x3bd440fae918bc5);
@@ -1297,7 +1297,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x61: u64 = 0;
   let mut x62: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x61, &mut x62, x60, x40, x37);
-  let x63: u64 = ((x62 as u64) + x38);
+  let x63: u64 = ((x62 as u64).wrapping_add(x38));
   let mut x64: u64 = 0;
   let mut x65: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x64, &mut x65, 0x0, x20, x49);
@@ -1361,7 +1361,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x104: u64 = 0;
   let mut x105: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x104, &mut x105, x103, x83, x80);
-  let x106: u64 = ((x105 as u64) + x81);
+  let x106: u64 = ((x105 as u64).wrapping_add(x81));
   let mut x107: u64 = 0;
   let mut x108: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x107, &mut x108, 0x0, x66, x92);
@@ -1428,7 +1428,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x149: u64 = 0;
   let mut x150: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x149, &mut x150, x148, x128, x125);
-  let x151: u64 = ((x150 as u64) + x126);
+  let x151: u64 = ((x150 as u64).wrapping_add(x126));
   let mut x152: u64 = 0;
   let mut x153: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x152, &mut x153, 0x0, x107, x137);
@@ -1453,7 +1453,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x166: u64 = 0;
   let mut x167: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x166, &mut x167, x165, x121, x151);
-  let x168: u64 = ((x167 as u64) + (x122 as u64));
+  let x168: u64 = ((x167 as u64).wrapping_add(x122 as u64));
   let mut x169: u64 = 0;
   let mut x170: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x169, &mut x170, x2, (*IndexConst(arg1).index(6)));
@@ -1493,7 +1493,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x193: u64 = 0;
   let mut x194: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x193, &mut x194, x192, x172, x169);
-  let x195: u64 = ((x194 as u64) + x170);
+  let x195: u64 = ((x194 as u64).wrapping_add(x170));
   let mut x196: u64 = 0;
   let mut x197: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x196, &mut x197, 0x0, x154, x181);
@@ -1560,7 +1560,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x238: u64 = 0;
   let mut x239: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x238, &mut x239, x237, x217, x214);
-  let x240: u64 = ((x239 as u64) + x215);
+  let x240: u64 = ((x239 as u64).wrapping_add(x215));
   let mut x241: u64 = 0;
   let mut x242: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x241, &mut x242, 0x0, x196, x226);
@@ -1585,7 +1585,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x255: u64 = 0;
   let mut x256: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x255, &mut x256, x254, x210, x240);
-  let x257: u64 = ((x256 as u64) + (x211 as u64));
+  let x257: u64 = ((x256 as u64).wrapping_add(x211 as u64));
   let mut x258: u64 = 0;
   let mut x259: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x258, &mut x259, x3, (*IndexConst(arg1).index(6)));
@@ -1625,7 +1625,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x282: u64 = 0;
   let mut x283: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x282, &mut x283, x281, x261, x258);
-  let x284: u64 = ((x283 as u64) + x259);
+  let x284: u64 = ((x283 as u64).wrapping_add(x259));
   let mut x285: u64 = 0;
   let mut x286: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x285, &mut x286, 0x0, x243, x270);
@@ -1692,7 +1692,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x327: u64 = 0;
   let mut x328: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x327, &mut x328, x326, x306, x303);
-  let x329: u64 = ((x328 as u64) + x304);
+  let x329: u64 = ((x328 as u64).wrapping_add(x304));
   let mut x330: u64 = 0;
   let mut x331: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x330, &mut x331, 0x0, x285, x315);
@@ -1717,7 +1717,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x344: u64 = 0;
   let mut x345: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x344, &mut x345, x343, x299, x329);
-  let x346: u64 = ((x345 as u64) + (x300 as u64));
+  let x346: u64 = ((x345 as u64).wrapping_add(x300 as u64));
   let mut x347: u64 = 0;
   let mut x348: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x347, &mut x348, x4, (*IndexConst(arg1).index(6)));
@@ -1757,7 +1757,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x371: u64 = 0;
   let mut x372: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x371, &mut x372, x370, x350, x347);
-  let x373: u64 = ((x372 as u64) + x348);
+  let x373: u64 = ((x372 as u64).wrapping_add(x348));
   let mut x374: u64 = 0;
   let mut x375: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x374, &mut x375, 0x0, x332, x359);
@@ -1824,7 +1824,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x416: u64 = 0;
   let mut x417: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x416, &mut x417, x415, x395, x392);
-  let x418: u64 = ((x417 as u64) + x393);
+  let x418: u64 = ((x417 as u64).wrapping_add(x393));
   let mut x419: u64 = 0;
   let mut x420: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x419, &mut x420, 0x0, x374, x404);
@@ -1849,7 +1849,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x433: u64 = 0;
   let mut x434: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x433, &mut x434, x432, x388, x418);
-  let x435: u64 = ((x434 as u64) + (x389 as u64));
+  let x435: u64 = ((x434 as u64).wrapping_add(x389 as u64));
   let mut x436: u64 = 0;
   let mut x437: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x436, &mut x437, x5, (*IndexConst(arg1).index(6)));
@@ -1889,7 +1889,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x460: u64 = 0;
   let mut x461: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x460, &mut x461, x459, x439, x436);
-  let x462: u64 = ((x461 as u64) + x437);
+  let x462: u64 = ((x461 as u64).wrapping_add(x437));
   let mut x463: u64 = 0;
   let mut x464: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x463, &mut x464, 0x0, x421, x448);
@@ -1956,7 +1956,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x505: u64 = 0;
   let mut x506: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x505, &mut x506, x504, x484, x481);
-  let x507: u64 = ((x506 as u64) + x482);
+  let x507: u64 = ((x506 as u64).wrapping_add(x482));
   let mut x508: u64 = 0;
   let mut x509: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x508, &mut x509, 0x0, x463, x493);
@@ -1981,7 +1981,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x522: u64 = 0;
   let mut x523: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x522, &mut x523, x521, x477, x507);
-  let x524: u64 = ((x523 as u64) + (x478 as u64));
+  let x524: u64 = ((x523 as u64).wrapping_add(x478 as u64));
   let mut x525: u64 = 0;
   let mut x526: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x525, &mut x526, x6, (*IndexConst(arg1).index(6)));
@@ -2021,7 +2021,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x549: u64 = 0;
   let mut x550: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x549, &mut x550, x548, x528, x525);
-  let x551: u64 = ((x550 as u64) + x526);
+  let x551: u64 = ((x550 as u64).wrapping_add(x526));
   let mut x552: u64 = 0;
   let mut x553: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x552, &mut x553, 0x0, x510, x537);
@@ -2088,7 +2088,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x594: u64 = 0;
   let mut x595: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x594, &mut x595, x593, x573, x570);
-  let x596: u64 = ((x595 as u64) + x571);
+  let x596: u64 = ((x595 as u64).wrapping_add(x571));
   let mut x597: u64 = 0;
   let mut x598: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x597, &mut x598, 0x0, x552, x582);
@@ -2113,7 +2113,7 @@ pub const fn fiat_curve448_scalar_square(mut out1: &mut fiat_curve448_scalar_mon
   let mut x611: u64 = 0;
   let mut x612: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x611, &mut x612, x610, x566, x596);
-  let x613: u64 = ((x612 as u64) + (x567 as u64));
+  let x613: u64 = ((x612 as u64).wrapping_add(x567 as u64));
   let mut x614: u64 = 0;
   let mut x615: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_subborrowx_u64(&mut x614, &mut x615, 0x0, x599, 0x2378c292ab5844f3);
@@ -2529,7 +2529,7 @@ pub const fn fiat_curve448_scalar_from_montgomery(mut out1: &mut fiat_curve448_s
   fiat_curve448_scalar_addcarryx_u64(&mut x94, &mut x95, x93, x54, x80);
   let mut x96: u64 = 0;
   let mut x97: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x96, &mut x97, x95, ((x55 as u64) + ((x43 as u64) + ((x29 as u64) + x5))), x82);
+  fiat_curve448_scalar_addcarryx_u64(&mut x96, &mut x97, x95, ((x55 as u64).wrapping_add((x43 as u64).wrapping_add((x29 as u64).wrapping_add(x5)))), x82);
   let mut x98: u64 = 0;
   let mut x99: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x98, &mut x99, 0x0, x86, (*IndexConst(arg1).index(2)));
@@ -2610,7 +2610,7 @@ pub const fn fiat_curve448_scalar_from_montgomery(mut out1: &mut fiat_curve448_s
   fiat_curve448_scalar_addcarryx_u64(&mut x148, &mut x149, x147, x108, x134);
   let mut x150: u64 = 0;
   let mut x151: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x150, &mut x151, x149, ((x109 as u64) + ((x97 as u64) + ((x83 as u64) + x59))), x136);
+  fiat_curve448_scalar_addcarryx_u64(&mut x150, &mut x151, x149, ((x109 as u64).wrapping_add((x97 as u64).wrapping_add((x83 as u64).wrapping_add(x59)))), x136);
   let mut x152: u64 = 0;
   let mut x153: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x152, &mut x153, 0x0, x140, (*IndexConst(arg1).index(3)));
@@ -2691,7 +2691,7 @@ pub const fn fiat_curve448_scalar_from_montgomery(mut out1: &mut fiat_curve448_s
   fiat_curve448_scalar_addcarryx_u64(&mut x202, &mut x203, x201, x162, x188);
   let mut x204: u64 = 0;
   let mut x205: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x204, &mut x205, x203, ((x163 as u64) + ((x151 as u64) + ((x137 as u64) + x113))), x190);
+  fiat_curve448_scalar_addcarryx_u64(&mut x204, &mut x205, x203, ((x163 as u64).wrapping_add((x151 as u64).wrapping_add((x137 as u64).wrapping_add(x113)))), x190);
   let mut x206: u64 = 0;
   let mut x207: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x206, &mut x207, 0x0, x194, (*IndexConst(arg1).index(4)));
@@ -2772,7 +2772,7 @@ pub const fn fiat_curve448_scalar_from_montgomery(mut out1: &mut fiat_curve448_s
   fiat_curve448_scalar_addcarryx_u64(&mut x256, &mut x257, x255, x216, x242);
   let mut x258: u64 = 0;
   let mut x259: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x258, &mut x259, x257, ((x217 as u64) + ((x205 as u64) + ((x191 as u64) + x167))), x244);
+  fiat_curve448_scalar_addcarryx_u64(&mut x258, &mut x259, x257, ((x217 as u64).wrapping_add((x205 as u64).wrapping_add((x191 as u64).wrapping_add(x167)))), x244);
   let mut x260: u64 = 0;
   let mut x261: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x260, &mut x261, 0x0, x248, (*IndexConst(arg1).index(5)));
@@ -2853,7 +2853,7 @@ pub const fn fiat_curve448_scalar_from_montgomery(mut out1: &mut fiat_curve448_s
   fiat_curve448_scalar_addcarryx_u64(&mut x310, &mut x311, x309, x270, x296);
   let mut x312: u64 = 0;
   let mut x313: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x312, &mut x313, x311, ((x271 as u64) + ((x259 as u64) + ((x245 as u64) + x221))), x298);
+  fiat_curve448_scalar_addcarryx_u64(&mut x312, &mut x313, x311, ((x271 as u64).wrapping_add((x259 as u64).wrapping_add((x245 as u64).wrapping_add(x221)))), x298);
   let mut x314: u64 = 0;
   let mut x315: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x314, &mut x315, 0x0, x302, (*IndexConst(arg1).index(6)));
@@ -2934,8 +2934,8 @@ pub const fn fiat_curve448_scalar_from_montgomery(mut out1: &mut fiat_curve448_s
   fiat_curve448_scalar_addcarryx_u64(&mut x364, &mut x365, x363, x324, x350);
   let mut x366: u64 = 0;
   let mut x367: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x366, &mut x367, x365, ((x325 as u64) + ((x313 as u64) + ((x299 as u64) + x275))), x352);
-  let x368: u64 = ((x367 as u64) + ((x353 as u64) + x329));
+  fiat_curve448_scalar_addcarryx_u64(&mut x366, &mut x367, x365, ((x325 as u64).wrapping_add((x313 as u64).wrapping_add((x299 as u64).wrapping_add(x275)))), x352);
+  let x368: u64 = ((x367 as u64).wrapping_add((x353 as u64).wrapping_add(x329)));
   let mut x369: u64 = 0;
   let mut x370: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_subborrowx_u64(&mut x369, &mut x370, 0x0, x356, 0x2378c292ab5844f3);
@@ -3163,7 +3163,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   fiat_curve448_scalar_addcarryx_u64(&mut x112, &mut x113, x111, x74, x98);
   let mut x114: u64 = 0;
   let mut x115: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x114, &mut x115, x113, (((x75 as u64) + ((x33 as u64) + x9)) + ((x61 as u64) + x37)), x100);
+  fiat_curve448_scalar_addcarryx_u64(&mut x114, &mut x115, x113, (((x75 as u64).wrapping_add((x33 as u64).wrapping_add(x9))).wrapping_add((x61 as u64).wrapping_add(x37))), x100);
   let mut x116: u64 = 0;
   let mut x117: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x116, &mut x117, x102, 0x3bd440fae918bc5);
@@ -3286,7 +3286,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   fiat_curve448_scalar_addcarryx_u64(&mut x194, &mut x195, x193, x156, x180);
   let mut x196: u64 = 0;
   let mut x197: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x196, &mut x197, x195, (((x157 as u64) + ((x115 as u64) + ((x101 as u64) + x77))) + ((x143 as u64) + x119)), x182);
+  fiat_curve448_scalar_addcarryx_u64(&mut x196, &mut x197, x195, (((x157 as u64).wrapping_add((x115 as u64).wrapping_add((x101 as u64).wrapping_add(x77)))).wrapping_add((x143 as u64).wrapping_add(x119))), x182);
   let mut x198: u64 = 0;
   let mut x199: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x198, &mut x199, x184, 0x3bd440fae918bc5);
@@ -3409,7 +3409,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   fiat_curve448_scalar_addcarryx_u64(&mut x276, &mut x277, x275, x238, x262);
   let mut x278: u64 = 0;
   let mut x279: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x278, &mut x279, x277, (((x239 as u64) + ((x197 as u64) + ((x183 as u64) + x159))) + ((x225 as u64) + x201)), x264);
+  fiat_curve448_scalar_addcarryx_u64(&mut x278, &mut x279, x277, (((x239 as u64).wrapping_add((x197 as u64).wrapping_add((x183 as u64).wrapping_add(x159)))).wrapping_add((x225 as u64).wrapping_add(x201))), x264);
   let mut x280: u64 = 0;
   let mut x281: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x280, &mut x281, x266, 0x3bd440fae918bc5);
@@ -3532,7 +3532,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   fiat_curve448_scalar_addcarryx_u64(&mut x358, &mut x359, x357, x320, x344);
   let mut x360: u64 = 0;
   let mut x361: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x360, &mut x361, x359, (((x321 as u64) + ((x279 as u64) + ((x265 as u64) + x241))) + ((x307 as u64) + x283)), x346);
+  fiat_curve448_scalar_addcarryx_u64(&mut x360, &mut x361, x359, (((x321 as u64).wrapping_add((x279 as u64).wrapping_add((x265 as u64).wrapping_add(x241)))).wrapping_add((x307 as u64).wrapping_add(x283))), x346);
   let mut x362: u64 = 0;
   let mut x363: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x362, &mut x363, x348, 0x3bd440fae918bc5);
@@ -3655,7 +3655,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   fiat_curve448_scalar_addcarryx_u64(&mut x440, &mut x441, x439, x402, x426);
   let mut x442: u64 = 0;
   let mut x443: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x442, &mut x443, x441, (((x403 as u64) + ((x361 as u64) + ((x347 as u64) + x323))) + ((x389 as u64) + x365)), x428);
+  fiat_curve448_scalar_addcarryx_u64(&mut x442, &mut x443, x441, (((x403 as u64).wrapping_add((x361 as u64).wrapping_add((x347 as u64).wrapping_add(x323)))).wrapping_add((x389 as u64).wrapping_add(x365))), x428);
   let mut x444: u64 = 0;
   let mut x445: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x444, &mut x445, x430, 0x3bd440fae918bc5);
@@ -3778,7 +3778,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   fiat_curve448_scalar_addcarryx_u64(&mut x522, &mut x523, x521, x484, x508);
   let mut x524: u64 = 0;
   let mut x525: fiat_curve448_scalar_u1 = 0;
-  fiat_curve448_scalar_addcarryx_u64(&mut x524, &mut x525, x523, (((x485 as u64) + ((x443 as u64) + ((x429 as u64) + x405))) + ((x471 as u64) + x447)), x510);
+  fiat_curve448_scalar_addcarryx_u64(&mut x524, &mut x525, x523, (((x485 as u64).wrapping_add((x443 as u64).wrapping_add((x429 as u64).wrapping_add(x405)))).wrapping_add((x471 as u64).wrapping_add(x447))), x510);
   let mut x526: u64 = 0;
   let mut x527: u64 = 0;
   fiat_curve448_scalar_mulx_u64(&mut x526, &mut x527, x512, 0x3bd440fae918bc5);
@@ -3842,7 +3842,7 @@ pub const fn fiat_curve448_scalar_to_montgomery(mut out1: &mut fiat_curve448_sca
   let mut x566: u64 = 0;
   let mut x567: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_addcarryx_u64(&mut x566, &mut x567, x565, x524, x552);
-  let x568: u64 = (((x567 as u64) + ((x525 as u64) + ((x511 as u64) + x487))) + ((x553 as u64) + x529));
+  let x568: u64 = (((x567 as u64).wrapping_add((x525 as u64).wrapping_add((x511 as u64).wrapping_add(x487)))).wrapping_add((x553 as u64).wrapping_add(x529)));
   let mut x569: u64 = 0;
   let mut x570: fiat_curve448_scalar_u1 = 0;
   fiat_curve448_scalar_subborrowx_u64(&mut x569, &mut x570, 0x0, x556, 0x2378c292ab5844f3);
@@ -4213,55 +4213,55 @@ pub const fn fiat_curve448_scalar_from_bytes(mut out1: &mut [u64; 7], arg1: &[u8
   let x54: u64 = (((*IndexConst(arg1).index(2)) as u64) << 16);
   let x55: u64 = (((*IndexConst(arg1).index(1)) as u64) << 8);
   let x56: u8 = (*IndexConst(arg1).index(0));
-  let x57: u64 = (x55 + (x56 as u64));
-  let x58: u64 = (x54 + x57);
-  let x59: u64 = (x53 + x58);
-  let x60: u64 = (x52 + x59);
-  let x61: u64 = (x51 + x60);
-  let x62: u64 = (x50 + x61);
-  let x63: u64 = (x49 + x62);
-  let x64: u64 = (x47 + (x48 as u64));
-  let x65: u64 = (x46 + x64);
-  let x66: u64 = (x45 + x65);
-  let x67: u64 = (x44 + x66);
-  let x68: u64 = (x43 + x67);
-  let x69: u64 = (x42 + x68);
-  let x70: u64 = (x41 + x69);
-  let x71: u64 = (x39 + (x40 as u64));
-  let x72: u64 = (x38 + x71);
-  let x73: u64 = (x37 + x72);
-  let x74: u64 = (x36 + x73);
-  let x75: u64 = (x35 + x74);
-  let x76: u64 = (x34 + x75);
-  let x77: u64 = (x33 + x76);
-  let x78: u64 = (x31 + (x32 as u64));
-  let x79: u64 = (x30 + x78);
-  let x80: u64 = (x29 + x79);
-  let x81: u64 = (x28 + x80);
-  let x82: u64 = (x27 + x81);
-  let x83: u64 = (x26 + x82);
-  let x84: u64 = (x25 + x83);
-  let x85: u64 = (x23 + (x24 as u64));
-  let x86: u64 = (x22 + x85);
-  let x87: u64 = (x21 + x86);
-  let x88: u64 = (x20 + x87);
-  let x89: u64 = (x19 + x88);
-  let x90: u64 = (x18 + x89);
-  let x91: u64 = (x17 + x90);
-  let x92: u64 = (x15 + (x16 as u64));
-  let x93: u64 = (x14 + x92);
-  let x94: u64 = (x13 + x93);
-  let x95: u64 = (x12 + x94);
-  let x96: u64 = (x11 + x95);
-  let x97: u64 = (x10 + x96);
-  let x98: u64 = (x9 + x97);
-  let x99: u64 = (x7 + (x8 as u64));
-  let x100: u64 = (x6 + x99);
-  let x101: u64 = (x5 + x100);
-  let x102: u64 = (x4 + x101);
-  let x103: u64 = (x3 + x102);
-  let x104: u64 = (x2 + x103);
-  let x105: u64 = (x1 + x104);
+  let x57: u64 = (x55.wrapping_add(x56 as u64));
+  let x58: u64 = (x54.wrapping_add(x57));
+  let x59: u64 = (x53.wrapping_add(x58));
+  let x60: u64 = (x52.wrapping_add(x59));
+  let x61: u64 = (x51.wrapping_add(x60));
+  let x62: u64 = (x50.wrapping_add(x61));
+  let x63: u64 = (x49.wrapping_add(x62));
+  let x64: u64 = (x47.wrapping_add(x48 as u64));
+  let x65: u64 = (x46.wrapping_add(x64));
+  let x66: u64 = (x45.wrapping_add(x65));
+  let x67: u64 = (x44.wrapping_add(x66));
+  let x68: u64 = (x43.wrapping_add(x67));
+  let x69: u64 = (x42.wrapping_add(x68));
+  let x70: u64 = (x41.wrapping_add(x69));
+  let x71: u64 = (x39.wrapping_add(x40 as u64));
+  let x72: u64 = (x38.wrapping_add(x71));
+  let x73: u64 = (x37.wrapping_add(x72));
+  let x74: u64 = (x36.wrapping_add(x73));
+  let x75: u64 = (x35.wrapping_add(x74));
+  let x76: u64 = (x34.wrapping_add(x75));
+  let x77: u64 = (x33.wrapping_add(x76));
+  let x78: u64 = (x31.wrapping_add(x32 as u64));
+  let x79: u64 = (x30.wrapping_add(x78));
+  let x80: u64 = (x29.wrapping_add(x79));
+  let x81: u64 = (x28.wrapping_add(x80));
+  let x82: u64 = (x27.wrapping_add(x81));
+  let x83: u64 = (x26.wrapping_add(x82));
+  let x84: u64 = (x25.wrapping_add(x83));
+  let x85: u64 = (x23.wrapping_add(x24 as u64));
+  let x86: u64 = (x22.wrapping_add(x85));
+  let x87: u64 = (x21.wrapping_add(x86));
+  let x88: u64 = (x20.wrapping_add(x87));
+  let x89: u64 = (x19.wrapping_add(x88));
+  let x90: u64 = (x18.wrapping_add(x89));
+  let x91: u64 = (x17.wrapping_add(x90));
+  let x92: u64 = (x15.wrapping_add(x16 as u64));
+  let x93: u64 = (x14.wrapping_add(x92));
+  let x94: u64 = (x13.wrapping_add(x93));
+  let x95: u64 = (x12.wrapping_add(x94));
+  let x96: u64 = (x11.wrapping_add(x95));
+  let x97: u64 = (x10.wrapping_add(x96));
+  let x98: u64 = (x9.wrapping_add(x97));
+  let x99: u64 = (x7.wrapping_add(x8 as u64));
+  let x100: u64 = (x6.wrapping_add(x99));
+  let x101: u64 = (x5.wrapping_add(x100));
+  let x102: u64 = (x4.wrapping_add(x101));
+  let x103: u64 = (x3.wrapping_add(x102));
+  let x104: u64 = (x2.wrapping_add(x103));
+  let x105: u64 = (x1.wrapping_add(x104));
   *IndexConst(&mut out1).index_mut(0) = x63;
   *IndexConst(&mut out1).index_mut(1) = x70;
   *IndexConst(&mut out1).index_mut(2) = x77;

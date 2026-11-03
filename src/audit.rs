@@ -255,21 +255,36 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
                 public.get(..algorithm.nonce_len()).unwrap_or_default(),
             )
         };
-        // Long enough for the fused kernels' groups, with a partial block.
-        let mut data = [0u8; 600];
-        data.iter_mut()
-            .zip(secret.iter().rev().cycle())
-            .for_each(|(d, s)| *d = *s);
-        let (Ok(n1), Ok(n2)) = (nonce(), nonce()) else {
-            continue;
-        };
-        let Ok(tag) = key.seal(n1, &public[..7], &mut data) else {
-            continue;
-        };
-        let ok = key.open_choice(n2, &public[..7], &mut data, &tag);
-        fold(&mut out, &data);
-        fold(&mut out, tag.as_ref());
-        fold(&mut out, &[ok.bit()]);
+        // Each tail around a block, and long enough for the fused kernels'
+        // groups; then a forged tag.
+        for len in [0, 1, 15, 16, 17, 600] {
+            let mut data = [0u8; 600];
+            data.iter_mut()
+                .zip(secret.iter().rev().cycle())
+                .for_each(|(d, s)| *d = *s);
+            let data = data.get_mut(..len).unwrap_or_default();
+            let (Ok(n1), Ok(n2), Ok(n3)) = (nonce(), nonce(), nonce()) else {
+                continue;
+            };
+            let Ok(tag) = key.seal(n1, &public[..7], data) else {
+                continue;
+            };
+            let mut forged = [0; aead::MAX_TAG_LEN];
+            forged
+                .iter_mut()
+                .zip(tag.as_ref())
+                .for_each(|(f, &t)| *f = t ^ 1);
+            let Ok(forged) =
+                aead::Tag::try_from(forged.get(..tag.as_ref().len()).unwrap_or_default())
+            else {
+                continue;
+            };
+            let ok = key.open_choice(n2, &public[..7], data, &tag);
+            fold(&mut out, data);
+            let rejected = key.open_choice(n3, &public[..7], data, &forged);
+            fold(&mut out, tag.as_ref());
+            fold(&mut out, &[ok.bit(), rejected.bit()]);
+        }
     }
     out
 }
@@ -290,11 +305,18 @@ fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let xnonce = public.first_chunk().unwrap_or(&[0; 24]);
     let _ = chacha::xchacha20(key, xnonce, 0, &mut data[..333]);
     fold(&mut out, &data);
-    if let Ok(k) = poly1305::Key::new(key) {
-        let tag = poly1305::sign(k, &data[..77]);
-        let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[32..48]);
-        fold(&mut out, tag.as_ref());
-        fold(&mut out, &[ok.bit()]);
+    // Partial blocks, and short ones that no SIMD group takes.
+    for len in [0, 1, 63, 64, 65] {
+        let _ = chacha::chacha20(key, nonce, 7, data.get_mut(..len).unwrap_or_default());
+    }
+    fold(&mut out, &data);
+    for len in [0, 1, 15, 16, 17, 77] {
+        if let Ok(k) = poly1305::Key::new(key) {
+            let tag = poly1305::sign(k, data.get(..len).unwrap_or_default());
+            let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[32..48]);
+            fold(&mut out, tag.as_ref());
+            fold(&mut out, &[ok.bit()]);
+        }
     }
     out
 }
@@ -334,10 +356,13 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         }) else {
             continue;
         };
-        let len = if i < 2 { 597 } else { 592 };
-        let _ = e.less_safe_encrypt(data.get_mut(..len).unwrap_or_default(), context());
-        fold(&mut out, &data);
-        let _ = d.decrypt(data.get_mut(..len).unwrap_or_default(), context().into());
+        // Stream modes take any length, block modes whole blocks.
+        let lens: &[usize] = if i < 2 { &[1, 15, 17, 597] } else { &[16, 592] };
+        for &len in lens {
+            let _ = e.less_safe_encrypt(data.get_mut(..len).unwrap_or_default(), context());
+            fold(&mut out, &data);
+            let _ = d.decrypt(data.get_mut(..len).unwrap_or_default(), context().into());
+        }
     }
     let tweak = public.first_chunk::<16>().unwrap_or(&[0; 16]);
     let (valid, len) = cipher::audit_xts_and_unpad(&secret[..32], tweak, &mut data[..581]);
@@ -349,12 +374,15 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 #[inline(never)]
 fn op_cmac(secret: &[u8; 64]) -> [u8; 32] {
     let mut out = [0; 32];
-    if let Ok(key) = cmac::Key::new(cmac::AES_256, &secret[..32])
-        && let Ok(tag) = cmac::sign(&key, &secret[32..])
-    {
-        let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
-        fold(&mut out, tag.as_ref());
-        fold(&mut out, &[ok.bit()]);
+    // Empty, whole-block (`K1`) and partial (`K2`) final blocks.
+    for len in [0, 16, 17, 32] {
+        if let Ok(key) = cmac::Key::new(cmac::AES_256, &secret[..32])
+            && let Ok(tag) = cmac::sign(&key, secret[32..].get(..len).unwrap_or_default())
+        {
+            let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+            fold(&mut out, tag.as_ref());
+            fold(&mut out, &[ok.bit()]);
+        }
     }
     out
 }
@@ -386,13 +414,15 @@ fn op_kwp(secret: &[u8; 64]) -> [u8; 32] {
 #[inline(never)]
 fn op_gmac(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let mut out = [0; 32];
-    let nonce = aead::Nonce::assume_unique_for_key(*public.first_chunk().unwrap_or(&[0; 12]));
-    if let Ok(key) = gmac::Key::new(gmac::AES_256, &secret[..32])
-        && let Ok(tag) = gmac::sign(&key, nonce, &secret[32..])
-    {
-        let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
-        fold(&mut out, tag.as_ref());
-        fold(&mut out, &[ok.bit()]);
+    for len in [0, 1, 17, 32] {
+        let nonce = aead::Nonce::assume_unique_for_key(*public.first_chunk().unwrap_or(&[0; 12]));
+        if let Ok(key) = gmac::Key::new(gmac::AES_256, &secret[..32])
+            && let Ok(tag) = gmac::sign(&key, nonce, secret[32..].get(..len).unwrap_or_default())
+        {
+            let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+            fold(&mut out, tag.as_ref());
+            fold(&mut out, &[ok.bit()]);
+        }
     }
     out
 }

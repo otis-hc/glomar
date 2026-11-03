@@ -223,7 +223,7 @@ fn sample_ntt_x4(seeds: &[[u8; 34]], f: &mut [Poly]) {
 /// `f[i] = SamplePolyCBD_η(PRF_η(seed, i))`, `η = eta(i)`, four PRF calls at
 /// a time.
 fn sample_noise(seed: &[u8], f: &mut [Poly], eta: impl Fn(usize) -> usize) {
-    for (first, f) in (0usize..).step_by(4).zip(f.chunks_mut(4)) {
+    for (first, f) in (0..f.len()).step_by(4).zip(f.chunks_mut(4)) {
         let nonce = |lane: usize| first.wrapping_add(lane);
         let mut inputs = [[0; 33]; 4];
         for (lane, input) in inputs.iter_mut().enumerate() {
@@ -242,7 +242,7 @@ fn sample_noise(seed: &[u8], f: &mut [Poly], eta: impl Fn(usize) -> usize) {
                 .each_mut()
                 .map(|b| b.get_mut(..len).unwrap_or_default()),
         );
-        for ((lane, f), bytes) in f.iter_mut().enumerate().zip(&bytes) {
+        for ((lane, f), bytes) in (0..f.len()).zip(f.iter_mut()).zip(&bytes) {
             *f = poly::sample_cbd(bytes, eta(nonce(lane)));
         }
         inputs.as_flattened_mut().zeroize();
@@ -272,7 +272,7 @@ fn pke_keygen<const K: usize>(
     noise.as_flattened_mut().iter_mut().for_each(poly::ntt);
     let [s, e] = &noise;
     // `blocks`, not `as_chunks`: dividing by 384 stays a `div` at opt-level z.
-    for (i, ((e, out), t)) in e.iter().zip(blocks_mut(ek, POLY_BYTES)).zip(t).enumerate() {
+    for (i, ((e, out), t)) in (0..K).zip(e.iter().zip(blocks_mut(ek, POLY_BYTES)).zip(t)) {
         // Row `i` of `Â` is column `i` of `Â^T`.
         let row: [Poly; K] = core::array::from_fn(|j| {
             let k = j.wrapping_mul(K).wrapping_add(i);

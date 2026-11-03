@@ -3,7 +3,7 @@
 //! else.
 
 use crate::error::KeyRejected;
-use crate::platform::array::ArrayBuf;
+use crate::platform::array::{ArrayBuf, copy};
 
 pub(crate) const INTEGER: u8 = 0x02;
 pub(crate) const BIT_STRING: u8 = 0x03;
@@ -107,8 +107,9 @@ impl<'a> Writer<'a> {
     }
 
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        let free = self.out.iter_mut().skip(self.len);
-        let written = free.zip(bytes).map(|(o, &b)| *o = b).count();
+        let free = self.out.get_mut(self.len..).unwrap_or_default();
+        let written = free.len().min(bytes.len());
+        copy(free, bytes);
         self.len = self.len.wrapping_add(written);
         self.overflowed |= written != bytes.len();
     }

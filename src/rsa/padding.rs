@@ -202,7 +202,7 @@ impl Pss {
             em_len,
             db_len,
             ps_len,
-            top_mask: 0xff >> unused,
+            top_mask: 0xff >> (unused & 7),
         })
     }
 

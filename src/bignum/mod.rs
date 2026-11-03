@@ -280,13 +280,12 @@ pub(crate) fn less_than(x: &[u64], y: &[u64]) -> Choice {
 
 /// 1 if `x >= 2^bit`.
 pub(crate) fn at_least_pow2(x: &[u64], bit: usize) -> Choice {
-    let high = x
-        .iter()
-        .skip(bit >> 6)
-        .enumerate()
-        .fold(0, |acc, (i, &limb)| {
-            acc | if i == 0 { limb >> (bit & 63) } else { limb }
-        });
+    let high = match x.get(bit >> 6..).unwrap_or_default() {
+        [first, rest @ ..] => rest
+            .iter()
+            .fold(first >> (bit & 63), |acc, &limb| acc | limb),
+        [] => 0,
+    };
     Choice::from_bit(Choice::is_zero(high).bit() ^ 1)
 }
 

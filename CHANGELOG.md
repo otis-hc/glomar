@@ -60,9 +60,39 @@ compatible.
   zeroing it.
 - `tools/asm-audit.py` accepts `VZEROALL` and `KXORW` only in the register
   wipe.
+- `scripts/check.sh` checks panic-audit's coverage with
+  `tools/panic-coverage.py`, by definition path and trait arguments, instead
+  of grepping for names (35 `new` functions counted as one). It needs a
+  nightly toolchain for rustdoc's JSON. Every panic-audit configuration also
+  runs with overflow checks on.
+- `scripts/ct.sh` fails when a `declassify` call site is added or removed until
+  `tools/declassify.allow` is updated. It also runs Valgrind on a debug build
+  (opt-level 0, overflow checks and debug assertions on), and runs on AArch64,
+  where it skips asm-audit.
+- `tools/ct-audit` runs AEADs, ciphers, ChaCha20, Poly1305, CMAC and GMAC on
+  lengths around block boundaries, and opens a forged tag for every AEAD.
 
 ### Security
 
+- Overflow checks no longer put branches on secrets. The vendored fiat-crypto
+  arithmetic is rewritten to `wrapping_*` operations by `tools/fiat-wrap.py`
+  (equal on every input, as fiat proves none overflows; byte-identical machine
+  code at opt-level 3). With `overflow-checks = true`, the original code had
+  95 conditional branches in the straight-line kernels and over 1000
+  secret-dependent jumps under Valgrind; `scripts/ct.sh` now audits that
+  build.
+- Panic freedom is now proven with overflow checks on too, so the requirement
+  to keep them off is gone. About 30 loops counted public lengths with
+  `enumerate`, `step_by` or open ranges, and a few RSA shifts had a variable
+  amount; each kept an overflow branch the optimiser couldn't remove. They are
+  bounded ranges and masked shifts now. None could overflow.
+- KWP unwrap no longer branches on the unwrapped length in debug builds: the
+  padding mask's shift had an overflow check. Found by the new debug-build
+  Valgrind run.
+- `tools/panic-audit` now calls every public function and trait-impl method.
+  About 250 were never called, among them `Drop` and `TryFrom` impls, every
+  `Debug` impl, `cmac::sign`, `poly1305::verify`, `Ed25519KeyPair::generate`
+  and `cpu::aes()`. None turned out to panic.
 - Public calls that handle private keys no longer leave copies of them in dead
   stack. Whole ML-KEM, ML-DSA, SLH-DSA, RSA and AES keys survived `drop` in
   moved-from slots, and a working ML-KEM key could be recovered from a dump.

@@ -39,7 +39,7 @@ use crate::polyval::x86::{
 /// Lane `j` holds `j` in its low 32 bits.
 fn lane_offsets<const W: usize>() -> [Block; W] {
     let mut out = [[0; 16]; W];
-    for (j, block) in (0u32..).zip(out.iter_mut()) {
+    for (j, block) in (0..=u32::MAX).zip(out.iter_mut()) {
         block[..4].copy_from_slice(&j.to_le_bytes());
     }
     out
@@ -154,7 +154,7 @@ macro_rules! kernels {
                 batch(&mut state, singles.len(), &encrypt);
                 // Lane by lane over all eight, so that the state stays in
                 // registers (see `bulk!`).
-                for (i, s) in state.iter().enumerate() {
+                for (i, s) in (0..state.len()).zip(&state) {
                     if let Some(chunk) = singles.get_mut(i) {
                         *chunk = $store($xor($load(chunk), *s));
                     }
@@ -247,7 +247,7 @@ macro_rules! kernels {
                 let mut tweaks = [$zero(); 8];
                 let mut state = [$zero(); 8];
                 // Lane by lane over all eight (see `bulk!`).
-                for (i, (s, tw)) in state.iter_mut().zip(tweaks.iter_mut()).enumerate() {
+                for (i, (s, tw)) in (0..state.len()).zip(state.iter_mut().zip(tweaks.iter_mut())) {
                     if let Some(chunk) = singles.get(i) {
                         *tw = t;
                         t = advance(t);
@@ -255,7 +255,7 @@ macro_rules! kernels {
                     }
                 }
                 batch(&mut state, singles.len(), &cipher);
-                for (i, (s, tw)) in state.iter().zip(tweaks.iter()).enumerate() {
+                for (i, (s, tw)) in (0..state.len()).zip(state.iter().zip(tweaks.iter())) {
                     if let Some(chunk) = singles.get_mut(i) {
                         *chunk = $store($xor(*s, *tw));
                     }
@@ -518,7 +518,7 @@ macro_rules! kernels {
                     }
                 };
                 batch(&mut state, singles.len(), &encrypt);
-                for (i, s) in state.iter().enumerate() {
+                for (i, s) in (0..state.len()).zip(&state) {
                     if let Some(chunk) = singles.get_mut(i) {
                         *chunk = $store($xor($load(chunk), *s));
                     }

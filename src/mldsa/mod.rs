@@ -259,7 +259,8 @@ fn expand_a<const K: usize, const L: usize>(rho: &[u8]) -> [[Poly; L]; K] {
 
 /// `f[j] = RejBoundedPoly(ρ' || first + j)`, in Algorithm 33, `ExpandS`.
 fn expand_s(rho_prime: &[u8], first: usize, f: &mut [Poly], eta: i32) {
-    for (start, f) in (first..).step_by(WAYS).zip(f.chunks_mut(WAYS)) {
+    for (j, f) in (0..f.len()).step_by(WAYS).zip(f.chunks_mut(WAYS)) {
+        let start = first.wrapping_add(j);
         let mut seeds = seeds::<66>(rho_prime, |lane| index(start.wrapping_add(lane)));
         poly::rej_bounded_polys(f, seeds.each_ref().map(<[u8; 66]>::as_slice), eta);
         seeds.as_flattened_mut().zeroize();
@@ -269,7 +270,8 @@ fn expand_s(rho_prime: &[u8], first: usize, f: &mut [Poly], eta: i32) {
 /// Algorithm 34, `ExpandMask`, with its first nonce `kappa`.
 fn expand_mask(p: &Params, rho2: &[u8], kappa: u16, y: &mut [Poly]) {
     let len = poly_len(p.gamma1_bits.wrapping_add(1));
-    for (start, y) in (usize::from(kappa)..).step_by(WAYS).zip(y.chunks_mut(WAYS)) {
+    for (j, y) in (0..y.len()).step_by(WAYS).zip(y.chunks_mut(WAYS)) {
+        let start = usize::from(kappa).wrapping_add(j);
         let mut seeds = seeds::<66>(rho2, |lane| index(start.wrapping_add(lane)));
         let mut prf = parallel::Sponge::<WAYS, RATE_256>::new();
         prf.update(seeds.each_ref().map(<[u8; 66]>::as_slice));

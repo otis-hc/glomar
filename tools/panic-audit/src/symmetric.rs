@@ -1,6 +1,6 @@
 //! Digests, MACs, KDFs, ciphers and key wrap.
 
-use crate::{Buffer, opaque_len, opaque_slice};
+use crate::{Buffer, debug, opaque_len, opaque_slice};
 use core::hint::black_box;
 use core::num::NonZeroU32;
 use glomar::aead::{self, Nonce, UnboundKey, chacha20_poly1305_openssh as openssh, quic};
@@ -36,7 +36,11 @@ pub(super) fn exercise_digest() {
         let mut ctx = Context::new(algorithm);
         ctx.update(opaque_slice(&data));
         ctx.update(opaque_slice(&data));
-        let _ = black_box(ctx.finish().as_ref().len());
+        debug(&ctx);
+        let _ = black_box(ctx.algorithm());
+        let digest = ctx.finish();
+        debug(&digest);
+        let _ = black_box((digest.algorithm(), digest.as_ref().len()));
         let _ = black_box(algorithm.chaining_len());
         let _ =
             black_box(digest::Digest::import_less_safe(opaque_len(&data, 32), algorithm).is_ok());
@@ -44,7 +48,11 @@ pub(super) fn exercise_digest() {
     for algorithm in [&digest::SHAKE128, &digest::SHAKE256] {
         let mut xof = XofContext::new(black_box(algorithm));
         xof.update(opaque_slice(&data));
+        debug(&xof);
+        let _ = black_box(xof.algorithm());
         let mut reader = xof.finish();
+        debug(&reader);
+        let _ = black_box(reader.algorithm());
         let mut out = [0u8; 300];
         reader.squeeze(
             black_box(&mut out)
@@ -94,11 +102,14 @@ pub(super) fn exercise_hmac_hkdf() {
         let (mac, kdf) = (black_box(mac), black_box(kdf));
         // Keys longer than any block are hashed.
         let key = hmac::Key::new(mac, opaque_len(&data, 211));
+        debug(&key);
         let tag = hmac::sign(&key, opaque_slice(&data));
+        debug(&tag);
         let _ = black_box(hmac::verify(&key, opaque_slice(&data), opaque_slice(&data)));
         let _ = black_box(hmac::verify(&key, opaque_slice(&data), tag.as_ref()));
         let mut ctx = hmac::Context::with_key(&key);
         ctx.update(opaque_slice(&data));
+        debug(&ctx);
         let _ = black_box(ctx.sign());
         let _ = black_box(hmac::Key::generate(mac, &rng).is_ok());
         let mut out = [0u8; 300];
@@ -110,11 +121,15 @@ pub(super) fn exercise_hmac_hkdf() {
         drop(black_box(
             hkdf::Salt::none(kdf).extract(opaque_slice(&data)),
         ));
-        let prk = hkdf::Salt::new(kdf, opaque_slice(&data)).extract(opaque_slice(&data));
+        let salt = hkdf::Salt::new(kdf, opaque_slice(&data));
+        let _ = black_box(salt.algorithm());
+        let prk = salt.extract(opaque_slice(&data));
         let info = [opaque_slice(&data)];
         let mut out = [0u8; 300];
         // Any requested and output length: refused, not a panic.
         if let Ok(okm) = prk.expand(&info, Len(black_box(257))) {
+            debug(&okm);
+            let _ = black_box(okm.len().0);
             let _ = black_box(
                 okm.fill(
                     black_box(&mut out)
@@ -128,6 +143,9 @@ pub(super) fn exercise_hmac_hkdf() {
         }
         if let Ok(okm) = prk.expand(&info, kdf) {
             drop(black_box(hkdf::Prk::from(okm)));
+        }
+        if let Ok(okm) = prk.expand(&info, kdf) {
+            drop(black_box(hkdf::Salt::from(okm)));
         }
         if let Ok(okm) = prk.expand(&info, mac) {
             drop(black_box(hmac::Key::from(okm)));
@@ -188,8 +206,11 @@ pub(super) fn exercise_pbkdf2_openssh_quic() {
         .get_mut(..black_box(3))
         .unwrap_or_default();
     let mut tag = black_box([0u8; openssh::TAG_LEN]);
-    openssh::SealingKey::new(&key).seal_in_place(sequence_number, packet, &mut tag);
+    let sealing = openssh::SealingKey::new(&key);
+    debug(&sealing);
+    sealing.seal_in_place(sequence_number, packet, &mut tag);
     let opening = openssh::OpeningKey::new(&key);
+    debug(&opening);
     let _ = black_box(opening.decrypt_packet_length(sequence_number, black_box([0; 4])));
     let _ = black_box(opening.open_in_place(sequence_number, packet, &tag).is_ok());
 
@@ -197,7 +218,9 @@ pub(super) fn exercise_pbkdf2_openssh_quic() {
     for algorithm in [&quic::AES_128, &quic::AES_256, &quic::CHACHA20] {
         let algorithm = black_box(algorithm);
         let _ = black_box((algorithm.key_len(), algorithm.sample_len()));
+        debug(algorithm);
         if let Ok(key) = quic::HeaderProtectionKey::new(algorithm, opaque_len(&data, 32)) {
+            debug(&key);
             let _ = black_box(key.new_mask(opaque_slice(&data)));
             let _ = black_box(key.algorithm());
         }
@@ -229,6 +252,11 @@ pub(super) fn exercise_cipher() {
             iv::FixedLength::try_from(opaque_len(&data, 16))
                 .map_or(EncryptionContext::None, EncryptionContext::Iv128)
         };
+        cipher_context(context());
+        if let Ok(k) = key() {
+            debug(&k);
+            let _ = black_box(k.algorithm());
+        }
         let modes: [Pair; 5] = [
             (EncryptingKey::ctr, DecryptingKey::ctr),
             (EncryptingKey::cfb128, DecryptingKey::cfb128),
@@ -242,10 +270,14 @@ pub(super) fn exercise_cipher() {
                 .get_mut(..black_box(131))
                 .unwrap_or_default();
             if let Ok(Ok(k)) = key().map(encrypting) {
+                debug(&k);
+                let _ = black_box((k.algorithm(), k.mode()));
                 let _ = black_box(k.less_safe_encrypt(buf, context()));
                 let _ = black_box(k.encrypt(buf));
             }
             if let Ok(Ok(k)) = key().map(decrypting) {
+                debug(&k);
+                let _ = black_box((k.algorithm(), k.mode()));
                 let _ = black_box(k.decrypt(buf, context().into()));
             }
         }
@@ -254,6 +286,8 @@ pub(super) fn exercise_cipher() {
             PaddedBlockEncryptingKey::ecb_pkcs7,
         ] {
             if let Ok(Ok(k)) = key().map(padded) {
+                debug(&k);
+                let _ = black_box((k.algorithm(), k.mode()));
                 let mut buffer = Buffer {
                     bytes: [0x5a; 400],
                     len: black_box(137),
@@ -267,12 +301,31 @@ pub(super) fn exercise_cipher() {
             PaddedBlockDecryptingKey::cbc_iso10126,
         ] {
             if let Ok(Ok(k)) = key().map(padded) {
+                debug(&k);
+                let _ = black_box((k.algorithm(), k.mode()));
                 let mut in_out = data;
                 let _ = black_box(k.decrypt(black_box(&mut in_out[..]), context().into()));
             }
         }
         streaming_cipher(&key, &context, &data);
     }
+}
+
+/// Both contexts through their conversions, and IVs through theirs.
+fn cipher_context(context: EncryptionContext) {
+    debug(&context);
+    let _ = black_box(<&[u8]>::try_from(&context).map(<[u8]>::len));
+    let decryption = cipher::DecryptionContext::from(context);
+    debug(&decryption);
+    let _ = black_box(<&[u8]>::try_from(&decryption).map(<[u8]>::len));
+    black_box(EncryptionContext::from(decryption));
+    if let Ok(iv) = iv::FixedLength::<16>::new() {
+        debug(&iv);
+        let _ = black_box((iv.size(), iv.as_ref().len()));
+        let _ = black_box(<[u8; 16]>::try_from(iv));
+    }
+    black_box(iv::FixedLength::from(black_box([0u8; 16])));
+    black_box(iv::FixedLength::from(black_box(&[0u8; 16])));
 }
 
 /// Every streaming mode, with pieces and output buffers of opaque lengths.
@@ -316,7 +369,9 @@ fn streaming_cipher(
     for k in encrypting {
         let Ok(mut k) = k else { continue };
         let _ = black_box((k.mode(), k.algorithm()));
+        debug(&k);
         if let Ok(mut update) = k.update(piece, out) {
+            debug(&update);
             let _ = black_box((update.written().len(), update.remainder().len()));
             let _ = black_box(update.remainder_mut().len());
         }
@@ -328,6 +383,7 @@ fn streaming_cipher(
             continue;
         };
         let _ = black_box((k.mode(), k.algorithm()));
+        debug(&k);
         let _ = black_box(k.update(piece, out).map(|u| u.written().len()));
         let _ = black_box(k.less_safe_update(piece, out).map(|u| u.written().len()));
         let _ = black_box(k.finish(out).map(|u| u.written().len()));
@@ -338,9 +394,16 @@ pub(super) fn exercise_mac_and_wrap() {
     let data = [0x5au8; 300];
     for algorithm in [cmac::AES_128, cmac::AES_192, cmac::AES_256] {
         if let Ok(key) = cmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
+            debug(&key);
+            let _ = black_box(key.algorithm());
             let mut ctx = cmac::Context::with_key(&key);
             let _ = black_box(ctx.update(opaque_slice(&data)));
+            debug(&ctx);
             let _ = black_box(ctx.clone().sign());
+            if let Ok(tag) = cmac::sign(&key, opaque_slice(&data)) {
+                debug(&tag);
+                let _ = black_box(tag.as_ref().len());
+            }
             let _ = black_box(ctx.verify(opaque_len(&data, 16)));
             let mut out = [0u8; 300];
             let out = black_box(&mut out)
@@ -355,9 +418,62 @@ pub(super) fn exercise_mac_and_wrap() {
         }
         let _ = black_box(cmac::Key::generate(algorithm).is_ok());
     }
+    for algorithm in [gmac::AES_128, gmac::AES_192, gmac::AES_256] {
+        let _ = black_box((algorithm.key_len(), algorithm.tag_len()));
+        if let Ok(key) = gmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
+            let _ = black_box(key.algorithm());
+            debug(&key);
+            let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
+            if let Ok(Ok(tag)) = nonce().map(|n| gmac::sign(&key, n, opaque_slice(&data))) {
+                debug(&tag);
+                let _ = black_box(tag.as_ref().len());
+            }
+            if let Ok(n) = nonce() {
+                let _ = black_box(gmac::verify(
+                    &key,
+                    n,
+                    opaque_slice(&data),
+                    opaque_len(&data, 16),
+                ));
+            }
+        }
+    }
+    let rng = SystemRandom::new();
+    for algorithm in [&kmac::KMAC128, &kmac::KMAC256] {
+        let key = kmac::Key::new(
+            black_box(algorithm),
+            opaque_slice(&data),
+            opaque_len(&data, 9),
+        );
+        let _ = black_box((key.algorithm(), algorithm.key_len()));
+        debug(&key);
+        let mut tag = [0u8; 300];
+        let tag = black_box(&mut tag[..])
+            .get_mut(..black_box(33))
+            .unwrap_or_default();
+        let _ = black_box(kmac::sign(&key, opaque_slice(&data), tag));
+        let _ = black_box(kmac::verify(
+            &key,
+            opaque_slice(&data),
+            opaque_len(&data, 3),
+        ));
+        let mut ctx = kmac::Context::with_key(&key);
+        ctx.update(opaque_slice(&data));
+        debug(&ctx);
+        let _ = black_box(ctx.clone().verify(opaque_len(&data, 77)));
+        let _ = black_box(ctx.clone().sign(tag));
+        ctx.finish_xof().squeeze(tag);
+        let _ = black_box(kmac::Key::generate(algorithm, b"", &rng).is_ok());
+    }
+}
+
+pub(super) fn exercise_key_wrap() {
+    let data = [0x5au8; 300];
     for cipher in [&key_wrap::AES_128, &key_wrap::AES_192, &key_wrap::AES_256] {
+        debug(cipher);
         let mut out = [0u8; 300];
         if let Ok(kek) = AesKek::new(black_box(cipher), opaque_len(&data, 16)) {
+            debug(&kek);
             let _ = black_box(
                 kek.wrap(opaque_len(&data, 40), black_box(&mut out[..]))
                     .is_ok(),
@@ -382,49 +498,6 @@ pub(super) fn exercise_mac_and_wrap() {
             );
         }
     }
-    for algorithm in [gmac::AES_128, gmac::AES_192, gmac::AES_256] {
-        let _ = black_box((algorithm.key_len(), algorithm.tag_len()));
-        if let Ok(key) = gmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
-            let _ = black_box(key.algorithm());
-            let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
-            if let Ok(n) = nonce() {
-                let _ = black_box(gmac::sign(&key, n, opaque_slice(&data)));
-            }
-            if let Ok(n) = nonce() {
-                let _ = black_box(gmac::verify(
-                    &key,
-                    n,
-                    opaque_slice(&data),
-                    opaque_len(&data, 16),
-                ));
-            }
-        }
-    }
-    let rng = SystemRandom::new();
-    for algorithm in [&kmac::KMAC128, &kmac::KMAC256] {
-        let key = kmac::Key::new(
-            black_box(algorithm),
-            opaque_slice(&data),
-            opaque_len(&data, 9),
-        );
-        let _ = black_box((key.algorithm(), algorithm.key_len()));
-        let mut tag = [0u8; 300];
-        let tag = black_box(&mut tag[..])
-            .get_mut(..black_box(33))
-            .unwrap_or_default();
-        let _ = black_box(kmac::sign(&key, opaque_slice(&data), tag));
-        let _ = black_box(kmac::verify(
-            &key,
-            opaque_slice(&data),
-            opaque_len(&data, 3),
-        ));
-        let mut ctx = kmac::Context::with_key(&key);
-        ctx.update(opaque_slice(&data));
-        let _ = black_box(ctx.clone().verify(opaque_len(&data, 77)));
-        let _ = black_box(ctx.clone().sign(tag));
-        ctx.finish_xof().squeeze(tag);
-        let _ = black_box(kmac::Key::generate(algorithm, b"", &rng).is_ok());
-    }
 }
 
 /// Inputs and outputs of opaque, possibly unequal, lengths.
@@ -438,7 +511,11 @@ pub(super) fn exercise_parallel_xof() {
             opaque_len(&data, 211),
             opaque_len(&data, 137),
         ]));
+        debug(&four);
+        let _ = black_box(four.algorithm());
         let mut reader = four.finish();
+        debug(&reader);
+        let _ = black_box(reader.algorithm());
         let mut out = [[0u8; 300]; 4];
         let [a, b, c, d] = &mut out;
         let _ = black_box(
@@ -497,6 +574,7 @@ pub(super) fn exercise_kdf() {
     ] {
         if let Some(alg) = kdf::get_kbkdf_ctr_hmac_algorithm(black_box(kb)) {
             let _ = black_box(alg.id());
+            debug(alg);
             let _ = black_box(kdf::kbkdf_ctr_hmac(
                 alg,
                 opaque_slice(&data),
@@ -506,6 +584,7 @@ pub(super) fn exercise_kdf() {
         }
         if let Some(alg) = kdf::get_sskdf_digest_algorithm(black_box(sd)) {
             let _ = black_box(alg.id());
+            debug(alg);
             let _ = black_box(kdf::sskdf_digest(
                 alg,
                 opaque_slice(&data),
@@ -515,6 +594,7 @@ pub(super) fn exercise_kdf() {
         }
         if let Some(alg) = kdf::get_sskdf_hmac_algorithm(black_box(sh)) {
             let _ = black_box(alg.id());
+            debug(alg);
             let _ = black_box(kdf::sskdf_hmac(
                 alg,
                 opaque_slice(&data),
@@ -527,6 +607,7 @@ pub(super) fn exercise_kdf() {
     for alg in [&tls_prf::P_SHA256, &tls_prf::P_SHA384, &tls_prf::P_SHA512] {
         let secret = || tls_prf::Secret::new(black_box(alg), opaque_slice(&data));
         if let Ok(s) = secret() {
+            debug(&s);
             let derived = s.derive(opaque_len(&data, 13), opaque_slice(&data), black_box(48));
             let _ = black_box(derived.map(<[u8; 48]>::try_from));
         }

@@ -406,7 +406,7 @@ impl KeyPair {
         let excess = (k << 3).saturating_sub(self.public.bits);
         for _ in 0..64 {
             crate::rand::fill(bytes).ok()?;
-            *bytes.first_mut()? &= 0xff >> excess;
+            *bytes.first_mut()? &= 0xff >> (excess & 7);
             let r = Secret(words_from_be::<N_LIMBS>(bytes));
             bytes.zeroize();
             if !n.contains(&r.0).declassify() {

@@ -253,7 +253,7 @@ fn counter_mode(
     if output.is_empty() || u32::try_from(blocks).is_err() {
         return Err(Unspecified);
     }
-    for (counter, out) in (1u32..).zip(output.chunks_mut(block_len)) {
+    for (counter, out) in (1..=u32::MAX).zip(output.chunks_mut(block_len)) {
         block(counter.to_be_bytes(), out);
     }
     Ok(())

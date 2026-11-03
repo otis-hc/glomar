@@ -117,7 +117,7 @@ pub(crate) fn gcd(u: &mut [u64], v: &mut [u64]) -> u64 {
 pub(crate) fn shr_secret(x: &mut [u64], shift: u64, bits_of_shift: u32) {
     let mut tmp = [0; MAX_LIMBS];
     let tmp = tmp.get_mut(..x.len()).unwrap_or_default();
-    for b in 0..bits_of_shift {
+    for b in 0..bits_of_shift.min(usize::BITS) {
         let amount = 1usize << b;
         let (limbs, bits) = (amount >> 6, amount & 63);
         for (i, t) in tmp.iter_mut().enumerate() {

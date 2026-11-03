@@ -70,7 +70,7 @@ fn sub_word_aese(word: u32) -> u32 {
 fn inverse_keys(enc: &[Block; MAX_ROUNDS + 1], rounds: usize) -> [Block; MAX_ROUNDS + 1] {
     let mut dec = [[0; 16]; MAX_ROUNDS + 1];
     let used = enc.get(..=rounds).unwrap_or_default();
-    for (i, (d, e)) in dec.iter_mut().zip(used.iter().rev()).enumerate() {
+    for (i, (d, e)) in (0..dec.len()).zip(dec.iter_mut().zip(used.iter().rev())) {
         *d = if i == 0 || i == rounds {
             *e
         } else {

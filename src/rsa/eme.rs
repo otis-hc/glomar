@@ -74,7 +74,7 @@ pub(crate) fn oaep_decode(
     let expected = digest::digest(algorithm, label);
     // The first nonzero byte after `lHash` must be 0x01.
     let (mut looking, mut bad, mut index) = (1u8, 0u8, 0usize);
-    for (i, &b) in rest.iter().enumerate() {
+    for (i, &b) in (0..rest.len()).zip(rest) {
         let (zero, one) = (Choice::equal(b, 0).bit(), Choice::equal(b, 1).bit());
         index |= i & usize_mask(looking & one);
         bad |= looking & ((zero | one) ^ 1);
@@ -118,7 +118,7 @@ pub(super) fn pkcs1_encode(
 /// message starts.
 pub(crate) fn pkcs1_decode(em: &[u8]) -> (Choice, usize) {
     let (mut looking, mut index) = (1u8, 0usize);
-    for (i, &b) in em.iter().enumerate().skip(2) {
+    for (i, &b) in (0..em.len()).zip(em).skip(2) {
         let zero = Choice::equal(b, 0).bit();
         index |= i & usize_mask(looking & zero);
         looking &= zero ^ 1;
@@ -154,7 +154,7 @@ pub(crate) fn pkcs1_decode_implicit(em: &mut [u8], kdk: &[u8; KDK_LEN]) -> usize
     let max = k.saturating_sub(10);
     let mut mask = max;
     for shift in [1, 2, 4, 8] {
-        mask |= mask >> shift;
+        mask |= mask.wrapping_shr(shift);
     }
     let mut synthetic_len = 0;
     for pair in lengths.as_chunks::<2>().0 {
@@ -186,7 +186,7 @@ pub(crate) const KDK_LEN: usize = 32;
 fn irprf(kdk: &[u8; KDK_LEN], label: &[u8], out: &mut [u8]) {
     let key = hmac::Key::unscrubbed(hmac::HMAC_SHA256, kdk);
     let bits = u16::try_from(out.len().saturating_mul(8)).unwrap_or(u16::MAX);
-    for (i, chunk) in (0u16..).zip(out.chunks_mut(KDK_LEN)) {
+    for (i, chunk) in (0..=u16::MAX).zip(out.chunks_mut(KDK_LEN)) {
         let mut ctx = hmac::Context::start(&key);
         ctx.absorb(&i.to_be_bytes());
         ctx.absorb(label);

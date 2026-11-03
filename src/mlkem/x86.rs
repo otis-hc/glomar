@@ -102,7 +102,7 @@ fn inner_product_avx2(a: &[Poly], b: &[Poly]) -> Poly {
     };
     let mut f = [0; N];
     let pairs = f.as_chunks_mut::<16>().0.as_chunks_mut::<2>().0;
-    for (j, (out, gamma)) in pairs.iter_mut().zip(&GAMMA_ROWS).enumerate() {
+    for (j, (out, gamma)) in (0..GAMMA_ROWS.len()).zip(pairs.iter_mut().zip(&GAMMA_ROWS)) {
         let gamma = load_i16x16(gamma);
         let mut acc = [_mm256_setzero_si256(); 4];
         for (a, b) in a.iter().zip(b) {

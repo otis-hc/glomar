@@ -1,12 +1,13 @@
 //! Key agreement, signatures, RSA, KEMs and HPKE.
 
-use crate::{junk_digest, opaque_len, opaque_slice};
+use crate::{Buffer, debug, encoded, junk_digest, opaque_len, opaque_slice};
 use core::hint::black_box;
 use glomar::agreement::{self, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey};
 use glomar::digest::{self};
 use glomar::encoding::{
-    AsBigEndian, AsDer, Curve25519SeedBin, EcPrivateKeyBin, EcPrivateKeyRfc5915Der,
-    EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, Pkcs8V1Der, PublicKeyX509Der,
+    AsBigEndian, AsDer, Curve448SeedBin, Curve25519SeedBin, EcPrivateKeyBin,
+    EcPrivateKeyRfc5915Der, EcPublicKeyCompressedBin, EcPublicKeyUncompressedBin, Pkcs8V1Der,
+    Pkcs8V2Der, PublicKeyX509Der,
 };
 use glomar::rand::{SecureRandom, SystemRandom};
 use glomar::rsa;
@@ -24,10 +25,16 @@ pub(super) fn exercise_agreement() {
         &agreement::ECDH_P521,
         &agreement::ECDH_P256K1,
     ] {
+        debug(algorithm);
+        let _ = black_box(algorithm.public_key_len());
         let Ok(key) = EphemeralPrivateKey::generate(black_box(algorithm), &rng) else {
             return;
         };
-        let _ = black_box(key.compute_public_key());
+        debug(&key);
+        if let Ok(public) = key.compute_public_key() {
+            debug(&public);
+            let _ = black_box((public.algorithm(), public.as_ref().len()));
+        }
         let _ = black_box(key.algorithm());
 
         // Any length and contents: malformed peers must fail, not panic.
@@ -35,6 +42,8 @@ pub(super) fn exercise_agreement() {
         let peer_len = black_box(65);
         let peer =
             UnparsedPublicKey::new(algorithm, peer_bytes.get(..peer_len).unwrap_or_default());
+        debug(&peer);
+        let _ = black_box((peer.algorithm(), peer.bytes().len(), peer.as_ref().len()));
         let _ = black_box(agreement::agree_ephemeral(key, &peer, |secret| {
             black_box(secret.first().copied())
         }));
@@ -50,21 +59,22 @@ fn reusable_agreement(algorithm: &'static agreement::Algorithm, junk: &[u8; 140]
         return;
     };
     let _ = black_box(key.algorithm());
-    let rfc5915: Result<EcPrivateKeyRfc5915Der<'_>, _> = key.as_der();
-    let pkcs8: Result<Pkcs8V1Der<'_>, _> = key.as_der();
-    let be: Result<EcPrivateKeyBin<'_>, _> = key.as_be_bytes();
-    let seed: Result<Curve25519SeedBin<'_>, _> = key.as_be_bytes();
-    let _ = black_box((rfc5915.is_ok(), pkcs8.is_ok(), be.is_ok(), seed.is_ok()));
+    debug(&key);
+    encoded::<EcPrivateKeyRfc5915Der<'_>>(key.as_der());
+    encoded::<Pkcs8V1Der<'_>>(key.as_der());
+    encoded::<EcPrivateKeyBin<'_>>(key.as_be_bytes());
+    encoded::<Curve25519SeedBin<'_>>(key.as_be_bytes());
+    encoded::<Curve448SeedBin<'_>>(key.as_be_bytes());
     let Ok(public) = key.compute_public_key() else {
         return;
     };
-    let spki: Result<PublicKeyX509Der<'_>, _> = public.as_der();
-    let compressed: Result<EcPublicKeyCompressedBin<'_>, _> = public.as_be_bytes();
-    let uncompressed: Result<EcPublicKeyUncompressedBin<'_>, _> = public.as_be_bytes();
-    let _ = black_box((spki.is_ok(), compressed.is_ok(), uncompressed.is_ok()));
+    encoded::<PublicKeyX509Der<'_>>(public.as_der());
+    encoded::<EcPublicKeyCompressedBin<'_>>(public.as_be_bytes());
+    encoded::<EcPublicKeyUncompressedBin<'_>>(public.as_be_bytes());
     // Every point form and SPKI, and junk of any length, through the parser.
     let peer = UnparsedPublicKey::new(algorithm, opaque(33));
     if let Ok(parsed) = agreement::ParsedPublicKey::try_from(&peer) {
+        debug(&parsed);
         let _ = black_box((parsed.format(), parsed.alg(), parsed.as_ref().len()));
         let _ = black_box(agreement::agree(&key, parsed, (), |s| Ok(s.len())));
     }
@@ -76,6 +86,7 @@ pub(super) fn exercise_signature() {
     let junk = [0x5au8; 300];
     eddsa::<Ed25519KeyPair>(&signature::ED25519);
     eddsa::<Ed448KeyPair>(&signature::ED448);
+    eddsa_seeds();
 
     for alg in [
         &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -88,7 +99,9 @@ pub(super) fn exercise_signature() {
         &signature::ECDSA_P256K1_SHA256_ASN1_SIGNING,
     ] {
         let alg = black_box(alg);
+        let _ = black_box(*alg == signature::ECDSA_P256_SHA256_ASN1_SIGNING);
         let _ = black_box(EcdsaKeyPair::from_pkcs8(alg, opaque_slice(&junk), &rng).is_ok());
+        let _ = black_box(EcdsaKeyPair::from_private_key(alg, opaque_slice(&junk)).is_ok());
         let _ = black_box(
             EcdsaKeyPair::from_private_key_and_public_key(
                 alg,
@@ -107,26 +120,32 @@ pub(super) fn exercise_signature() {
         let Ok(sig) = key_pair.sign(&rng, opaque_slice(&junk)) else {
             return;
         };
+        debug(&sig);
+        debug(&key_pair);
+        let _ = black_box(key_pair.sign_digest(&junk_digest(&junk)).is_ok());
         let _ = black_box(key_pair.algorithm());
         let _ = black_box(EcdsaKeyPair::from_private_key_der(alg, opaque_slice(&junk)).is_ok());
         let _ = black_box(EcdsaKeyPair::generate(alg).is_ok());
         let _ = black_box(key_pair.to_pkcs8v1().map(|doc| doc.as_ref().len()));
         let private = key_pair.private_key();
+        debug(&private);
         let rfc5915: Result<EcPrivateKeyRfc5915Der<'_>, _> = private.as_der();
         if let Ok(der) = rfc5915 {
             let _ =
                 black_box(EcdsaKeyPair::from_private_key_der(alg, black_box(der.as_ref())).is_ok());
         }
-        let d: Result<EcPrivateKeyBin<'_>, _> = private.as_be_bytes();
-        let _ = black_box(d.map(|d| d.as_ref().len()));
+        encoded::<EcPrivateKeyBin<'_>>(private.as_be_bytes());
         let public = key_pair.public_key();
-        let compressed: Result<EcPublicKeyCompressedBin<'_>, _> = public.as_be_bytes();
-        let uncompressed: Result<EcPublicKeyUncompressedBin<'_>, _> = public.as_be_bytes();
-        let _ = black_box((compressed.is_ok(), uncompressed.is_ok()));
+        debug(public);
+        let _ = black_box(public == key_pair.public_key());
+        encoded::<EcPublicKeyCompressedBin<'_>>(public.as_be_bytes());
+        encoded::<EcPublicKeyUncompressedBin<'_>>(public.as_be_bytes());
         if let Ok(spki) = public.as_der() {
             parsed(&**alg, spki.as_ref(), &junk);
         }
         let peer = signature::UnparsedPublicKey::new(&**alg, key_pair.public_key().as_ref());
+        debug(&peer);
+        let _ = black_box((peer.algorithm(), peer.as_ref().len()));
         let _ = black_box(peer.verify(opaque_slice(&junk), black_box(sig.as_ref())));
         let bad = signature::UnparsedPublicKey::new(&**alg, opaque_slice(&junk));
         let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
@@ -136,6 +155,7 @@ pub(super) fn exercise_signature() {
         &signature::ECDSA_P256_SHA384_ASN1,
         &signature::ECDSA_P384_SHA256_ASN1,
     ] {
+        let _ = black_box(*black_box(alg) == signature::ECDSA_P256_SHA256_ASN1);
         let bad = signature::UnparsedPublicKey::new(black_box(alg), opaque_slice(&junk));
         let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
     }
@@ -158,6 +178,7 @@ pub(super) fn exercise_rsa() {
         &signature::RSA_PSS_2048_8192_SHA512,
     ] {
         let alg = black_box(alg);
+        let _ = black_box(*alg == signature::RSA_PSS_2048_8192_SHA256);
         parsed(alg, opaque_slice(&junk), &junk);
         let bad = signature::UnparsedPublicKey::new(alg, opaque_slice(&junk));
         let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
@@ -188,6 +209,7 @@ pub(super) fn exercise_rsa() {
         dQ: opaque_len(&junk, 128),
         qInv: opaque_len(&junk, 128),
     };
+    debug(&components);
     let rejected = RsaKeyPair::from_components(&components).map(|_| ());
     let _ = black_box(rejected.map_err(|e| e.description_()));
     let Ok(key_pair) = RsaKeyPair::from_pkcs8(opaque_slice(&junk)) else {
@@ -210,9 +232,22 @@ pub(super) fn exercise_rsa() {
     }
     let _ = black_box(key_pair.public().modulus_len());
     rsa_public_key(key_pair.public());
+    rsa_key_pair(&key_pair);
+    if let Ok(generated) = RsaKeyPair::generate(black_box(rsa::KeySize::Rsa2048)) {
+        rsa_key_pair(&generated);
+    }
+}
+
+fn rsa_key_pair(key_pair: &RsaKeyPair) {
+    debug(key_pair);
+    encoded::<Pkcs8V1Der<'_>>(key_pair.as_der());
+    let _ = black_box(KeyPair::public_key(key_pair).as_ref().len());
 }
 
 fn rsa_public_key(key: &rsa::PublicKey) {
+    debug(key);
+    let _ = black_box(key.as_ref().len());
+    black_box(rsa::PublicKeyComponents::<Buffer>::from(key));
     for value in [key.modulus(), key.exponent()] {
         let _ = black_box((value.first_byte(), value.big_endian_without_leading_zero()));
     }
@@ -220,14 +255,24 @@ fn rsa_public_key(key: &rsa::PublicKey) {
         n: key.modulus().big_endian_without_leading_zero(),
         e: key.exponent().big_endian_without_leading_zero(),
     };
+    debug(&components);
     let _ = black_box(components.as_der().map(|d| d.as_ref().len()));
     let encrypting: Result<rsa::PublicEncryptingKey, _> = components.try_into();
-    let _ = black_box(encrypting.map(|k| k.key_size_bytes()));
+    if let Ok(k) = encrypting {
+        public_encrypting_key(&k);
+    }
+}
+
+fn public_encrypting_key(key: &rsa::PublicEncryptingKey) {
+    debug(key);
+    let _ = black_box((key.key_size_bits(), key.key_size_bytes()));
+    encoded::<PublicKeyX509Der<'_>>(key.as_der());
 }
 
 pub(super) fn exercise_rsa_encryption() {
     let junk = [0x5au8; 300];
     let mut out = [0u8; 1024];
+    let _ = black_box(rsa::PrivateDecryptingKey::from_pkcs8(opaque_slice(&junk)).is_ok());
     if let Ok(public) = rsa::PublicEncryptingKey::from_der(opaque_slice(&junk)) {
         if let Ok(oaep) = rsa::OaepPublicEncryptingKey::new(public.clone()) {
             let alg = black_box(&rsa::OAEP_SHA256_MGF1SHA256);
@@ -236,6 +281,7 @@ pub(super) fn exercise_rsa_encryption() {
                 oaep.max_plaintext_size(alg),
                 alg.id(),
             ));
+            let _ = black_box((oaep.key_size_bits(), oaep.key_size_bytes()));
             let _ = black_box(
                 oaep.encrypt(alg, opaque_slice(&junk), &mut out, None)
                     .is_ok(),
@@ -243,6 +289,7 @@ pub(super) fn exercise_rsa_encryption() {
         }
         if let Ok(pkcs1) = rsa::Pkcs1PublicEncryptingKey::new(public) {
             let _ = black_box((pkcs1.ciphertext_size(), pkcs1.max_plaintext_size()));
+            let _ = black_box((pkcs1.key_size_bits(), pkcs1.key_size_bytes()));
             let _ = black_box(pkcs1.encrypt(opaque_slice(&junk), &mut out).is_ok());
         }
     }
@@ -250,9 +297,15 @@ pub(super) fn exercise_rsa_encryption() {
     let Ok(private) = rsa::PrivateDecryptingKey::generate(size) else {
         return;
     };
+    debug(&private);
+    let _ = black_box((private.key_size_bits(), private.key_size_bytes()));
+    encoded::<Pkcs8V1Der<'_>>(private.as_der());
+    public_encrypting_key(&private.public_key());
     let mut ciphertext = [0u8; 256];
     let label = Some(opaque_slice(&junk));
     if let Ok(oaep) = rsa::OaepPrivateDecryptingKey::new(private.clone()) {
+        let _ = black_box((oaep.key_size_bits(), oaep.key_size_bytes()));
+        let _ = black_box(oaep.min_output_size());
         let alg = black_box(&rsa::OAEP_SHA512_MGF1SHA512);
         let _ = black_box(
             oaep.decrypt(alg, black_box(&ciphertext), &mut out, label)
@@ -337,6 +390,8 @@ fn eddsa<K: EdKeyPair<PublicKey = signature::PublicKey>>(
         return;
     };
     let sig = key_pair.sign(opaque_slice(&junk));
+    debug(&key_pair);
+    debug(key_pair.public_key());
     let _ = black_box(key_pair.try_sign(opaque_slice(&junk)).is_some());
     let _ = black_box(key_pair.to_pkcs8().map(|doc| doc.as_ref().len()));
     let _ = black_box(K::generate_pkcs8v1(&rng).is_some());
@@ -350,10 +405,31 @@ fn eddsa<K: EdKeyPair<PublicKey = signature::PublicKey>>(
     let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
 }
 
+/// What the `EdDSA` key pairs don't share: seeds, and their own constructors.
+fn eddsa_seeds() {
+    if let Ok(key_pair) = Ed25519KeyPair::generate() {
+        let _ = black_box(key_pair.to_pkcs8v1().map(|doc| doc.as_ref().len()));
+        encoded::<Pkcs8V1Der<'_>>(key_pair.as_der());
+        encoded::<Pkcs8V2Der<'_>>(key_pair.as_der());
+        if let Ok(seed) = key_pair.seed() {
+            debug(&seed);
+            encoded::<Curve25519SeedBin<'_>>(seed.as_be_bytes());
+        }
+    }
+    if let Ok(key_pair) = Ed448KeyPair::generate() {
+        let _ = black_box(key_pair.to_pkcs8v1().map(|doc| doc.as_ref().len()));
+        encoded::<Pkcs8V1Der<'_>>(key_pair.as_der());
+        encoded::<Pkcs8V2Der<'_>>(key_pair.as_der());
+        encoded(key_pair.seed_bytes());
+    }
+}
+
 /// [`ParsedPublicKey`] from `key` and from junk, and their encodings.
 fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], junk: &[u8; 300]) {
     for bytes in [black_box(key), opaque_slice(junk)] {
         if let Ok(parsed) = ParsedPublicKey::new(algorithm, bytes) {
+            debug(&parsed);
+            let _ = black_box((parsed.algorithm(), parsed.as_ref().len()));
             let _ = black_box(parsed.verify_sig(opaque_slice(junk), opaque_slice(junk)));
             let _ = black_box(parsed.verify_digest_sig(&junk_digest(junk), opaque_slice(junk)));
             let _ = black_box(parsed.as_der().map(|der| der.as_ref().len()));
@@ -371,6 +447,7 @@ pub(super) fn exercise_kem() {
     for alg in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024, &X_WING] {
         let alg = black_box(alg);
         black_box(alg.id());
+        debug(alg);
         let _ = black_box(EncapsulationKey::new(alg, black_box(&junk[..])).is_ok());
         let _ = black_box(DecapsulationKey::new(alg, black_box(&junk[..])).is_ok());
         let seed = junk.get(..alg.seed_len()).unwrap_or_default();
@@ -379,15 +456,19 @@ pub(super) fn exercise_kem() {
             return;
         };
         black_box(dk.algorithm());
-        let _ = black_box(dk.key_bytes().map(|b| b.as_ref().len()));
-        let _ = black_box(dk.seed_bytes().map(|b| b.as_ref().len()));
+        debug(&dk);
+        encoded(dk.key_bytes());
+        encoded(dk.seed_bytes());
         let Ok(ek) = dk.encapsulation_key() else {
             return;
         };
         black_box(ek.algorithm());
-        let _ = black_box(ek.key_bytes().map(|b| b.as_ref().len()));
+        debug(&ek);
+        encoded(ek.key_bytes());
         if let Ok((ct, secret)) = ek.encapsulate() {
             black_box(secret.as_ref());
+            debug(&secret);
+            debug(&ct);
             let ct = Ciphertext::from(black_box(ct.as_ref()));
             let _ = black_box(dk.decapsulate(ct).map(|s| s.as_ref().len()));
         }
@@ -401,6 +482,9 @@ pub(super) fn exercise_hpke() {
     let junk = [0x5au8; 1700];
     let mut buf = [0u8; 64];
     let psk = Psk::new(black_box(&junk[..32]), black_box(&junk[..4])).ok();
+    if let Some(psk) = &psk {
+        debug(psk);
+    }
     for kem in Kem::ALL {
         for kdf in Kdf::ALL {
             for aead in Aead::ALL {
@@ -413,15 +497,25 @@ pub(super) fn exercise_hpke() {
                 let Ok((public_key, private_key)) = suite.generate_key_pair() else {
                     return;
                 };
+                debug(&public_key);
+                debug(&private_key);
                 let Ok((enc, mut sender)) = suite.setup_sender(public_key.as_ref(), &junk, psk)
                 else {
                     return;
                 };
+                debug(&enc);
+                debug(&sender);
                 let _ = black_box(sender.export(black_box(&junk), black_box(&mut buf)));
                 let _ = black_box(sender.seal_in_place_separate_tag(&junk, black_box(&mut buf)));
+                let mut buffer = Buffer {
+                    bytes: [0x5a; 400],
+                    len: black_box(37),
+                };
+                let _ = black_box(sender.seal_in_place_append_tag(&junk, &mut buffer));
                 if let Ok(mut recipient) =
                     suite.setup_recipient(enc.as_ref(), private_key.as_ref(), &junk, psk)
                 {
+                    debug(&recipient);
                     let _ = black_box(recipient.export(&junk, black_box(&mut buf)));
                     let _ = black_box(recipient.open_in_place(&junk, black_box(&mut buf)).is_ok());
                 }
@@ -503,14 +597,17 @@ pub(super) fn exercise_pqdsa() {
             return;
         };
         black_box(key_pair.algorithm());
-        let _ = black_box(key_pair.to_pkcs8v1().map(|d| d.as_ref().len()));
+        debug(&key_pair);
+        if let Ok(doc) = key_pair.to_pkcs8v1() {
+            debug(&doc);
+            let _ = black_box(doc.as_ref().len());
+        }
         let private = key_pair.private_key();
-        let der: Result<Pkcs8V1Der<'_>, _> = private.as_der();
-        let _ = black_box(der.map(|d| d.as_ref().len()));
-        let raw: Result<PqdsaPrivateKeyRaw<'_>, _> = private.as_raw_bytes();
-        let _ = black_box(raw.map(|r| r.as_ref().len()));
-        let seed: Result<PqdsaSeedRaw<'_>, _> = private.as_raw_bytes();
-        let _ = black_box(seed.map(|r| r.as_ref().len()));
+        debug(&private);
+        encoded::<Pkcs8V1Der<'_>>(private.as_der());
+        encoded::<PqdsaPrivateKeyRaw<'_>>(private.as_raw_bytes());
+        encoded::<PqdsaSeedRaw<'_>>(private.as_raw_bytes());
+        debug(key_pair.public_key());
         let _ = black_box(key_pair.public_key().as_der().map(|d| d.as_ref().len()));
         let Ok(len) = key_pair.sign(black_box(b"msg"), black_box(&mut sig[..])) else {
             return;

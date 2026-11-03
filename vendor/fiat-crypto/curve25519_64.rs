@@ -138,7 +138,7 @@ impl<'a, 'b> IndexConst<&'a mut &'b mut fiat_25519_tight_field_element> {
 /// ```
 #[inline]
 pub const fn fiat_25519_addcarryx_u51(out1: &mut u64, out2: &mut fiat_25519_u1, arg1: fiat_25519_u1, arg2: u64, arg3: u64) {
-  let x1: u64 = (((arg1 as u64) + arg2) + arg3);
+  let x1: u64 = (((arg1 as u64).wrapping_add(arg2)).wrapping_add(arg3));
   let x2: u64 = (x1 & 0x7ffffffffffff);
   let x3: fiat_25519_u1 = ((x1 >> 51) as fiat_25519_u1);
   *out1 = x2;
@@ -166,11 +166,11 @@ pub const fn fiat_25519_addcarryx_u51(out1: &mut u64, out2: &mut fiat_25519_u1, 
 /// ```
 #[inline]
 pub const fn fiat_25519_subborrowx_u51(out1: &mut u64, out2: &mut fiat_25519_u1, arg1: fiat_25519_u1, arg2: u64, arg3: u64) {
-  let x1: i64 = ((((((arg2 as i128) - (arg1 as i128)) as i64) as i128) - (arg3 as i128)) as i64);
+  let x1: i64 = ((((((arg2 as i128).wrapping_sub(arg1 as i128)) as i64) as i128).wrapping_sub(arg3 as i128)) as i64);
   let x2: fiat_25519_i1 = ((x1 >> 51) as fiat_25519_i1);
   let x3: u64 = (((x1 as i128) & (0x7ffffffffffff as i128)) as u64);
   *out1 = x3;
-  *out2 = (((0x0 as fiat_25519_i2) - (x2 as fiat_25519_i2)) as fiat_25519_u1);
+  *out2 = (((0x0 as fiat_25519_i2).wrapping_sub(x2 as fiat_25519_i2)) as fiat_25519_u1);
 }
 
 /// The function fiat_25519_cmovznz_u64 is a single-word conditional move.
@@ -193,7 +193,7 @@ pub const fn fiat_25519_subborrowx_u51(out1: &mut u64, out2: &mut fiat_25519_u1,
 #[inline]
 pub const fn fiat_25519_cmovznz_u64(out1: &mut u64, arg1: fiat_25519_u1, arg2: u64, arg3: u64) {
   let x1: fiat_25519_u1 = (!(!arg1));
-  let x2: u64 = ((((((0x0 as fiat_25519_i2) - (x1 as fiat_25519_i2)) as fiat_25519_i1) as i128) & (0xffffffffffffffff as i128)) as u64);
+  let x2: u64 = ((((((0x0 as fiat_25519_i2).wrapping_sub(x1 as fiat_25519_i2)) as fiat_25519_i1) as i128) & (0xffffffffffffffff as i128)) as u64);
   let x3: u64 = ((x2 & arg3) | ((!x2) & arg2));
   *out1 = x3;
 }
@@ -207,58 +207,58 @@ pub const fn fiat_25519_cmovznz_u64(out1: &mut u64, arg1: fiat_25519_u1, arg2: u
 ///
 #[inline]
 pub const fn fiat_25519_carry_mul(mut out1: &mut fiat_25519_tight_field_element, arg1: &fiat_25519_loose_field_element, arg2: &fiat_25519_loose_field_element) {
-  let x1: u128 = (((*IndexConst(arg1).index(4)) as u128) * (((*IndexConst(arg2).index(4)) * 0x13) as u128));
-  let x2: u128 = (((*IndexConst(arg1).index(4)) as u128) * (((*IndexConst(arg2).index(3)) * 0x13) as u128));
-  let x3: u128 = (((*IndexConst(arg1).index(4)) as u128) * (((*IndexConst(arg2).index(2)) * 0x13) as u128));
-  let x4: u128 = (((*IndexConst(arg1).index(4)) as u128) * (((*IndexConst(arg2).index(1)) * 0x13) as u128));
-  let x5: u128 = (((*IndexConst(arg1).index(3)) as u128) * (((*IndexConst(arg2).index(4)) * 0x13) as u128));
-  let x6: u128 = (((*IndexConst(arg1).index(3)) as u128) * (((*IndexConst(arg2).index(3)) * 0x13) as u128));
-  let x7: u128 = (((*IndexConst(arg1).index(3)) as u128) * (((*IndexConst(arg2).index(2)) * 0x13) as u128));
-  let x8: u128 = (((*IndexConst(arg1).index(2)) as u128) * (((*IndexConst(arg2).index(4)) * 0x13) as u128));
-  let x9: u128 = (((*IndexConst(arg1).index(2)) as u128) * (((*IndexConst(arg2).index(3)) * 0x13) as u128));
-  let x10: u128 = (((*IndexConst(arg1).index(1)) as u128) * (((*IndexConst(arg2).index(4)) * 0x13) as u128));
-  let x11: u128 = (((*IndexConst(arg1).index(4)) as u128) * ((*IndexConst(arg2).index(0)) as u128));
-  let x12: u128 = (((*IndexConst(arg1).index(3)) as u128) * ((*IndexConst(arg2).index(1)) as u128));
-  let x13: u128 = (((*IndexConst(arg1).index(3)) as u128) * ((*IndexConst(arg2).index(0)) as u128));
-  let x14: u128 = (((*IndexConst(arg1).index(2)) as u128) * ((*IndexConst(arg2).index(2)) as u128));
-  let x15: u128 = (((*IndexConst(arg1).index(2)) as u128) * ((*IndexConst(arg2).index(1)) as u128));
-  let x16: u128 = (((*IndexConst(arg1).index(2)) as u128) * ((*IndexConst(arg2).index(0)) as u128));
-  let x17: u128 = (((*IndexConst(arg1).index(1)) as u128) * ((*IndexConst(arg2).index(3)) as u128));
-  let x18: u128 = (((*IndexConst(arg1).index(1)) as u128) * ((*IndexConst(arg2).index(2)) as u128));
-  let x19: u128 = (((*IndexConst(arg1).index(1)) as u128) * ((*IndexConst(arg2).index(1)) as u128));
-  let x20: u128 = (((*IndexConst(arg1).index(1)) as u128) * ((*IndexConst(arg2).index(0)) as u128));
-  let x21: u128 = (((*IndexConst(arg1).index(0)) as u128) * ((*IndexConst(arg2).index(4)) as u128));
-  let x22: u128 = (((*IndexConst(arg1).index(0)) as u128) * ((*IndexConst(arg2).index(3)) as u128));
-  let x23: u128 = (((*IndexConst(arg1).index(0)) as u128) * ((*IndexConst(arg2).index(2)) as u128));
-  let x24: u128 = (((*IndexConst(arg1).index(0)) as u128) * ((*IndexConst(arg2).index(1)) as u128));
-  let x25: u128 = (((*IndexConst(arg1).index(0)) as u128) * ((*IndexConst(arg2).index(0)) as u128));
-  let x26: u128 = (x25 + (x10 + (x9 + (x7 + x4))));
+  let x1: u128 = (((*IndexConst(arg1).index(4)) as u128).wrapping_mul(((*IndexConst(arg2).index(4)).wrapping_mul(0x13)) as u128));
+  let x2: u128 = (((*IndexConst(arg1).index(4)) as u128).wrapping_mul(((*IndexConst(arg2).index(3)).wrapping_mul(0x13)) as u128));
+  let x3: u128 = (((*IndexConst(arg1).index(4)) as u128).wrapping_mul(((*IndexConst(arg2).index(2)).wrapping_mul(0x13)) as u128));
+  let x4: u128 = (((*IndexConst(arg1).index(4)) as u128).wrapping_mul(((*IndexConst(arg2).index(1)).wrapping_mul(0x13)) as u128));
+  let x5: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul(((*IndexConst(arg2).index(4)).wrapping_mul(0x13)) as u128));
+  let x6: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul(((*IndexConst(arg2).index(3)).wrapping_mul(0x13)) as u128));
+  let x7: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul(((*IndexConst(arg2).index(2)).wrapping_mul(0x13)) as u128));
+  let x8: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul(((*IndexConst(arg2).index(4)).wrapping_mul(0x13)) as u128));
+  let x9: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul(((*IndexConst(arg2).index(3)).wrapping_mul(0x13)) as u128));
+  let x10: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul(((*IndexConst(arg2).index(4)).wrapping_mul(0x13)) as u128));
+  let x11: u128 = (((*IndexConst(arg1).index(4)) as u128).wrapping_mul((*IndexConst(arg2).index(0)) as u128));
+  let x12: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul((*IndexConst(arg2).index(1)) as u128));
+  let x13: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul((*IndexConst(arg2).index(0)) as u128));
+  let x14: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul((*IndexConst(arg2).index(2)) as u128));
+  let x15: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul((*IndexConst(arg2).index(1)) as u128));
+  let x16: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul((*IndexConst(arg2).index(0)) as u128));
+  let x17: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul((*IndexConst(arg2).index(3)) as u128));
+  let x18: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul((*IndexConst(arg2).index(2)) as u128));
+  let x19: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul((*IndexConst(arg2).index(1)) as u128));
+  let x20: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul((*IndexConst(arg2).index(0)) as u128));
+  let x21: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul((*IndexConst(arg2).index(4)) as u128));
+  let x22: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul((*IndexConst(arg2).index(3)) as u128));
+  let x23: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul((*IndexConst(arg2).index(2)) as u128));
+  let x24: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul((*IndexConst(arg2).index(1)) as u128));
+  let x25: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul((*IndexConst(arg2).index(0)) as u128));
+  let x26: u128 = (x25.wrapping_add(x10.wrapping_add(x9.wrapping_add(x7.wrapping_add(x4)))));
   let x27: u64 = ((x26 >> 51) as u64);
   let x28: u64 = ((x26 & (0x7ffffffffffff as u128)) as u64);
-  let x29: u128 = (x21 + (x17 + (x14 + (x12 + x11))));
-  let x30: u128 = (x22 + (x18 + (x15 + (x13 + x1))));
-  let x31: u128 = (x23 + (x19 + (x16 + (x5 + x2))));
-  let x32: u128 = (x24 + (x20 + (x8 + (x6 + x3))));
-  let x33: u128 = ((x27 as u128) + x32);
+  let x29: u128 = (x21.wrapping_add(x17.wrapping_add(x14.wrapping_add(x12.wrapping_add(x11)))));
+  let x30: u128 = (x22.wrapping_add(x18.wrapping_add(x15.wrapping_add(x13.wrapping_add(x1)))));
+  let x31: u128 = (x23.wrapping_add(x19.wrapping_add(x16.wrapping_add(x5.wrapping_add(x2)))));
+  let x32: u128 = (x24.wrapping_add(x20.wrapping_add(x8.wrapping_add(x6.wrapping_add(x3)))));
+  let x33: u128 = ((x27 as u128).wrapping_add(x32));
   let x34: u64 = ((x33 >> 51) as u64);
   let x35: u64 = ((x33 & (0x7ffffffffffff as u128)) as u64);
-  let x36: u128 = ((x34 as u128) + x31);
+  let x36: u128 = ((x34 as u128).wrapping_add(x31));
   let x37: u64 = ((x36 >> 51) as u64);
   let x38: u64 = ((x36 & (0x7ffffffffffff as u128)) as u64);
-  let x39: u128 = ((x37 as u128) + x30);
+  let x39: u128 = ((x37 as u128).wrapping_add(x30));
   let x40: u64 = ((x39 >> 51) as u64);
   let x41: u64 = ((x39 & (0x7ffffffffffff as u128)) as u64);
-  let x42: u128 = ((x40 as u128) + x29);
+  let x42: u128 = ((x40 as u128).wrapping_add(x29));
   let x43: u64 = ((x42 >> 51) as u64);
   let x44: u64 = ((x42 & (0x7ffffffffffff as u128)) as u64);
-  let x45: u64 = (x43 * 0x13);
-  let x46: u64 = (x28 + x45);
+  let x45: u64 = (x43.wrapping_mul(0x13));
+  let x46: u64 = (x28.wrapping_add(x45));
   let x47: u64 = (x46 >> 51);
   let x48: u64 = (x46 & 0x7ffffffffffff);
-  let x49: u64 = (x47 + x35);
+  let x49: u64 = (x47.wrapping_add(x35));
   let x50: fiat_25519_u1 = ((x49 >> 51) as fiat_25519_u1);
   let x51: u64 = (x49 & 0x7ffffffffffff);
-  let x52: u64 = ((x50 as u64) + x38);
+  let x52: u64 = ((x50 as u64).wrapping_add(x38));
   *IndexConst(&mut out1).index_mut(0) = x48;
   *IndexConst(&mut out1).index_mut(1) = x51;
   *IndexConst(&mut out1).index_mut(2) = x52;
@@ -275,56 +275,56 @@ pub const fn fiat_25519_carry_mul(mut out1: &mut fiat_25519_tight_field_element,
 ///
 #[inline]
 pub const fn fiat_25519_carry_square(mut out1: &mut fiat_25519_tight_field_element, arg1: &fiat_25519_loose_field_element) {
-  let x1: u64 = ((*IndexConst(arg1).index(4)) * 0x13);
-  let x2: u64 = (x1 * 0x2);
-  let x3: u64 = ((*IndexConst(arg1).index(4)) * 0x2);
-  let x4: u64 = ((*IndexConst(arg1).index(3)) * 0x13);
-  let x5: u64 = (x4 * 0x2);
-  let x6: u64 = ((*IndexConst(arg1).index(3)) * 0x2);
-  let x7: u64 = ((*IndexConst(arg1).index(2)) * 0x2);
-  let x8: u64 = ((*IndexConst(arg1).index(1)) * 0x2);
-  let x9: u128 = (((*IndexConst(arg1).index(4)) as u128) * (x1 as u128));
-  let x10: u128 = (((*IndexConst(arg1).index(3)) as u128) * (x2 as u128));
-  let x11: u128 = (((*IndexConst(arg1).index(3)) as u128) * (x4 as u128));
-  let x12: u128 = (((*IndexConst(arg1).index(2)) as u128) * (x2 as u128));
-  let x13: u128 = (((*IndexConst(arg1).index(2)) as u128) * (x5 as u128));
-  let x14: u128 = (((*IndexConst(arg1).index(2)) as u128) * ((*IndexConst(arg1).index(2)) as u128));
-  let x15: u128 = (((*IndexConst(arg1).index(1)) as u128) * (x2 as u128));
-  let x16: u128 = (((*IndexConst(arg1).index(1)) as u128) * (x6 as u128));
-  let x17: u128 = (((*IndexConst(arg1).index(1)) as u128) * (x7 as u128));
-  let x18: u128 = (((*IndexConst(arg1).index(1)) as u128) * ((*IndexConst(arg1).index(1)) as u128));
-  let x19: u128 = (((*IndexConst(arg1).index(0)) as u128) * (x3 as u128));
-  let x20: u128 = (((*IndexConst(arg1).index(0)) as u128) * (x6 as u128));
-  let x21: u128 = (((*IndexConst(arg1).index(0)) as u128) * (x7 as u128));
-  let x22: u128 = (((*IndexConst(arg1).index(0)) as u128) * (x8 as u128));
-  let x23: u128 = (((*IndexConst(arg1).index(0)) as u128) * ((*IndexConst(arg1).index(0)) as u128));
-  let x24: u128 = (x23 + (x15 + x13));
+  let x1: u64 = ((*IndexConst(arg1).index(4)).wrapping_mul(0x13));
+  let x2: u64 = (x1.wrapping_mul(0x2));
+  let x3: u64 = ((*IndexConst(arg1).index(4)).wrapping_mul(0x2));
+  let x4: u64 = ((*IndexConst(arg1).index(3)).wrapping_mul(0x13));
+  let x5: u64 = (x4.wrapping_mul(0x2));
+  let x6: u64 = ((*IndexConst(arg1).index(3)).wrapping_mul(0x2));
+  let x7: u64 = ((*IndexConst(arg1).index(2)).wrapping_mul(0x2));
+  let x8: u64 = ((*IndexConst(arg1).index(1)).wrapping_mul(0x2));
+  let x9: u128 = (((*IndexConst(arg1).index(4)) as u128).wrapping_mul(x1 as u128));
+  let x10: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul(x2 as u128));
+  let x11: u128 = (((*IndexConst(arg1).index(3)) as u128).wrapping_mul(x4 as u128));
+  let x12: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul(x2 as u128));
+  let x13: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul(x5 as u128));
+  let x14: u128 = (((*IndexConst(arg1).index(2)) as u128).wrapping_mul((*IndexConst(arg1).index(2)) as u128));
+  let x15: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul(x2 as u128));
+  let x16: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul(x6 as u128));
+  let x17: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul(x7 as u128));
+  let x18: u128 = (((*IndexConst(arg1).index(1)) as u128).wrapping_mul((*IndexConst(arg1).index(1)) as u128));
+  let x19: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul(x3 as u128));
+  let x20: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul(x6 as u128));
+  let x21: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul(x7 as u128));
+  let x22: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul(x8 as u128));
+  let x23: u128 = (((*IndexConst(arg1).index(0)) as u128).wrapping_mul((*IndexConst(arg1).index(0)) as u128));
+  let x24: u128 = (x23.wrapping_add(x15.wrapping_add(x13)));
   let x25: u64 = ((x24 >> 51) as u64);
   let x26: u64 = ((x24 & (0x7ffffffffffff as u128)) as u64);
-  let x27: u128 = (x19 + (x16 + x14));
-  let x28: u128 = (x20 + (x17 + x9));
-  let x29: u128 = (x21 + (x18 + x10));
-  let x30: u128 = (x22 + (x12 + x11));
-  let x31: u128 = ((x25 as u128) + x30);
+  let x27: u128 = (x19.wrapping_add(x16.wrapping_add(x14)));
+  let x28: u128 = (x20.wrapping_add(x17.wrapping_add(x9)));
+  let x29: u128 = (x21.wrapping_add(x18.wrapping_add(x10)));
+  let x30: u128 = (x22.wrapping_add(x12.wrapping_add(x11)));
+  let x31: u128 = ((x25 as u128).wrapping_add(x30));
   let x32: u64 = ((x31 >> 51) as u64);
   let x33: u64 = ((x31 & (0x7ffffffffffff as u128)) as u64);
-  let x34: u128 = ((x32 as u128) + x29);
+  let x34: u128 = ((x32 as u128).wrapping_add(x29));
   let x35: u64 = ((x34 >> 51) as u64);
   let x36: u64 = ((x34 & (0x7ffffffffffff as u128)) as u64);
-  let x37: u128 = ((x35 as u128) + x28);
+  let x37: u128 = ((x35 as u128).wrapping_add(x28));
   let x38: u64 = ((x37 >> 51) as u64);
   let x39: u64 = ((x37 & (0x7ffffffffffff as u128)) as u64);
-  let x40: u128 = ((x38 as u128) + x27);
+  let x40: u128 = ((x38 as u128).wrapping_add(x27));
   let x41: u64 = ((x40 >> 51) as u64);
   let x42: u64 = ((x40 & (0x7ffffffffffff as u128)) as u64);
-  let x43: u64 = (x41 * 0x13);
-  let x44: u64 = (x26 + x43);
+  let x43: u64 = (x41.wrapping_mul(0x13));
+  let x44: u64 = (x26.wrapping_add(x43));
   let x45: u64 = (x44 >> 51);
   let x46: u64 = (x44 & 0x7ffffffffffff);
-  let x47: u64 = (x45 + x33);
+  let x47: u64 = (x45.wrapping_add(x33));
   let x48: fiat_25519_u1 = ((x47 >> 51) as fiat_25519_u1);
   let x49: u64 = (x47 & 0x7ffffffffffff);
-  let x50: u64 = ((x48 as u64) + x36);
+  let x50: u64 = ((x48 as u64).wrapping_add(x36));
   *IndexConst(&mut out1).index_mut(0) = x46;
   *IndexConst(&mut out1).index_mut(1) = x49;
   *IndexConst(&mut out1).index_mut(2) = x50;
@@ -342,15 +342,15 @@ pub const fn fiat_25519_carry_square(mut out1: &mut fiat_25519_tight_field_eleme
 #[inline]
 pub const fn fiat_25519_carry(mut out1: &mut fiat_25519_tight_field_element, arg1: &fiat_25519_loose_field_element) {
   let x1: u64 = (*IndexConst(arg1).index(0));
-  let x2: u64 = ((x1 >> 51) + (*IndexConst(arg1).index(1)));
-  let x3: u64 = ((x2 >> 51) + (*IndexConst(arg1).index(2)));
-  let x4: u64 = ((x3 >> 51) + (*IndexConst(arg1).index(3)));
-  let x5: u64 = ((x4 >> 51) + (*IndexConst(arg1).index(4)));
-  let x6: u64 = ((x1 & 0x7ffffffffffff) + ((x5 >> 51) * 0x13));
-  let x7: u64 = ((((x6 >> 51) as fiat_25519_u1) as u64) + (x2 & 0x7ffffffffffff));
+  let x2: u64 = ((x1 >> 51).wrapping_add(*IndexConst(arg1).index(1)));
+  let x3: u64 = ((x2 >> 51).wrapping_add(*IndexConst(arg1).index(2)));
+  let x4: u64 = ((x3 >> 51).wrapping_add(*IndexConst(arg1).index(3)));
+  let x5: u64 = ((x4 >> 51).wrapping_add(*IndexConst(arg1).index(4)));
+  let x6: u64 = ((x1 & 0x7ffffffffffff).wrapping_add((x5 >> 51).wrapping_mul(0x13)));
+  let x7: u64 = ((((x6 >> 51) as fiat_25519_u1) as u64).wrapping_add(x2 & 0x7ffffffffffff));
   let x8: u64 = (x6 & 0x7ffffffffffff);
   let x9: u64 = (x7 & 0x7ffffffffffff);
-  let x10: u64 = ((((x7 >> 51) as fiat_25519_u1) as u64) + (x3 & 0x7ffffffffffff));
+  let x10: u64 = ((((x7 >> 51) as fiat_25519_u1) as u64).wrapping_add(x3 & 0x7ffffffffffff));
   let x11: u64 = (x4 & 0x7ffffffffffff);
   let x12: u64 = (x5 & 0x7ffffffffffff);
   *IndexConst(&mut out1).index_mut(0) = x8;
@@ -369,11 +369,11 @@ pub const fn fiat_25519_carry(mut out1: &mut fiat_25519_tight_field_element, arg
 ///
 #[inline]
 pub const fn fiat_25519_add(mut out1: &mut fiat_25519_loose_field_element, arg1: &fiat_25519_tight_field_element, arg2: &fiat_25519_tight_field_element) {
-  let x1: u64 = ((*IndexConst(arg1).index(0)) + (*IndexConst(arg2).index(0)));
-  let x2: u64 = ((*IndexConst(arg1).index(1)) + (*IndexConst(arg2).index(1)));
-  let x3: u64 = ((*IndexConst(arg1).index(2)) + (*IndexConst(arg2).index(2)));
-  let x4: u64 = ((*IndexConst(arg1).index(3)) + (*IndexConst(arg2).index(3)));
-  let x5: u64 = ((*IndexConst(arg1).index(4)) + (*IndexConst(arg2).index(4)));
+  let x1: u64 = ((*IndexConst(arg1).index(0)).wrapping_add(*IndexConst(arg2).index(0)));
+  let x2: u64 = ((*IndexConst(arg1).index(1)).wrapping_add(*IndexConst(arg2).index(1)));
+  let x3: u64 = ((*IndexConst(arg1).index(2)).wrapping_add(*IndexConst(arg2).index(2)));
+  let x4: u64 = ((*IndexConst(arg1).index(3)).wrapping_add(*IndexConst(arg2).index(3)));
+  let x5: u64 = ((*IndexConst(arg1).index(4)).wrapping_add(*IndexConst(arg2).index(4)));
   *IndexConst(&mut out1).index_mut(0) = x1;
   *IndexConst(&mut out1).index_mut(1) = x2;
   *IndexConst(&mut out1).index_mut(2) = x3;
@@ -390,11 +390,11 @@ pub const fn fiat_25519_add(mut out1: &mut fiat_25519_loose_field_element, arg1:
 ///
 #[inline]
 pub const fn fiat_25519_sub(mut out1: &mut fiat_25519_loose_field_element, arg1: &fiat_25519_tight_field_element, arg2: &fiat_25519_tight_field_element) {
-  let x1: u64 = ((0xfffffffffffda + (*IndexConst(arg1).index(0))) - (*IndexConst(arg2).index(0)));
-  let x2: u64 = ((0xffffffffffffe + (*IndexConst(arg1).index(1))) - (*IndexConst(arg2).index(1)));
-  let x3: u64 = ((0xffffffffffffe + (*IndexConst(arg1).index(2))) - (*IndexConst(arg2).index(2)));
-  let x4: u64 = ((0xffffffffffffe + (*IndexConst(arg1).index(3))) - (*IndexConst(arg2).index(3)));
-  let x5: u64 = ((0xffffffffffffe + (*IndexConst(arg1).index(4))) - (*IndexConst(arg2).index(4)));
+  let x1: u64 = (((*IndexConst(arg1).index(0)).wrapping_add(0xfffffffffffda)).wrapping_sub(*IndexConst(arg2).index(0)));
+  let x2: u64 = (((*IndexConst(arg1).index(1)).wrapping_add(0xffffffffffffe)).wrapping_sub(*IndexConst(arg2).index(1)));
+  let x3: u64 = (((*IndexConst(arg1).index(2)).wrapping_add(0xffffffffffffe)).wrapping_sub(*IndexConst(arg2).index(2)));
+  let x4: u64 = (((*IndexConst(arg1).index(3)).wrapping_add(0xffffffffffffe)).wrapping_sub(*IndexConst(arg2).index(3)));
+  let x5: u64 = (((*IndexConst(arg1).index(4)).wrapping_add(0xffffffffffffe)).wrapping_sub(*IndexConst(arg2).index(4)));
   *IndexConst(&mut out1).index_mut(0) = x1;
   *IndexConst(&mut out1).index_mut(1) = x2;
   *IndexConst(&mut out1).index_mut(2) = x3;
@@ -411,11 +411,11 @@ pub const fn fiat_25519_sub(mut out1: &mut fiat_25519_loose_field_element, arg1:
 ///
 #[inline]
 pub const fn fiat_25519_opp(mut out1: &mut fiat_25519_loose_field_element, arg1: &fiat_25519_tight_field_element) {
-  let x1: u64 = (0xfffffffffffda - (*IndexConst(arg1).index(0)));
-  let x2: u64 = (0xffffffffffffe - (*IndexConst(arg1).index(1)));
-  let x3: u64 = (0xffffffffffffe - (*IndexConst(arg1).index(2)));
-  let x4: u64 = (0xffffffffffffe - (*IndexConst(arg1).index(3)));
-  let x5: u64 = (0xffffffffffffe - (*IndexConst(arg1).index(4)));
+  let x1: u64 = (<u64>::wrapping_sub(0xfffffffffffda, *IndexConst(arg1).index(0)));
+  let x2: u64 = (<u64>::wrapping_sub(0xffffffffffffe, *IndexConst(arg1).index(1)));
+  let x3: u64 = (<u64>::wrapping_sub(0xffffffffffffe, *IndexConst(arg1).index(2)));
+  let x4: u64 = (<u64>::wrapping_sub(0xffffffffffffe, *IndexConst(arg1).index(3)));
+  let x5: u64 = (<u64>::wrapping_sub(0xffffffffffffe, *IndexConst(arg1).index(4)));
   *IndexConst(&mut out1).index_mut(0) = x1;
   *IndexConst(&mut out1).index_mut(1) = x2;
   *IndexConst(&mut out1).index_mut(2) = x3;
@@ -505,7 +505,7 @@ pub const fn fiat_25519_to_bytes(mut out1: &mut [u8; 32], arg1: &fiat_25519_tigh
   let mut x21: fiat_25519_u1 = 0;
   fiat_25519_addcarryx_u51(&mut x20, &mut x21, x19, x9, (x11 & 0x7ffffffffffff));
   let x22: u64 = (x20 << 4);
-  let x23: u64 = (x18 * (0x2 as u64));
+  let x23: u64 = (x18.wrapping_mul(0x2 as u64));
   let x24: u64 = (x16 << 6);
   let x25: u64 = (x14 << 3);
   let x26: u8 = ((x12 & (0xff as u64)) as u8);
@@ -520,7 +520,7 @@ pub const fn fiat_25519_to_bytes(mut out1: &mut [u8; 32], arg1: &fiat_25519_tigh
   let x35: u64 = (x33 >> 8);
   let x36: u8 = ((x35 & (0xff as u64)) as u8);
   let x37: u8 = ((x35 >> 8) as u8);
-  let x38: u64 = (x25 + (x37 as u64));
+  let x38: u64 = (x25.wrapping_add(x37 as u64));
   let x39: u8 = ((x38 & (0xff as u64)) as u8);
   let x40: u64 = (x38 >> 8);
   let x41: u8 = ((x40 & (0xff as u64)) as u8);
@@ -533,7 +533,7 @@ pub const fn fiat_25519_to_bytes(mut out1: &mut [u8; 32], arg1: &fiat_25519_tigh
   let x48: u64 = (x46 >> 8);
   let x49: u8 = ((x48 & (0xff as u64)) as u8);
   let x50: u8 = ((x48 >> 8) as u8);
-  let x51: u64 = (x24 + (x50 as u64));
+  let x51: u64 = (x24.wrapping_add(x50 as u64));
   let x52: u8 = ((x51 & (0xff as u64)) as u8);
   let x53: u64 = (x51 >> 8);
   let x54: u8 = ((x53 & (0xff as u64)) as u8);
@@ -548,7 +548,7 @@ pub const fn fiat_25519_to_bytes(mut out1: &mut [u8; 32], arg1: &fiat_25519_tigh
   let x63: u64 = (x61 >> 8);
   let x64: u8 = ((x63 & (0xff as u64)) as u8);
   let x65: fiat_25519_u1 = ((x63 >> 8) as fiat_25519_u1);
-  let x66: u64 = (x23 + (x65 as u64));
+  let x66: u64 = (x23.wrapping_add(x65 as u64));
   let x67: u8 = ((x66 & (0xff as u64)) as u8);
   let x68: u64 = (x66 >> 8);
   let x69: u8 = ((x68 & (0xff as u64)) as u8);
@@ -561,7 +561,7 @@ pub const fn fiat_25519_to_bytes(mut out1: &mut [u8; 32], arg1: &fiat_25519_tigh
   let x76: u64 = (x74 >> 8);
   let x77: u8 = ((x76 & (0xff as u64)) as u8);
   let x78: u8 = ((x76 >> 8) as u8);
-  let x79: u64 = (x22 + (x78 as u64));
+  let x79: u64 = (x22.wrapping_add(x78 as u64));
   let x80: u8 = ((x79 & (0xff as u64)) as u8);
   let x81: u64 = (x79 >> 8);
   let x82: u8 = ((x81 & (0xff as u64)) as u8);
@@ -653,45 +653,45 @@ pub const fn fiat_25519_from_bytes(mut out1: &mut fiat_25519_tight_field_element
   let x30: u64 = (((*IndexConst(arg1).index(2)) as u64) << 16);
   let x31: u64 = (((*IndexConst(arg1).index(1)) as u64) << 8);
   let x32: u8 = (*IndexConst(arg1).index(0));
-  let x33: u64 = (x31 + (x32 as u64));
-  let x34: u64 = (x30 + x33);
-  let x35: u64 = (x29 + x34);
-  let x36: u64 = (x28 + x35);
-  let x37: u64 = (x27 + x36);
-  let x38: u64 = (x26 + x37);
+  let x33: u64 = (x31.wrapping_add(x32 as u64));
+  let x34: u64 = (x30.wrapping_add(x33));
+  let x35: u64 = (x29.wrapping_add(x34));
+  let x36: u64 = (x28.wrapping_add(x35));
+  let x37: u64 = (x27.wrapping_add(x36));
+  let x38: u64 = (x26.wrapping_add(x37));
   let x39: u64 = (x38 & 0x7ffffffffffff);
   let x40: u8 = ((x38 >> 51) as u8);
-  let x41: u64 = (x25 + (x40 as u64));
-  let x42: u64 = (x24 + x41);
-  let x43: u64 = (x23 + x42);
-  let x44: u64 = (x22 + x43);
-  let x45: u64 = (x21 + x44);
-  let x46: u64 = (x20 + x45);
+  let x41: u64 = (x25.wrapping_add(x40 as u64));
+  let x42: u64 = (x24.wrapping_add(x41));
+  let x43: u64 = (x23.wrapping_add(x42));
+  let x44: u64 = (x22.wrapping_add(x43));
+  let x45: u64 = (x21.wrapping_add(x44));
+  let x46: u64 = (x20.wrapping_add(x45));
   let x47: u64 = (x46 & 0x7ffffffffffff);
   let x48: u8 = ((x46 >> 51) as u8);
-  let x49: u64 = (x19 + (x48 as u64));
-  let x50: u64 = (x18 + x49);
-  let x51: u64 = (x17 + x50);
-  let x52: u64 = (x16 + x51);
-  let x53: u64 = (x15 + x52);
-  let x54: u64 = (x14 + x53);
-  let x55: u64 = (x13 + x54);
+  let x49: u64 = (x19.wrapping_add(x48 as u64));
+  let x50: u64 = (x18.wrapping_add(x49));
+  let x51: u64 = (x17.wrapping_add(x50));
+  let x52: u64 = (x16.wrapping_add(x51));
+  let x53: u64 = (x15.wrapping_add(x52));
+  let x54: u64 = (x14.wrapping_add(x53));
+  let x55: u64 = (x13.wrapping_add(x54));
   let x56: u64 = (x55 & 0x7ffffffffffff);
   let x57: u8 = ((x55 >> 51) as u8);
-  let x58: u64 = (x12 + (x57 as u64));
-  let x59: u64 = (x11 + x58);
-  let x60: u64 = (x10 + x59);
-  let x61: u64 = (x9 + x60);
-  let x62: u64 = (x8 + x61);
-  let x63: u64 = (x7 + x62);
+  let x58: u64 = (x12.wrapping_add(x57 as u64));
+  let x59: u64 = (x11.wrapping_add(x58));
+  let x60: u64 = (x10.wrapping_add(x59));
+  let x61: u64 = (x9.wrapping_add(x60));
+  let x62: u64 = (x8.wrapping_add(x61));
+  let x63: u64 = (x7.wrapping_add(x62));
   let x64: u64 = (x63 & 0x7ffffffffffff);
   let x65: u8 = ((x63 >> 51) as u8);
-  let x66: u64 = (x6 + (x65 as u64));
-  let x67: u64 = (x5 + x66);
-  let x68: u64 = (x4 + x67);
-  let x69: u64 = (x3 + x68);
-  let x70: u64 = (x2 + x69);
-  let x71: u64 = (x1 + x70);
+  let x66: u64 = (x6.wrapping_add(x65 as u64));
+  let x67: u64 = (x5.wrapping_add(x66));
+  let x68: u64 = (x4.wrapping_add(x67));
+  let x69: u64 = (x3.wrapping_add(x68));
+  let x70: u64 = (x2.wrapping_add(x69));
+  let x71: u64 = (x1.wrapping_add(x70));
   *IndexConst(&mut out1).index_mut(0) = x39;
   *IndexConst(&mut out1).index_mut(1) = x47;
   *IndexConst(&mut out1).index_mut(2) = x56;
@@ -729,33 +729,33 @@ pub const fn fiat_25519_relax(mut out1: &mut fiat_25519_loose_field_element, arg
 ///
 #[inline]
 pub const fn fiat_25519_carry_scmul_121666(mut out1: &mut fiat_25519_tight_field_element, arg1: &fiat_25519_loose_field_element) {
-  let x1: u128 = ((0x1db42 as u128) * ((*IndexConst(arg1).index(4)) as u128));
-  let x2: u128 = ((0x1db42 as u128) * ((*IndexConst(arg1).index(3)) as u128));
-  let x3: u128 = ((0x1db42 as u128) * ((*IndexConst(arg1).index(2)) as u128));
-  let x4: u128 = ((0x1db42 as u128) * ((*IndexConst(arg1).index(1)) as u128));
-  let x5: u128 = ((0x1db42 as u128) * ((*IndexConst(arg1).index(0)) as u128));
+  let x1: u128 = ((0x1db42 as u128).wrapping_mul((*IndexConst(arg1).index(4)) as u128));
+  let x2: u128 = ((0x1db42 as u128).wrapping_mul((*IndexConst(arg1).index(3)) as u128));
+  let x3: u128 = ((0x1db42 as u128).wrapping_mul((*IndexConst(arg1).index(2)) as u128));
+  let x4: u128 = ((0x1db42 as u128).wrapping_mul((*IndexConst(arg1).index(1)) as u128));
+  let x5: u128 = ((0x1db42 as u128).wrapping_mul((*IndexConst(arg1).index(0)) as u128));
   let x6: u64 = ((x5 >> 51) as u64);
   let x7: u64 = ((x5 & (0x7ffffffffffff as u128)) as u64);
-  let x8: u128 = ((x6 as u128) + x4);
+  let x8: u128 = ((x6 as u128).wrapping_add(x4));
   let x9: u64 = ((x8 >> 51) as u64);
   let x10: u64 = ((x8 & (0x7ffffffffffff as u128)) as u64);
-  let x11: u128 = ((x9 as u128) + x3);
+  let x11: u128 = ((x9 as u128).wrapping_add(x3));
   let x12: u64 = ((x11 >> 51) as u64);
   let x13: u64 = ((x11 & (0x7ffffffffffff as u128)) as u64);
-  let x14: u128 = ((x12 as u128) + x2);
+  let x14: u128 = ((x12 as u128).wrapping_add(x2));
   let x15: u64 = ((x14 >> 51) as u64);
   let x16: u64 = ((x14 & (0x7ffffffffffff as u128)) as u64);
-  let x17: u128 = ((x15 as u128) + x1);
+  let x17: u128 = ((x15 as u128).wrapping_add(x1));
   let x18: u64 = ((x17 >> 51) as u64);
   let x19: u64 = ((x17 & (0x7ffffffffffff as u128)) as u64);
-  let x20: u64 = (x18 * 0x13);
-  let x21: u64 = (x7 + x20);
+  let x20: u64 = (x18.wrapping_mul(0x13));
+  let x21: u64 = (x7.wrapping_add(x20));
   let x22: fiat_25519_u1 = ((x21 >> 51) as fiat_25519_u1);
   let x23: u64 = (x21 & 0x7ffffffffffff);
-  let x24: u64 = ((x22 as u64) + x10);
+  let x24: u64 = ((x22 as u64).wrapping_add(x10));
   let x25: fiat_25519_u1 = ((x24 >> 51) as fiat_25519_u1);
   let x26: u64 = (x24 & 0x7ffffffffffff);
-  let x27: u64 = ((x25 as u64) + x13);
+  let x27: u64 = ((x25 as u64).wrapping_add(x13));
   *IndexConst(&mut out1).index_mut(0) = x23;
   *IndexConst(&mut out1).index_mut(1) = x26;
   *IndexConst(&mut out1).index_mut(2) = x27;

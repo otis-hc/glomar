@@ -74,8 +74,19 @@ integer division. Only the vendored fiat-crypto modules may use `as`.
 `tools/panic-audit` links the whole public API only if no panic path survives
 optimisation. It runs natively on x86-64 and AArch64, with 1 and 16 codegen
 units, software-only dispatch, opt-level `s`, and the `x86-64-v3` floor on
-x86-64. Every public function must be called there (`scripts/check.sh` checks by name),
-and a probe with a deliberate panic must fail to link.
+x86-64, each with overflow checks off and on. Counters over public lengths are
+bounded ranges (`(0..len).zip(..)`, `0..=u32::MAX`) rather than `enumerate` or
+open ranges, whose increments keep an overflow check the optimiser can't remove.
+A probe with a deliberate panic must fail to link.
+
+Every public function and trait-impl method (`Drop`, `TryFrom`, `Debug`, …) must
+be called there. `tools/panic-coverage.py` takes the list from rustdoc's JSON
+and matches it, by definition path and trait arguments, against the symbols of
+panic-audit built at opt-level 0. Derived and blanket impls don't count.
+
+Debug assertions are outside the proof: they add `core`'s checks of unsafe
+preconditions, which panic only on undefined behaviour, and getrandom's own
+assertions.
 
 ### Timing side channels
 
@@ -164,11 +175,20 @@ a no-op otherwise:
 | Number of rejected ML-DSA signing attempts (one verdict per attempt, not which bound failed) | Rejected challenges stay secret: `SampleInBall` is constant time in `c̃` |
 | Which SHAKE256 nibbles ML-DSA's `RejBoundedPoly` discarded | Independent of the kept ones, as in the reference implementation |
 | Which SHAKE256 bytes ML-DSA's `SampleInBall` rejected | Independent of the kept ones: an accepted `j` is uniform in `[0, i]` whatever came before it |
+| Pass-or-fail verdicts: tags, MACs, padding, key wrap integrity, consistency of imported keys | The caller gets them anyway, as `Ok` or `Err` |
+| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding | Independent of the draw that's kept |
+
+Every call site is listed, per file, in `tools/declassify.allow`, and
+`scripts/ct.sh` fails if the counts change.
 
 #### Machine-code verification
 
 `scripts/ct.sh` works on the machine code of `tools/ct-audit`, for eight
-configurations of opt-level, LTO, codegen units and target CPU.
+configurations of opt-level, LTO, codegen units and target CPU, plus one with
+detection compiled out, one with overflow checks on, and a debug build
+(opt-level 0, overflow checks and debug assertions on). The debug build gets
+Valgrind only: unoptimised `core` keeps a `div` by a public constant and calls
+through vtables, which asm-audit rejects.
 
 `tools/asm-audit.py` requires every function reachable from a secret-handling
 entry point to use only instructions in Intel's DOIT table, or a reviewed
@@ -183,7 +203,9 @@ aborts on panic, so it has no landing pads, and panic-audit rules out panic
 paths.
 
 Valgrind memcheck then runs every operation with tainted secrets. No branch or
-address may depend on them.
+address may depend on them. Each operation runs on several public lengths
+around block boundaries (0, 1, 15, 16, 17 bytes and a long one), and every
+AEAD also opens a forged tag.
 
 Both tools must first catch planted leaks: a secret branch (both), a secret
 `div` and an unresolvable indirect call (asm-audit).
@@ -199,8 +221,10 @@ These checks have limits:
 
 - They cover x86-64 only, with the toolchain they ran on, so rerun them after
   every toolchain upgrade.
-- AArch64 machine code isn't checked. It uses the same constant-time
-  constructions and runs for correctness on `c8g` hardware and under Miri.
+- AArch64 machine code isn't checked against an instruction list: asm-audit
+  knows only Intel's DOIT table. `scripts/ct.sh` runs the Valgrind half there.
+  It uses the same constant-time constructions and runs for correctness on
+  `c8g` hardware and under Miri.
 - Valgrind runs only the implementations the host CPU has (and Valgrind
   supports). The others (VAES, VPCLMULQDQ, AVX-512 and SHA-NI on the current
   machine) are linked into the runtime-dispatch builds, so asm-audit checks
@@ -221,6 +245,13 @@ fiat-crypto publishes no Rust for the P-521 and edwards448 scalars.
 `tools/vendor.sh` generates them with fiat's generator, built by the CI run that
 checked fiat's proofs at the pinned commit, after requiring that binary to
 reproduce every published file it vendors byte for byte.
+
+`tools/fiat-wrap.py` then turns each `+`, `-` and `*` of fiat's output into
+`wrapping_add`, `wrapping_sub` and `wrapping_mul`. fiat proves that none
+overflows, so the two agree on every input, and at opt-level 3 the machine code
+is byte-identical. It fails on any expression not in fiat's fully
+parenthesized form, and `clippy::arithmetic_side_effects` keeps raw
+arithmetic out of the vendored files.
 
 #### Tested
 
@@ -380,24 +411,13 @@ The only runtime dependency is `getrandom`, plus its wasm-bindgen backend under
 the opt-in `wasm-js` feature on `wasm32-unknown-unknown`.
 
 fiat-crypto is vendored from a pinned commit, hash-checked by `scripts/check.sh`
-and reproducible with `tools/vendor.sh --check`. Its one transformation deletes
-attribute lines.
+and reproducible with `tools/vendor.sh --check`. It's transformed twice:
+reason-less attribute lines are deleted, and its arithmetic is made wrapping
+(see [Proven](#proven)).
 
 Oracle crates are dev- and fuzz-only and never ship.
 
 ## Requirements on your build
-
-**Keep overflow checks off for this crate**, which is Cargo's release default.
-fiat's generated arithmetic uses plain `+` and `*`. With
-`overflow-checks = true`, or in debug builds, each gains a branch whose condition
-is computed from secrets. fiat proves those branches are never taken, but such
-builds are outside what `scripts/ct.sh` checks. To keep overflow checks
-elsewhere:
-
-```toml
-[profile.release.package.glomar]
-overflow-checks = false
-```
 
 **Give the post-quantum algorithms enough stack.** Keys, matrices and signatures
 live on the stack, with no allocator, and each call wipes a fixed depth below

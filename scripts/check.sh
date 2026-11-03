@@ -44,17 +44,17 @@ for rng in "" os drbg; do
     done
 done
 
-# Panic freedom: links only if no panic path survives optimisation, and every
-# public function, by name, must be called there.
-uncovered=()
-while read -r name; do
-    rg -qw "$name" tools/panic-audit/src || uncovered+=("$name")
-done < <(rg -o --no-filename '^\s*pub (const )?(unsafe )?fn (\w+)' -r '$3' src \
-    -g '!**/tests.rs' -g '!src/audit.rs' -g '!src/platform/valgrind.rs' -g '!src/fuzzing.rs' -g '!src/test_vectors.rs' | sort -u)
-if ((${#uncovered[@]})); then
-    echo "check: tools/panic-audit never calls: ${uncovered[*]}" >&2
-    exit 1
-fi
+# Panic freedom: links only if no panic path survives optimisation, with
+# overflow checks on and off. Every public function and trait-impl method must
+# be called there: tools/panic-coverage.py matches rustdoc's list (nightly
+# JSON) against the symbols of panic-audit built at opt-level 0.
+coverage_dir="$(target_dir)/panic-coverage"
+RUSTDOCFLAGS="-Z unstable-options --output-format json" CARGO_TARGET_DIR="$coverage_dir" \
+    cargo +nightly doc -q --no-deps -p glomar
+CARGO_TARGET_DIR="$coverage_dir" RUSTFLAGS="-C symbol-mangling-version=v0" \
+    cargo rustc -q -p panic-audit --profile audit -- -C opt-level=0 \
+    --emit="obj=$coverage_dir/panic-audit.o" -C link-arg=-Wl,--unresolved-symbols=ignore-all
+python3 -I tools/panic-coverage.py "$coverage_dir/doc/glomar.json" "$coverage_dir/panic-audit.o"
 audit_configs=(
     "default 1 3"
     "default 16 3"
@@ -64,13 +64,16 @@ audit_configs=(
 if [[ "$(uname -m)" == x86_64 ]]; then
     audit_configs+=("x86-64-v3 1 3 -C target-cpu=x86-64-v3")
 fi
-for config in "${audit_configs[@]}"; do
-    read -r name units opt flags <<<"$config"
-    dir="$(target_dir)/panic-audit-$name"
-    CARGO_TARGET_DIR="$dir" CARGO_PROFILE_AUDIT_CODEGEN_UNITS=$units \
-        CARGO_PROFILE_AUDIT_OPT_LEVEL=$opt RUSTFLAGS="$flags" \
-        cargo build -p panic-audit --profile audit
-    "$dir/audit/panic-audit"
+for overflow in off on; do
+    for config in "${audit_configs[@]}"; do
+        read -r name units opt flags <<<"$config"
+        dir="$(target_dir)/panic-audit-$name"
+        [[ $overflow == on ]] && dir+=-overflow-checks
+        CARGO_TARGET_DIR="$dir" CARGO_PROFILE_AUDIT_CODEGEN_UNITS=$units \
+            CARGO_PROFILE_AUDIT_OPT_LEVEL=$opt RUSTFLAGS="$flags -C overflow-checks=$overflow" \
+            cargo build -p panic-audit --profile audit
+        "$dir/audit/panic-audit"
+    done
 done
 # Must fail at the link, on the sentinel.
 if probe="$(cargo build -p panic-audit --profile audit --features probe 2>&1)" \

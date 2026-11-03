@@ -1,5 +1,6 @@
 //! Splitting a byte stream into fixed-size blocks.
 
+use super::array::copy;
 use super::zeroize::overwrite;
 
 /// Buffers a partial block between `update` calls. Wiped on drop (best
@@ -39,8 +40,9 @@ impl<const B: usize> BlockBuffer<B> {
     pub(crate) fn update(&mut self, data: &[u8], mut compress: impl FnMut(&[u8; B])) {
         let mut data = data;
         if self.len != 0 {
-            let free = self.bytes.iter_mut().skip(self.len);
-            let taken = free.zip(data).map(|(dst, &src)| *dst = src).count();
+            let free = self.bytes.get_mut(self.len..).unwrap_or_default();
+            let taken = free.len().min(data.len());
+            copy(free, data);
             self.len = self.len.wrapping_add(taken);
             data = data.get(taken..).unwrap_or_default();
             if self.len < B {
@@ -53,12 +55,8 @@ impl<const B: usize> BlockBuffer<B> {
             compress(block);
             data = rest;
         }
-        self.len = self
-            .bytes
-            .iter_mut()
-            .zip(data)
-            .map(|(dst, &src)| *dst = src)
-            .count();
+        self.len = data.len();
+        copy(&mut self.bytes, data);
     }
 
     /// As [`Self::update`], handing each run of whole blocks to `compress`
@@ -67,8 +65,9 @@ impl<const B: usize> BlockBuffer<B> {
         const { assert!(B.is_power_of_two()) };
         let mut data = data;
         if self.len != 0 {
-            let free = self.bytes.iter_mut().skip(self.len);
-            let taken = free.zip(data).map(|(dst, &src)| *dst = src).count();
+            let free = self.bytes.get_mut(self.len..).unwrap_or_default();
+            let taken = free.len().min(data.len());
+            copy(free, data);
             self.len = self.len.wrapping_add(taken);
             data = data.get(taken..).unwrap_or_default();
             if self.len < B {
@@ -81,12 +80,8 @@ impl<const B: usize> BlockBuffer<B> {
         if !blocks.is_empty() {
             compress(blocks);
         }
-        self.len = self
-            .bytes
-            .iter_mut()
-            .zip(rest)
-            .map(|(dst, &src)| *dst = src)
-            .count();
+        self.len = rest.len();
+        copy(&mut self.bytes, rest);
     }
 }
 

@@ -125,7 +125,11 @@ pub(crate) fn unwrap_padded<C: BlockCipher>(
     // semiblock read big-endian: one shift and mask, not a loop LLVM could
     // vectorize into variable blends.
     let last = u64::from_be_bytes(padded.last().copied().unwrap_or_default());
-    let padding = (1u64 << ((pad & 7) << 3)).wrapping_sub(1);
+    // Wrapping: an overflow check would branch on `pad` in debug builds.
+    let [pad_low, ..] = pad.to_le_bytes();
+    let padding = 1u64
+        .wrapping_shl(u32::from(pad_low & 7) << 3)
+        .wrapping_sub(1);
     let bad = (pad >> 3) | (last & padding);
     let icv = ct::bytes_equal(&[i0, i1, i2, i3], &ICV2);
     let ok = Choice::from_bit(icv.bit() & Choice::is_zero(bad).bit());

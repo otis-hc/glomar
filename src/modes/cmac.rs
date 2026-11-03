@@ -1,6 +1,7 @@
 //! CMAC (SP 800-38B), used by the public `cmac` API and by SIV.
 
 use crate::block::{BLOCK_LEN, Block, BlockCipher, dbl, xor_into};
+use crate::platform::array::copy;
 use crate::platform::zeroize::overwrite;
 
 /// The cipher and the subkeys `K1`, `K2` (SP 800-38B §6.1).
@@ -58,7 +59,8 @@ impl<K> Cmac<K> {
                 self.buffered = 0;
             }
             let free = self.buffer.get_mut(self.buffered..).unwrap_or_default();
-            let taken = free.iter_mut().zip(data).map(|(d, s)| *d = *s).count();
+            let taken = free.len().min(data.len());
+            copy(free, data);
             self.buffered = self.buffered.wrapping_add(taken);
             data = data.get(taken..).unwrap_or_default();
         }
@@ -72,10 +74,10 @@ impl<K> Cmac<K> {
         if self.buffered == BLOCK_LEN {
             xor_into(&mut self.buffer, &key.k1);
         } else {
-            let padding = self.buffer.iter_mut().skip(self.buffered);
-            padding
-                .enumerate()
-                .for_each(|(i, b)| *b = if i == 0 { 0x80 } else { 0 });
+            if let [first, rest @ ..] = self.buffer.get_mut(self.buffered..).unwrap_or_default() {
+                *first = 0x80;
+                rest.fill(0);
+            }
             xor_into(&mut self.buffer, &key.k2);
         }
         xor_into(&mut self.chain, &self.buffer);

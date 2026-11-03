@@ -11,10 +11,13 @@ mod aead_keys;
 mod asymmetric;
 mod symmetric;
 
+use core::fmt;
 use core::hint::black_box;
+use core::ops::Deref;
 use glomar::aead::{self, Nonce};
 use glomar::cipher::{self};
 use glomar::digest::{self};
+use glomar::error::Unspecified;
 use glomar::key_wrap::{self, AesKek};
 use glomar::rand::{self, Drbg, SecureRandom, SystemRandom};
 use glomar::{cmac, rsa};
@@ -54,6 +57,7 @@ extern "C" fn main() -> i32 {
     aead_keys::exercise_chacha_poly1305();
     symmetric::exercise_cipher();
     symmetric::exercise_mac_and_wrap();
+    symmetric::exercise_key_wrap();
     symmetric::exercise_hmac_hkdf();
     symmetric::exercise_pbkdf2_openssh_quic();
     symmetric::exercise_parallel_xof();
@@ -72,6 +76,7 @@ extern "C" fn main() -> i32 {
 
 fn exercise_rand() {
     let rng = black_box(SystemRandom::new());
+    debug(&rng);
     let mut buf = [0u8; 64];
     let _ = black_box(rng.fill(black_box(&mut buf)));
     let _ = black_box(rand::fill(black_box(&mut buf)));
@@ -80,7 +85,11 @@ fn exercise_rand() {
     }));
     let dyn_rng: &dyn SecureRandom = black_box(&rng);
     let _ = black_box(rand::generate::<[u8; 32]>(dyn_rng).map(rand::Random::expose));
+    if let Ok(random) = rand::generate::<[u8; 32]>(&rng) {
+        debug(&random);
+    }
     if let Ok(drbg) = black_box(Drbg::new()) {
+        debug(&drbg);
         let _ = black_box(drbg.fill(black_box(&mut buf)));
     }
     if let Ok(drbg) = black_box(Drbg::with_personalization(black_box(&buf))) {
@@ -116,6 +125,19 @@ impl AsMut<[u8]> for Buffer {
     }
 }
 
+impl FromIterator<u8> for Buffer {
+    fn from_iter<I: IntoIterator<Item = u8>>(iter: I) -> Self {
+        let mut buffer = Self {
+            bytes: [0; 400],
+            len: 0,
+        };
+        for byte in iter {
+            buffer.extend(&[byte]);
+        }
+        buffer
+    }
+}
+
 impl<'a> Extend<&'a u8> for Buffer {
     fn extend<I: IntoIterator<Item = &'a u8>>(&mut self, iter: I) {
         for &byte in iter {
@@ -124,6 +146,32 @@ impl<'a> Extend<&'a u8> for Buffer {
                 self.len = self.len.wrapping_add(1);
             }
         }
+    }
+}
+
+/// Discards formatted text.
+struct Discard;
+
+impl fmt::Write for Discard {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        black_box(s);
+        Ok(())
+    }
+}
+
+fn debug(value: &dyn fmt::Debug) {
+    let _ = black_box(fmt::write(&mut Discard, format_args!("{value:?}")));
+}
+
+fn display(value: &dyn fmt::Display) {
+    let _ = black_box(fmt::write(&mut Discard, format_args!("{value}")));
+}
+
+/// An encoding, if any, through every accessor and its drop.
+fn encoded<T: AsRef<[u8]> + Deref<Target = [u8]> + fmt::Debug>(value: Result<T, Unspecified>) {
+    if let Ok(value) = value {
+        debug(&value);
+        let _ = black_box((AsRef::<[u8]>::as_ref(&value).len(), value.len()));
     }
 }
 
@@ -143,14 +191,43 @@ fn exercise_accessors() {
         aead.tag_len(),
         aead.nonce_lens(),
     ));
+    debug(aead);
+    let _ = black_box(*aead == aead::AES_128_GCM);
     let digest = black_box(&digest::SHA3_256);
     let _ = black_box((digest.block_len(), digest.output_len()));
+    debug(digest);
+    let _ = black_box(*digest == digest::SHA256);
+    let xof = black_box(&digest::SHAKE128);
+    debug(xof);
+    let _ = black_box(*xof == digest::SHAKE256);
     let cipher = black_box(&cipher::AES_256);
     let _ = black_box((cipher.id(), cipher.key_len(), cipher.block_len()));
     let cmac = black_box(cmac::AES_192);
     let _ = black_box((cmac.key_len(), cmac.tag_len()));
+    debug(&cmac);
     let _ = black_box(black_box(hmac::HMAC_SHA384).digest_algorithm());
     let _ = black_box(black_box(hmac::HMAC_SHA384).tag_len());
+    debug(&hmac::HMAC_SHA384);
+    debug(&glomar::gmac::AES_128);
+    let kmac = black_box(&glomar::kmac::KMAC128);
+    debug(kmac);
+    let _ = black_box(*kmac == glomar::kmac::KMAC256);
+    debug(&glomar::tls_prf::P_SHA256);
+    debug(&rsa::OAEP_SHA256_MGF1SHA256);
+    display(&Unspecified);
+    let rejected = black_box(glomar::error::KeyRejected::from(Unspecified));
+    display(&rejected);
+    let _ = black_box(glomar::error::KeyRejected::from(()));
+    let _ = black_box(Unspecified::from(()));
+    let _ = black_box(Unspecified::from(rejected));
+    let () = <()>::from(Unspecified);
+    let int_error = u8::try_from(black_box(300u16)).err();
+    if let Some(e) = int_error {
+        let _ = black_box((glomar::error::KeyRejected::from(e), Unspecified::from(e)));
+    }
+    if let Err(e) = <[u8; 4]>::try_from(opaque_slice(&[0u8; 300])) {
+        let _ = black_box(Unspecified::from(e));
+    }
     glomar::init();
     let _ = black_box(glomar::try_fips_mode());
     let _ = black_box(black_box(hkdf::HKDF_SHA512).hmac_algorithm());
@@ -162,6 +239,7 @@ fn exercise_accessors() {
     let data = [0x5au8; 300];
     let nonce = Nonce::assume_unique_for_key(black_box([0; aead::NONCE_LEN]));
     let _ = black_box(Nonce::try_assume_unique_for_key(opaque_slice(&data)).is_ok());
+    debug(&nonce);
     black_box(nonce);
     black_box(Nonce::from(black_box(&[0x5au8; 16])));
     black_box(Nonce::from(black_box(&[7u32; 3])));
@@ -172,5 +250,20 @@ fn exercise_cpu() {
     let _ = black_box(cpu::has_aes_gcm_hardware());
     for (_, backend) in cpu::backends() {
         black_box((backend.name(), backend.accel()));
+        display(&backend);
     }
+    black_box((
+        cpu::aes(),
+        cpu::ghash(),
+        cpu::chacha20(),
+        cpu::sha1(),
+        cpu::sha256(),
+    ));
+    black_box((
+        cpu::sha512(),
+        cpu::sha3(),
+        cpu::keccak_parallel(),
+        cpu::ml_kem(),
+    ));
+    black_box(cpu::ml_dsa());
 }

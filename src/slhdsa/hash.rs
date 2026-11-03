@@ -261,12 +261,11 @@ impl<'a> Hasher<'a> {
         let mut block = [0; RATE_256];
         for (j, (a, msg)) in adrs.iter().zip(msgs).enumerate() {
             block = [0; RATE_256];
-            let parts = [self.pk_seed, &a.bytes(), msg];
-            let len = block
-                .iter_mut()
-                .zip(parts.into_iter().flatten())
-                .map(|(b, &m)| *b = m)
-                .count();
+            let mut len = 0usize;
+            for part in [self.pk_seed, &a.bytes(), msg] {
+                copy(block.get_mut(len..).unwrap_or_default(), part);
+                len = len.wrapping_add(part.len());
+            }
             // `len <= 32 + 32 + 64 < RATE_256 - 1`: the bytes are distinct.
             if let Some(b) = block.get_mut(len) {
                 *b ^= SHAKE_SUFFIX;
@@ -376,7 +375,7 @@ impl<'a> Hasher<'a> {
         let inner = inner.finish();
         // MGF1 (RFC 8017 §B.2.1) on `R || PK.seed || inner`.
         let block_len = if self.n > 16 { 64 } else { 32 };
-        for (counter, chunk) in (0u32..).zip(out.chunks_mut(block_len)) {
+        for (counter, chunk) in (0..=u32::MAX).zip(out.chunks_mut(block_len)) {
             let mut ctx = digest::Context::new(algorithm);
             for part in [r, self.pk_seed, inner.as_ref(), &counter.to_be_bytes()] {
                 ctx.update(part);

@@ -3,6 +3,7 @@
 
 use super::{Aead, tag_matches};
 use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, xor_into};
+use crate::platform::array::copy;
 use crate::platform::ct::{self, Choice};
 use crate::platform::zeroize::overwrite;
 
@@ -130,7 +131,8 @@ impl<'a, C: BlockCipher> CbcMac<'a, C> {
     fn update(&mut self, mut data: &[u8]) {
         while !data.is_empty() {
             let free = self.buffer.get_mut(self.buffered..).unwrap_or_default();
-            let taken = free.iter_mut().zip(data).map(|(d, s)| *d = *s).count();
+            let taken = free.len().min(data.len());
+            copy(free, data);
             self.buffered = self.buffered.wrapping_add(taken);
             data = data.get(taken..).unwrap_or_default();
             if self.buffered == BLOCK_LEN {

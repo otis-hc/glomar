@@ -1,6 +1,6 @@
 //! AEAD keys, nonce sequences and TLS records.
 
-use crate::{Buffer, opaque_len, opaque_slice};
+use crate::{Buffer, debug, opaque_len, opaque_slice};
 use core::hint::black_box;
 use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use glomar::{chacha, poly1305};
@@ -42,7 +42,12 @@ pub(super) fn exercise_aead() {
         let Ok(key) = UnboundKey::new(algorithm, opaque_len(&data, 32)) else {
             continue;
         };
+        debug(&key);
+        let _ = black_box(key.algorithm());
         let key = LessSafeKey::new(key);
+        debug(&key);
+        let _ = black_box(key.algorithm());
+        let _ = black_box(Aad::from(opaque_slice(&data)).as_ref().len());
         let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
         let mut buffer = Buffer {
             bytes: [0x5a; 400],
@@ -58,7 +63,14 @@ pub(super) fn exercise_aead() {
         let mut in_out = data;
         if let Ok(n) = nonce() {
             let tag = key.seal_in_place_separate_tag(n, Aad::empty(), black_box(&mut in_out[..]));
-            let _ = black_box(tag.map(|t| t.as_ref().len()));
+            if let Ok(tag) = tag {
+                debug(&tag);
+                let _ = black_box(tag.as_ref().len());
+            }
+        }
+        if let Ok(n) = nonce() {
+            #[allow(deprecated, reason = "the deprecated alias is public API too")]
+            let _ = black_box(key.seal_in_place(n, Aad::empty(), &mut buffer));
         }
         if let Ok(n) = nonce() {
             let _ = black_box(key.open_in_place(
@@ -71,6 +83,7 @@ pub(super) fn exercise_aead() {
             let range = black_box(19usize)..;
             let _ = black_box(key.open_within(n, Aad::empty(), black_box(&mut in_out[..]), range));
         }
+        black_box(aead::Tag::from(black_box([0; aead::MAX_TAG_LEN])));
         if let (Ok(n), Ok(tag)) = (nonce(), aead::Tag::try_from(opaque_len(&data, 13))) {
             let _ = black_box(key.open_in_place_separate_tag(
                 n,
@@ -131,6 +144,7 @@ pub(super) fn exercise_randomized_nonce_key() {
             continue;
         };
         let _ = black_box(key.algorithm());
+        debug(&key);
         let mut buffer = Buffer {
             bytes: [0x5a; 400],
             len: black_box(137),
@@ -168,13 +182,32 @@ pub(super) fn exercise_chacha_poly1305() {
         in_out,
     ));
     if let Ok(k) = poly1305::Key::new(opaque_len(&data, 32)) {
-        let _ = black_box(poly1305::sign(k, opaque_slice(&data)));
+        debug(&k);
+        let tag = poly1305::sign(k, opaque_slice(&data));
+        debug(&tag);
+        let _ = black_box(tag.as_ref().len());
     }
     if let Ok(k) = poly1305::Key::new(opaque_len(&data, 32)) {
+        let _ = black_box(poly1305::verify(
+            k,
+            opaque_slice(&data),
+            opaque_len(&data, 16),
+        ));
+    }
+    drop(black_box(poly1305::Key::new(opaque_len(&data, 32))));
+    for verify in [false, true] {
+        let Ok(k) = poly1305::Key::new(opaque_len(&data, 32)) else {
+            continue;
+        };
         let mut context = poly1305::Context::with_key(k);
         context.update(opaque_len(&data, 13));
         context.update(opaque_slice(&data));
-        let _ = black_box(context.verify(opaque_len(&data, 16)));
+        debug(&context);
+        if verify {
+            let _ = black_box(context.verify(opaque_len(&data, 16)));
+        } else {
+            black_box(context.sign());
+        }
     }
 }
 
@@ -190,6 +223,8 @@ pub(super) fn exercise_bound_keys() {
     ) else {
         return;
     };
+    black_box(Counter32Builder::default().build());
+    black_box(Counter64Builder::new().limit(black_box(3)).build());
     let counter32 = Counter32Builder::new()
         .identifier(black_box([7u8; 8]))
         .counter(black_box(u32::MAX))
@@ -202,12 +237,20 @@ pub(super) fn exercise_bound_keys() {
     let _ = black_box((
         counter32.identifier(),
         counter32.counter(),
+        counter32.generated(),
         counter32.limit(),
     ));
-    let _ = black_box((counter64.generated(), counter64.limit()));
+    let _ = black_box((
+        counter64.identifier(),
+        counter64.counter(),
+        counter64.generated(),
+        counter64.limit(),
+    ));
     let mut sealing = SealingKey::new(sealing, counter32);
     let mut opening = OpeningKey::new(opening, counter64);
     let _ = black_box((sealing.algorithm(), opening.algorithm()));
+    debug(&sealing);
+    debug(&opening);
     let mut buffer = Buffer {
         bytes: [0x5a; 400],
         len: black_box(137),
@@ -229,6 +272,7 @@ pub(super) fn exercise_bound_keys() {
             .is_ok(),
     );
     if let Ok(seal) = sealing.prepare_nonce() {
+        debug(&seal);
         let _ = black_box(seal.nonce().as_ref().len());
         let _ = black_box(seal.seal_in_place_separate_tag(Aad::empty(), &mut in_out[..]));
     }
@@ -236,6 +280,7 @@ pub(super) fn exercise_bound_keys() {
         let _ = black_box(seal.seal_in_place_append_tag(Aad::empty(), &mut buffer));
     }
     if let Ok(open) = opening.prepare_nonce() {
+        debug(&open);
         let _ = black_box(open.nonce().as_ref().len());
         let _ = black_box(open.open_in_place(Aad::empty(), &mut in_out[..]).is_ok());
     }
@@ -260,6 +305,7 @@ pub(super) fn exercise_tls_records() {
         let nonce = || Nonce::try_assume_unique_for_key(opaque_len(&data, 12));
         if let Ok(mut key) = TlsRecordSealingKey::new(algorithm, protocol, opaque_len(&data, 32)) {
             let _ = black_box((key.algorithm(), key.tls_protocol_id()));
+            debug(&key);
             let mut buffer = Buffer {
                 bytes: [0x5a; 400],
                 len: black_box(137),
@@ -289,6 +335,7 @@ pub(super) fn exercise_tls_records() {
         }
         if let Ok(key) = TlsRecordOpeningKey::new(algorithm, protocol, opaque_len(&data, 32)) {
             let _ = black_box((key.algorithm(), key.tls_protocol_id()));
+            debug(&key);
             let mut in_out = data;
             if let Ok(n) = nonce() {
                 let _ = black_box(key.open_in_place(n, Aad::empty(), &mut in_out[..]).is_ok());

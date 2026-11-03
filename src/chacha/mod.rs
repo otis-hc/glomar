@@ -88,8 +88,10 @@ macro_rules! blocks {
         let mut x = input;
         chacha_rounds!(x, $add, $xor, $rotl);
         let mut out = [[0; BLOCK_LEN]; 4 * $lanes];
-        let groups = x.as_chunks::<4>().0.iter().zip(input.as_chunks::<4>().0);
-        for (g, ([a, b, c, d], [ia, ib, ic, id])) in groups.enumerate() {
+        let (x_rows, input_rows) = (x.as_chunks::<4>().0, input.as_chunks::<4>().0);
+        for (g, ([a, b, c, d], [ia, ib, ic, id])) in
+            (0..x_rows.len()).zip(x_rows.iter().zip(input_rows))
+        {
             let words = [$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)];
             let rows = $transpose(words).map(|row| $store(row));
             for (lane, quad) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
