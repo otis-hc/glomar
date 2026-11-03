@@ -92,13 +92,49 @@ pub(crate) fn keep_or_wipe(bytes: &mut [u8], keep: Choice) {
 pub(crate) trait Select: Copy {
     /// `b` if `choice` is 1, else `a`.
     fn select(a: &Self, b: &Self, choice: Choice) -> Self;
+}
 
-    /// Swaps `a` and `b` if `choice` is 1.
-    fn swap(a: &mut Self, b: &mut Self, choice: Choice) {
-        let (x, y) = (Self::select(a, b, choice), Self::select(b, a, choice));
-        *a = x;
-        *b = y;
+/// A secret bit `c` as `k = base + c` for an odd `base` that differs per
+/// use: unlike `c`, or any fixed encoding of it, `k` never repeats, so its
+/// stores show nothing under deterministic memory encryption (TEE.fail).
+#[derive(Clone, Copy)]
+pub(crate) struct Blinded {
+    base: u64,
+    k: u64,
+}
+
+impl Blinded {
+    /// `bit`, blinded for use number `round`, which must not repeat.
+    pub(crate) fn new(bit: u8, round: u64) -> Self {
+        const K: u64 = 0x9e37_79b9_7f4a_7c15;
+        let base = K.wrapping_add(round << 1);
+        Self {
+            base,
+            k: barrier::value(base.wrapping_add(u64::from(bit & 1))),
+        }
     }
+}
+
+/// `(left, right)`, swapped if `bit` is 1, word by word as `left + d bit`
+/// and `right - d bit` for `d = right - left`.
+///
+/// A mask swap's `d & mask` is zero for one `bit` only; spilled, that shows
+/// on the bus. Here every intermediate is `left + dk`, `right - dk` or
+/// `d base`, never `d bit`, and barriers keep LLVM from reassociating back
+/// to it. `imul` is data-independent (DOIT).
+pub(crate) fn swap_words<const N: usize>(
+    left: &[u64; N],
+    right: &[u64; N],
+    bit: Blinded,
+) -> ([u64; N], [u64; N]) {
+    let (mut left, mut right) = (*left, *right);
+    for (l, r) in left.iter_mut().zip(&mut right) {
+        let diff = r.wrapping_sub(*l);
+        let (dk, d_base) = (diff.wrapping_mul(bit.k), diff.wrapping_mul(bit.base));
+        *l = barrier::value(l.wrapping_add(dk)).wrapping_sub(d_base);
+        *r = barrier::value(r.wrapping_sub(dk)).wrapping_add(d_base);
+    }
+    (left, right)
 }
 
 /// `x`, hidden from the optimiser so the loop around it stays scalar: LLVM

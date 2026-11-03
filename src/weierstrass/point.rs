@@ -253,27 +253,50 @@ impl<C: Curve> Point<C> {
 
     /// `[k]self`, constant time in `k` and `self`: 4-bit windows from the
     /// top, each choosing from `[0]P .. [15]P` by scanning every entry.
+    ///
+    /// The table is scaled by `k` itself as a field element (`n < p`, so
+    /// nonzero for `k != 0`): `(kX : kY : kZ)` is the same point, but the
+    /// entries are no longer the same bytes on every call, which a bus
+    /// observer of deterministic memory encryption could tabulate (TEE.fail).
     pub(crate) fn mul(&self, k: &C::Scalar) -> Self {
-        let table = multiples(self);
+        const { assert!(C::Scalar::LEN == C::Fe::LEN) };
         let mut bytes = k.to_be();
+        let (mut blind, _) = C::Fe::from_be_ct(bytes.get(..C::Fe::LEN).unwrap_or_default());
+        blind = C::Fe::select(&blind, &C::Fe::ONE, blind.is_zero());
+        let identity = Self {
+            y: blind,
+            ..Self::IDENTITY
+        };
+        let mut table = multiples(&identity, &self.scale(&blind));
+        blind.zeroize();
         let mut acc = Self::IDENTITY;
         for &byte in bytes.iter().take(C::Scalar::LEN) {
             for nibble in [byte >> 4, byte & 0x0f] {
                 acc = acc.double().double().double().double();
-                let entry = (0u8..).zip(&table).fold(Self::IDENTITY, |out, (i, p)| {
+                let entry = (1u8..).zip(&table[1..]).fold(table[0], |out, (i, p)| {
                     Self::select(&out, p, Choice::equal(i, nibble))
                 });
                 acc = acc.add(&entry);
             }
         }
         bytes.zeroize();
+        overwrite(&mut table, [Self::IDENTITY; 16]);
         acc
+    }
+
+    fn scale(&self, lambda: &C::Fe) -> Self {
+        Self {
+            x: self.x.mul(lambda),
+            y: self.y.mul(lambda),
+            z: self.z.mul(lambda),
+        }
     }
 
     /// `[a]G + [b]Q` by interleaved 4-bit windows. Variable time: public
     /// inputs only.
     pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
-        let (tg, tq) = (multiples(&Self::from_affine(&C::G)), multiples(q));
+        let tg = multiples(&Self::IDENTITY, &Self::from_affine(&C::G));
+        let tq = multiples(&Self::IDENTITY, q);
         let (ea, eb) = (a.to_be(), b.to_be());
         let len = C::Scalar::LEN;
         let mut acc = Self::IDENTITY;
@@ -292,10 +315,10 @@ impl<C: Curve> Point<C> {
     }
 }
 
-/// `[0]P, [1]P, ..., [15]P`.
-fn multiples<C: Curve>(p: &Point<C>) -> [Point<C>; 16] {
-    let mut table = [Point::IDENTITY; 16];
-    let mut next = Point::IDENTITY;
+/// `[0]P, [1]P, ..., [15]P`, from `identity`, any form of the identity.
+fn multiples<C: Curve>(identity: &Point<C>, p: &Point<C>) -> [Point<C>; 16] {
+    let mut table = [*identity; 16];
+    let mut next = *identity;
     for entry in &mut table {
         *entry = next;
         next = next.add(p);

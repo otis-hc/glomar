@@ -175,6 +175,7 @@ p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 ed448-goldilocks = "=0.14.0-pre.15"
 ml-dsa = "0.1"
 ml-kem = { version = "0.3", features = ["getrandom"] }
+rsa = { version = "=0.10.0-rc.19", features = ["sha2"] }
 slh-dsa = "=0.2.0-rc.5"
 x448 = "=0.14.0-pre.12"
 

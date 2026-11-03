@@ -74,6 +74,29 @@ compatible.
 
 ### Security
 
+- Hardening against bus interposers on deterministic memory encryption
+  (TEE.fail on SEV-SNP and TDX). Such an interposer sees, for each memory
+  access, whether a 16-byte block repeats what that address held before.
+  Constant-time code that rewrites a value unchanged, or spills a
+  low-entropy intermediate, leaks secrets this way. The fixes below were
+  checked against a single-step trace of every load and store, comparing
+  runs with different secrets.
+  - X25519 and X448: the ladder's conditional swap rewrote both points in
+    place, unchanged when the swap bit was 0. The previous scalar bit was
+    also kept across `ladder_step` and spilled every round. The swap now
+    stores `(-X : -Z)`, which is the same point and gives the same ladder
+    step. It is computed so that no intermediate is zero for one bit only
+    (mask swaps spill `d & mask`). Each round's bit is recomputed from the
+    scalar and blinded with a value that never repeats. The ladder also
+    starts from coordinates scaled by the clamped scalar (Coron), so an
+    observer cannot predict intermediates from the public u-coordinate.
+  - ECDSA, ECDH and Ed448 scale their per-call `[0..15]P` table by the
+    secret scalar. Before, signing with the same `[i]G` bytes every time let
+    collisions between signatures be solved for the nonces.
+  - RSA's fixed-window `select` rewrote its in-memory accumulator once per
+    table entry, unchanged until the matching one. That leaked every digit
+    of `dp` and `dq` in one private operation. Each word is now gathered in a
+    register and stored once.
 - Overflow checks no longer put branches on secrets. The vendored fiat-crypto
   arithmetic is rewritten to `wrapping_*` operations by `tools/fiat-wrap.py`
   (equal on every input, as fiat proves none overflows; byte-identical machine

@@ -10,7 +10,7 @@ use super::field::Fe;
 use super::scalar::{Scalar, to_le};
 use crate::field::{Field, hex, reversed};
 use crate::platform::ct::{Choice, Select};
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, overwrite};
 
 /// `d = -39081`.
 pub(super) const D: Fe = Fe::from_le(&reversed(&hex(
@@ -136,27 +136,50 @@ impl Point {
 
     /// `[k]self`, constant time in `k` and `self`: 4-bit windows from the
     /// top, each choosing from `[0]P .. [15]P` by scanning every entry.
+    ///
+    /// The table is scaled by `k` as a field element, as in the Weierstrass
+    /// `Point::mul`, so its bytes differ between calls (TEE.fail).
     pub(crate) fn mul(&self, k: &Scalar) -> Self {
-        let table = multiples(self);
+        let mut be = k.to_be();
+        let (mut blind, _) = Fe::from_be_ct(be.get(..Fe::LEN).unwrap_or_default());
+        be.zeroize();
+        blind = Fe::select(&blind, &Fe::ONE, blind.is_zero());
+        let identity = Self {
+            x: Fe::ZERO,
+            y: blind,
+            z: blind,
+        };
+        let mut table = multiples(&identity, &self.scale(&blind));
+        blind.zeroize();
         let mut le = to_le(k);
         let mut acc = Self::IDENTITY;
         for &byte in le.iter().rev() {
             for nibble in [byte >> 4, byte & 0x0f] {
                 acc = acc.double().double().double().double();
-                let entry = (0u8..).zip(&table).fold(Self::IDENTITY, |out, (i, p)| {
+                let entry = (1u8..).zip(&table[1..]).fold(table[0], |out, (i, p)| {
                     Self::select(&out, p, Choice::equal(i, nibble))
                 });
                 acc = acc.add(&entry);
             }
         }
         le.zeroize();
+        overwrite(&mut table, [Self::IDENTITY; 16]);
         acc
+    }
+
+    fn scale(&self, lambda: &Fe) -> Self {
+        Self {
+            x: self.x.mul(lambda),
+            y: self.y.mul(lambda),
+            z: self.z.mul(lambda),
+        }
     }
 
     /// `[a]B + [b]Q` by interleaved 4-bit windows. Variable time: public
     /// inputs only.
     pub(crate) fn vartime_mul_double_base(a: &Scalar, b: &Scalar, q: &Self) -> Self {
-        let (tb, tq) = (multiples(&Self::BASE), multiples(q));
+        let tb = multiples(&Self::IDENTITY, &Self::BASE);
+        let tq = multiples(&Self::IDENTITY, q);
         let (a, b) = (to_le(a), to_le(b));
         let mut acc = Self::IDENTITY;
         for (&x, &y) in a.iter().rev().zip(b.iter().rev()) {
@@ -174,10 +197,10 @@ impl Point {
     }
 }
 
-/// `[0]P, [1]P, ..., [15]P`.
-fn multiples(p: &Point) -> [Point; 16] {
-    let mut table = [Point::IDENTITY; 16];
-    let mut next = Point::IDENTITY;
+/// `[0]P, [1]P, ..., [15]P`, from `identity`, any form of the identity.
+fn multiples(identity: &Point, p: &Point) -> [Point; 16] {
+    let mut table = [*identity; 16];
+    let mut next = *identity;
     for entry in &mut table {
         *entry = next;
         next = next.add(p);

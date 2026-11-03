@@ -20,8 +20,8 @@ use crate::digest::{
     self, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
 };
 use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
-use crate::montgomery::ladder_step;
-use crate::platform::ct::{Choice, Select, declassify};
+use crate::montgomery::{cswap, ladder_step};
+use crate::platform::ct::{Blinded, Choice, Select, declassify};
 use crate::platform::dit;
 pub use crate::platform::valgrind::{poison, running_on_valgrind, unpoison};
 use crate::rand::hmac_drbg::HmacDrbg;
@@ -458,12 +458,12 @@ fn kernel_fe_add_sub(a: Fe, b: Fe) -> Fe {
     (a + b - a.negate()).mul_121666()
 }
 
-/// The pair after a conditional swap; `select` underlies `swap`.
+/// The ladder's conditional swap of two `(X : Z)` pairs.
 #[inline(never)]
 fn kernel_fe_swap(a: Fe, b: Fe, choice: Choice) -> (Fe, Fe) {
-    let (mut x, mut y) = (a, b);
-    Fe::swap(&mut x, &mut y, choice);
-    (x, y)
+    let (mut x, mut y) = ((a, b), (b, a));
+    cswap(&mut x, &mut y, Blinded::new(choice.bit(), 0));
+    (x.0, y.1)
 }
 
 #[inline(never)]

@@ -215,14 +215,17 @@ impl<const L: usize> Modulus<L> {
         acc
     }
 
-    /// `table[digit]`, reading every entry.
+    /// `table[digit]`, reading every entry. Each word is gathered across the
+    /// entries and stored once: accumulating into `out` entry by entry keeps
+    /// it in memory, rewritten unchanged until `digit`, which deterministic
+    /// memory encryption shows on the bus (TEE.fail).
     fn select(&self, table: &[[u64; L]; 16], digit: u64) -> [u64; L] {
         let mut out = [0; L];
-        for (i, entry) in (0u64..).zip(table) {
-            let keep = mask(u64::from(Choice::is_zero(i ^ digit).bit()));
-            for (o, &e) in out.iter_mut().zip(self.cut(entry)) {
-                *o |= e & keep;
-            }
+        for (j, o) in self.cut_mut(&mut out).iter_mut().enumerate() {
+            *o = (0u64..).zip(table).fold(0, |acc, (i, entry)| {
+                let keep = mask(u64::from(Choice::is_zero(i ^ digit).bit()));
+                acc | (entry.get(j).copied().unwrap_or(0) & keep)
+            });
         }
         out
     }

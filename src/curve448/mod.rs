@@ -8,6 +8,7 @@ pub(crate) mod scalar;
 
 use crate::field::Field;
 use crate::montgomery;
+use crate::platform::ct::Blinded;
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use field::Fe;
@@ -34,7 +35,10 @@ pub(crate) fn x448(scalar: &[u8; 56], point: &[u8; 56], _: &Guard) -> [u8; 56] {
     clamped[0] &= 0xfc;
     clamped[55] |= 0x80;
 
-    let u = montgomery::ladder(Fe::from_le(point), &clamped, 448);
+    // Even and below 2p, so not p, the one multiple of p it could be: a
+    // nonzero blind.
+    let blind = Fe::from_le(&clamped);
+    let u = montgomery::ladder(Fe::from_le(point), &clamped, 448, blind);
     clamped.zeroize();
     u.to_le()
 }
@@ -46,7 +50,6 @@ pub(crate) fn x448_base(scalar: &[u8; 56], dit: &Guard) -> [u8; 56] {
 
 impl montgomery::LadderField for Fe {
     const ZERO: Self = <Self as Field>::ZERO;
-    const ONE: Self = <Self as Field>::ONE;
 
     fn add(self, rhs: Self) -> Self {
         Field::add(&self, &rhs)
@@ -66,6 +69,10 @@ impl montgomery::LadderField for Fe {
 
     fn invert(self) -> Self {
         Field::invert(&self)
+    }
+
+    fn swap(a: &Self, b: &Self, c: Blinded) -> (Self, Self) {
+        Self::swap(a, b, c)
     }
 
     fn aa_plus_a24_e(aa: Self, _: Self, e: Self) -> Self {

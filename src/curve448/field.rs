@@ -9,7 +9,7 @@ use crate::fiat::p448::{
     fiat_p448_selectznz, fiat_p448_sub, fiat_p448_tight_field_element as Tight, fiat_p448_to_bytes,
 };
 use crate::field::{Field, pow, reversed};
-use crate::platform::ct::{Choice, Select, bytes_equal};
+use crate::platform::ct::{Blinded, Choice, Select, bytes_equal, swap_words};
 use crate::platform::zeroize::{Zeroize, overwrite};
 
 #[derive(Clone, Copy)]
@@ -154,6 +154,14 @@ impl Select for Fe {
         let mut out = [0; 8];
         fiat_p448_selectznz(&mut out, choice.bit(), &a.0.0, &b.0.0);
         Self(Tight(out))
+    }
+}
+
+impl Fe {
+    /// `(a, b)`, swapped if `bit` is 1, through [`swap_words`].
+    pub(crate) fn swap(a: &Self, b: &Self, bit: Blinded) -> (Self, Self) {
+        let (left, right) = swap_words(&a.0.0, &b.0.0, bit);
+        (Self(Tight(left)), Self(Tight(right)))
     }
 }
 

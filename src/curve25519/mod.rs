@@ -8,6 +8,7 @@ pub(crate) mod field;
 pub(crate) mod scalar;
 
 use crate::montgomery;
+use crate::platform::ct::Blinded;
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use edwards::Point;
@@ -18,8 +19,10 @@ use scalar::Scalar;
 /// check.
 pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32], _: &Guard) -> [u8; 32] {
     let mut clamped = clamp(scalar);
-    // Bit 255 is clear after clamping.
-    let u = montgomery::ladder(Fe::from_bytes(point), &clamped, 255);
+    // Bit 255 is clear after clamping. The clamped scalar is even and below
+    // 2p, so not p, the one multiple of p it could be: a nonzero blind.
+    let blind = Fe::from_bytes(&clamped);
+    let u = montgomery::ladder(Fe::from_bytes(point), &clamped, 255, blind);
     clamped.zeroize();
     u.to_bytes()
 }
@@ -39,7 +42,6 @@ pub(crate) fn x25519_base(scalar: &[u8; 32], _: &Guard) -> [u8; 32] {
 
 impl montgomery::LadderField for Fe {
     const ZERO: Self = Self::ZERO;
-    const ONE: Self = Self::ONE;
 
     fn add(self, rhs: Self) -> Self {
         self + rhs
@@ -59,6 +61,10 @@ impl montgomery::LadderField for Fe {
 
     fn invert(self) -> Self {
         Self::invert(self)
+    }
+
+    fn swap(a: &Self, b: &Self, c: Blinded) -> (Self, Self) {
+        Self::swap(a, b, c)
     }
 
     /// `a24 = 121665`, so `AA + a24 E = BB + 121666 E`: fiat has a

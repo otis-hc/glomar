@@ -9,7 +9,7 @@ use super::fiat::field::{
     fiat_25519_opp, fiat_25519_relax, fiat_25519_selectznz, fiat_25519_sub,
     fiat_25519_tight_field_element as Tight, fiat_25519_to_bytes,
 };
-use crate::platform::ct::{Choice, Select};
+use crate::platform::ct::{Blinded, Choice, Select, swap_words};
 use core::ops::{Add, Mul, Sub};
 
 #[derive(Clone, Copy)]
@@ -151,6 +151,14 @@ impl Select for Fe {
         let mut out = [0; 5];
         fiat_25519_selectznz(&mut out, choice.bit(), &a.0.0, &b.0.0);
         Self(Tight(out))
+    }
+}
+
+impl Fe {
+    /// `(a, b)`, swapped if `bit` is 1, through [`swap_words`].
+    pub(crate) fn swap(a: &Self, b: &Self, bit: Blinded) -> (Self, Self) {
+        let (left, right) = swap_words(&a.0.0, &b.0.0, bit);
+        (Self(Tight(left)), Self(Tight(right)))
     }
 }
 

@@ -1,5 +1,6 @@
 //! RSA PKCS#1 v1.5 SHA-256 signing and verification, 2048 and 3072 bits,
-//! against ring and aws-lc-rs. Every provider loads the same random key.
+//! against ring, aws-lc-rs and `rsa`. Every provider loads the same
+//! random key.
 
 #![allow(
     clippy::unwrap_used,
@@ -37,6 +38,26 @@ macro_rules! rsa {
     }};
 }
 
+/// `rsa` signs with blinding, its side-channel defence.
+macro_rules! rustcrypto {
+    ($group:ident, $bits:ident, $pkcs8:ident, $msg:ident) => {{
+        use rsa::pkcs1v15::SigningKey;
+        use rsa::pkcs8::DecodePrivateKey as _;
+        use rsa::signature::{Keypair as _, RandomizedSigner as _, Verifier as _};
+        let mut rng = rand::rng();
+        let key = SigningKey::<rsa::sha2::Sha256>::from_pkcs8_der($pkcs8.as_ref()).unwrap();
+        let peer = key.verifying_key();
+        let sig = key.sign_with_rng(&mut rng, &$msg);
+        peer.verify(&$msg, &sig).unwrap();
+        $group.bench_function(BenchmarkId::new("Sign/RustCrypto", $bits), |b| {
+            b.iter(|| key.sign_with_rng(&mut rng, black_box(&$msg)));
+        });
+        $group.bench_function(BenchmarkId::new("Verify/RustCrypto", $bits), |b| {
+            b.iter(|| peer.verify(black_box(&$msg), &sig));
+        });
+    }};
+}
+
 fn bench(c: &mut Criterion) {
     let mut group = group(c, "RSA");
     let msg = random::<32>();
@@ -53,6 +74,9 @@ fn bench(c: &mut Criterion) {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if should_run("aws-lc") {
             rsa!(group, "AwsLc", aws_lc_rs, size, bits, pkcs8, msg);
+        }
+        if should_run("rustcrypto") {
+            rustcrypto!(group, bits, pkcs8, msg);
         }
     }
 

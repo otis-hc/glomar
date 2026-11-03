@@ -115,7 +115,7 @@ pub(crate) fn ofb<C: BlockCipher>(cipher: &C, register: &mut Block, data: &mut [
     }
 }
 
-/// CFB8 (§6.3, `s = 8`): each byte is XORed with the top byte of
+/// CFB8 (§6.3, `s = 8`): each byte is XOR-ed with the top byte of
 /// `E(register)`, then its ciphertext is shifted into `register`.
 pub(crate) fn cfb8<C: BlockCipher>(
     cipher: &C,
