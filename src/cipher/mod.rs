@@ -1,7 +1,11 @@
 //! Unauthenticated block cipher modes. The API follows `aws-lc-rs::cipher`.
 //!
-//! AES-128/192/256 in CTR, CFB128, CBC and ECB (SP 800-38A), CBC and ECB
-//! with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619, SP 800-38E).
+//! AES-128/192/256 in CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB (SP
+//! 800-38A), CBC and ECB with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619,
+//! SP 800-38E).
+//!
+//! CFB8 and CFB1 run the cipher once per byte and once per bit: they exist
+//! for interoperability, and are 16 and 128 times slower than CFB128.
 //!
 //! None of these modes detect tampering; prefer [`crate::aead`]. ECB leaks
 //! which plaintext blocks are equal. A CBC-PKCS#7 decryption error must not
@@ -22,7 +26,7 @@
 //! ```
 
 use crate::aes::Aes;
-use crate::block::{BLOCK_LEN, BlockCipher};
+use crate::block::{BLOCK_LEN, BlockCipher, Direction};
 use crate::error::Unspecified;
 use crate::hkdf;
 use crate::iv::{FixedLength, IV_LEN_128_BIT};
@@ -48,6 +52,8 @@ pub const AES_CBC_IV_LEN: usize = 16;
 pub const AES_CTR_IV_LEN: usize = 16;
 /// CFB IV length in bytes.
 pub const AES_CFB_IV_LEN: usize = 16;
+/// OFB IV length in bytes.
+pub const AES_OFB_IV_LEN: usize = 16;
 /// XTS tweak length in bytes.
 pub const AES_XTS_TWEAK_LEN: usize = 16;
 
@@ -61,6 +67,12 @@ pub enum OperatingMode {
     CTR,
     /// Cipher feedback with 128-bit segments.
     CFB128,
+    /// Cipher feedback with 8-bit segments.
+    CFB8,
+    /// Cipher feedback with 1-bit segments.
+    CFB1,
+    /// Output feedback.
+    OFB,
     /// Electronic codebook.
     ECB,
     /// XEX tweaked codebook with ciphertext stealing.
@@ -258,6 +270,9 @@ impl UnboundCipherKey {
                 OperatingMode::CBC
                 | OperatingMode::CTR
                 | OperatingMode::CFB128
+                | OperatingMode::CFB8
+                | OperatingMode::CFB1
+                | OperatingMode::OFB
                 | OperatingMode::ECB,
             ) => Ok(Bound { key: self, mode }),
             _ => Err(Unspecified),
@@ -342,6 +357,15 @@ impl Bound {
                 (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => {
                     modes::cfb_encrypt(aes, iv, in_out);
                 }
+                (Key::Aes(aes), OperatingMode::CFB8, Some(mut iv)) => {
+                    modes::cfb8(aes, &mut iv, in_out, Direction::Encrypt);
+                }
+                (Key::Aes(aes), OperatingMode::CFB1, Some(mut iv)) => {
+                    modes::cfb1(aes, &mut iv, in_out, Direction::Encrypt);
+                }
+                (Key::Aes(aes), OperatingMode::OFB, Some(mut iv)) => {
+                    modes::ofb(aes, &mut iv, in_out);
+                }
                 (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.encrypt(&tweak, in_out)?,
                 _ => return Err(Unspecified),
             }
@@ -365,6 +389,15 @@ impl Bound {
                 (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
                 (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => {
                     modes::cfb_decrypt(aes, iv, in_out);
+                }
+                (Key::Aes(aes), OperatingMode::CFB8, Some(mut iv)) => {
+                    modes::cfb8(aes, &mut iv, in_out, Direction::Decrypt);
+                }
+                (Key::Aes(aes), OperatingMode::CFB1, Some(mut iv)) => {
+                    modes::cfb1(aes, &mut iv, in_out, Direction::Decrypt);
+                }
+                (Key::Aes(aes), OperatingMode::OFB, Some(mut iv)) => {
+                    modes::ofb(aes, &mut iv, in_out);
                 }
                 (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.decrypt(&tweak, in_out)?,
                 _ => return Err(Unspecified),
@@ -401,6 +434,12 @@ impl EncryptingKey {
         ctr => CTR,
         /// CFB128 (SP 800-38A §6.3).
         cfb128 => CFB128,
+        /// CFB8 (SP 800-38A §6.3).
+        cfb8 => CFB8,
+        /// CFB1 (SP 800-38A §6.3), on whole bytes.
+        cfb1 => CFB1,
+        /// OFB (SP 800-38A §6.4). Its IV must never repeat under the key.
+        ofb => OFB,
         /// CBC without padding (SP 800-38A §6.2): input must be whole blocks.
         cbc => CBC,
         /// ECB (SP 800-38A §6.1): input must be whole blocks.
@@ -434,7 +473,8 @@ impl EncryptingKey {
     }
 
     /// Encrypts in place with the caller's IV or tweak, which for CBC and
-    /// CFB must be unpredictable and for CTR must never repeat a counter.
+    /// CFB must be unpredictable, for OFB must never repeat, and for CTR must
+    /// never repeat a counter.
     ///
     /// # Errors
     ///
@@ -468,6 +508,12 @@ impl DecryptingKey {
         ctr => CTR,
         /// CFB128 (SP 800-38A §6.3).
         cfb128 => CFB128,
+        /// CFB8 (SP 800-38A §6.3).
+        cfb8 => CFB8,
+        /// CFB1 (SP 800-38A §6.3), on whole bytes.
+        cfb1 => CFB1,
+        /// OFB (SP 800-38A §6.4).
+        ofb => OFB,
         /// CBC without padding (SP 800-38A §6.2).
         cbc => CBC,
         /// ECB (SP 800-38A §6.1).

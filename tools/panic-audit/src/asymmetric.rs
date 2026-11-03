@@ -176,6 +176,10 @@ pub(super) fn exercise_rsa() {
         &signature::RSA_PSS_2048_8192_SHA256,
         &signature::RSA_PSS_2048_8192_SHA384,
         &signature::RSA_PSS_2048_8192_SHA512,
+        &const { signature::RSA_PSS_2048_8192_SHA256.with_pss_salt_length(RsaPssSaltLength::Max) },
+        &const {
+            signature::RSA_PSS_2048_8192_SHA384.with_pss_salt_length(RsaPssSaltLength::Custom(0))
+        },
     ] {
         let alg = black_box(alg);
         let _ = black_box(*alg == signature::RSA_PSS_2048_8192_SHA256);
@@ -223,6 +227,8 @@ pub(super) fn exercise_rsa() {
         &signature::RSA_PSS_SHA256,
         &signature::RSA_PSS_SHA384,
         &signature::RSA_PSS_SHA512,
+        &const { signature::RSA_PSS_SHA256.with_pss_salt_length(RsaPssSaltLength::Max) },
+        &const { signature::RSA_PSS_SHA512.with_pss_salt_length(RsaPssSaltLength::Custom(300)) },
     ] {
         let len = black_box(key_pair.public_modulus_len()).min(sig.len());
         let out = sig.get_mut(..len).unwrap_or_default();

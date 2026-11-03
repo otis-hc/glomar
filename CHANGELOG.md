@@ -131,6 +131,14 @@ compatible.
   unwritten were not wiped.
 - AVX-512's mask registers and the caller-saved general-purpose registers are
   zeroed with the vector registers.
+- Ed25519 and Ed448 signing reads the public key from a fixed-size copy, so it
+  can never fall back to an all-zero key. Signing one message under two public
+  keys leaks the secret scalar. This was unreachable before, but only because
+  the key's length was checked at construction.
+- Field encoding fails on a short output buffer instead of writing nothing
+  (P-256/P-384 and the other fiat fields) or a partial prefix (P-521, Curve448).
+  ECDH, ECDSA signing and SEC 1 point encoding return an error in that case
+  instead of an all-zero or truncated value. No caller passed a short buffer.
 
 ### Fixed
 

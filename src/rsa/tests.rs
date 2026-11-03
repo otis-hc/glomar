@@ -219,6 +219,62 @@ fn matches_ring() {
     }
 }
 
+/// Every PSS salt length interoperates with `aws-lc-rs` both ways, a
+/// signature verifies only under the length it was made with, and a salt too
+/// long for the key is refused.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn pss_salt_lengths_match_aws_lc_rs() {
+    use aws_lc_rs::signature as theirs;
+    use std::boxed::Box;
+    let json = wycheproof(SIG_GEN[0]);
+    let pkcs8 = field(&groups(&json)[0], "privateKeyPkcs8");
+    let ours = KeyPair::from_pkcs8(&pkcs8).unwrap();
+    let aws_key = theirs::RsaKeyPair::from_pkcs8(&pkcs8).unwrap();
+    let public_key = ours.public_key().as_ref();
+    // 2048 bits: `emLen = 256`, so `Max` is `256 - 32 - 2`.
+    let max = 222;
+    let custom = rand::random_range(0..=max);
+    for (salt, aws_salt, len) in [
+        (RsaPssSaltLength::Digest, theirs::RsaPssSaltLength::Digest, 32),
+        (RsaPssSaltLength::Max, theirs::RsaPssSaltLength::Max, max),
+        (
+            RsaPssSaltLength::Custom(custom),
+            theirs::RsaPssSaltLength::Custom(custom),
+            custom,
+        ),
+    ] {
+        let encoding = Box::leak(Box::new(RSA_PSS_SHA256.with_pss_salt_length(salt)));
+        let params = Box::leak(Box::new(RSA_PSS_2048_8192_SHA256.with_pss_salt_length(salt)));
+        let aws_encoding = Box::leak(Box::new(
+            theirs::RSA_PSS_SHA256.with_pss_salt_length(aws_salt),
+        ));
+        let aws_params = Box::leak(Box::new(
+            theirs::RSA_PSS_2048_8192_SHA256.with_pss_salt_length(aws_salt),
+        ));
+        let msg: [u8; 32] = rand::random();
+        let (mut sig, mut aws_sig) = (std::vec![0; 256], std::vec![0; 256]);
+        ours.sign(encoding, &SystemRandom::new(), &msg, &mut sig)
+            .unwrap();
+        aws_key
+            .sign(aws_encoding, &aws_lc_rs::rand::SystemRandom::new(), &msg, &mut aws_sig)
+            .unwrap();
+        theirs::UnparsedPublicKey::new(aws_params, public_key)
+            .verify(&msg, &sig)
+            .unwrap();
+        UnparsedPublicKey::new(params, public_key)
+            .verify(&msg, &aws_sig)
+            .unwrap();
+        let as_default = UnparsedPublicKey::new(&RSA_PSS_2048_8192_SHA256, public_key);
+        assert_eq!(as_default.verify(&msg, &sig).is_ok(), len == 32, "{salt:?}");
+    }
+    let too_long = Box::leak(Box::new(
+        RSA_PSS_SHA256.with_pss_salt_length(RsaPssSaltLength::Custom(max + 1)),
+    ));
+    let mut sig = std::vec![0; 256];
+    assert!(ours.sign(too_long, &SystemRandom::new(), b"", &mut sig).is_err());
+}
+
 /// The integers of a PKCS#8 document's `RSAPrivateKey`, version first.
 fn integers(pkcs8: &[u8]) -> Vec<Vec<u8>> {
     let der = crate::pkcs8::unwrap_v1(pkcs8, &keypair::RSA_ENCRYPTION).unwrap();

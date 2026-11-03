@@ -29,6 +29,7 @@ pub(super) fn exercise_digest() {
         &digest::SHA3_256,
         &digest::SHA3_384,
         &digest::SHA3_512,
+        &digest::KECCAK256,
     ];
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);
@@ -257,9 +258,12 @@ pub(super) fn exercise_cipher() {
             debug(&k);
             let _ = black_box(k.algorithm());
         }
-        let modes: [Pair; 5] = [
+        let modes: [Pair; 8] = [
             (EncryptingKey::ctr, DecryptingKey::ctr),
             (EncryptingKey::cfb128, DecryptingKey::cfb128),
+            (EncryptingKey::cfb8, DecryptingKey::cfb8),
+            (EncryptingKey::cfb1, DecryptingKey::cfb1),
+            (EncryptingKey::ofb, DecryptingKey::ofb),
             (EncryptingKey::cbc, DecryptingKey::cbc),
             (EncryptingKey::ecb, DecryptingKey::ecb),
             (EncryptingKey::xts, DecryptingKey::xts),
@@ -343,17 +347,26 @@ fn streaming_cipher(
     let random = [
         StreamingEncryptingKey::ctr,
         StreamingEncryptingKey::cfb128,
+        StreamingEncryptingKey::cfb8,
+        StreamingEncryptingKey::cfb1,
+        StreamingEncryptingKey::ofb,
         StreamingEncryptingKey::cbc_pkcs7,
         StreamingEncryptingKey::ecb_pkcs7,
     ];
-    let less_safe: [LessSafe; 3] = [
+    let less_safe: [LessSafe; 6] = [
         StreamingEncryptingKey::less_safe_ctr,
         StreamingEncryptingKey::less_safe_cfb128,
+        StreamingEncryptingKey::less_safe_cfb8,
+        StreamingEncryptingKey::less_safe_cfb1,
+        StreamingEncryptingKey::less_safe_ofb,
         StreamingEncryptingKey::less_safe_cbc_pkcs7,
     ];
-    let decrypting: [Decrypting; 4] = [
+    let decrypting: [Decrypting; 7] = [
         StreamingDecryptingKey::ctr,
         StreamingDecryptingKey::cfb128,
+        StreamingDecryptingKey::cfb8,
+        StreamingDecryptingKey::cfb1,
+        StreamingDecryptingKey::ofb,
         StreamingDecryptingKey::cbc_pkcs7,
         StreamingDecryptingKey::ecb_pkcs7,
     ];

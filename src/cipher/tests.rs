@@ -121,6 +121,50 @@ fn acvp() {
     }
 }
 
+/// SP 800-38A Appendix F: CFB1 (F.3.1), CFB8 (F.3.7) and OFB (F.4.1) with
+/// AES-128, both ways.
+#[test]
+fn sp800_38a_feedback_modes() {
+    let raw_key = hex("2b7e151628aed2a6abf7158809cf4f3c");
+    let raw_iv = hex("000102030405060708090a0b0c0d0e0f");
+    type Pair = (
+        fn(UnboundCipherKey) -> Result<EncryptingKey, Unspecified>,
+        fn(UnboundCipherKey) -> Result<DecryptingKey, Unspecified>,
+    );
+    let cases: [(Pair, &str, &str); 3] = [
+        (
+            (EncryptingKey::cfb1, DecryptingKey::cfb1),
+            "6bc1",
+            "68b3",
+        ),
+        (
+            (EncryptingKey::cfb8, DecryptingKey::cfb8),
+            "6bc1bee22e409f96e93d7e117393172aae2d",
+            "3b79424c9c0dd436bace9e0ed4586a4f32b9",
+        ),
+        (
+            (EncryptingKey::ofb, DecryptingKey::ofb),
+            "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51\
+             30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+            "3b3fd92eb72dad20333449f8e83cfb4a7789508d16918f03f53c52dac54ed825\
+             9740051e9c5fecf64344f7a82260edcc304c6528f659c77866a510d9c1d6ae5e",
+        ),
+    ];
+    for ((encrypting, decrypting), pt, ct) in cases {
+        let mut data = hex(pt);
+        let encrypting = encrypting(key(&AES_128, &raw_key)).unwrap();
+        encrypting
+            .less_safe_encrypt(&mut data, iv(&raw_iv))
+            .unwrap();
+        assert_eq!(data, hex(ct), "{:?}", encrypting.mode());
+        let decrypting = decrypting(key(&AES_128, &raw_key)).unwrap();
+        assert_eq!(
+            decrypting.decrypt(&mut data, iv(&raw_iv).into()).unwrap(),
+            hex(pt)
+        );
+    }
+}
+
 /// Wycheproof CBC with PKCS#7 (bad padding must be rejected) and XTS-AES-128
 /// and -256, whose short IVs are the tweak's leading bytes.
 #[test]
@@ -388,8 +432,9 @@ fn pieces(msg: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Streaming in random pieces, in every mode, writes what `aws-lc-rs`
-/// writes at each step, and `less_safe_update` with its tightest buffers
-/// decrypts it back; a ragged CBC or ECB ciphertext fails at `finish`.
+/// writes at each step and what one-shot encryption writes, and
+/// `less_safe_update` with its tightest buffers decrypts it back; a ragged
+/// CBC or ECB ciphertext fails at `finish`.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
 fn streaming_matches_aws_lc_rs() {
@@ -397,6 +442,9 @@ fn streaming_matches_aws_lc_rs() {
     for mode in [
         OperatingMode::CTR,
         OperatingMode::CFB128,
+        OperatingMode::CFB8,
+        OperatingMode::CFB1,
+        OperatingMode::OFB,
         OperatingMode::CBC,
         OperatingMode::ECB,
     ] {
@@ -414,6 +462,15 @@ fn streaming_matches_aws_lc_rs() {
             OperatingMode::CFB128 => {
                 StreamingEncryptingKey::less_safe_cfb128(key(&AES_256, &raw), iv(&iv_bytes))
             }
+            OperatingMode::CFB8 => {
+                StreamingEncryptingKey::less_safe_cfb8(key(&AES_256, &raw), iv(&iv_bytes))
+            }
+            OperatingMode::CFB1 => {
+                StreamingEncryptingKey::less_safe_cfb1(key(&AES_256, &raw), iv(&iv_bytes))
+            }
+            OperatingMode::OFB => {
+                StreamingEncryptingKey::less_safe_ofb(key(&AES_256, &raw), iv(&iv_bytes))
+            }
             OperatingMode::CBC => {
                 StreamingEncryptingKey::less_safe_cbc_pkcs7(key(&AES_256, &raw), iv(&iv_bytes))
             }
@@ -428,6 +485,13 @@ fn streaming_matches_aws_lc_rs() {
             OperatingMode::CFB128 => {
                 theirs::StreamingEncryptingKey::less_safe_cfb128(aws_key, aws_iv())
             }
+            OperatingMode::CFB8 => {
+                theirs::StreamingEncryptingKey::less_safe_cfb8(aws_key, aws_iv())
+            }
+            OperatingMode::CFB1 => {
+                theirs::StreamingEncryptingKey::less_safe_cfb1(aws_key, aws_iv())
+            }
+            OperatingMode::OFB => theirs::StreamingEncryptingKey::less_safe_ofb(aws_key, aws_iv()),
             OperatingMode::CBC => {
                 theirs::StreamingEncryptingKey::less_safe_cbc_pkcs7(aws_key, aws_iv())
             }
@@ -450,12 +514,24 @@ fn streaming_matches_aws_lc_rs() {
         let (_, aws_last) = aws.finish(&mut aws_out).unwrap();
         assert_eq!(last.written(), aws_last.written(), "{mode:?}");
         ciphertext.extend(last.written());
+        if !matches!(mode, OperatingMode::CBC | OperatingMode::ECB) {
+            let mut one_shot = msg.clone();
+            key(&AES_256, &raw)
+                .bind(mode)
+                .unwrap()
+                .encrypt(&mut one_shot, iv(&iv_bytes))
+                .unwrap();
+            assert_eq!(one_shot, ciphertext, "{mode:?}");
+        }
 
         let decrypt = |ciphertext: &[u8], context| {
             let key = key(&AES_256, &raw);
             let mut key = match mode {
                 OperatingMode::CTR => StreamingDecryptingKey::ctr(key, context),
                 OperatingMode::CFB128 => StreamingDecryptingKey::cfb128(key, context),
+                OperatingMode::CFB8 => StreamingDecryptingKey::cfb8(key, context),
+                OperatingMode::CFB1 => StreamingDecryptingKey::cfb1(key, context),
+                OperatingMode::OFB => StreamingDecryptingKey::ofb(key, context),
                 OperatingMode::CBC => StreamingDecryptingKey::cbc_pkcs7(key, context),
                 _ => StreamingDecryptingKey::ecb_pkcs7(key, context),
             }

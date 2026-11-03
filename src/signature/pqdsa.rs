@@ -277,6 +277,7 @@ impl fmt::Debug for PqdsaPublicKey {
 /// UnparsedPublicKey::new(&ML_DSA_44, spki.as_ref()).verify(b"hello, world", &signature)?;
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
+#[derive(Clone)]
 pub struct PqdsaKeyPair {
     algorithm: &'static PqdsaSigningAlgorithm,
     /// ML-DSA's `skEncode` output, or SLH-DSA's `SK`.

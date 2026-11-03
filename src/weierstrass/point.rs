@@ -255,11 +255,9 @@ impl<C: Curve> Point<C> {
     /// top, each choosing from `[0]P .. [15]P` by scanning every entry.
     pub(crate) fn mul(&self, k: &C::Scalar) -> Self {
         let table = multiples(self);
-        let mut bytes = [0; crate::field::MAX_LEN];
-        let bytes = bytes.get_mut(..C::Scalar::LEN).unwrap_or_default();
-        k.write_be(bytes);
+        let mut bytes = k.to_be();
         let mut acc = Self::IDENTITY;
-        for &byte in &*bytes {
+        for &byte in bytes.iter().take(C::Scalar::LEN) {
             for nibble in [byte >> 4, byte & 0x0f] {
                 acc = acc.double().double().double().double();
                 let entry = (0u8..).zip(&table).fold(Self::IDENTITY, |out, (i, p)| {
@@ -276,10 +274,8 @@ impl<C: Curve> Point<C> {
     /// inputs only.
     pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
         let (tg, tq) = (multiples(&Self::from_affine(&C::G)), multiples(q));
-        let (mut ea, mut eb) = ([0; crate::field::MAX_LEN], [0; crate::field::MAX_LEN]);
+        let (ea, eb) = (a.to_be(), b.to_be());
         let len = C::Scalar::LEN;
-        a.write_be(&mut ea);
-        b.write_be(&mut eb);
         let mut acc = Self::IDENTITY;
         for (&x, &y) in ea.iter().zip(&eb).take(len) {
             for (da, db) in [(x >> 4, y >> 4), (x & 0x0f, y & 0x0f)] {

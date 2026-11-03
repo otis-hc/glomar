@@ -1,8 +1,9 @@
 //! Streaming encryption and decryption, as in `aws-lc-rs`: the input arrives
 //! in pieces, and each call writes what it can.
 //!
-//! CTR and CFB128 write each byte as it arrives, keeping the unused part of
-//! the last keystream block. CBC and ECB with PKCS#7 padding keep a partial
+//! CTR, CFB128 and OFB write each byte as it arrives, keeping the unused part
+//! of the last keystream block; CFB8 and CFB1 keep only their shift register.
+//! CBC and ECB with PKCS#7 padding keep a partial
 //! block; decryption also holds back the last whole block until
 //! [`StreamingDecryptingKey::finish`], which removes the padding.
 
@@ -63,11 +64,11 @@ impl fmt::Debug for BufferUpdate<'_> {
 struct Stream {
     inner: Bound,
     direction: Direction,
-    /// CBC's last ciphertext block, CFB's feedback register, or CTR's next
-    /// counter block; the IV at first.
+    /// CBC's last ciphertext block, CFB's feedback register, OFB's last
+    /// output block, or CTR's next counter block; the IV at first.
     chain: Block,
-    /// Unused keystream (CTR, CFB) from `pos` on, or buffered input (CBC,
-    /// ECB) up to `pos`.
+    /// Unused keystream (CTR, CFB128, OFB) from `pos` on, or buffered input
+    /// (CBC, ECB) up to `pos`.
     buffer: Block,
     pos: usize,
     generated: usize,
@@ -193,10 +194,22 @@ impl Stream {
         Ok(())
     }
 
-    /// CTR or CFB128 in place: the leftover keystream first, then whole
-    /// blocks, then a fresh keystream block for a partial tail.
+    /// The stream modes in place: CFB8 and CFB1 carry only their register.
     fn update_keystream(&mut self, data: &mut [u8]) -> Result<(), Unspecified> {
-        let cfb = self.inner.mode == OperatingMode::CFB128;
+        let narrow_cfb = match self.inner.mode {
+            OperatingMode::CFB8 => modes::cfb8::<Aes>,
+            OperatingMode::CFB1 => modes::cfb1::<Aes>,
+            _ => return self.update_block_keystream(data),
+        };
+        narrow_cfb(aes(&self.inner)?, &mut self.chain, data, self.direction);
+        Ok(())
+    }
+
+    /// CTR, CFB128 or OFB: the leftover keystream first, then whole blocks,
+    /// then a fresh keystream block for a partial tail.
+    fn update_block_keystream(&mut self, data: &mut [u8]) -> Result<(), Unspecified> {
+        let mode = self.inner.mode;
+        let cfb = mode == OperatingMode::CFB128;
         let leftover = BLOCK_LEN.saturating_sub(self.pos).min(data.len());
         let (head, rest) = data.split_at_mut(leftover);
         self.xor_keystream(head, cfb);
@@ -204,23 +217,26 @@ impl Stream {
         let (whole, tail) = rest.as_chunks_mut::<BLOCK_LEN>();
         let whole = whole.as_flattened_mut();
         if !whole.is_empty() {
-            match (cfb, self.direction) {
-                (false, _) => aes.ctr(&mut self.chain, Counter::Be128, whole),
-                (true, Direction::Encrypt) => {
+            match (mode, self.direction) {
+                (OperatingMode::OFB, _) => modes::ofb(aes, &mut self.chain, whole),
+                (OperatingMode::CFB128, Direction::Encrypt) => {
                     modes::cfb_encrypt(aes, self.chain, whole);
                     self.chain = whole.last_chunk().copied().ok_or(Unspecified)?;
                 }
-                (true, Direction::Decrypt) => {
+                (OperatingMode::CFB128, Direction::Decrypt) => {
                     let next = whole.last_chunk().copied().ok_or(Unspecified)?;
                     modes::cfb_decrypt(aes, self.chain, whole);
                     self.chain = next;
                 }
+                _ => aes.ctr(&mut self.chain, Counter::Be128, whole),
             }
         }
         if !tail.is_empty() {
             self.buffer = aes.encrypt_block(self.chain);
-            if !cfb {
-                Counter::Be128.advance(&mut self.chain, 1);
+            match mode {
+                OperatingMode::OFB => self.chain = self.buffer,
+                OperatingMode::CTR => Counter::Be128.advance(&mut self.chain, 1),
+                _ => {}
             }
             self.pos = 0;
             self.xor_keystream(tail, cfb);
@@ -249,7 +265,7 @@ impl Stream {
     }
 
     /// The padded last block for encryption, or the unpadded last block for
-    /// decryption; nothing for CTR and CFB.
+    /// decryption; nothing for the stream modes.
     fn finish<'a>(&mut self, output: &'a mut [u8]) -> Result<BufferUpdate<'a>, Unspecified> {
         scrubbed::<{ stack::AES_OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
@@ -309,8 +325,8 @@ const fn aes(inner: &Bound) -> Result<&Aes, Unspecified> {
     }
 }
 
-/// A key for encrypting a stream: CTR, CFB128, or CBC or ECB with PKCS#7
-/// padding. As in `aws-lc-rs`.
+/// A key for encrypting a stream: CTR, CFB128, CFB8, CFB1, OFB, or CBC or
+/// ECB with PKCS#7 padding. As in `aws-lc-rs`.
 pub struct StreamingEncryptingKey {
     stream: Stream,
     context: EncryptionContext,
@@ -402,6 +418,69 @@ impl StreamingEncryptingKey {
         context: EncryptionContext,
     ) -> Result<Self, Unspecified> {
         Self::new(key, OperatingMode::CFB128, context)
+    }
+
+    /// CFB8 with a random IV.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ctr`].
+    pub fn cfb8(key: UnboundCipherKey) -> Result<Self, Unspecified> {
+        Self::with_random_context(key, OperatingMode::CFB8)
+    }
+
+    /// CFB8 with the caller's IV, which must be unpredictable.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::less_safe_ctr`].
+    pub fn less_safe_cfb8(
+        key: UnboundCipherKey,
+        context: EncryptionContext,
+    ) -> Result<Self, Unspecified> {
+        Self::new(key, OperatingMode::CFB8, context)
+    }
+
+    /// CFB1 with a random IV.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ctr`].
+    pub fn cfb1(key: UnboundCipherKey) -> Result<Self, Unspecified> {
+        Self::with_random_context(key, OperatingMode::CFB1)
+    }
+
+    /// CFB1 with the caller's IV, which must be unpredictable.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::less_safe_ctr`].
+    pub fn less_safe_cfb1(
+        key: UnboundCipherKey,
+        context: EncryptionContext,
+    ) -> Result<Self, Unspecified> {
+        Self::new(key, OperatingMode::CFB1, context)
+    }
+
+    /// OFB with a random IV.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ctr`].
+    pub fn ofb(key: UnboundCipherKey) -> Result<Self, Unspecified> {
+        Self::with_random_context(key, OperatingMode::OFB)
+    }
+
+    /// OFB with the caller's IV, which must never repeat under the key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::less_safe_ctr`].
+    pub fn less_safe_ofb(
+        key: UnboundCipherKey,
+        context: EncryptionContext,
+    ) -> Result<Self, Unspecified> {
+        Self::new(key, OperatingMode::OFB, context)
     }
 
     /// ECB with PKCS#7 padding. It leaks which plaintext blocks are equal.
@@ -521,6 +600,33 @@ impl StreamingDecryptingKey {
     /// As [`Self::ctr`].
     pub fn cfb128(key: UnboundCipherKey, context: DecryptionContext) -> Result<Self, Unspecified> {
         Self::new(key, OperatingMode::CFB128, context)
+    }
+
+    /// CFB8.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ctr`].
+    pub fn cfb8(key: UnboundCipherKey, context: DecryptionContext) -> Result<Self, Unspecified> {
+        Self::new(key, OperatingMode::CFB8, context)
+    }
+
+    /// CFB1.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ctr`].
+    pub fn cfb1(key: UnboundCipherKey, context: DecryptionContext) -> Result<Self, Unspecified> {
+        Self::new(key, OperatingMode::CFB1, context)
+    }
+
+    /// OFB.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ctr`].
+    pub fn ofb(key: UnboundCipherKey, context: DecryptionContext) -> Result<Self, Unspecified> {
+        Self::new(key, OperatingMode::OFB, context)
     }
 
     /// ECB with PKCS#7 padding.

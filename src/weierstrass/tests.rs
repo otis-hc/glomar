@@ -29,7 +29,7 @@ fn random_scalar<C: Curve>() -> C::Scalar {
 fn affine<C: Curve>(p: &Point<C>) -> Option<Vec<u8>> {
     let (p, identity) = p.to_affine();
     let mut out = std::vec![0; point_len::<C>()];
-    p.encode(&mut out);
+    p.encode(&mut out)?;
     (identity.bit() == 0).then_some(out)
 }
 
@@ -85,7 +85,7 @@ fn sec1_forms<C: Curve>(uncompressed: &[u8]) {
 
 fn encoded<C: Curve>(p: &Affine<C>) -> Vec<u8> {
     let mut out = std::vec![0; point_len::<C>()];
-    p.encode(&mut out);
+    p.encode(&mut out).unwrap();
     out
 }
 

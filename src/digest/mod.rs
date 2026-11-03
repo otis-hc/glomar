@@ -2,7 +2,9 @@
 //!
 //! SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256 (FIPS
 //! 180-4), and SHA3-224/256/384/512 (FIPS 202). SHA-1 is there for legacy
-//! protocols only, as [`SHA1_FOR_LEGACY_USE_ONLY`].
+//! protocols only, as [`SHA1_FOR_LEGACY_USE_ONLY`]. [`KECCAK256`] is
+//! Ethereum's pre-standard Keccak-256, which `aws-lc-rs` has only behind its
+//! `unstable` feature.
 //!
 //! [`XofContext`] does SHAKE128/256 (FIPS 202), cSHAKE128/256 (SP 800-185)
 //! and TurboSHAKE128/256 (RFC 9861). [`ParallelXofContext`] runs 4 or 8
@@ -27,7 +29,7 @@ pub(crate) mod xof;
 pub use parallel::{ParallelXofContext, ParallelXofReader};
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
-use crate::keccak::sponge::{SHA3_SUFFIX, Sponge, rate};
+use crate::keccak::sponge::{KECCAK_SUFFIX, SHA3_SUFFIX, Sponge, rate};
 use crate::platform::array::copy;
 use crate::sha1::Sha1;
 use crate::sha2::{self, Sha256, Sha512};
@@ -62,6 +64,8 @@ pub const SHA3_256_OUTPUT_LEN: usize = 32;
 pub const SHA3_384_OUTPUT_LEN: usize = 48;
 /// The output length of [`SHA3_512`], in bytes.
 pub const SHA3_512_OUTPUT_LEN: usize = 64;
+/// The output length of [`KECCAK256`], in bytes.
+pub const KECCAK256_OUTPUT_LEN: usize = 32;
 
 const SHA3_224_RATE: usize = rate(SHA3_224_OUTPUT_LEN);
 const SHA3_256_RATE: usize = rate(SHA3_256_OUTPUT_LEN);
@@ -89,6 +93,7 @@ enum Id {
     Sha3_256,
     Sha3_384,
     Sha3_512,
+    Keccak256,
 }
 
 impl Algorithm {
@@ -222,6 +227,16 @@ algorithm!(
     SHA3_512_OUTPUT_LEN,
     SHA3_512_RATE
 );
+algorithm!(
+    /// Keccak-256, the original Keccak variant used by Ethereum.
+    ///
+    /// Not SHA3-256: it pads with `0x01` rather than FIPS 202's `0x06`, so
+    /// the digests differ. Prefer [`SHA3_256`] outside Ethereum.
+    KECCAK256,
+    Keccak256,
+    KECCAK256_OUTPUT_LEN,
+    SHA3_256_RATE
+);
 
 #[derive(Clone)]
 enum State {
@@ -254,7 +269,7 @@ impl Context {
             Id::Sha512_224 => State::Sha512(Sha512::new(sha2::SHA512_224_IV)),
             Id::Sha512_256 => State::Sha512(Sha512::new(sha2::SHA512_256_IV)),
             Id::Sha3_224 => State::Sha3_224(Sponge::new()),
-            Id::Sha3_256 => State::Sha3_256(Sponge::new()),
+            Id::Sha3_256 | Id::Keccak256 => State::Sha3_256(Sponge::new()),
             Id::Sha3_384 => State::Sha3_384(Sponge::new()),
             Id::Sha3_512 => State::Sha3_512(Sponge::new()),
         };
@@ -280,14 +295,19 @@ impl Context {
     pub fn finish(self) -> Digest {
         let _dit = crate::platform::dit::enable();
         let mut value = [0; MAX_OUTPUT_LEN];
+        let sha3_suffix = if self.algorithm.id == Id::Keccak256 {
+            KECCAK_SUFFIX
+        } else {
+            SHA3_SUFFIX
+        };
         match self.state {
             State::Sha1(s) => copy(&mut value, &s.finish()),
             State::Sha256(s) => copy(&mut value, &s.finish()),
             State::Sha512(s) => copy(&mut value, &s.finish()),
-            State::Sha3_224(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
-            State::Sha3_256(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
-            State::Sha3_384(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
-            State::Sha3_512(s) => s.finish(SHA3_SUFFIX).squeeze(&mut value),
+            State::Sha3_224(s) => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_256(s) => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_384(s) => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_512(s) => s.finish(sha3_suffix).squeeze(&mut value),
         }
         // Bytes past `output_len` are never exposed, but are zeroed so that
         // `Digest` equality and copies do not depend on discarded state.

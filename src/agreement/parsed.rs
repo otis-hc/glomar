@@ -117,7 +117,7 @@ const fn raw_format(id: Id, bytes: &[u8]) -> ParsedPublicKeyFormat {
 }
 
 fn uncompressed<C: Curve>(key: &[u8], out: &mut [u8]) -> Option<usize> {
-    Affine::<C>::decode_sec1(key)?.encode(out);
+    Affine::<C>::decode_sec1(key)?.encode(out)?;
     Some(point_len::<C>())
 }
 

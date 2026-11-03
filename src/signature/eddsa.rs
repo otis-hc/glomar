@@ -90,9 +90,12 @@ macro_rules! key_pair {
         $name:ident, $secret:ty, $template:expr, $algorithm:expr, $len:literal
     ) => {
         $(#[$doc])*
+        #[derive(Clone)]
         pub struct $name {
             seed: Zeroizing<[u8; $len]>,
             secret: $secret,
+            // Signing reads this, never `public_key`: no length check can fail.
+            public_bytes: [u8; $len],
             public_key: PublicKey,
         }
 
@@ -227,11 +230,7 @@ macro_rules! key_pair {
             pub fn sign(&self, msg: &[u8]) -> Signature {
                 scrubbed::<{ stack::PRIVATE_OP }, _>(|| {
                     let dit = crate::platform::dit::enable();
-                    let public_key: &[u8; $len] = self
-                        .public_key
-                        .as_ref()
-                        .try_into()
-                        .unwrap_or(&[0; $len]);
+                    let public_key = &self.public_bytes;
                     let mut z = [0; $len];
                     let bytes = if crate::rand::fill(&mut z).is_ok() {
                         self.secret.sign_hedged(public_key, msg, &z, &dit)
@@ -262,12 +261,12 @@ macro_rules! key_pair {
             fn from_seed(seed: &[u8; $len]) -> Self {
                 let dit = crate::platform::dit::enable();
                 let secret = <$secret>::from_seed(seed, &dit);
-                let public_key =
-                    PublicKey::new($algorithm, ArrayBuf::from_array(secret.public_key(&dit)));
+                let public_bytes = secret.public_key(&dit);
                 Self {
                     seed: Zeroizing(*seed),
                     secret,
-                    public_key,
+                    public_bytes,
+                    public_key: PublicKey::new($algorithm, ArrayBuf::from_array(public_bytes)),
                 }
             }
 

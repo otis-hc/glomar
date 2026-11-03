@@ -230,6 +230,8 @@ fn exercise_accessors() {
     }
     glomar::init();
     let _ = black_box(glomar::try_fips_mode());
+    let _ = black_box(glomar::try_fips_cpu_jitter_entropy());
+    let _ = black_box(glomar::try_fips_self_test());
     let _ = black_box(black_box(hkdf::HKDF_SHA512).hmac_algorithm());
     let size = black_box(rsa::KeySize::Rsa4096);
     let _ = black_box((size.len(), size.is_empty()));

@@ -124,21 +124,19 @@ impl<C: Curve> Affine<C> {
     }
 
     fn y_parity(&self) -> u8 {
-        let mut y = [0; MAX_LEN];
-        self.y.write_be(&mut y);
+        let y = self.y.to_be();
         y.get(C::Fe::LEN.saturating_sub(1)).map_or(0, |b| b & 1)
     }
 
     /// The SEC 1 §2.3.3 uncompressed encoding, into the first
-    /// [`point_len`] bytes of `out`.
-    pub(crate) fn encode(&self, out: &mut [u8]) {
-        let len = C::Fe::LEN;
-        if let Some((tag, xy)) = out.split_first_mut() {
-            *tag = 0x04;
-            let (x, y) = xy.split_at_mut(len.min(xy.len()));
-            self.x.write_be(x);
-            self.y.write_be(y);
-        }
+    /// [`point_len`] bytes of `out`. `None` if `out` is shorter.
+    #[must_use]
+    pub(crate) fn encode(&self, out: &mut [u8]) -> Option<()> {
+        let (tag, xy) = out.get_mut(..point_len::<C>())?.split_first_mut()?;
+        let (x, y) = xy.split_at_mut(C::Fe::LEN.min(xy.len()));
+        *tag = 0x04;
+        self.x.write_be(x)?;
+        self.y.write_be(y)
     }
 }
 
@@ -204,8 +202,7 @@ pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8], _: &Guard) -> Resul
     if !valid.declassify() || identity.declassify() {
         return Err(Unspecified);
     }
-    point.encode(out);
-    Ok(())
+    point.encode(out).ok_or(Unspecified)
 }
 
 /// The SEC 1 §3.3.1 ECDH primitive: the x-coordinate of `[d]Q`, into the
@@ -228,10 +225,10 @@ pub(crate) fn ecdh<C: Curve>(
     if identity.declassify() {
         return Err(Unspecified);
     }
-    shared.x.write_be(out);
+    let written = shared.x.write_be(out);
     shared.x.zeroize();
     shared.y.zeroize();
-    Ok(())
+    written.ok_or(Unspecified)
 }
 
 /// `[d]Q` and whether it is the identity; `d` must be a valid scalar

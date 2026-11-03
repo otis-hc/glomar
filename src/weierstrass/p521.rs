@@ -122,12 +122,14 @@ mod fe {
             (Self::select(&Self::ZERO, &fe, canonical), canonical)
         }
 
-        fn write_be(&self, out: &mut [u8]) {
+        fn write_be(&self, out: &mut [u8]) -> Option<()> {
+            let out = out.get_mut(..Self::LEN)?;
             let mut le = self.to_le();
             for (o, &b) in out.iter_mut().zip(le.iter().rev()) {
                 *o = b;
             }
             le.zeroize();
+            Some(())
         }
 
         fn invert(&self) -> Self {

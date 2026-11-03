@@ -9,6 +9,8 @@ use crate::platform::zeroize::overwrite;
 
 /// SHA-3 domain separation and the first padding bit (FIPS 202 §6.1).
 pub(crate) const SHA3_SUFFIX: u8 = 0x06;
+/// The original Keccak submission's padding, with no domain separation.
+pub(crate) const KECCAK_SUFFIX: u8 = 0x01;
 /// SHAKE domain separation and the first padding bit (FIPS 202 §6.2).
 pub(crate) const SHAKE_SUFFIX: u8 = 0x1f;
 

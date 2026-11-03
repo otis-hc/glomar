@@ -56,7 +56,7 @@ pub use keygen::KeySize;
 pub use keypair::{KeyPair, KeyPairComponents};
 pub use padding::{
     RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384,
-    RSA_PSS_SHA512, RsaEncoding, RsaSignatureEncoding,
+    RSA_PSS_SHA512, RsaEncoding, RsaPssSaltLength, RsaSignatureEncoding,
 };
 
 use crate::bignum::{MAX_LIMBS, Modulus};
@@ -79,24 +79,29 @@ const MAX_PUBLIC_KEY_LEN: usize = 1040;
 const SPKI_ALGORITHM: [&[u8]; 2] = [&keypair::RSA_ENCRYPTION, &[]];
 
 /// Parameters for RSA signature verification: padding, digest and the
-/// allowed modulus lengths.
+/// allowed modulus lengths. Equal when configured the same.
+#[derive(PartialEq, Eq)]
 pub struct RsaParameters {
-    encoding: &'static RsaSignatureEncoding,
+    encoding: RsaSignatureEncoding,
     min_bits: usize,
     name: &'static str,
 }
 
 impl fmt::Debug for RsaParameters {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name)
+        f.write_str(self.name)?;
+        if self.encoding.salt() != RsaPssSaltLength::Digest {
+            write!(f, " with RSA-PSS salt length {:?}", self.encoding.salt())?;
+        }
+        Ok(())
     }
 }
 
 macro_rules! parameters {
     ($($(#[$doc:meta])* $name:ident: $min_bits:literal, $encoding:ident;)+) => {$(
         $(#[$doc])*
-        pub static $name: RsaParameters = RsaParameters {
-            encoding: &padding::$encoding,
+        pub const $name: RsaParameters = RsaParameters {
+            encoding: padding::$encoding,
             min_bits: $min_bits,
             name: stringify!($name),
         };
@@ -133,14 +138,6 @@ parameters! {
 
 impl VerificationAlgorithm for RsaParameters {}
 
-impl PartialEq for RsaParameters {
-    fn eq(&self, other: &Self) -> bool {
-        core::ptr::eq(self, other)
-    }
-}
-
-impl Eq for RsaParameters {}
-
 impl sealed::Sealed for RsaParameters {
     /// A DER `RSAPublicKey` (RFC 8017 §A.1.1), bare or in an SPKI.
     fn parse<'a>(&self, public_key: &'a [u8]) -> Result<&'a [u8], KeyRejected> {
@@ -171,6 +168,25 @@ impl sealed::Sealed for RsaParameters {
 }
 
 impl RsaParameters {
+    /// These parameters with a PSS salt of `salt_len`; PKCS#1 v1.5 ignores
+    /// it. As in `aws-lc-rs`.
+    ///
+    /// Verification takes `&'static` parameters, so build them in a
+    /// constant:
+    ///
+    /// ```
+    /// use glomar::signature::{self, RsaPssSaltLength};
+    ///
+    /// const VERIFY_ALG: signature::RsaParameters =
+    ///     signature::RSA_PSS_2048_8192_SHA256.with_pss_salt_length(RsaPssSaltLength::Max);
+    /// let _ = signature::UnparsedPublicKey::new(&VERIFY_ALG, b"");
+    /// ```
+    #[must_use]
+    pub const fn with_pss_salt_length(mut self, salt_len: RsaPssSaltLength) -> Self {
+        self.encoding = self.encoding.with_pss_salt_length(salt_len);
+        self
+    }
+
     /// The bit length of the modulus of `public_key`, a DER `RSAPublicKey`
     /// (RFC 8017 §A.1.1).
     ///

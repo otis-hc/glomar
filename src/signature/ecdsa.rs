@@ -275,6 +275,7 @@ fn parse_asn1(signature: &[u8], r: &mut [u8], s: &mut [u8]) -> Option<()> {
 
 /// An ECDSA key pair. Its private key is wiped from memory on drop (best
 /// effort).
+#[derive(Clone)]
 pub struct EcdsaKeyPair {
     algorithm: &'static EcdsaSigningAlgorithm,
     private_key: Zeroizing<[u8; MAX_LEN]>,

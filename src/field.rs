@@ -31,18 +31,25 @@ pub(crate) trait Field: Copy + Select + Zeroize {
         valid.declassify().then_some(x)
     }
 
-    /// The canonical encoding, into `LEN` bytes of `out`.
-    fn write_be(&self, out: &mut [u8]);
+    /// The canonical encoding, into the first `LEN` bytes of `out`. `None`,
+    /// writing nothing, if `out` is shorter.
+    #[must_use]
+    fn write_be(&self, out: &mut [u8]) -> Option<()>;
+
+    /// The canonical encoding, in the first `LEN` bytes.
+    fn to_be(&self) -> [u8; MAX_LEN] {
+        const { assert!(Self::LEN <= MAX_LEN) };
+        let mut out = [0; MAX_LEN];
+        let _ = self.write_be(&mut out);
+        out
+    }
 
     /// `self^(m - 2)`: the inverse, or zero for zero.
     fn invert(&self) -> Self;
 
     /// Equality, for public values only.
     fn vartime_eq(&self, other: &Self) -> bool {
-        let (mut a, mut b) = ([0; MAX_LEN], [0; MAX_LEN]);
-        self.write_be(&mut a);
-        other.write_be(&mut b);
-        a == b
+        self.to_be() == other.to_be()
     }
 }
 
@@ -286,11 +293,13 @@ macro_rules! montgomery {
                 (Self::from_words(kept), below)
             }
 
-            fn write_be(&self, out: &mut [u8]) {
+            fn write_be(&self, out: &mut [u8]) -> Option<()> {
+                let out = out.get_mut(..$len)?;
                 let mut plain = Plain([0; $words]);
                 from_montgomery(&mut plain, &self.0);
-                $crate::field::words_to_be(&plain.0, out.get_mut(..$len).unwrap_or_default());
+                $crate::field::words_to_be(&plain.0, out);
                 $crate::platform::zeroize::overwrite(&mut plain.0, [0; $words]);
+                Some(())
             }
 
             fn invert(&self) -> Self {

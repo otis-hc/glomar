@@ -32,6 +32,7 @@ fn halves(bytes: &[u8; 114]) -> [[u8; 57]; 2] {
 
 /// The secret half of a key pair, derived from a 57-byte seed. Wiped on
 /// drop (best effort).
+#[derive(Clone)]
 pub(crate) struct ExpandedSecret {
     pub(super) scalar: Scalar,
     prefix: [u8; 57],

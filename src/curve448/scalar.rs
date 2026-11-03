@@ -73,11 +73,10 @@ pub(crate) fn from_canonical_le(x: &[u8; 57]) -> Option<Scalar> {
 
 /// The 57-byte little-endian encoding.
 pub(crate) fn to_le(s: &Scalar) -> [u8; 57] {
-    let mut be = [0; 56];
-    s.write_be(&mut be);
+    let mut be = s.to_be();
     let mut out = [0; 57];
     out.iter_mut()
-        .zip(be.iter().rev())
+        .zip(be.iter().take(Scalar::LEN).rev())
         .for_each(|(o, &b)| *o = b);
     be.zeroize();
     out

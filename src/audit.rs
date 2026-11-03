@@ -593,9 +593,7 @@ fn fold_slice(bytes: &[u8]) -> [u8; 32] {
 }
 
 fn be_bytes<F: Field>(x: &F) -> [u8; 32] {
-    let mut bytes = [0; crate::field::MAX_LEN];
-    x.write_be(&mut bytes);
-    fold_slice(&bytes)
+    fold_slice(&x.to_be())
 }
 
 fn affine_x<C: Curve>(p: WPoint<C>) -> [u8; 32] {

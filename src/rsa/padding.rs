@@ -1,6 +1,6 @@
 //! EMSA-PKCS1-v1_5 (RFC 8017 §9.2) and EMSA-PSS (§9.1) with MGF1 (§B.2.1)
-//! over the message digest and a salt as long as the digest, as `ring` and
-//! `aws-lc-rs` use them.
+//! over the message digest and, by default, a salt as long as the digest, as
+//! `ring` and `aws-lc-rs` use them.
 
 use super::MAX_LEN;
 use crate::digest::{self, Algorithm, Context};
@@ -14,6 +14,24 @@ pub trait RsaEncoding: 'static + Sync + fmt::Debug + sealed::Sealed {
     fn encoding(&'static self) -> &'static RsaSignatureEncoding;
 }
 
+/// An RSA-PSS salt length. As in `aws-lc-rs`.
+///
+/// Verification accepts only the length signing used. FIPS 186-5 §5.4 allows
+/// at most the digest length.
+#[non_exhaustive]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RsaPssSaltLength {
+    /// The digest length. The default, and what `ring` uses.
+    #[default]
+    Digest,
+    /// The longest the key allows: `emLen - hLen - 2` bytes, with
+    /// `emLen = ceil((modBits - 1) / 8)` (RFC 8017 §9.1.1).
+    Max,
+    /// This many bytes. Signing and verification fail if the key is too
+    /// short for it.
+    Custom(u16),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     /// With the `DigestInfo` up to the digest (RFC 8017 §9.2, note 1).
@@ -22,15 +40,21 @@ enum Scheme {
 }
 
 /// A padding scheme and digest for RSA signatures.
+#[derive(PartialEq, Eq)]
 pub struct RsaSignatureEncoding {
     digest: &'static Algorithm,
     scheme: Scheme,
+    salt: RsaPssSaltLength,
     name: &'static str,
 }
 
 impl fmt::Debug for RsaSignatureEncoding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name)
+        f.write_str(self.name)?;
+        if self.salt != RsaPssSaltLength::Digest {
+            write!(f, " with RSA-PSS salt length {:?}", self.salt)?;
+        }
+        Ok(())
     }
 }
 
@@ -45,9 +69,10 @@ impl sealed::Sealed for RsaSignatureEncoding {}
 macro_rules! encodings {
     ($($(#[$doc:meta])* $vis:vis $name:ident: $digest:ident, $scheme:expr;)+) => {$(
         $(#[$doc])*
-        $vis static $name: RsaSignatureEncoding = RsaSignatureEncoding {
+        $vis const $name: RsaSignatureEncoding = RsaSignatureEncoding {
             digest: &digest::$digest,
             scheme: $scheme,
+            salt: RsaPssSaltLength::Digest,
             name: stringify!($name),
         };
     )+};
@@ -81,6 +106,28 @@ encodings! {
 }
 
 impl RsaSignatureEncoding {
+    /// This encoding with a PSS salt of `salt_len`; PKCS#1 v1.5 ignores it.
+    /// As in `aws-lc-rs`.
+    ///
+    /// Signing takes a `&'static` encoding, so build it in a constant:
+    ///
+    /// ```
+    /// use glomar::signature::{self, RsaPssSaltLength};
+    ///
+    /// const SIGNING_ALG: signature::RsaSignatureEncoding =
+    ///     signature::RSA_PSS_SHA256.with_pss_salt_length(RsaPssSaltLength::Custom(20));
+    /// let _: &'static dyn signature::RsaEncoding = &SIGNING_ALG;
+    /// ```
+    #[must_use]
+    pub const fn with_pss_salt_length(mut self, salt_len: RsaPssSaltLength) -> Self {
+        self.salt = salt_len;
+        self
+    }
+
+    pub(super) const fn salt(&self) -> RsaPssSaltLength {
+        self.salt
+    }
+
     pub(super) const fn digest(&self) -> &'static Algorithm {
         self.digest
     }
@@ -123,7 +170,7 @@ impl RsaSignatureEncoding {
         bits: usize,
         rng: &dyn SecureRandom,
     ) -> Option<()> {
-        let layout = Pss::new(self.digest, bits)?;
+        let layout = Pss::new(self.digest, bits, self.salt)?;
         let em = layout.strip_mut(em)?;
         let (db, tail) = em.split_at_mut_checked(layout.db_len)?;
         let (ps, salt) = db.split_at_mut_checked(layout.ps_len)?;
@@ -142,7 +189,7 @@ impl RsaSignatureEncoding {
 
     /// EMSA-PSS-VERIFY (§9.1.2) with `emBits = bits - 1`.
     fn pss_verify(&self, hash: &[u8], em: &[u8], bits: usize) -> Option<()> {
-        let layout = Pss::new(self.digest, bits)?;
+        let layout = Pss::new(self.digest, bits, self.salt)?;
         let em = layout.strip(em)?;
         let (masked_db, tail) = em.split_at_checked(layout.db_len)?;
         let (h, trailer) = tail.split_at_checked(self.digest.output_len())?;
@@ -190,13 +237,18 @@ struct Pss {
 }
 
 impl Pss {
-    fn new(digest: &Algorithm, bits: usize) -> Option<Self> {
+    fn new(digest: &Algorithm, bits: usize, salt: RsaPssSaltLength) -> Option<Self> {
         let em_bits = bits.checked_sub(1)?;
         let em_len = em_bits.checked_add(7)? >> 3;
         let h_len = digest.output_len();
-        // §9.1.1 step 3: `emLen >= hLen + sLen + 2`, with `sLen = hLen`.
         let db_len = em_len.checked_sub(h_len)?.checked_sub(1)?;
-        let ps_len = db_len.checked_sub(h_len)?.checked_sub(1)?;
+        let s_len = match salt {
+            RsaPssSaltLength::Digest => h_len,
+            RsaPssSaltLength::Max => db_len.checked_sub(1)?,
+            RsaPssSaltLength::Custom(len) => usize::from(len),
+        };
+        // §9.1.1 step 3: `emLen >= hLen + sLen + 2`.
+        let ps_len = db_len.checked_sub(s_len)?.checked_sub(1)?;
         let unused = (em_len << 3).checked_sub(em_bits)?;
         Some(Self {
             em_len,

@@ -117,7 +117,8 @@
 //! - 3DES: it's withdrawn, and not constant time without bitslicing.
 //! - `untrusted` types in any signature.
 //! - AWS-LC and FIPS introspection (`awslc_version`, `fips_version`, NIDs),
-//!   which glomar could only answer falsely. `try_fips_mode` always fails and
+//!   which glomar could only answer falsely. `try_fips_mode`,
+//!   `try_fips_cpu_jitter_entropy` and `try_fips_self_test` always fail and
 //!   `init` does nothing.
 //!
 //! # Seeds go in, randomness doesn't
@@ -259,6 +260,27 @@ pub fn with_scrubbed_stack<R>(load: impl FnOnce() -> R) -> R {
 /// Always, as glomar has no FIPS validation.
 pub const fn try_fips_mode() -> Result<(), &'static str> {
     Err("FIPS mode not enabled!")
+}
+
+/// Whether the FIPS module draws entropy from CPU jitter: glomar has no FIPS
+/// module, so never. As in `aws-lc-rs`.
+///
+/// # Errors
+///
+/// Always, as glomar has no FIPS validation.
+pub const fn try_fips_cpu_jitter_entropy() -> Result<(), &'static str> {
+    Err("FIPS CPU Jitter Entropy not enabled!")
+}
+
+/// Runs the FIPS module's self-tests: glomar has no FIPS module, so there is
+/// nothing to run. As in `aws-lc-rs`, where `Ok` would not imply FIPS mode
+/// either.
+///
+/// # Errors
+///
+/// Always, as glomar has no FIPS validation.
+pub const fn try_fips_self_test() -> Result<(), error::Unspecified> {
+    Err(error::Unspecified)
 }
 
 #[cfg(glomar_audit)]

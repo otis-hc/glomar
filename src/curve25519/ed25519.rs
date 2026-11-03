@@ -8,6 +8,7 @@ use crate::sha2::sha512;
 
 /// The secret half of a key pair, derived from a 32-byte seed. Wiped on drop
 /// (best effort).
+#[derive(Clone)]
 pub(crate) struct ExpandedSecret {
     scalar: Scalar,
     prefix: [u8; 32],

@@ -36,7 +36,7 @@ pub(crate) fn sign<C: Curve>(
     let e = hash_to_scalar::<C>(h1.as_ref());
     let mut h1_octets = [0; MAX_LEN];
     let h1_octets = h1_octets.get_mut(..len)?;
-    e.write_be(h1_octets);
+    e.write_be(h1_octets)?;
 
     // RFC 6979 §3.2 steps b to g; `provided` is HMAC_DRBG's provided_data.
     let mut drbg = HmacDrbg::new(digest);
@@ -70,9 +70,8 @@ pub(crate) fn sign<C: Curve>(
     }
     x.zeroize();
     let (r, s) = result?;
-    r.write_be(r_out);
-    s.write_be(s_out);
-    Some(())
+    r.write_be(r_out)?;
+    s.write_be(s_out)
 }
 
 /// Zero bytes taking `used` to a multiple of `block` (not a power of two
@@ -128,10 +127,8 @@ fn hash_to_scalar<C: Curve>(hash: &[u8]) -> C::Scalar {
 
 /// `x mod n` for a coordinate `x < p < 2n`.
 fn field_to_scalar<C: Curve>(x: &C::Fe) -> C::Scalar {
-    let mut bytes = [0; MAX_LEN];
-    let bytes = bytes.get_mut(..C::Fe::LEN).unwrap_or_default();
-    x.write_be(bytes);
-    let v = C::Scalar::reduce_be(bytes);
+    let mut bytes = x.to_be();
+    let v = C::Scalar::reduce_be(bytes.get(..C::Fe::LEN).unwrap_or_default());
     bytes.zeroize();
     v
 }
