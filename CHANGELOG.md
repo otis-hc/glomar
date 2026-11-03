@@ -12,6 +12,7 @@ compatible.
 
 ### Added
 
+- The RSA bench also measures RustCrypto's `rsa`.
 - `glomar::with_scrubbed_stack` loads a long-lived key so that no copy of it is
   left on the stack.
 - A residue test (`src/platform/stack/tests.rs`) runs every public call that
@@ -24,6 +25,18 @@ compatible.
 
 ### Changed
 
+- RSA is faster: verification about 1.9x and signing about 1.4x at 2048
+  bits. Montgomery products scan by column, with a dedicated
+  squaring; `R^2 mod n` comes from one constant-time long division instead of
+  squarings; an odd public exponent's last product leaves Montgomery form
+  directly; and the blinding inverse uses Pornin's optimized binary GCD (31
+  steps per pass over the full numbers instead of one). All of it stays
+  constant time. The RSA key-call stack wipe grew to 136 KiB.
+- `tools/panic-audit` imports `RsaPssSaltLength`, which it uses.
+- The classical private-key stack wipe grew to 32 KiB: P-521 signing reached
+  past its margin.
+- The X25519/X448 ladder counts rounds over a bounded range, so overflow
+  checks leave no panic path in it.
 - Rewrote the README and `SECURITY.md`, moved reference tables into the crate
   docs, and added `CONTRIBUTING.md` for the checks and benchmarks.
 - `scripts/check.sh` now covers only the machine it runs on, x86-64 or AArch64.

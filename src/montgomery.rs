@@ -51,7 +51,7 @@ pub(crate) fn ladder<F: LadderField>(x1: F, scalar: &[u8], bits: usize, blind: F
     let first = u64::from_le_bytes(offset);
     offset.zeroize();
     let (mut p2, mut p3) = ((blind, F::ZERO), (x1.mul(blind), blind));
-    for (i, round) in (0..bits).rev().zip(1u64..) {
+    for (i, round) in (0..bits).rev().zip(1..=u64::MAX) {
         let c = Blinded::new(bit(i) ^ bit(i.wrapping_add(1)), first.wrapping_add(round));
         cswap(&mut p2, &mut p3, c);
         (p2, p3) = ladder_step(x1, p2, p3);

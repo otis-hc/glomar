@@ -3,12 +3,15 @@
 //! Numbers are little-endian 64-bit limbs in fixed arrays of `L` limbs, of
 //! which a [`Modulus`] uses its first `len`; the rest stay zero. Lengths are
 //! public; values are not, unless a function says so. Multiplication is
-//! Montgomery's, `a * b / R mod m` with `R = 2^(64 * len)`, in the CIOS form
+//! Montgomery's, `a * b / R mod m` with `R = 2^(64 * len)`, in the FIPS form
 //! (Koç, Acar and Kaliski, "Analyzing and comparing Montgomery
-//! multiplication algorithms", 1996).
+//! multiplication algorithms", 1996): product scanning, one column at a
+//! time, which lets squaring compute each cross product once.
 
 pub(crate) mod division;
+mod inverse;
 
+use crate::platform::array::copy;
 use crate::platform::ct::{self, Choice};
 use crate::platform::zeroize::Zeroize;
 
@@ -20,6 +23,8 @@ pub(crate) const MAX_LIMBS: usize = 128;
 #[derive(Clone)]
 pub(crate) struct Modulus<const L: usize> {
     m: [u64; L],
+    /// `m`'s limbs in reverse order, for product scanning.
+    m_rev: [u64; L],
     /// `R^2 mod m`.
     rr: [u64; L],
     /// `-m^-1 mod 2^64`.
@@ -34,36 +39,20 @@ impl<const L: usize> Modulus<L> {
         let len = (bits.saturating_add(63) >> 6).min(L);
         let mut modulus = Self {
             m: *m,
+            m_rev: [0; L],
             rr: [0; L],
             n0: neg_inv(m.first().copied().unwrap_or(1)),
             len,
         };
-        // `2^(bits - 1) < m`, doubled up to `R mod m`, which is 1 in
-        // Montgomery form.
-        let mut x = [0; L];
-        let top = bits.saturating_sub(1);
-        if let Some(limb) = x.get_mut(top >> 6) {
-            *limb = 1 << (top & 63);
+        let shift = u32::try_from((len << 6).saturating_sub(bits)).unwrap_or(0) & 63;
+        let Self { m, m_rev, rr, .. } = &mut modulus;
+        let m = m.get(..len).unwrap_or_default();
+        let m_rev = m_rev.get_mut(..len).unwrap_or_default();
+        // `m_rev` is the division's scratch first.
+        rr_mod(m, shift, rr.get_mut(..len).unwrap_or_default(), m_rev);
+        for (r, &limb) in m_rev.iter_mut().zip(m.iter().rev()) {
+            *r = limb;
         }
-        for _ in 0..(len << 6).saturating_sub(top) {
-            modulus.double(&mut x);
-        }
-        // With `64 * len = c * 2^j`, `c` odd: `c` doublings give `2^c` in
-        // Montgomery form, and `j` squarings `2^(64 * len) = R`, which is
-        // `R^2 mod m`. (`trailing_zeros` would be `tzcnt`, not in the DOIT
-        // list, though `len` is public.)
-        let (mut c, mut j) = (len << 6, 0u32);
-        while c > 1 && c & 1 == 0 {
-            c >>= 1;
-            j = j.wrapping_add(1);
-        }
-        for _ in 0..c {
-            modulus.double(&mut x);
-        }
-        for _ in 0..j {
-            x = modulus.mul(&x, &x);
-        }
-        modulus.rr = x;
         modulus
     }
 
@@ -90,9 +79,21 @@ impl<const L: usize> Modulus<L> {
     /// `a * b / R mod m`, for `a, b < m`.
     pub(crate) fn mul(&self, a: &[u64; L], b: &[u64; L]) -> [u64; L] {
         let mut out = [0; L];
-        let (a, b, m) = (self.cut(a), self.cut(b), self.cut(&self.m));
-        mont_mul(self.cut_mut(&mut out), a, b, m, self.n0);
+        let (a, b) = (self.cut(a), self.cut(b));
+        mont_mul::<L>(self.cut_mut(&mut out), a, b, self.modulus(), self.n0);
         out
+    }
+
+    /// `a^2 / R mod m`, for `a < m`.
+    pub(crate) fn sqr(&self, a: &[u64; L]) -> [u64; L] {
+        let mut out = [0; L];
+        mont_sqr::<L>(self.cut_mut(&mut out), self.cut(a), self.modulus(), self.n0);
+        out
+    }
+
+    /// `m` and `m` reversed, cut to length.
+    fn modulus(&self) -> (&[u64], &[u64]) {
+        (self.cut(&self.m), self.cut(&self.m_rev))
     }
 
     /// `x` in Montgomery form, `x * R mod m`, for `x < m`.
@@ -133,46 +134,10 @@ impl<const L: usize> Modulus<L> {
         out
     }
 
-    fn double(&self, x: &mut [u64; L]) {
-        let m = self.cut(&self.m);
-        let x = self.cut_mut(x);
-        let top = shl1(x);
-        reduce_top(x, top, m);
-    }
-
     /// 1 if `x < m`. `x` may use all `L` limbs.
     pub(crate) fn contains(&self, x: &[u64; L]) -> Choice {
         let [bit, ..] = borrow(x, &self.m).to_le_bytes();
         Choice::from_bit(bit)
-    }
-
-    /// `x^-1 mod m` for `x < m`, and 1 if it exists (`gcd(x, m) = 1`).
-    /// Constant time: Stein's binary extended GCD on masks, keeping
-    /// `a = ka * x` and `b = kb * x mod m` from `a = x`, `b = m`. Each of the
-    /// `2 * 64 * len` steps makes `a` even (subtracting `b`, after a swap if
-    /// `a < b`) and halves it, so `a` reaches 0 and `b` the GCD.
-    pub(crate) fn invert(&self, x: &[u64; L]) -> ([u64; L], Choice) {
-        let (mut a, mut b, mut ka, mut kb) = (*x, self.m, one::<L>(), [0; L]);
-        let modulus = self.cut(&self.m);
-        for _ in 0..self.len << 7 {
-            let (a, b) = (self.cut_mut(&mut a), self.cut_mut(&mut b));
-            let (ka, kb) = (self.cut_mut(&mut ka), self.cut_mut(&mut kb));
-            let odd = mask(a.first().copied().unwrap_or(0) & 1);
-            let swap = odd & mask(borrow(a, b));
-            swap_masked(a, b, swap);
-            swap_masked(ka, kb, swap);
-            sub_masked(a, b, odd);
-            let under = sub_masked(ka, kb, odd);
-            add_masked(ka, modulus, mask(under));
-            shr1(a, 0);
-            let carry = add_masked(ka, modulus, mask(ka.first().copied().unwrap_or(0) & 1));
-            shr1(ka, carry);
-        }
-        let invertible = equal(self.cut(&b), self.cut(&one()));
-        a.zeroize();
-        b.zeroize();
-        ka.zeroize();
-        (kb, invertible)
     }
 
     /// `x^e mod m` for `x < m`: constant time in `x`, not in `e`, which must
@@ -181,8 +146,12 @@ impl<const L: usize> Modulus<L> {
         let base = self.mont_form(x);
         let mut acc = base;
         for i in (0..63u32.saturating_sub(e.leading_zeros())).rev() {
-            acc = self.mul(&acc, &acc);
+            acc = self.sqr(&acc);
             if (e >> i) & 1 == 1 {
+                // By `x` itself last, the product leaves Montgomery form.
+                if i == 0 {
+                    return self.mul(&acc, x);
+                }
                 acc = self.mul(&acc, &base);
             }
         }
@@ -202,7 +171,7 @@ impl<const L: usize> Modulus<L> {
         let mut acc = table[0];
         for window in (0..bits.saturating_add(3) >> 2).rev() {
             for _ in 0..4 {
-                acc = self.mul(&acc, &acc);
+                acc = self.sqr(&acc);
             }
             let limb = e.get(window >> 4).copied().unwrap_or(0);
             let digit = (limb >> ((window & 15) << 2)) & 15;
@@ -234,6 +203,7 @@ impl<const L: usize> Modulus<L> {
 impl<const L: usize> Zeroize for Modulus<L> {
     fn zeroize(&mut self) {
         self.m.zeroize();
+        self.m_rev.zeroize();
         self.rr.zeroize();
         crate::platform::zeroize::overwrite(&mut self.n0, 0);
     }
@@ -298,32 +268,262 @@ pub(crate) fn equal(x: &[u64], y: &[u64]) -> Choice {
     Choice::is_zero(diff)
 }
 
-/// `a * b / R mod m` into `out` (zero, as long as `m`), for `a, b < m`.
-fn mont_mul(out: &mut [u64], a: &[u64], b: &[u64], m: &[u64], n0: u64) {
-    let a0 = a.first().copied().unwrap_or(0);
-    let mut top = 0u64;
-    for &bi in b {
-        // `factor` makes `out + a * bi + factor * m` divisible by 2^64; the
-        // loop divides by shifting each limb down one place.
-        let low = out.first().copied().unwrap_or(0);
-        let factor = low.wrapping_add(a0.wrapping_mul(bi)).wrapping_mul(n0);
-        let (mut carry_a, mut carry_m) = (0, 0);
-        let mut shifted_out = 0;
-        let mut prev = &mut shifted_out;
-        for ((limb, &aj), &mj) in out.iter_mut().zip(a).zip(m) {
-            let (sum, hi) = mac(*limb, aj, bi, carry_a);
-            carry_a = hi;
-            let (sum, hi) = mac(sum, factor, mj, carry_m);
-            carry_m = hi;
-            *prev = sum;
-            prev = limb;
-        }
-        let (sum, c1) = top.overflowing_add(carry_a);
-        let (sum, c2) = sum.overflowing_add(carry_m);
-        *prev = sum;
-        top = u64::from(c1) | u64::from(c2);
+/// A column sum of product scanning, three limbs, low first.
+#[derive(Clone, Copy)]
+struct Column([u64; 3]);
+
+impl Column {
+    const ZERO: Self = Self([0; 3]);
+
+    fn mac(&mut self, x: u64, y: u64) {
+        let (low, high) = split(u128::from(x).wrapping_mul(u128::from(y)));
+        self.add(Self([low, high, 0]));
     }
-    reduce_top(out, top, m);
+
+    fn add(&mut self, other: Self) {
+        let [a0, a1, a2] = &mut self.0;
+        let [b0, b1, b2] = other.0;
+        let (sum, c0) = a0.overflowing_add(b0);
+        let (mid, c1) = a1.overflowing_add(b1);
+        let (mid, c2) = mid.overflowing_add(u64::from(c0));
+        (*a0, *a1) = (sum, mid);
+        *a2 = a2
+            .wrapping_add(b2)
+            .wrapping_add(u64::from(c1))
+            .wrapping_add(u64::from(c2));
+    }
+
+    const fn doubled(self) -> Self {
+        let [w0, w1, w2] = self.0;
+        Self([w0 << 1, w1 << 1 | w0 >> 63, w2 << 1 | w1 >> 63])
+    }
+
+    const fn low_limb(&self) -> u64 {
+        self.0[0]
+    }
+
+    /// The low limb, shifting the rest down one limb.
+    const fn shift(&mut self) -> u64 {
+        let [w0, w1, w2] = self.0;
+        self.0 = [w1, w2, 0];
+        w0
+    }
+}
+
+/// The terms `x_j * y_(i - j)` of column `i` of a product of two numbers of
+/// `len` limbs: `j` from `first` to `last`, both returned.
+const fn column_range(i: usize, len: usize) -> (usize, usize) {
+    let last = if i < len { i } else { len.saturating_sub(1) };
+    (i.saturating_add(1).saturating_sub(len), last)
+}
+
+/// Adds `sum x_j * y_(i - j)` over `first <= j <= last` to `acc`, given
+/// `y` reversed: forward slices make a loop with one bound.
+fn mac_column(acc: &mut Column, x: &[u64], y_rev: &[u64], i: usize, (first, last): (usize, usize)) {
+    let x = x.get(first..=last).unwrap_or_default();
+    let start = y_rev
+        .len()
+        .wrapping_sub(1)
+        .wrapping_add(first)
+        .wrapping_sub(i);
+    let y = y_rev.get(start..).unwrap_or_default();
+    let y = y.get(..x.len()).unwrap_or_default();
+    for (&xj, &yk) in x.iter().zip(y) {
+        acc.mac(xj, yk);
+    }
+}
+
+/// `x` reversed, into the start of `out`.
+fn reversed<'a>(x: &[u64], out: &'a mut [u64]) -> &'a [u64] {
+    for (o, &limb) in out.iter_mut().zip(x.iter().rev()) {
+        *o = limb;
+    }
+    out.get(..x.len()).unwrap_or_default()
+}
+
+/// `a * b / R mod m` into `out` (as long as `m`), for `a, b < m`.
+fn mont_mul<const L: usize>(out: &mut [u64], a: &[u64], b: &[u64], m: (&[u64], &[u64]), n0: u64) {
+    let mut scratch = [0; L];
+    let b_rev = reversed(b, scratch.get_mut(..b.len()).unwrap_or_default());
+    mont_reduce(out, m, n0, |i, range, acc| {
+        mac_column(acc, a, b_rev, i, range);
+    });
+}
+
+/// `a^2 / R mod m` into `out` (as long as `m`), for `a < m`: each cross
+/// product `a_j * a_k`, `j < k`, once and doubled.
+fn mont_sqr<const L: usize>(out: &mut [u64], a: &[u64], m: (&[u64], &[u64]), n0: u64) {
+    let mut scratch = [0; L];
+    let a_rev = reversed(a, scratch.get_mut(..a.len()).unwrap_or_default());
+    mont_reduce(
+        out,
+        m,
+        n0,
+        #[inline(always)]
+        |i, (first, _), acc| {
+            // `j < i - j` for `j` up to `half`, the diagonal at `i / 2`.
+            let half = i.saturating_sub(1) >> 1;
+            let mut cross = Column::ZERO;
+            if i > 0 && first <= half {
+                mac_column(&mut cross, a, a_rev, i, (first, half));
+            }
+            acc.add(cross.doubled());
+            if i & 1 == 0 {
+                let diagonal = a.get(i >> 1).copied().unwrap_or(0);
+                acc.mac(diagonal, diagonal);
+            }
+        },
+    );
+}
+
+/// Montgomery reduction interleaved with a product, column by column:
+/// `products(i, range, acc)` adds column `i` of it, over `range` of
+/// [`column_range`], for `m` and `m` reversed. The quotient digits `q` live
+/// in `out` until each is no longer needed.
+fn mont_reduce(
+    out: &mut [u64],
+    (m, m_rev): (&[u64], &[u64]),
+    n0: u64,
+    products: impl Fn(usize, (usize, usize), &mut Column),
+) {
+    let len = m.len();
+    let m0 = m.first().copied().unwrap_or(0);
+    let mut acc = Column::ZERO;
+    for i in 0..len {
+        let range = column_range(i, len);
+        products(i, range, &mut acc);
+        if i > 0 {
+            mac_column(&mut acc, out, m_rev, i, (0, i.wrapping_sub(1)));
+        }
+        // `q_i` makes the column divisible by 2^64.
+        let q = acc.low_limb().wrapping_mul(n0);
+        acc.mac(q, m0);
+        acc.shift();
+        if let Some(slot) = out.get_mut(i) {
+            *slot = q;
+        }
+    }
+    for i in len..(len << 1).saturating_sub(1) {
+        let range = column_range(i, len);
+        products(i, range, &mut acc);
+        mac_column(&mut acc, out, m_rev, i, range);
+        // Columns from `i + 1` on read `q` from `range.0 > i - len`.
+        if let Some(slot) = out.get_mut(i.wrapping_sub(len)) {
+            *slot = acc.shift();
+        }
+    }
+    if let Some(slot) = out.last_mut() {
+        *slot = acc.shift();
+    }
+    reduce_top(out, acc.shift(), m);
+}
+
+/// `R^2 mod m` into `rr`, with `R = 2^(64 * len)`, given `m` shorter by
+/// `shift` bits. Long division of `R^2 * 2^shift` by `d = m * 2^shift`, a
+/// limb at a time (Knuth, TAOCP vol. 2, §4.3.1, Algorithm D, whose quotient
+/// estimate needs `d`'s top bit set); then the remainder divided by
+/// `2^shift`. `d` is scratch as long as `m`. Constant time.
+fn rr_mod(m: &[u64], shift: u32, rr: &mut [u64], d: &mut [u64]) {
+    copy(d, m);
+    shl_small(d, shift);
+    let d_top = d.last().copied().unwrap_or(u64::MAX);
+    let v = div_bits(!d_top, u64::MAX, d_top);
+    // `R mod d = R - d`, as `R / 2 <= d < R`.
+    sub_masked(rr, d, u64::MAX);
+    for _ in 0..m.len() {
+        let top = shl_limb(rr);
+        reduce_limb(top, rr, d, v);
+    }
+    if shift != 0 {
+        let top = shl_small(rr, shift);
+        reduce_limb(top, rr, d, v);
+        shr_small(rr, shift);
+    }
+}
+
+/// `(top * 2^(64 * len) + r) mod d` into `r` (`len` limbs), for that below
+/// `d * 2^64` and `d`'s top bit set, given `v` of [`div_word`]: one step of
+/// Algorithm D, whose estimate of the quotient digit is at most 2 too large.
+fn reduce_limb(top: u64, r: &mut [u64], d: &[u64], v: u64) {
+    let d_top = d.last().copied().unwrap_or(1);
+    let r_top = r.last().copied().unwrap_or(0);
+    let full = mask(u64::from(Choice::is_zero(top ^ d_top).bit()));
+    let q = div_word(top & !full, r_top, d_top, v) | full;
+    let (mut carry, mut borrow) = (0, 0);
+    for (ri, &di) in r.iter_mut().zip(d) {
+        let (low, high) = mac(0, q, di, carry);
+        carry = high;
+        let (diff, b1) = ri.overflowing_sub(low);
+        let (diff, b2) = diff.overflowing_sub(borrow);
+        *ri = diff;
+        borrow = ct::opaque(u64::from(b1) | u64::from(b2));
+    }
+    let mut top = top.wrapping_sub(carry).wrapping_sub(borrow);
+    for _ in 0..2 {
+        let negative = mask(u64::from(Choice::is_zero(top).bit()) ^ 1);
+        top = top.wrapping_add(add_masked(r, d, negative));
+    }
+}
+
+/// `(hi * 2^64 + lo) / d` for `hi < d` and `d >= 2^63`, by the reciprocal
+/// `v = (2^128 - 1) / d - 2^64` (Möller and Granlund, "Improved division by
+/// invariant integers", 2011, Algorithm 4), without its branches.
+fn div_word(hi: u64, lo: u64, d: u64, v: u64) -> u64 {
+    let wide = u128::from(v)
+        .wrapping_mul(u128::from(hi))
+        .wrapping_add(u128::from(hi) << 64 | u128::from(lo));
+    let (q0, q1) = split(wide);
+    let q1 = q1.wrapping_add(1);
+    let r = lo.wrapping_sub(q1.wrapping_mul(d));
+    let (_, over) = q0.overflowing_sub(r);
+    let over = mask(u64::from(over));
+    let (q1, r) = (q1.wrapping_add(over), r.wrapping_add(d & over));
+    let (_, below) = r.overflowing_sub(d);
+    q1.wrapping_add(u64::from(below) ^ 1)
+}
+
+/// `(hi * 2^64 + lo) / d` for `hi < d` and `d >= 2^63`, a bit at a time
+/// (`div` is variable time).
+fn div_bits(hi: u64, lo: u64, d: u64) -> u64 {
+    let (mut rem, mut q) = (hi, 0u64);
+    for i in (0..64u32).rev() {
+        let out = rem >> 63;
+        rem = rem << 1 | (lo >> (i & 63)) & 1;
+        let (_, below) = rem.overflowing_sub(d);
+        let take = out | (u64::from(below) ^ 1);
+        rem = rem.wrapping_sub(d & mask(take));
+        q = q << 1 | take;
+    }
+    q
+}
+
+/// `x <<= 64`, returning the limb shifted out.
+fn shl_limb(x: &mut [u64]) -> u64 {
+    x.iter_mut()
+        .fold(0, |carry, limb| core::mem::replace(limb, carry))
+}
+
+/// `x <<= shift`, for `shift < 64`, returning the bits shifted out.
+fn shl_small(x: &mut [u64], shift: u32) -> u64 {
+    let mut carry = 0;
+    if shift != 0 {
+        for limb in x {
+            let next = *limb >> (64u32.wrapping_sub(shift) & 63);
+            *limb = *limb << (shift & 63) | carry;
+            carry = next;
+        }
+    }
+    carry
+}
+
+/// `x >>= shift`, for `0 < shift < 64`.
+fn shr_small(x: &mut [u64], shift: u32) {
+    let mut carry = 0;
+    for limb in x.iter_mut().rev() {
+        let next = *limb << (64u32.wrapping_sub(shift) & 63);
+        *limb = *limb >> (shift & 63) | carry;
+        carry = next;
+    }
 }
 
 /// `x mod m` for `top * R + x < 2m`, `top` 0 or 1.
@@ -348,7 +548,12 @@ fn mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
         .wrapping_mul(u128::from(b))
         .wrapping_add(u128::from(acc))
         .wrapping_add(u128::from(carry));
-    match wide.to_le_bytes().as_chunks::<8>().0 {
+    split(wide)
+}
+
+/// `x` as (low, high) limbs.
+const fn split(x: u128) -> (u64, u64) {
+    match x.to_le_bytes().as_chunks::<8>().0 {
         [lo, hi] => (u64::from_le_bytes(*lo), u64::from_le_bytes(*hi)),
         _ => (0, 0),
     }
@@ -368,25 +573,6 @@ fn shl1(x: &mut [u64]) -> u64 {
         carry = next;
     }
     carry
-}
-
-/// `x >>= 1`, shifting `top` (0 or 1) in at the top.
-fn shr1(x: &mut [u64], top: u64) {
-    let mut carry = top;
-    for limb in x.iter_mut().rev() {
-        let next = *limb & 1;
-        *limb = (*limb >> 1) | (carry << 63);
-        carry = next;
-    }
-}
-
-/// Swaps `x` and `y` where `mask` is set.
-fn swap_masked(x: &mut [u64], y: &mut [u64], mask: u64) {
-    for (a, b) in x.iter_mut().zip(y) {
-        let t = (*a ^ *b) & mask;
-        *a ^= t;
-        *b ^= t;
-    }
 }
 
 /// 1 if `x < y`, for equal lengths.

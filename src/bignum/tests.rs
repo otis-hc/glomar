@@ -54,20 +54,33 @@ fn arithmetic_matches_long_division() {
         let secret = modulus.normal_form(&modulus.pow(&mont(&a), &e_limbs, 64));
         assert_eq!(secret, modulus.pow_vartime(&a, e));
 
-        // Random moduli often share a small factor with `a`; Euclid, which
-        // confirms it, is cubic in the length, so only on short ones.
-        let (inverse, invertible) = modulus.invert(&a);
-        if invertible.bit() == 1 {
+        assert_eq!(modulus.sqr(&a), modulus.mul(&a, &a));
+
+        // `a` and a power of two, far shorter than `m` or as long, against
+        // Stein's GCD: a round count too small would report false failures.
+        let mut power = [0; MAX_LIMBS];
+        let bit = rand::random_range(0..bits - 1);
+        power[bit >> 6] = 1 << (bit & 63);
+        for value in [a, power] {
+            let (inverse, invertible) = modulus.invert(&value);
+            let (mut rest, mut gcd) = (value[..len].to_vec(), m.clone());
+            if rest.iter().all(|&limb| limb == 0) {
+                continue;
+            }
+            division::gcd(&mut rest, &mut gcd);
             assert_eq!(
-                modulus.normal_form(&modulus.mul(&mont(&a), &mont(&inverse))),
-                one()
+                invertible.bit() == 1,
+                gcd == padded(&[1])[..len],
+                "{value:x?} mod {m:x?}"
             );
-        } else if len <= 4 {
-            assert_ne!(
-                euclid(&a[..len], &m),
-                padded(&[1])[..len],
-                "{a:x?} mod {m:x?}"
-            );
+            if invertible.bit() == 1 {
+                assert_eq!(
+                    modulus.normal_form(
+                        &modulus.mul(&modulus.mont_form(&value), &modulus.mont_form(&inverse))
+                    ),
+                    one()
+                );
+            }
         }
         assert_eq!(modulus.invert(&[0; MAX_LIMBS]).1.bit(), 0);
     }

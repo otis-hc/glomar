@@ -29,9 +29,9 @@ pub(crate) const LARGE_OP: usize = 9 << 10;
 /// symmetric and classical; random bytes.
 pub(crate) const KEY: usize = 24 << 10;
 /// Classical private-key operations.
-pub(crate) const PRIVATE_OP: usize = 28 << 10;
+pub(crate) const PRIVATE_OP: usize = 32 << 10;
 /// RSA key loading and generation.
-pub(crate) const RSA_KEY: usize = 128 << 10;
+pub(crate) const RSA_KEY: usize = 136 << 10;
 /// RSA private-key operations.
 pub(crate) const RSA_OP: usize = 52 << 10;
 /// ML-KEM encapsulation and decapsulation, HPKE setup, and SLH-DSA signing.

@@ -236,7 +236,11 @@ fn pss_salt_lengths_match_aws_lc_rs() {
     let max = 222;
     let custom = rand::random_range(0..=max);
     for (salt, aws_salt, len) in [
-        (RsaPssSaltLength::Digest, theirs::RsaPssSaltLength::Digest, 32),
+        (
+            RsaPssSaltLength::Digest,
+            theirs::RsaPssSaltLength::Digest,
+            32,
+        ),
         (RsaPssSaltLength::Max, theirs::RsaPssSaltLength::Max, max),
         (
             RsaPssSaltLength::Custom(custom),
@@ -245,7 +249,9 @@ fn pss_salt_lengths_match_aws_lc_rs() {
         ),
     ] {
         let encoding = Box::leak(Box::new(RSA_PSS_SHA256.with_pss_salt_length(salt)));
-        let params = Box::leak(Box::new(RSA_PSS_2048_8192_SHA256.with_pss_salt_length(salt)));
+        let params = Box::leak(Box::new(
+            RSA_PSS_2048_8192_SHA256.with_pss_salt_length(salt),
+        ));
         let aws_encoding = Box::leak(Box::new(
             theirs::RSA_PSS_SHA256.with_pss_salt_length(aws_salt),
         ));
@@ -257,7 +263,12 @@ fn pss_salt_lengths_match_aws_lc_rs() {
         ours.sign(encoding, &SystemRandom::new(), &msg, &mut sig)
             .unwrap();
         aws_key
-            .sign(aws_encoding, &aws_lc_rs::rand::SystemRandom::new(), &msg, &mut aws_sig)
+            .sign(
+                aws_encoding,
+                &aws_lc_rs::rand::SystemRandom::new(),
+                &msg,
+                &mut aws_sig,
+            )
             .unwrap();
         theirs::UnparsedPublicKey::new(aws_params, public_key)
             .verify(&msg, &sig)
@@ -272,7 +283,10 @@ fn pss_salt_lengths_match_aws_lc_rs() {
         RSA_PSS_SHA256.with_pss_salt_length(RsaPssSaltLength::Custom(max + 1)),
     ));
     let mut sig = std::vec![0; 256];
-    assert!(ours.sign(too_long, &SystemRandom::new(), b"", &mut sig).is_err());
+    assert!(
+        ours.sign(too_long, &SystemRandom::new(), b"", &mut sig)
+            .is_err()
+    );
 }
 
 /// The integers of a PKCS#8 document's `RSAPrivateKey`, version first.

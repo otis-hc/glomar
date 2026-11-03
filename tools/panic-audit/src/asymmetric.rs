@@ -13,6 +13,7 @@ use glomar::rand::{SecureRandom, SystemRandom};
 use glomar::rsa;
 use glomar::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
+    RsaPssSaltLength,
 };
 
 pub(super) fn exercise_agreement() {
@@ -177,9 +178,7 @@ pub(super) fn exercise_rsa() {
         &signature::RSA_PSS_2048_8192_SHA384,
         &signature::RSA_PSS_2048_8192_SHA512,
         &const { signature::RSA_PSS_2048_8192_SHA256.with_pss_salt_length(RsaPssSaltLength::Max) },
-        &const {
-            signature::RSA_PSS_2048_8192_SHA384.with_pss_salt_length(RsaPssSaltLength::Custom(0))
-        },
+        &const { signature::RSA_PSS_2048_8192_SHA384.with_pss_salt_length(RsaPssSaltLength::Custom(0)) },
     ] {
         let alg = black_box(alg);
         let _ = black_box(*alg == signature::RSA_PSS_2048_8192_SHA256);

@@ -125,18 +125,14 @@ fn acvp() {
 /// AES-128, both ways.
 #[test]
 fn sp800_38a_feedback_modes() {
-    let raw_key = hex("2b7e151628aed2a6abf7158809cf4f3c");
-    let raw_iv = hex("000102030405060708090a0b0c0d0e0f");
     type Pair = (
         fn(UnboundCipherKey) -> Result<EncryptingKey, Unspecified>,
         fn(UnboundCipherKey) -> Result<DecryptingKey, Unspecified>,
     );
+    let raw_key = hex("2b7e151628aed2a6abf7158809cf4f3c");
+    let raw_iv = hex("000102030405060708090a0b0c0d0e0f");
     let cases: [(Pair, &str, &str); 3] = [
-        (
-            (EncryptingKey::cfb1, DecryptingKey::cfb1),
-            "6bc1",
-            "68b3",
-        ),
+        ((EncryptingKey::cfb1, DecryptingKey::cfb1), "6bc1", "68b3"),
         (
             (EncryptingKey::cfb8, DecryptingKey::cfb8),
             "6bc1bee22e409f96e93d7e117393172aae2d",
@@ -431,6 +427,48 @@ fn pieces(msg: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+/// `mode`'s streaming encryption key over AES-256.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn our_streaming(
+    mode: OperatingMode,
+    raw: &[u8; 32],
+    iv_bytes: &[u8; 16],
+) -> StreamingEncryptingKey {
+    let (key, iv) = (key(&AES_256, raw), iv(iv_bytes));
+    match mode {
+        OperatingMode::CTR => StreamingEncryptingKey::less_safe_ctr(key, iv),
+        OperatingMode::CFB128 => StreamingEncryptingKey::less_safe_cfb128(key, iv),
+        OperatingMode::CFB8 => StreamingEncryptingKey::less_safe_cfb8(key, iv),
+        OperatingMode::CFB1 => StreamingEncryptingKey::less_safe_cfb1(key, iv),
+        OperatingMode::OFB => StreamingEncryptingKey::less_safe_ofb(key, iv),
+        OperatingMode::CBC => StreamingEncryptingKey::less_safe_cbc_pkcs7(key, iv),
+        _ => StreamingEncryptingKey::ecb_pkcs7(key),
+    }
+    .unwrap()
+}
+
+/// `aws-lc-rs`'s counterpart of [`our_streaming`].
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn aws_streaming(
+    mode: OperatingMode,
+    raw: &[u8; 32],
+    iv_bytes: [u8; 16],
+) -> aws_lc_rs::cipher::StreamingEncryptingKey {
+    use aws_lc_rs::cipher as theirs;
+    let key = theirs::UnboundCipherKey::new(&theirs::AES_256, raw).unwrap();
+    let iv = theirs::EncryptionContext::Iv128(aws_lc_rs::iv::FixedLength::from(iv_bytes));
+    match mode {
+        OperatingMode::CTR => theirs::StreamingEncryptingKey::less_safe_ctr(key, iv),
+        OperatingMode::CFB128 => theirs::StreamingEncryptingKey::less_safe_cfb128(key, iv),
+        OperatingMode::CFB8 => theirs::StreamingEncryptingKey::less_safe_cfb8(key, iv),
+        OperatingMode::CFB1 => theirs::StreamingEncryptingKey::less_safe_cfb1(key, iv),
+        OperatingMode::OFB => theirs::StreamingEncryptingKey::less_safe_ofb(key, iv),
+        OperatingMode::CBC => theirs::StreamingEncryptingKey::less_safe_cbc_pkcs7(key, iv),
+        _ => theirs::StreamingEncryptingKey::ecb_pkcs7(key),
+    }
+    .unwrap()
+}
+
 /// Streaming in random pieces, in every mode, writes what `aws-lc-rs`
 /// writes at each step and what one-shot encryption writes, and
 /// `less_safe_update` with its tightest buffers decrypts it back; a ragged
@@ -438,7 +476,6 @@ fn pieces(msg: &[u8]) -> Vec<&[u8]> {
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
 fn streaming_matches_aws_lc_rs() {
-    use aws_lc_rs::cipher as theirs;
     for mode in [
         OperatingMode::CTR,
         OperatingMode::CFB128,
@@ -455,49 +492,8 @@ fn streaming_matches_aws_lc_rs() {
             .collect();
         let msg_pieces = pieces(&msg);
 
-        let mut ours = match mode {
-            OperatingMode::CTR => {
-                StreamingEncryptingKey::less_safe_ctr(key(&AES_256, &raw), iv(&iv_bytes))
-            }
-            OperatingMode::CFB128 => {
-                StreamingEncryptingKey::less_safe_cfb128(key(&AES_256, &raw), iv(&iv_bytes))
-            }
-            OperatingMode::CFB8 => {
-                StreamingEncryptingKey::less_safe_cfb8(key(&AES_256, &raw), iv(&iv_bytes))
-            }
-            OperatingMode::CFB1 => {
-                StreamingEncryptingKey::less_safe_cfb1(key(&AES_256, &raw), iv(&iv_bytes))
-            }
-            OperatingMode::OFB => {
-                StreamingEncryptingKey::less_safe_ofb(key(&AES_256, &raw), iv(&iv_bytes))
-            }
-            OperatingMode::CBC => {
-                StreamingEncryptingKey::less_safe_cbc_pkcs7(key(&AES_256, &raw), iv(&iv_bytes))
-            }
-            _ => StreamingEncryptingKey::ecb_pkcs7(key(&AES_256, &raw)),
-        }
-        .unwrap();
-        let aws_key = theirs::UnboundCipherKey::new(&theirs::AES_256, &raw).unwrap();
-        let aws_iv =
-            || theirs::EncryptionContext::Iv128(aws_lc_rs::iv::FixedLength::from(iv_bytes));
-        let mut aws = match mode {
-            OperatingMode::CTR => theirs::StreamingEncryptingKey::less_safe_ctr(aws_key, aws_iv()),
-            OperatingMode::CFB128 => {
-                theirs::StreamingEncryptingKey::less_safe_cfb128(aws_key, aws_iv())
-            }
-            OperatingMode::CFB8 => {
-                theirs::StreamingEncryptingKey::less_safe_cfb8(aws_key, aws_iv())
-            }
-            OperatingMode::CFB1 => {
-                theirs::StreamingEncryptingKey::less_safe_cfb1(aws_key, aws_iv())
-            }
-            OperatingMode::OFB => theirs::StreamingEncryptingKey::less_safe_ofb(aws_key, aws_iv()),
-            OperatingMode::CBC => {
-                theirs::StreamingEncryptingKey::less_safe_cbc_pkcs7(aws_key, aws_iv())
-            }
-            _ => theirs::StreamingEncryptingKey::ecb_pkcs7(aws_key),
-        }
-        .unwrap();
+        let mut ours = our_streaming(mode, &raw, &iv_bytes);
+        let mut aws = aws_streaming(mode, &raw, iv_bytes);
 
         let mut ciphertext = Vec::new();
         for piece in &msg_pieces {
