@@ -223,8 +223,9 @@ mod weierstrass;
 /// Does nothing: glomar needs no initialization. As in `aws-lc-rs`.
 pub const fn init() {}
 
-/// Runs `load`, then wipes the stack it used, so that a long-lived key is left
-/// only where `load` put it. Not in `ring` or `aws-lc-rs`.
+/// Runs `load`, then wipes the stack it used and the vector registers, so that
+/// a long-lived key is left only where `load` put it. Not in `ring` or
+/// `aws-lc-rs`.
 ///
 /// Every call here wipes its own stack, but a key returned by value still gets
 /// moved in the caller's frame: `new(..)?` copies it out of its `Result`, and

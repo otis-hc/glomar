@@ -5,6 +5,7 @@
 use crate::error::Unspecified;
 use crate::keccak::sp800_185::{self, CSHAKE_SUFFIX};
 use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, Sponge, Squeeze};
+use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 
 /// An extendable-output function.
@@ -189,6 +190,7 @@ impl XofContext {
         XofReader {
             algorithm: self.algorithm,
             state,
+            keyed: false,
         }
     }
 
@@ -220,6 +222,8 @@ enum Output {
 pub struct XofReader {
     algorithm: &'static XofAlgorithm,
     state: Output,
+    /// KMACXOF's: the state is key-equivalent, so squeezes are scrubbed.
+    keyed: bool,
 }
 
 impl XofReader {
@@ -230,6 +234,7 @@ impl XofReader {
         Self {
             algorithm,
             state: Output::Shake128(squeeze),
+            keyed: false,
         }
     }
 
@@ -240,11 +245,25 @@ impl XofReader {
         Self {
             algorithm,
             state: Output::Shake256(squeeze),
+            keyed: false,
         }
+    }
+
+    pub(crate) const fn keyed(mut self) -> Self {
+        self.keyed = true;
+        self
     }
 
     /// Fills `out` with the next bytes of output.
     pub fn squeeze(&mut self, out: &mut [u8]) {
+        if self.keyed {
+            scrubbed::<{ stack::SMALL_OP }, _>(|| self.squeeze_unscrubbed(out));
+        } else {
+            self.squeeze_unscrubbed(out);
+        }
+    }
+
+    pub(crate) fn squeeze_unscrubbed(&mut self, out: &mut [u8]) {
         let _dit = crate::platform::dit::enable();
         match &mut self.state {
             Output::Shake128(s) => s.squeeze(out),

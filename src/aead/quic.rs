@@ -18,6 +18,7 @@ use crate::block::{BLOCK_LEN, BlockCipher};
 use crate::chacha::{self, KEY_LEN};
 use crate::error::Unspecified;
 use crate::hkdf;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, overwrite};
 use core::fmt;
 
@@ -131,9 +132,11 @@ impl HeaderProtectionKey {
     ///
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let inner = Inner::new(algorithm, key_bytes).ok_or(Unspecified)?;
-        Ok(Self { algorithm, inner })
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let inner = Inner::new(algorithm, key_bytes).ok_or(Unspecified)?;
+            Ok(Self { algorithm, inner })
+        })
     }
 
     /// The first five bytes of the mask for `sample`: AES of the sample, or
@@ -144,6 +147,10 @@ impl HeaderProtectionKey {
     ///
     /// [`Unspecified`] if `sample` is not `sample_len()` bytes.
     pub fn new_mask(&self, sample: &[u8]) -> Result<[u8; 5], Unspecified> {
+        scrubbed::<{ stack::SMALL_OP }, _>(|| self.mask(sample))
+    }
+
+    fn mask(&self, sample: &[u8]) -> Result<[u8; 5], Unspecified> {
         let _dit = crate::platform::dit::enable();
         let sample = Sample::try_from(sample).map_err(|_| Unspecified)?;
         let mut block = match &self.inner {
@@ -174,14 +181,16 @@ impl HeaderProtectionKey {
 
 impl From<hkdf::Okm<'_, &'static Algorithm>> for HeaderProtectionKey {
     fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
-        let _dit = crate::platform::dit::enable();
-        let algorithm = *okm.len();
-        let mut bytes = [0; MAX_KEY_LEN];
-        let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
-        okm.fill_exact(key);
-        let inner = Inner::new(algorithm, key).unwrap_or(Inner::Unusable);
-        bytes.zeroize();
-        Self { algorithm, inner }
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let algorithm = *okm.len();
+            let mut bytes = [0; MAX_KEY_LEN];
+            let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
+            okm.fill_exact(key);
+            let inner = Inner::new(algorithm, key).unwrap_or(Inner::Unusable);
+            bytes.zeroize();
+            Self { algorithm, inner }
+        })
     }
 }
 

@@ -519,3 +519,28 @@ families!($
         _ => SoftMlDsa "portable";
     }
 );
+
+/// The widest x86 vector registers any tier may have written, for
+/// [`crate::platform::registers`] to clear.
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
+#[derive(Clone, Copy)]
+pub(crate) enum VectorRegisters {
+    Sse,
+    Avx,
+    Avx512,
+}
+
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
+pub(crate) fn vector_registers() -> VectorRegisters {
+    #[cfg(not(glomar_static_dispatch))]
+    let has = detected;
+    #[cfg(glomar_static_dispatch)]
+    let has = |_: u32| false;
+    if cfg!(target_feature = "avx512f") || has(detect::feature_bit!(x86 "avx512f")) {
+        VectorRegisters::Avx512
+    } else if cfg!(target_feature = "avx") || has(detect::feature_bit!(x86 "avx")) {
+        VectorRegisters::Avx
+    } else {
+        VectorRegisters::Sse
+    }
+}

@@ -567,11 +567,25 @@ fn gcm_refuses_other_nonce_lengths() {
         key.open_in_place(nonce(), Aad::empty(), &mut in_out)
             .is_err()
     );
-    assert!(in_out[..32].iter().all(|&b| b == 0), "nonce length {len}");
+    assert_eq!(in_out, [7; 48], "nonce length {len}: refused, so untouched");
 }
 
 /// A randomized-nonce key draws a fresh nonce of the algorithm's length
 /// per seal, and opens what it sealed.
+/// A 16-byte IV becomes a 16-byte nonce, as `aws-lc-rs` does not: GCM,
+/// which takes 12, refuses it rather than dropping a counter in the last 4.
+#[test]
+fn sixteen_byte_nonces_keep_every_byte() {
+    let iv: [u8; 16] = rand::random();
+    assert_eq!(Nonce::from(&iv).as_ref(), iv);
+    let gcm = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &rand::random::<[u8; 16]>()).unwrap());
+    let mut in_out = std::vec![7; 32];
+    assert!(
+        gcm.seal_in_place_separate_tag(Nonce::from(&iv), Aad::empty(), &mut in_out)
+            .is_err()
+    );
+}
+
 #[test]
 fn randomized_nonce_keys_round_trip() {
     for algorithm in [

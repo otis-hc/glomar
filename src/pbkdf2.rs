@@ -19,6 +19,7 @@
 
 use crate::block::xor_into;
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::{ct, zeroize::Zeroize};
 use crate::{digest, hmac};
 use core::num::NonZeroU32;
@@ -74,18 +75,20 @@ pub fn derive(
     secret: &[u8],
     out: &mut [u8],
 ) {
-    let _dit = crate::platform::dit::enable();
-    out.fill(0);
-    if !algorithm.fits(out.len()) {
-        return;
-    }
-    let secret = hmac::Key::new(algorithm.0, secret);
-    for (chunk, index) in out
-        .chunks_mut(algorithm.hash_len().max(1))
-        .zip(1..=u32::MAX)
-    {
-        derive_block(&secret, iterations, salt, index, chunk);
-    }
+    scrubbed::<{ stack::KEY }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        out.fill(0);
+        if !algorithm.fits(out.len()) {
+            return;
+        }
+        let secret = hmac::Key::unscrubbed(algorithm.0, secret);
+        for (chunk, index) in out
+            .chunks_mut(algorithm.hash_len().max(1))
+            .zip(1..=u32::MAX)
+        {
+            derive_block(&secret, iterations, salt, index, chunk);
+        }
+    });
 }
 
 /// Checks in constant time that `previously_derived` is what [`derive()`]
@@ -102,28 +105,30 @@ pub fn verify(
     secret: &[u8],
     previously_derived: &[u8],
 ) -> Result<(), Unspecified> {
-    let _dit = crate::platform::dit::enable();
-    if previously_derived.is_empty() || !algorithm.fits(previously_derived.len()) {
-        return Err(Unspecified);
-    }
-    let secret = hmac::Key::new(algorithm.0, secret);
-    let mut buf = [0; digest::MAX_OUTPUT_LEN];
-    let mut differs = 0;
-    for (expected, index) in previously_derived
-        .chunks(algorithm.hash_len().max(1))
-        .zip(1..=u32::MAX)
-    {
-        let derived = buf.get_mut(..expected.len()).unwrap_or_default();
-        derived.fill(0);
-        derive_block(&secret, iterations, salt, index, derived);
-        differs |= ct::bytes_equal(derived, expected).bit() ^ 1;
-    }
-    buf.zeroize();
-    if ct::Choice::is_zero(u64::from(differs)).declassify() {
-        Ok(())
-    } else {
-        Err(Unspecified)
-    }
+    scrubbed::<{ stack::KEY }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        if previously_derived.is_empty() || !algorithm.fits(previously_derived.len()) {
+            return Err(Unspecified);
+        }
+        let secret = hmac::Key::unscrubbed(algorithm.0, secret);
+        let mut buf = [0; digest::MAX_OUTPUT_LEN];
+        let mut differs = 0;
+        for (expected, index) in previously_derived
+            .chunks(algorithm.hash_len().max(1))
+            .zip(1..=u32::MAX)
+        {
+            let derived = buf.get_mut(..expected.len()).unwrap_or_default();
+            derived.fill(0);
+            derive_block(&secret, iterations, salt, index, derived);
+            differs |= ct::bytes_equal(derived, expected).bit() ^ 1;
+        }
+        buf.zeroize();
+        if ct::Choice::is_zero(u64::from(differs)).declassify() {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    })
 }
 
 /// XORs block `index`, `U_1 ^ ... ^ U_c` (RFC 8018 §5.2 step 3), into the
@@ -135,13 +140,13 @@ fn derive_block(
     index: u32,
     out: &mut [u8],
 ) {
-    let mut ctx = hmac::Context::with_key(secret);
-    ctx.update(salt);
-    ctx.update(&index.to_be_bytes());
-    let mut u = ctx.sign();
+    let mut ctx = hmac::Context::start(secret);
+    ctx.absorb(salt);
+    ctx.absorb(&index.to_be_bytes());
+    let mut u = ctx.finish();
     xor_into(out, u.as_ref());
     for _ in 1..iterations.get() {
-        u = hmac::sign(secret, u.as_ref());
+        u = hmac::tag(secret, u.as_ref());
         xor_into(out, u.as_ref());
     }
     u.zeroize();

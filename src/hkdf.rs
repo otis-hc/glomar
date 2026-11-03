@@ -93,7 +93,7 @@ impl Salt {
     /// `HashLen` zero bytes.
     #[must_use]
     pub fn new(algorithm: Algorithm, value: &[u8]) -> Self {
-        Self(hmac::Key::new(algorithm.0, value))
+        scrubbed::<{ stack::KEY }, _>(|| Self(hmac::Key::unscrubbed(algorithm.0, value)))
     }
 
     /// RFC 5869's default salt, `HashLen` zero bytes: the same as an empty
@@ -110,8 +110,8 @@ impl Salt {
     pub fn extract(&self, secret: &[u8]) -> Prk {
         scrubbed::<{ stack::KEY }, _>(|| {
             let _dit = crate::platform::dit::enable();
-            let mut prk = hmac::sign(&self.0, secret);
-            let key = hmac::Key::new(self.0.algorithm(), prk.as_ref());
+            let mut prk = hmac::tag(&self.0, secret);
+            let key = hmac::Key::unscrubbed(self.0.algorithm(), prk.as_ref());
             prk.zeroize();
             Prk(key)
         })
@@ -126,7 +126,7 @@ impl Salt {
 
 impl From<Okm<'_, Algorithm>> for Salt {
     fn from(okm: Okm<'_, Algorithm>) -> Self {
-        Self(okm.into_key())
+        scrubbed::<{ stack::KEY }, _>(|| Self(okm.into_key()))
     }
 }
 
@@ -140,7 +140,7 @@ impl Prk {
     /// that are already uniformly random, such as a TLS 1.3 secret.
     #[must_use]
     pub fn new_less_safe(algorithm: Algorithm, value: &[u8]) -> Self {
-        Self(hmac::Key::new(algorithm.0, value))
+        scrubbed::<{ stack::KEY }, _>(|| Self(hmac::Key::unscrubbed(algorithm.0, value)))
     }
 
     /// RFC 5869 §2.3 with `info` the concatenation of the slices, deriving
@@ -170,7 +170,7 @@ impl Prk {
 
 impl From<Okm<'_, Algorithm>> for Prk {
     fn from(okm: Okm<'_, Algorithm>) -> Self {
-        Self(okm.into_key())
+        scrubbed::<{ stack::KEY }, _>(|| Self(okm.into_key()))
     }
 }
 
@@ -183,7 +183,7 @@ impl Okm<'_, Algorithm> {
             .get_mut(..algorithm.digest_algorithm().output_len())
             .unwrap_or_default();
         self.fill_exact(bytes);
-        let key = hmac::Key::new(algorithm, bytes);
+        let key = hmac::Key::unscrubbed(algorithm, bytes);
         bytes.zeroize();
         key
     }
@@ -220,7 +220,7 @@ impl<L: KeyType> Okm<'_, L> {
         if out.len() != self.len_cached {
             return Err(Unspecified);
         }
-        self.fill_exact(out);
+        scrubbed::<{ stack::LARGE_OP }, _>(|| self.fill_exact(out));
         Ok(())
     }
 
@@ -233,13 +233,13 @@ impl<L: KeyType> Okm<'_, L> {
         let mut t: Option<hmac::Tag> = None;
         // At most 255 blocks, checked by `expand`.
         for (chunk, i) in out.chunks_mut(hash_len).zip(1..=255u8) {
-            let mut ctx = hmac::Context::with_key(key);
+            let mut ctx = hmac::Context::start(key);
             if let Some(previous) = &t {
-                ctx.update(previous.as_ref());
+                ctx.absorb(previous.as_ref());
             }
-            self.info.iter().for_each(|part| ctx.update(part));
-            ctx.update(&[i]);
-            let tag = t.insert(ctx.sign());
+            self.info.iter().for_each(|part| ctx.absorb(part));
+            ctx.absorb(&[i]);
+            let tag = t.insert(ctx.finish());
             chunk
                 .iter_mut()
                 .zip(tag.as_ref())

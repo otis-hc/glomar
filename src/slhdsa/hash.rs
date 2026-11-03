@@ -340,12 +340,12 @@ impl<'a> Hasher<'a> {
             } else {
                 hmac::HMAC_SHA256
             };
-            let mut ctx = hmac::Context::with_key(&hmac::Key::new(algorithm, sk_prf));
-            ctx.update(opt_rand);
+            let mut ctx = hmac::Context::start(&hmac::Key::unscrubbed(algorithm, sk_prf));
+            ctx.absorb(opt_rand);
             for part in msg {
-                ctx.update(part);
+                ctx.absorb(part);
             }
-            let tag = ctx.sign();
+            let tag = ctx.finish();
             used.iter_mut().zip(tag.as_ref()).for_each(|(o, &t)| *o = t);
         } else {
             let mut sponge = Sponge::<RATE_256>::new();

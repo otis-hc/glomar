@@ -25,6 +25,7 @@
 use crate::block::xor_into;
 use crate::chacha::{self, NONCE_LEN};
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::{ct, zeroize::overwrite};
 use crate::poly1305::{self, Poly1305};
 use core::fmt;
@@ -47,9 +48,9 @@ impl SealingKey {
     /// A key from its 64 bytes.
     #[must_use]
     pub fn new(key_material: &[u8; KEY_LEN]) -> Self {
-        Self {
+        scrubbed::<{ stack::KEY }, _>(|| Self {
             key: Key::new(key_material),
-        }
+        })
     }
 
     /// Encrypts the packet `plaintext_in_ciphertext_out`, its length field
@@ -64,21 +65,23 @@ impl SealingKey {
         plaintext_in_ciphertext_out: &mut [u8],
         tag_out: &mut [u8; TAG_LEN],
     ) {
-        let _dit = crate::platform::dit::enable();
-        let nonce = nonce(sequence_number);
-        let sealed = plaintext_in_ciphertext_out
-            .split_first_chunk_mut::<PACKET_LENGTH_LEN>()
-            .and_then(|(length, payload)| {
-                chacha::chacha20(&self.key.main, &nonce, 1, payload).ok()?;
-                xor_into(length, &self.key.length_mask(&nonce));
-                Some(())
-            });
-        if sealed.is_some() {
-            *tag_out = self.key.tag(&nonce, plaintext_in_ciphertext_out);
-        } else {
-            plaintext_in_ciphertext_out.fill(0);
-            tag_out.fill(0);
-        }
+        scrubbed::<{ stack::OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let nonce = nonce(sequence_number);
+            let sealed = plaintext_in_ciphertext_out
+                .split_first_chunk_mut::<PACKET_LENGTH_LEN>()
+                .and_then(|(length, payload)| {
+                    self.key.crypt(&nonce, payload).ok()?;
+                    xor_into(length, &self.key.length_mask(&nonce));
+                    Some(())
+                });
+            if sealed.is_some() {
+                *tag_out = self.key.tag(&nonce, plaintext_in_ciphertext_out);
+            } else {
+                plaintext_in_ciphertext_out.fill(0);
+                tag_out.fill(0);
+            }
+        });
     }
 }
 
@@ -91,9 +94,9 @@ impl OpeningKey {
     /// A key from its 64 bytes.
     #[must_use]
     pub fn new(key_material: &[u8; KEY_LEN]) -> Self {
-        Self {
+        scrubbed::<{ stack::KEY }, _>(|| Self {
             key: Key::new(key_material),
-        }
+        })
     }
 
     /// Decrypts a packet's length field, before the packet is
@@ -104,10 +107,12 @@ impl OpeningKey {
         sequence_number: u32,
         encrypted_packet_length: [u8; PACKET_LENGTH_LEN],
     ) -> [u8; PACKET_LENGTH_LEN] {
-        let _dit = crate::platform::dit::enable();
-        let mut length = encrypted_packet_length;
-        xor_into(&mut length, &self.key.length_mask(&nonce(sequence_number)));
-        length
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let mut length = encrypted_packet_length;
+            xor_into(&mut length, &self.key.length_mask(&nonce(sequence_number)));
+            length
+        })
     }
 
     /// Authenticates the packet `ciphertext_in_plaintext_out` against
@@ -124,17 +129,19 @@ impl OpeningKey {
         ciphertext_in_plaintext_out: &'a mut [u8],
         tag: &[u8; TAG_LEN],
     ) -> Result<&'a [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let nonce = nonce(sequence_number);
-        let mut expected = self.key.tag(&nonce, ciphertext_in_plaintext_out);
-        let authentic = ct::bytes_equal(&expected, tag).declassify();
-        overwrite(&mut expected, [0; TAG_LEN]);
-        let (_, payload) = ciphertext_in_plaintext_out
-            .split_first_chunk_mut::<PACKET_LENGTH_LEN>()
-            .filter(|_| authentic)
-            .ok_or(Unspecified)?;
-        chacha::chacha20(&self.key.main, &nonce, 1, payload)?;
-        Ok(payload)
+        scrubbed::<{ stack::OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let nonce = nonce(sequence_number);
+            let mut expected = self.key.tag(&nonce, ciphertext_in_plaintext_out);
+            let authentic = ct::bytes_equal(&expected, tag).declassify();
+            overwrite(&mut expected, [0; TAG_LEN]);
+            let (_, payload) = ciphertext_in_plaintext_out
+                .split_first_chunk_mut::<PACKET_LENGTH_LEN>()
+                .filter(|_| authentic)
+                .ok_or(Unspecified)?;
+            self.key.crypt(&nonce, payload)?;
+            Ok(&*payload)
+        })
     }
 }
 
@@ -152,6 +159,11 @@ impl Key {
             main: main.try_into().unwrap_or_default(),
             header: header.try_into().unwrap_or_default(),
         }
+    }
+
+    /// `K_2`'s keystream from block 1 over `payload`.
+    fn crypt(&self, nonce: &[u8; NONCE_LEN], payload: &mut [u8]) -> Result<(), Unspecified> {
+        chacha::checked_apply(chacha::state(&self.main, 1, nonce), payload)
     }
 
     /// `K_1`'s keystream block 0, which encrypts the length field.

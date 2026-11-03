@@ -24,7 +24,7 @@ impl<const L: usize> FixedLength<L> {
     /// [`Unspecified`] if the generator fails.
     pub fn new() -> Result<Self, Unspecified> {
         let mut iv = [0; L];
-        crate::rand::fill(&mut iv)?;
+        crate::rand::fill_public(&mut iv)?;
         Ok(Self(iv))
     }
 }

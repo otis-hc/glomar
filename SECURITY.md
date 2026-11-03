@@ -400,17 +400,19 @@ overflow-checks = false
 ```
 
 **Give the post-quantum algorithms enough stack.** Keys, matrices and signatures
-live on the stack, with no allocator. Measured peaks on x86-64, release build:
+live on the stack, with no allocator, and each call wipes a fixed depth below
+itself (see [Zeroization](#zeroization)). The stack a call needs, which covers
+its peak on x86-64 and AArch64:
 
-| Operation | Peak stack |
+| Operation | Stack |
 |---|---|
-| ML-DSA-87 signing | ~320 KiB |
-| ML-DSA-87 key generation | ~240 KiB |
-| SLH-DSA key generation | ~165 KiB |
-| Hybrid KEM key generation | ~160 KiB |
-| ML-KEM-1024 key generation | ~130 KiB |
-| SLH-DSA signing | ~40 KiB |
-| ML-KEM-1024 encapsulation and decapsulation | ~35 KiB |
+| `with_scrubbed_stack` | 384 KiB |
+| ML-DSA signing | 320 KiB |
+| ML-DSA and SLH-DSA key generation and loading | 256 KiB |
+| ML-KEM and hybrid KEM key generation and loading | 240 KiB |
+| RSA key generation and loading | 128 KiB |
+| ML-KEM encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 56 KiB |
+| RSA private-key operations | 52 KiB |
 
 Rust's spawned threads get 2 MiB by default. Size embedded and green-thread
 stacks accordingly.
@@ -421,20 +423,54 @@ stacks accordingly.
 
 Keys, shared secrets, hash and sponge states (keyed once HMAC and KDFs use
 them), unexposed `rand::Random` values, and the expanded-key copies AES kernels
-load into vector registers and spill are wiped on drop. Byte buffers get
+load into vector registers and spill to named locals are wiped on drop. Byte buffers get
 `memset` followed by an empty `asm!` that may read them, so they aren't dead
 stores. Fixed-size values get one volatile store.
 
-A Rust move is a `memcpy`, and nothing wipes the place moved from. So each
-public call that handles a private key wipes the stack it used before it
-returns, whatever the compiler did with its frames, and `tests/stack_residue.rs`
-checks that no key is left behind. Symmetric hot paths such as `seal` and `open`
-don't, for speed. Copies in registers are not wiped, and these wipes are sized
-for optimised builds, so debug builds can leave copies behind.
+A Rust move is a `memcpy`, and nothing wipes the place moved from. Kernels
+also spill round keys and states to their frames, where no source-level wipe
+reaches, and leave them in registers, which a signal frame, a context switch or
+a later function's callee-saved spill can write to memory. So each public call
+that handles a secret wipes the stack it used before it returns, whatever the
+compiler did with its frames, then zeroes the vector and mask registers
+(`XMM`/`YMM`/`ZMM` and `K0`-`K7` on x86, `V0`-`V31` on AArch64) and the
+caller-saved general-purpose ones; the callee-saved ones hold the caller's
+values again. That covers key loading, generation, export and derivation,
+private-key operations, and every symmetric operation: seal, open, encrypt,
+decrypt, MAC, KDF output and random bytes.
+
+On x86-64 and AArch64 the wipe is inline assembly that zeroes a fixed depth
+below the calling frame, stepping the stack pointer down a page at a time as a
+stack probe does. Each depth covers its calls' peak with a quarter and 1 KiB to
+spare, the peak being the highest of four builds: fat LTO, no LTO with 16
+codegen units (Cargo's default release profile, so most dependents' build),
+opt-level `s`, and the portable tier. The test in `src/platform/stack/tests.rs`
+fails if any call site goes without a case, if a call reaches deeper than its
+wipe allows with that margin, whatever its bytes hold, or if a known secret
+(key, round keys, GCM's `H` and `E(J0)`, HMAC's padded-key states, plaintext)
+is left anywhere in the stack under the caller or in the vector registers.
+
+| Operations | Wipe |
+|---|---|
+| A context's key setup and update, Poly1305, GMAC, key wrapping, QUIC header protection | 4 KiB |
+| AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC | 5 KiB |
+| HMAC, KMAC, ChaCha20, GCM-SIV, XTS | 8 KiB |
+| ChaCha20-Poly1305, HKDF output | 9 KiB |
+| Key setup, loading, export and derivation, random bytes | 24 KiB |
+| Classical private-key operations | 28 KiB |
+
+A short message pays most for this, as a wipe costs the same whatever the
+length.
+
+Elsewhere, and under Miri, the wipe is a zeroed local of the same size, which
+starts below its own frame, and general-purpose registers are not wiped. These
+wipes are sized for optimised builds, so debug builds can leave copies behind.
 
 **The library can't wipe your frames.** A key returned by value lands in your
 frame, and moving it there (`?`, `unwrap`, `Box::new`) leaves a copy that lasts
-until something overwrites it. For a long-lived key, build and store it inside
+until something overwrites it. So does a key passed by value, as to
+`key_wrap`'s `wrap` and `BoundKey::new`, and the inlined `Ed25519KeyPair::seed`.
+For a long-lived key, build and store it inside
 `glomar::with_scrubbed_stack`:
 
 ```rust

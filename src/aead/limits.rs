@@ -55,7 +55,7 @@ impl Charge {
 }
 
 /// An algorithm's budgets; `u64::MAX` is unlimited.
-pub(super) struct Limits {
+pub(crate) struct Limits {
     pub(super) seal: Charge,
     /// Charged to `data` per failed open, for bounds with a `(v + q)` term.
     pub(super) failure_data: Charge,
@@ -68,7 +68,7 @@ const UNLIMITED: u64 = u64::MAX;
 
 /// §6.2: `q + s <= p^(1/2) 2^(129/2)`. IA's `v (L + 1) <= p 2^127 = 2^70`
 /// takes `2^70` blocks of forgeries, past what the counters can count.
-pub(super) const fn gcm(tag_len: usize) -> Limits {
+pub(crate) const fn gcm(tag_len: usize) -> Limits {
     Limits {
         seal: Charge::BlocksPlusOne,
         failure_data: Charge::Nothing,
@@ -148,13 +148,13 @@ const fn full_tag(tag_len: usize, budget: u64) -> u64 {
 
 /// A key's spent budgets. Only a reservation is ever given back, so an
 /// exhausted budget stays so.
-pub(super) struct Usage {
+pub(crate) struct Usage {
     data: Counter,
     forgeries: Counter,
 }
 
 impl Usage {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             data: Counter::new(0),
             forgeries: Counter::new(0),
@@ -165,7 +165,7 @@ impl Usage {
     /// The forgery budget does not stop it: a seal gives a forger no guess,
     /// and the owner of a key that can no longer open may still have to send
     /// a rekey or a close under it.
-    pub(super) fn seal(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
+    pub(crate) fn seal(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
         limits.forgeries != 0
             && charge(
                 &self.data,

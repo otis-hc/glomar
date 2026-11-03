@@ -426,7 +426,7 @@ impl SenderContext {
     ///
     /// [`Unspecified`] if `out` is longer than the KDF can derive.
     pub fn export(&self, exporter_context: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
-        self.0.export(exporter_context, out)
+        scrubbed::<{ stack::OP }, _>(|| self.0.export(exporter_context, out))
     }
 }
 
@@ -469,7 +469,7 @@ impl RecipientContext {
     ///
     /// As [`SenderContext::export`].
     pub fn export(&self, exporter_context: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
-        self.0.export(exporter_context, out)
+        scrubbed::<{ stack::OP }, _>(|| self.0.export(exporter_context, out))
     }
 }
 

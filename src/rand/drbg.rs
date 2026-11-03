@@ -2,6 +2,7 @@ use super::hmac_drbg::HmacDrbg;
 use super::{jitter, os_fill, sealed};
 use crate::digest;
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use core::cell::RefCell;
 use core::fmt;
@@ -87,6 +88,10 @@ impl Drbg {
     /// # Ok::<(), glomar::error::Unspecified>(())
     /// ```
     pub fn with_personalization(personalization: &[u8]) -> Result<Self, Unspecified> {
+        scrubbed::<{ stack::KEY }, _>(|| Self::instantiate(personalization))
+    }
+
+    fn instantiate(personalization: &[u8]) -> Result<Self, Unspecified> {
         if !u64::try_from(personalization.len()).is_ok_and(|len| len <= MAX_PERSONALIZATION) {
             return Err(Unspecified);
         }

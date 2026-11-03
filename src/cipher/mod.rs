@@ -274,14 +274,16 @@ impl hkdf::KeyType for &'static Algorithm {
 
 impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundCipherKey {
     fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
-        let _dit = crate::platform::dit::enable();
-        let algorithm = *okm.len();
-        let mut bytes = [0; AES_256_XTS.key_len];
-        let key_bytes = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
-        okm.fill_exact(key_bytes);
-        let key = Self::key(algorithm, key_bytes).unwrap_or(Key::Unusable);
-        bytes.zeroize();
-        Self { algorithm, key }
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let algorithm = *okm.len();
+            let mut bytes = [0; AES_256_XTS.key_len];
+            let key_bytes = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
+            okm.fill_exact(key_bytes);
+            let key = Self::key(algorithm, key_bytes).unwrap_or(Key::Unusable);
+            bytes.zeroize();
+            Self { algorithm, key }
+        })
     }
 }
 
@@ -299,6 +301,15 @@ struct Bound {
 }
 
 impl Bound {
+    /// [`scrubbed`] as deep as the mode's kernels go: XTS's go deeper.
+    fn scrubbed<R>(&self, f: impl FnOnce() -> R) -> R {
+        if matches!(self.key.key, Key::Xts(_)) {
+            scrubbed::<{ stack::OP }, _>(f)
+        } else {
+            scrubbed::<{ stack::AES_OP }, _>(f)
+        }
+    }
+
     fn new_context(&self) -> Result<EncryptionContext, Unspecified> {
         Ok(match self.mode {
             OperatingMode::ECB => EncryptionContext::None,
@@ -319,17 +330,23 @@ impl Bound {
         in_out: &mut [u8],
         context: EncryptionContext,
     ) -> Result<DecryptionContext, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let iv = self.iv(&context)?;
-        match (&self.key.key, self.mode, iv) {
-            (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_encrypt(aes, in_out)?,
-            (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => modes::cbc_encrypt(aes, iv, in_out)?,
-            (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
-            (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => modes::cfb_encrypt(aes, iv, in_out),
-            (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.encrypt(&tweak, in_out)?,
-            _ => return Err(Unspecified),
-        }
-        Ok(context.into())
+        self.scrubbed(|| {
+            let _dit = crate::platform::dit::enable();
+            let iv = self.iv(&context)?;
+            match (&self.key.key, self.mode, iv) {
+                (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_encrypt(aes, in_out)?,
+                (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => {
+                    modes::cbc_encrypt(aes, iv, in_out)?;
+                }
+                (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
+                (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => {
+                    modes::cfb_encrypt(aes, iv, in_out);
+                }
+                (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.encrypt(&tweak, in_out)?,
+                _ => return Err(Unspecified),
+            }
+            Ok(context.into())
+        })
     }
 
     fn decrypt<'a>(
@@ -337,17 +354,23 @@ impl Bound {
         in_out: &'a mut [u8],
         context: DecryptionContext,
     ) -> Result<&'a mut [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let iv = self.iv(&context.into())?;
-        match (&self.key.key, self.mode, iv) {
-            (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_decrypt(aes, in_out)?,
-            (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => modes::cbc_decrypt(aes, iv, in_out)?,
-            (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
-            (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => modes::cfb_decrypt(aes, iv, in_out),
-            (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.decrypt(&tweak, in_out)?,
-            _ => return Err(Unspecified),
-        }
-        Ok(in_out)
+        self.scrubbed(|| {
+            let _dit = crate::platform::dit::enable();
+            let iv = self.iv(&context.into())?;
+            match (&self.key.key, self.mode, iv) {
+                (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_decrypt(aes, in_out)?,
+                (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => {
+                    modes::cbc_decrypt(aes, iv, in_out)?;
+                }
+                (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
+                (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => {
+                    modes::cfb_decrypt(aes, iv, in_out);
+                }
+                (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.decrypt(&tweak, in_out)?,
+                _ => return Err(Unspecified),
+            }
+            Ok(in_out)
+        })
     }
 }
 

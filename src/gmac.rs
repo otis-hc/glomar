@@ -6,6 +6,11 @@
 //! for [`crate::aead::AES_128_GCM`]; random ones are safe for up to `2^32`
 //! tags per key (SP 800-38D §8.3).
 //!
+//! Keys enforce AES-GCM's usage limit, which `aws-lc-rs` does not: signing
+//! fails once a key has authenticated `2^36` blocks (1 TiB), where an
+//! attacker's advantage could pass `2^-57` (see [`crate::aead`]). Verifying
+//! has no limit with the full 16-byte tag.
+//!
 //! # Example
 //!
 //! ```
@@ -17,6 +22,7 @@
 //! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
+use crate::aead::limits::{self, Limits, Usage};
 use crate::aead::{NONCE_LEN, Nonce};
 use crate::aes::Aes;
 use crate::block::BLOCK_LEN;
@@ -31,6 +37,9 @@ const TAG_LEN: usize = BLOCK_LEN;
 
 /// SP 800-38D §5.2.1.1: at most `2^64 - 1` bits of data.
 const MAX_DATA_LEN: u64 = (1 << 61) - 1;
+
+/// GCM's, with the data as associated data and nothing encrypted.
+const LIMITS: Limits = limits::gcm(TAG_LEN);
 
 /// A GMAC algorithm: AES with one key size.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +90,7 @@ pub const AES_256: Algorithm = Algorithm {
 pub struct Key {
     algorithm: Algorithm,
     inner: gcm::Key<Aes>,
+    usage: Usage,
 }
 
 impl Key {
@@ -98,6 +108,7 @@ impl Key {
             Ok(Self {
                 algorithm,
                 inner: gcm::Key::new(key_value, TAG_LEN).ok_or(Unspecified)?,
+                usage: Usage::new(),
             })
         })
     }
@@ -148,10 +159,18 @@ impl fmt::Debug for Tag {
 ///
 /// # Errors
 ///
-/// [`Unspecified`] if `nonce` is not 12 bytes or `data` is too long.
+/// [`Unspecified`] if `nonce` is not 12 bytes, `data` is too long, or the
+/// key's usage limit is spent.
 pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
-    let _dit = crate::platform::dit::enable();
-    key.tag(nonce, data).map(Tag)
+    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let tag = key.tag(nonce, data)?;
+        if key.usage.seal(&LIMITS, data.len(), 0) {
+            Ok(Tag(tag))
+        } else {
+            Err(Unspecified)
+        }
+    })
 }
 
 /// Checks `tag` against the GMAC of `data`, in constant time.
@@ -160,15 +179,17 @@ pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, nonce: Nonce, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    let _dit = crate::platform::dit::enable();
-    let mut expected = key.tag(nonce, data)?;
-    let ok = ct::bytes_equal(&expected, tag);
-    overwrite(&mut expected, [0; TAG_LEN]);
-    if ok.declassify() {
-        Ok(())
-    } else {
-        Err(Unspecified)
-    }
+    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let mut expected = key.tag(nonce, data)?;
+        let ok = ct::bytes_equal(&expected, tag);
+        overwrite(&mut expected, [0; TAG_LEN]);
+        if ok.declassify() {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    })
 }
 
 #[cfg(test)]

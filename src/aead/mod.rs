@@ -27,8 +27,9 @@
 //! Short tags make forgeries likelier (SP 800-38C Appendix B): 4- and 8-byte
 //! tags suit only protocols that bound the number of decryption failures.
 //!
-//! When opening fails, the buffer is zeroed: unauthenticated plaintext is
-//! never released.
+//! When authentication fails, the buffer is zeroed: unauthenticated
+//! plaintext is never released. Input refused before decrypting (a length,
+//! nonce or usage limit) is left as it was, for open as for seal.
 //!
 //! [`TlsRecordSealingKey`] and [`TlsRecordOpeningKey`] (TLS 1.2 and 1.3,
 //! AES-GCM) refuse a sequence number that doesn't increase.
@@ -79,7 +80,7 @@ use limits::{Limits, Usage};
 
 mod bound;
 pub mod chacha20_poly1305_openssh;
-mod limits;
+pub(crate) mod limits;
 pub mod nonce_sequence;
 pub mod quic;
 mod randomized;
@@ -194,6 +195,17 @@ modes! {
 }
 
 impl Id {
+    /// [`scrubbed`] as deep as this mode's kernels go.
+    fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
+        match self {
+            Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv => scrubbed::<{ stack::AES_OP }, _>(f),
+            Self::GcmSiv => scrubbed::<{ stack::OP }, _>(f),
+            Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => {
+                scrubbed::<{ stack::LARGE_OP }, _>(f)
+            }
+        }
+    }
+
     /// The longest plaintext, in bytes, with a `nonce_len`-byte nonce.
     const fn max_input_len(self, nonce_len: usize) -> u64 {
         match self {
@@ -415,12 +427,12 @@ impl From<&[u8; NONCE_LEN]> for Nonce {
     }
 }
 
-/// The first [`NONCE_LEN`] bytes of a 16-byte IV, as in `aws-lc-rs`.
+/// All 16 bytes. `aws-lc-rs` keeps the first 12 and drops the rest, so a
+/// counter there repeats GCM's nonce; here a 12-byte-only algorithm such as
+/// GCM refuses the nonce instead.
 impl From<&[u8; 16]> for Nonce {
     fn from(iv: &[u8; 16]) -> Self {
-        let mut bytes = [0; NONCE_LEN];
-        copy(&mut bytes, iv);
-        Self::assume_unique_for_key(bytes)
+        Self(ArrayBuf::from_array(*iv))
     }
 }
 
@@ -602,22 +614,24 @@ impl UnboundKey {
         in_out: &mut [u8],
         extra: &mut [u8],
     ) -> Result<Tag, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let nonce = nonce.into_inner();
-        let nonce = nonce.as_ref();
-        let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
-        self.check(nonce, aad, total)?;
-        if !(extra.is_empty() || self.algorithm.id.splits())
-            || !self.usage.seal(&self.algorithm.limits, aad.len(), total)
-        {
-            return Err(Unspecified);
-        }
-        let full = self
-            .inner
-            .seal(nonce, aad, in_out, extra)
-            .ok_or(Unspecified)?;
-        let tag = full.get(..self.algorithm.tag_len).ok_or(Unspecified)?;
-        Tag::try_from(tag)
+        self.algorithm.id.scrubbed(|| {
+            let _dit = crate::platform::dit::enable();
+            let nonce = nonce.into_inner();
+            let nonce = nonce.as_ref();
+            let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
+            self.check(nonce, aad, total)?;
+            if !(extra.is_empty() || self.algorithm.id.splits())
+                || !self.usage.seal(&self.algorithm.limits, aad.len(), total)
+            {
+                return Err(Unspecified);
+            }
+            let full = self
+                .inner
+                .seal(nonce, aad, in_out, extra)
+                .ok_or(Unspecified)?;
+            let tag = full.get(..self.algorithm.tag_len).ok_or(Unspecified)?;
+            Tag::try_from(tag)
+        })
     }
 
     /// Seals `in_out || extra_in` as one message: `in_out` in place, and
@@ -684,7 +698,7 @@ impl UnboundKey {
             .inspect_err(|_| out_ciphertext.fill(0))
     }
 
-    /// Decrypts `in_out` in place if `tag` is valid; otherwise zeroes it.
+    /// Decrypts `in_out` in place if `tag` is valid; zeroes it if not.
     fn open(
         &self,
         nonce: Nonce,
@@ -703,8 +717,9 @@ impl UnboundKey {
     }
 
     /// The open, with the verdict still secret; `in_out` is already zeroed
-    /// on failure. Its cost stays charged as a failure's until
-    /// [`limits::Usage::opened`] gives it back.
+    /// if authentication failed, and untouched if refused before it. Its
+    /// cost stays charged as a failure's until [`limits::Usage::opened`]
+    /// gives it back.
     pub(crate) fn open_choice(
         &self,
         nonce: Nonce,
@@ -712,19 +727,20 @@ impl UnboundKey {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Choice {
-        let _dit = crate::platform::dit::enable();
-        let nonce = nonce.into_inner();
-        let nonce = nonce.as_ref();
-        let tag = tag.as_ref();
-        let limits = &self.algorithm.limits;
-        if self.check(nonce, aad, in_out.len()).is_err()
-            || tag.len() != self.algorithm.tag_len
-            || !self.usage.reserve_open(limits, aad.len(), in_out.len())
-        {
-            in_out.fill(0);
-            return Choice::from_bit(0);
-        }
-        self.inner.open(nonce, aad, in_out, tag)
+        self.algorithm.id.scrubbed(|| {
+            let _dit = crate::platform::dit::enable();
+            let nonce = nonce.into_inner();
+            let nonce = nonce.as_ref();
+            let tag = tag.as_ref();
+            let limits = &self.algorithm.limits;
+            if self.check(nonce, aad, in_out.len()).is_err()
+                || tag.len() != self.algorithm.tag_len
+                || !self.usage.reserve_open(limits, aad.len(), in_out.len())
+            {
+                return Choice::from_bit(0);
+            }
+            self.inner.open(nonce, aad, in_out, tag)
+        })
     }
 
     fn seal_append<InOut>(
@@ -778,6 +794,8 @@ impl UnboundKey {
     ) -> Result<&'in_out mut [u8], Unspecified> {
         let start = ciphertext.start;
         let len = in_out.len().checked_sub(start).ok_or(Unspecified)?;
+        // Refused before anything moves, however long `in_out` is.
+        self.check(nonce.as_ref(), aad, len)?;
         in_out.copy_within(start.., 0);
         let plaintext = in_out.get_mut(..len).ok_or(Unspecified)?;
         self.open(nonce, aad, plaintext, tag)?;
@@ -912,8 +930,8 @@ impl LessSafeKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails or the range is out of
-    /// bounds; the plaintext area is then zeroed.
+    /// [`Unspecified`] if the range is out of bounds or authentication
+    /// fails, which zeroes the plaintext area.
     pub fn open_in_place_separate_tag<'in_out, A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,
@@ -931,8 +949,8 @@ impl LessSafeKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails or the range is too short;
-    /// the plaintext area is then zeroed.
+    /// [`Unspecified`] if the range is too short or authentication fails,
+    /// which zeroes the plaintext area.
     pub fn open_within<'in_out, A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,
@@ -949,8 +967,8 @@ impl LessSafeKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if the lengths differ or authentication fails;
-    /// `out_plaintext` is then zeroed.
+    /// [`Unspecified`] if the lengths differ or authentication fails,
+    /// which zeroes `out_plaintext`.
     pub fn open_separate_gather<A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,
@@ -963,9 +981,11 @@ impl LessSafeKey {
             return Err(Unspecified);
         }
         let tag = Tag::try_from(in_tag)?;
-        copy(out_plaintext, in_ciphertext);
+        let aad = aad.into_inner();
         self.key
-            .open(nonce, aad.into_inner().as_ref(), out_plaintext, &tag)
+            .check(nonce.as_ref(), aad.as_ref(), in_ciphertext.len())?;
+        copy(out_plaintext, in_ciphertext);
+        self.key.open(nonce, aad.as_ref(), out_plaintext, &tag)
     }
 
     /// Seals `in_out || extra_in` as one message, as in `aws-lc-rs`: `in_out`

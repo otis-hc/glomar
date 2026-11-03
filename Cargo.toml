@@ -18,7 +18,7 @@ authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 
 [workspace.dependencies]
 getrandom = { version = "0.4", default-features = false }
-glomar = { path = ".", version = "0.1.0" }
+glomar = { path = ".", version = "0.1" }
 rand = "0.10"
 # Exact: `hpke` uses `rustls::internal`, which has no semver guarantee.
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }

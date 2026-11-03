@@ -33,6 +33,7 @@
 //! ```
 
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 
 mod drbg;
@@ -54,9 +55,10 @@ pub trait SecureRandom: sealed::SecureRandom {
     fn fill(&self, dest: &mut [u8]) -> Result<(), Unspecified>;
 }
 
+/// Scrubbed: the output is usually a key.
 impl<T: sealed::SecureRandom> SecureRandom for T {
     fn fill(&self, dest: &mut [u8]) -> Result<(), Unspecified> {
-        self.fill_impl(dest)
+        scrubbed::<{ stack::KEY }, _>(|| self.fill_impl(dest))
     }
 }
 
@@ -110,6 +112,13 @@ pub fn generate<T: RandomlyConstructable>(
 /// [`Unspecified`] if the operating system source fails.
 pub fn fill(dest: &mut [u8]) -> Result<(), Unspecified> {
     SystemRandom::new().fill(dest)
+}
+
+/// [`fill`] unscrubbed, for values public once drawn (nonces, IVs): a
+/// prediction-resistant request leaves behind only its own output's
+/// derivation.
+pub(crate) fn fill_public(dest: &mut [u8]) -> Result<(), Unspecified> {
+    sealed::SecureRandom::fill_impl(&SystemRandom::new(), dest)
 }
 
 /// The crate's default source, behind every random value it draws itself:

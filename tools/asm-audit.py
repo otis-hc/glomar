@@ -133,6 +133,14 @@ SCOPED = {
         ("<glomar::aead::limits::", "glomar::aead::limits::"),
         "an AEAD key's usage counters, charged from public lengths only",
     ),
+    "vzeroall": (
+        ("glomar::platform::registers::",),
+        "zeroes ZMM0-15 after a scrub; it has no data operands",
+    ),
+    "kxorw": (
+        ("glomar::platform::registers::",),
+        "zeroes the mask registers after a scrub (`kxorw k, k, k`)",
+    ),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
 # String instructions under `rep` (REP_MOVSB etc. in Table 1).

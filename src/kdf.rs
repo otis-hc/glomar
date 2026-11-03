@@ -24,6 +24,7 @@
 
 use crate::error::Unspecified;
 use crate::platform::array::copy;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use crate::{digest, hmac};
 use core::fmt;
@@ -151,22 +152,24 @@ pub fn kbkdf_ctr_hmac(
     info: &[u8],
     output: &mut [u8],
 ) -> Result<(), Unspecified> {
-    if secret.is_empty() {
-        return Err(Unspecified);
-    }
-    let key = hmac::Key::new(hmac::Algorithm::new(algorithm.id.digest()), secret);
-    counter_mode(
-        output,
-        algorithm.id.digest().output_len(),
-        |counter, out| {
-            let mut ctx = hmac::Context::with_key(&key);
-            ctx.update(&counter);
-            ctx.update(info);
-            let mut block = ctx.sign();
-            copy(out, block.as_ref());
-            block.zeroize();
-        },
-    )
+    scrubbed::<{ stack::KEY }, _>(|| {
+        if secret.is_empty() {
+            return Err(Unspecified);
+        }
+        let key = hmac::Key::unscrubbed(hmac::Algorithm::new(algorithm.id.digest()), secret);
+        counter_mode(
+            output,
+            algorithm.id.digest().output_len(),
+            |counter, out| {
+                let mut ctx = hmac::Context::start(&key);
+                ctx.absorb(&counter);
+                ctx.absorb(info);
+                let mut block = ctx.finish();
+                copy(out, block.as_ref());
+                block.zeroize();
+            },
+        )
+    })
 }
 
 /// The one-step KDF (SP 800-56C r2 §4.1) with option 1, a hash:
@@ -182,16 +185,18 @@ pub fn sskdf_digest(
     info: &[u8],
     output: &mut [u8],
 ) -> Result<(), Unspecified> {
-    check_sskdf(secret, info, output)?;
-    let hash = algorithm.id.digest();
-    counter_mode(output, hash.output_len(), |counter, out| {
-        let mut ctx = digest::Context::new(hash);
-        ctx.update(&counter);
-        ctx.update(secret);
-        ctx.update(info);
-        let mut block = ctx.finish();
-        copy(out, block.as_ref());
-        block.zeroize();
+    scrubbed::<{ stack::KEY }, _>(|| {
+        check_sskdf(secret, info, output)?;
+        let hash = algorithm.id.digest();
+        counter_mode(output, hash.output_len(), |counter, out| {
+            let mut ctx = digest::Context::new(hash);
+            ctx.update(&counter);
+            ctx.update(secret);
+            ctx.update(info);
+            let mut block = ctx.finish();
+            copy(out, block.as_ref());
+            block.zeroize();
+        })
     })
 }
 
@@ -211,17 +216,19 @@ pub fn sskdf_hmac(
     salt: &[u8],
     output: &mut [u8],
 ) -> Result<(), Unspecified> {
-    check_sskdf(secret, info, output)?;
-    let hash = algorithm.id.digest();
-    let key = hmac::Key::new(hmac::Algorithm::new(hash), salt);
-    counter_mode(output, hash.output_len(), |counter, out| {
-        let mut ctx = hmac::Context::with_key(&key);
-        ctx.update(&counter);
-        ctx.update(secret);
-        ctx.update(info);
-        let mut block = ctx.sign();
-        copy(out, block.as_ref());
-        block.zeroize();
+    scrubbed::<{ stack::KEY }, _>(|| {
+        check_sskdf(secret, info, output)?;
+        let hash = algorithm.id.digest();
+        let key = hmac::Key::unscrubbed(hmac::Algorithm::new(hash), salt);
+        counter_mode(output, hash.output_len(), |counter, out| {
+            let mut ctx = hmac::Context::start(&key);
+            ctx.absorb(&counter);
+            ctx.absorb(secret);
+            ctx.absorb(info);
+            let mut block = ctx.finish();
+            copy(out, block.as_ref());
+            block.zeroize();
+        })
     })
 }
 

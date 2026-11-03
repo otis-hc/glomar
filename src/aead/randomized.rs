@@ -4,6 +4,7 @@
 use super::limits::RandomNonces;
 use super::{Aad, Algorithm, MAX_NONCE_LEN, Nonce, Tag, UnboundKey};
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 use core::ops::RangeFrom;
 
@@ -37,9 +38,11 @@ impl RandomizedNonceKey {
     ///
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
-        Ok(Self {
-            key: UnboundKey::new(algorithm, key_bytes)?,
-            nonces: RandomNonces::new(),
+        scrubbed::<{ stack::KEY }, _>(|| {
+            Ok(Self {
+                key: UnboundKey::new(algorithm, key_bytes)?,
+                nonces: RandomNonces::new(),
+            })
         })
     }
 
@@ -56,7 +59,7 @@ impl RandomizedNonceKey {
         }
         let mut bytes = [0; MAX_NONCE_LEN];
         let random = bytes.get_mut(..len).ok_or(Unspecified)?;
-        crate::rand::fill(random)?;
+        crate::rand::fill_public(random)?;
         Nonce::try_assume_unique_for_key(random)
     }
 

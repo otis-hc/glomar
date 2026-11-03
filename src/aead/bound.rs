@@ -2,6 +2,7 @@
 
 use super::{Aad, Algorithm, Nonce, NonceSequence, Tag, UnboundKey};
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 use core::ops::RangeFrom;
 
@@ -22,10 +23,10 @@ pub struct SealingKey<N: NonceSequence> {
 
 impl<N: NonceSequence> BoundKey<N> for SealingKey<N> {
     fn new(key: UnboundKey, nonce_sequence: N) -> Self {
-        Self {
+        scrubbed::<{ stack::KEY }, _>(|| Self {
             key,
             nonce_sequence,
-        }
+        })
     }
 
     fn algorithm(&self) -> &'static Algorithm {
@@ -112,10 +113,10 @@ pub struct OpeningKey<N: NonceSequence> {
 
 impl<N: NonceSequence> BoundKey<N> for OpeningKey<N> {
     fn new(key: UnboundKey, nonce_sequence: N) -> Self {
-        Self {
+        scrubbed::<{ stack::KEY }, _>(|| Self {
             key,
             nonce_sequence,
-        }
+        })
     }
 
     fn algorithm(&self) -> &'static Algorithm {
@@ -257,8 +258,8 @@ impl<N: NonceSequence> OpeningKeyPreparedNonce<'_, N> {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails or the range is too short;
-    /// the plaintext area is then zeroed.
+    /// [`Unspecified`] if the range is too short or authentication fails,
+    /// which zeroes the plaintext area.
     pub fn open_within<A: AsRef<[u8]>>(
         self,
         aad: Aad<A>,

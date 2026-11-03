@@ -75,6 +75,9 @@ fn exercise_rand() {
     let mut buf = [0u8; 64];
     let _ = black_box(rng.fill(black_box(&mut buf)));
     let _ = black_box(rand::fill(black_box(&mut buf)));
+    let _ = black_box(glomar::with_scrubbed_stack(|| {
+        rand::fill(black_box(&mut buf))
+    }));
     let dyn_rng: &dyn SecureRandom = black_box(&rng);
     let _ = black_box(rand::generate::<[u8; 32]>(dyn_rng).map(rand::Random::expose));
     if let Ok(drbg) = black_box(Drbg::new()) {

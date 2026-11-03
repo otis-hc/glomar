@@ -14,8 +14,13 @@ compatible.
 
 - `glomar::with_scrubbed_stack` loads a long-lived key so that no copy of it is
   left on the stack.
-- `tests/stack_residue.rs` scans dead stack for secrets after each public
-  call that handles a key.
+- A residue test (`src/platform/stack/tests.rs`) runs every public call that
+  handles a secret, on x86-64 and AArch64. It fails if a call reaches deeper
+  than its stack wipe allows with a margin, whatever its bytes hold, if any
+  call site in `src/` goes without a case, or if a key, AES round keys, a
+  derived key, HMAC's padded-key states or plaintext is left in dead stack or
+  the vector registers. It replaces `tests/stack_residue.rs`, which matched
+  known secrets only and so missed overflows.
 
 ### Changed
 
@@ -41,6 +46,20 @@ compatible.
 - `scripts/ct.sh` also audits the portable tier, with detection compiled out.
 - Key generation, loading and export, and private-key operations, use more
   stack, as they wipe what they used. See the table in `SECURITY.md`.
+- Every symmetric operation (seal, open, encrypt, decrypt, MAC, KDF output) now
+  wipes its stack and registers when it returns: 4 KiB for a context step,
+  Poly1305, GMAC and key wrapping, 5 KiB for AES modes, 8 KiB for HMAC, KMAC,
+  ChaCha20, GCM-SIV and XTS, 9 KiB for ChaCha20-Poly1305 and HKDF output, and
+  24 KiB for key setup and random bytes. Short messages pay most for this.
+- `Nonce::from(&[u8; 16])` keeps all 16 bytes. `aws-lc-rs` drops the last 4,
+  so a counter there repeated GCM nonces; GCM now refuses the 16-byte nonce.
+- GMAC keys enforce AES-GCM's usage limit: `gmac::sign` fails once a key has
+  authenticated `2^36` blocks. `aws-lc-rs` has no limit.
+- An open refused before decrypting (a length, nonce, tag length or usage
+  limit) leaves the buffer untouched, as a refused seal does, instead of
+  zeroing it.
+- `tools/asm-audit.py` accepts `VZEROALL` and `KXORW` only in the register
+  wipe.
 
 ### Security
 
@@ -56,9 +75,37 @@ compatible.
   tail kept stale stack past `drop`, including a copy of the AES key.
 - A `None` seed in an ML-KEM or post-quantum signature key is wiped too.
 - AEAD tag checks reject an empty tag themselves.
+- AES-GCM seal and open of 128 bytes or more left the AES key's round keys in
+  dead stack on AES-NI and VAES, spilled by the stitched kernel itself; a dump
+  of dead stack gave back the whole AES-128 key. Every symmetric operation now
+  wipes its stack: CCM, OCB, SIV, GCM-SIV and the `cipher` modes left round
+  keys or per-nonce keys too, CMAC and key wrap whole key schedules, OpenSSH
+  ChaCha20-Poly1305 its key, HKDF its output, and `rand::fill` its output.
+- Vector registers are zeroed after every call that wipes its stack. They
+  kept round keys, ML-KEM seeds, ECDSA scalars, shared secrets and plaintext
+  after almost every call.
+- `hmac::Key::new` and `generate`, HKDF's `Salt` and `Prk` constructors,
+  QUIC header-protection keys, `UnboundCipherKey::from(Okm)`, TLS record,
+  randomized-nonce and bound AEAD keys, OpenSSH and Poly1305 keys and
+  `Drbg::with_personalization` wipe their stack too. HMAC's padded-key state
+  is as good as the key.
+- KMACXOF's output reader wipes after each squeeze: Keccak-f is invertible, so
+  its state and the message give back the keyed state.
+- Wipes now cover each call's whole stack. X25519 and P-521 ECDH, P-521 ECDSA
+  key loading and signing, Ed448 signing, RSA key loading, generation and
+  private-key operations, ML-KEM, hybrid KEM, ML-DSA and SLH-DSA, HPKE setup,
+  `Drbg::with_personalization`, PBKDF2, KBKDF and SSKDF reached up to 58 KiB
+  past their wipe, leaving whatever they spilled there.
+- The wipe starts at the calling frame. It ran from a function of its own,
+  whose frame sat over the top of the call's, so bytes there that frame left
+  unwritten were not wiped.
+- AVX-512's mask registers and the caller-saved general-purpose registers are
+  zeroed with the vector registers.
 
 ### Fixed
 
+- Opening an input too long for the algorithm no longer writes over the whole
+  buffer before refusing it.
 - One-shot AES-CFB128 decryption returned wrong bytes for the last partial
   segment of any message not a whole number of blocks.
 - `poly1305::Context::with_key` sets `PSTATE.DIT` while it loads the key.

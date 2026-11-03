@@ -366,11 +366,11 @@ impl KeyPair {
         words_to_be(&self.d.0, d);
         let mut d_hash = digest::digest(&digest::SHA256, d);
         // The key is private-key equivalent (§7.2 step 3.1.b).
-        let key = hmac::Key::new(hmac::HMAC_SHA256, d_hash.as_ref());
+        let key = hmac::Key::unscrubbed(hmac::HMAC_SHA256, d_hash.as_ref());
         d_hash.zeroize();
         let mut kdk = [0; eme::KDK_LEN];
         kdk.iter_mut()
-            .zip(hmac::sign(&key, ciphertext).as_ref())
+            .zip(hmac::tag(&key, ciphertext).as_ref())
             .for_each(|(k, &t)| *k = t);
         Some(kdk)
     }

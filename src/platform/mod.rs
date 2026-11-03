@@ -12,6 +12,7 @@ pub(crate) mod dit;
 pub(crate) mod hex;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
+pub(crate) mod registers;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) mod simd;
 pub(crate) mod stack;

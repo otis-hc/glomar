@@ -193,11 +193,11 @@ pub(super) fn labeled_extract(
     label: &[u8],
     ikm: &[u8],
 ) -> hmac::Tag {
-    let mut extract = hmac::Context::with_key(&hmac::Key::new(hkdf.hmac_algorithm(), salt));
+    let mut extract = hmac::Context::start(&hmac::Key::unscrubbed(hkdf.hmac_algorithm(), salt));
     for part in [b"HPKE-v1", suite_id, label, ikm] {
-        extract.update(part);
+        extract.absorb(part);
     }
-    extract.sign()
+    extract.finish()
 }
 
 /// An extracted secret as a PRK; the tag is wiped.

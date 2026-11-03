@@ -184,14 +184,14 @@ pub(crate) const KDK_LEN: usize = 32;
 /// under `kdk` of `I || label || bitLength`, `I` counting from 0, both as
 /// 16-bit big-endian integers. `out` is at most 8192 bits.
 fn irprf(kdk: &[u8; KDK_LEN], label: &[u8], out: &mut [u8]) {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, kdk);
+    let key = hmac::Key::unscrubbed(hmac::HMAC_SHA256, kdk);
     let bits = u16::try_from(out.len().saturating_mul(8)).unwrap_or(u16::MAX);
     for (i, chunk) in (0u16..).zip(out.chunks_mut(KDK_LEN)) {
-        let mut ctx = hmac::Context::with_key(&key);
-        ctx.update(&i.to_be_bytes());
-        ctx.update(label);
-        ctx.update(&bits.to_be_bytes());
-        copy(chunk, ctx.sign().as_ref());
+        let mut ctx = hmac::Context::start(&key);
+        ctx.absorb(&i.to_be_bytes());
+        ctx.absorb(label);
+        ctx.absorb(&bits.to_be_bytes());
+        copy(chunk, ctx.finish().as_ref());
     }
 }
 

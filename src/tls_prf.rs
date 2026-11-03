@@ -111,13 +111,13 @@ impl Secret {
         scrubbed::<{ stack::KEY }, _>(|| {
             let _dit = crate::platform::dit::enable();
             let mut out = Self::empty(self.algorithm, len)?;
-            let key = hmac::Key::new(*self.algorithm.0, self.as_ref());
+            let key = hmac::Key::unscrubbed(*self.algorithm.0, self.as_ref());
             let sign = |parts: &[&[u8]]| {
-                let mut ctx = hmac::Context::with_key(&key);
+                let mut ctx = hmac::Context::start(&key);
                 for part in parts {
-                    ctx.update(part);
+                    ctx.absorb(part);
                 }
-                ctx.sign()
+                ctx.finish()
             };
             let [label, seed1, seed2] = label_and_seed;
             let mut a = sign(&label_and_seed);

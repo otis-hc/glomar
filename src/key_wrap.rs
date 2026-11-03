@@ -197,16 +197,18 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
         plaintext: &[u8],
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let len = plaintext.len().checked_add(SEMIBLOCK).ok_or(Unspecified)?;
-        let output = output.get_mut(..len).ok_or(Unspecified)?;
-        let (a, r) = output
-            .split_first_chunk_mut::<SEMIBLOCK>()
-            .ok_or(Unspecified)?;
-        let r = semiblocks(r)?;
-        r.as_flattened_mut().copy_from_slice(plaintext);
-        *a = wrap(&self.aes, ICV1, r);
-        Ok(output)
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let len = plaintext.len().checked_add(SEMIBLOCK).ok_or(Unspecified)?;
+            let output = output.get_mut(..len).ok_or(Unspecified)?;
+            let (a, r) = output
+                .split_first_chunk_mut::<SEMIBLOCK>()
+                .ok_or(Unspecified)?;
+            let r = semiblocks(r)?;
+            r.as_flattened_mut().copy_from_slice(plaintext);
+            *a = wrap(&self.aes, ICV1, r);
+            Ok(output)
+        })
     }
 
     fn unwrap<'output>(
@@ -214,19 +216,21 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
         ciphertext: &[u8],
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let (a, c) = ciphertext
-            .split_first_chunk::<SEMIBLOCK>()
-            .ok_or(Unspecified)?;
-        let output = output.get_mut(..c.len()).ok_or(Unspecified)?;
-        let r = semiblocks(output)?;
-        r.as_flattened_mut().copy_from_slice(c);
-        let ok = unwrap(&self.aes, *a, r);
-        if ok.declassify() {
-            Ok(output)
-        } else {
-            Err(Unspecified)
-        }
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let (a, c) = ciphertext
+                .split_first_chunk::<SEMIBLOCK>()
+                .ok_or(Unspecified)?;
+            let output = output.get_mut(..c.len()).ok_or(Unspecified)?;
+            let r = semiblocks(output)?;
+            r.as_flattened_mut().copy_from_slice(c);
+            let ok = unwrap(&self.aes, *a, r);
+            if ok.declassify() {
+                Ok(output)
+            } else {
+                Err(Unspecified)
+            }
+        })
     }
 }
 
@@ -236,28 +240,30 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         plaintext: &[u8],
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let len = u32::try_from(plaintext.len()).map_err(|_| Unspecified)?;
-        let padded = plaintext
-            .len()
-            .checked_next_multiple_of(SEMIBLOCK)
-            .ok_or(Unspecified)?;
-        let total = padded.checked_add(SEMIBLOCK).ok_or(Unspecified)?;
-        let output = output.get_mut(..total).ok_or(Unspecified)?;
-        let (a, r) = output
-            .split_first_chunk_mut::<SEMIBLOCK>()
-            .ok_or(Unspecified)?;
-        let (r, []) = r.as_chunks_mut::<SEMIBLOCK>() else {
-            return Err(Unspecified);
-        };
-        if len == 0 {
-            return Err(Unspecified);
-        }
-        let flat = r.as_flattened_mut();
-        flat.fill(0);
-        flat.iter_mut().zip(plaintext).for_each(|(o, p)| *o = *p);
-        *a = wrap_padded(&self.aes, len, r);
-        Ok(output)
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let len = u32::try_from(plaintext.len()).map_err(|_| Unspecified)?;
+            let padded = plaintext
+                .len()
+                .checked_next_multiple_of(SEMIBLOCK)
+                .ok_or(Unspecified)?;
+            let total = padded.checked_add(SEMIBLOCK).ok_or(Unspecified)?;
+            let output = output.get_mut(..total).ok_or(Unspecified)?;
+            let (a, r) = output
+                .split_first_chunk_mut::<SEMIBLOCK>()
+                .ok_or(Unspecified)?;
+            let (r, []) = r.as_chunks_mut::<SEMIBLOCK>() else {
+                return Err(Unspecified);
+            };
+            if len == 0 {
+                return Err(Unspecified);
+            }
+            let flat = r.as_flattened_mut();
+            flat.fill(0);
+            flat.iter_mut().zip(plaintext).for_each(|(o, p)| *o = *p);
+            *a = wrap_padded(&self.aes, len, r);
+            Ok(output)
+        })
     }
 
     fn unwrap_with_padding<'output>(
@@ -265,24 +271,26 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         ciphertext: &[u8],
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let (a, c) = ciphertext
-            .split_first_chunk::<SEMIBLOCK>()
-            .ok_or(Unspecified)?;
-        let output = output.get_mut(..c.len()).ok_or(Unspecified)?;
-        let (r, []) = output.as_chunks_mut::<SEMIBLOCK>() else {
-            return Err(Unspecified);
-        };
-        if r.is_empty() {
-            return Err(Unspecified);
-        }
-        r.as_flattened_mut().copy_from_slice(c);
-        let (ok, len) = unwrap_padded(&self.aes, *a, r);
-        if ok.declassify() {
-            output.get_mut(..len).ok_or(Unspecified)
-        } else {
-            Err(Unspecified)
-        }
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let (a, c) = ciphertext
+                .split_first_chunk::<SEMIBLOCK>()
+                .ok_or(Unspecified)?;
+            let output = output.get_mut(..c.len()).ok_or(Unspecified)?;
+            let (r, []) = output.as_chunks_mut::<SEMIBLOCK>() else {
+                return Err(Unspecified);
+            };
+            if r.is_empty() {
+                return Err(Unspecified);
+            }
+            r.as_flattened_mut().copy_from_slice(c);
+            let (ok, len) = unwrap_padded(&self.aes, *a, r);
+            if ok.declassify() {
+                output.get_mut(..len).ok_or(Unspecified)
+            } else {
+                Err(Unspecified)
+            }
+        })
     }
 }
 

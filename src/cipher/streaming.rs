@@ -12,6 +12,7 @@ use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction};
 use crate::error::Unspecified;
 use crate::modes::{pkcs7, sp800_38a as modes};
 use crate::platform::array::copy;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
 
@@ -119,20 +120,22 @@ impl Stream {
         output: &'a mut [u8],
         min: usize,
     ) -> Result<BufferUpdate<'a>, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let out_len = self.output_len(input.len())?;
-        if output.len() < min || output.len() < out_len {
-            return Err(Unspecified);
-        }
-        let out = output.get_mut(..out_len).ok_or(Unspecified)?;
-        if self.inner.is_block_mode() {
-            self.update_blocks(input, out)?;
-        } else {
-            copy(out, input);
-            self.update_keystream(out)?;
-        }
-        self.generated = self.generated.checked_add(out_len).ok_or(Unspecified)?;
-        Ok(BufferUpdate::new(output, out_len))
+        scrubbed::<{ stack::AES_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            let out_len = self.output_len(input.len())?;
+            if output.len() < min || output.len() < out_len {
+                return Err(Unspecified);
+            }
+            let out = output.get_mut(..out_len).ok_or(Unspecified)?;
+            if self.inner.is_block_mode() {
+                self.update_blocks(input, out)?;
+            } else {
+                copy(out, input);
+                self.update_keystream(out)?;
+            }
+            self.generated = self.generated.checked_add(out_len).ok_or(Unspecified)?;
+            Ok(BufferUpdate::new(output, out_len))
+        })
     }
 
     /// What an update with `input_len` bytes writes. Decryption in a block
@@ -248,38 +251,40 @@ impl Stream {
     /// The padded last block for encryption, or the unpadded last block for
     /// decryption; nothing for CTR and CFB.
     fn finish<'a>(&mut self, output: &'a mut [u8]) -> Result<BufferUpdate<'a>, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        if output.len() < BLOCK_LEN {
-            return Err(Unspecified);
-        }
-        if !self.inner.is_block_mode() {
-            return Ok(BufferUpdate::new(output, 0));
-        }
-        let mut block = self.buffer;
-        let len = match self.direction {
-            Direction::Encrypt => {
-                let pad = pkcs7::padding(self.pos);
-                copy(block.get_mut(self.pos..).unwrap_or_default(), pad.as_ref());
-                self.blocks(&mut block)?;
-                BLOCK_LEN
+        scrubbed::<{ stack::AES_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            if output.len() < BLOCK_LEN {
+                return Err(Unspecified);
             }
-            Direction::Decrypt => {
-                if self.pos != BLOCK_LEN {
-                    return Err(Unspecified);
-                }
-                self.blocks(&mut block)?;
-                let (valid, len) = pkcs7::unpad(&block);
-                crate::platform::ct::keep_or_wipe(&mut block, valid);
-                if !valid.declassify() {
-                    block.zeroize();
-                    return Err(Unspecified);
-                }
-                len
+            if !self.inner.is_block_mode() {
+                return Ok(BufferUpdate::new(output, 0));
             }
-        };
-        copy(output, block.get(..len).unwrap_or_default());
-        block.zeroize();
-        Ok(BufferUpdate::new(output, len))
+            let mut block = self.buffer;
+            let len = match self.direction {
+                Direction::Encrypt => {
+                    let pad = pkcs7::padding(self.pos);
+                    copy(block.get_mut(self.pos..).unwrap_or_default(), pad.as_ref());
+                    self.blocks(&mut block)?;
+                    BLOCK_LEN
+                }
+                Direction::Decrypt => {
+                    if self.pos != BLOCK_LEN {
+                        return Err(Unspecified);
+                    }
+                    self.blocks(&mut block)?;
+                    let (valid, len) = pkcs7::unpad(&block);
+                    crate::platform::ct::keep_or_wipe(&mut block, valid);
+                    if !valid.declassify() {
+                        block.zeroize();
+                        return Err(Unspecified);
+                    }
+                    len
+                }
+            };
+            copy(output, block.get(..len).unwrap_or_default());
+            block.zeroize();
+            Ok(BufferUpdate::new(output, len))
+        })
     }
 }
 

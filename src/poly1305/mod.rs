@@ -29,6 +29,7 @@ use crate::fiat::poly1305::{
     fiat_poly1305_tight_field_element as Tight, fiat_poly1305_to_bytes,
 };
 use crate::platform::ct;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::overwrite;
 use core::fmt;
 
@@ -48,9 +49,11 @@ impl Key {
     ///
     /// [`Unspecified`] if `key_value` is not [`KEY_LEN`] bytes.
     pub fn new(key_value: &[u8]) -> Result<Self, Unspecified> {
-        <[u8; KEY_LEN]>::try_from(key_value)
-            .map(Self)
-            .map_err(|_| Unspecified)
+        scrubbed::<{ stack::KEY }, _>(|| {
+            <[u8; KEY_LEN]>::try_from(key_value)
+                .map(Self)
+                .map_err(|_| Unspecified)
+        })
     }
 }
 
@@ -97,21 +100,27 @@ impl Context {
     /// Starts a computation with `key`, which it consumes.
     #[must_use]
     pub fn with_key(key: Key) -> Self {
-        let _dit = crate::platform::dit::enable();
-        Self(key.start())
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            Self(key.start())
+        })
     }
 
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
-        let _dit = crate::platform::dit::enable();
-        self.0.update(data);
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            self.0.update(data);
+        });
     }
 
     /// Finishes and returns the tag.
     #[must_use]
     pub fn sign(self) -> Tag {
-        let _dit = crate::platform::dit::enable();
-        Tag(self.0.finish())
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            Tag(self.0.finish())
+        })
     }
 
     /// Finishes and checks `tag` in constant time.
@@ -120,15 +129,10 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let mut expected = self.0.finish();
-        let ok = ct::bytes_equal(&expected, tag);
-        overwrite(&mut expected, [0; TAG_LEN]);
-        if ok.declassify() {
-            Ok(())
-        } else {
-            Err(Unspecified)
-        }
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            check(self.0, tag)
+        })
     }
 }
 
@@ -141,9 +145,12 @@ impl fmt::Debug for Context {
 /// The tag of `data` under `key`.
 #[must_use]
 pub fn sign(key: Key, data: &[u8]) -> Tag {
-    let mut context = Context::with_key(key);
-    context.update(data);
-    context.sign()
+    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let mut mac = key.start();
+        mac.update(data);
+        Tag(mac.finish())
+    })
 }
 
 /// Checks `tag` against `data` under `key`, in constant time.
@@ -152,9 +159,24 @@ pub fn sign(key: Key, data: &[u8]) -> Tag {
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    let mut context = Context::with_key(key);
-    context.update(data);
-    context.verify(tag)
+    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let mut mac = key.start();
+        mac.update(data);
+        check(mac, tag)
+    })
+}
+
+/// Finishes `mac` and checks `tag` in constant time.
+fn check(mac: Poly1305, tag: &[u8]) -> Result<(), Unspecified> {
+    let mut expected = mac.finish();
+    let ok = ct::bytes_equal(&expected, tag);
+    overwrite(&mut expected, [0; TAG_LEN]);
+    if ok.declassify() {
+        Ok(())
+    } else {
+        Err(Unspecified)
+    }
 }
 
 /// The accumulator `h`, updated as `h = (h + block) * r` per 16-byte block,

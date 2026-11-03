@@ -76,3 +76,17 @@ fn is_gcm_without_payload() {
     );
     assert!(sign(&k, nonce(&[1; 16]), &data).is_err());
 }
+
+/// Signing charges GCM's data budget; a spent key signs nothing more but
+/// still verifies.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn signing_stops_at_the_usage_limit() {
+    let k = key(&rand::random::<[u8; 16]>());
+    let iv: [u8; 12] = rand::random();
+    let tag = sign(&k, nonce(&iv), b"before").unwrap();
+    // The first tag spent 2 of `2^36` blocks; `L + 1` more spends the rest.
+    assert!(k.usage.seal(&LIMITS, ((1 << 36) - 3) * 16, 0));
+    assert!(sign(&k, nonce(&rand::random::<[u8; 12]>()), b"after").is_err());
+    assert!(verify(&k, nonce(&iv), b"before", tag.as_ref()).is_ok());
+}

@@ -22,7 +22,7 @@ impl HmacDrbg {
         let zeros = [0; digest::MAX_OUTPUT_LEN];
         Self {
             algorithm,
-            k: hmac::Key::new(algorithm, zeros.get(..hlen).unwrap_or_default()),
+            k: hmac::Key::unscrubbed(algorithm, zeros.get(..hlen).unwrap_or_default()),
             v,
         }
     }
@@ -75,20 +75,20 @@ impl HmacDrbg {
 
     /// `Key = HMAC(Key, V || sep || provided)`, then `V = HMAC(Key, V)`.
     fn update_half(&mut self, sep: u8, provided: &[&[u8]]) {
-        let mut ctx = hmac::Context::with_key(&self.k);
-        ctx.update(self.v());
-        ctx.update(&[sep]);
+        let mut ctx = hmac::Context::start(&self.k);
+        ctx.absorb(self.v());
+        ctx.absorb(&[sep]);
         for part in provided {
-            ctx.update(part);
+            ctx.absorb(part);
         }
-        let mut k = ctx.sign();
-        self.k = hmac::Key::new(self.algorithm, k.as_ref());
+        let mut k = ctx.finish();
+        self.k = hmac::Key::unscrubbed(self.algorithm, k.as_ref());
         k.zeroize();
         self.next_v();
     }
 
     fn next_v(&mut self) {
-        let mut v = hmac::sign(&self.k, self.v());
+        let mut v = hmac::tag(&self.k, self.v());
         self.v.iter_mut().zip(v.as_ref()).for_each(|(o, &b)| *o = b);
         v.zeroize();
     }

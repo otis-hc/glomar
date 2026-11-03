@@ -39,6 +39,7 @@ mod x86;
 
 use crate::error::Unspecified;
 use crate::platform::cpu::ChaChaTier;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::overwrite;
 
 /// One quarter round (RFC 8439 §2.1) on words `a`, `b`, `c` and `d` of
@@ -154,8 +155,10 @@ pub fn chacha20(
     counter: u32,
     in_out: &mut [u8],
 ) -> Result<(), Unspecified> {
-    let _dit = crate::platform::dit::enable();
-    checked_apply(state(key, counter, nonce), in_out)
+    scrubbed::<{ stack::OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        checked_apply(state(key, counter, nonce), in_out)
+    })
 }
 
 /// XORs `in_out` with the `XChaCha20` keystream of `key` and `nonce`, from
@@ -171,11 +174,14 @@ pub fn xchacha20(
     counter: u32,
     in_out: &mut [u8],
 ) -> Result<(), Unspecified> {
-    let _dit = crate::platform::dit::enable();
-    checked_apply(xstate(key, counter, nonce), in_out)
+    scrubbed::<{ stack::OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        checked_apply(xstate(key, counter, nonce), in_out)
+    })
 }
 
-fn checked_apply(mut state: [u32; 16], in_out: &mut [u8]) -> Result<(), Unspecified> {
+/// [`chacha20`] from `state`, for callers already in [`scrubbed`].
+pub(crate) fn checked_apply(mut state: [u32; 16], in_out: &mut [u8]) -> Result<(), Unspecified> {
     let result = if fits(state[12], in_out.len()) {
         apply_keystream(&mut state, in_out);
         Ok(())

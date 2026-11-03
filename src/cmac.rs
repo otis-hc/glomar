@@ -82,12 +82,14 @@ impl Key {
     ///
     /// [`Unspecified`] if the system random number generator fails.
     pub fn generate(algorithm: Algorithm) -> Result<Self, Unspecified> {
-        let mut bytes = [0; 32];
-        let key = bytes.get_mut(..algorithm.key_len).ok_or(Unspecified)?;
-        rand::fill(key)?;
-        let result = Self::new(algorithm, key);
-        crate::platform::zeroize::Zeroize::zeroize(&mut bytes);
-        result
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let mut bytes = [0; 32];
+            let key = bytes.get_mut(..algorithm.key_len).ok_or(Unspecified)?;
+            rand::fill(key)?;
+            let result = Self::new(algorithm, key);
+            crate::platform::zeroize::Zeroize::zeroize(&mut bytes);
+            result
+        })
     }
 
     /// A key from its bytes.
@@ -153,10 +155,10 @@ impl Context {
     /// Starts a computation with `key`.
     #[must_use]
     pub fn with_key(key: &Key) -> Self {
-        Self {
+        scrubbed::<{ stack::SMALL_OP }, _>(|| Self {
             algorithm: key.algorithm,
             state: Cmac::new(key.inner.clone()),
-        }
+        })
     }
 
     /// Appends `data` to the message.
@@ -165,8 +167,10 @@ impl Context {
     ///
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub fn update(&mut self, data: &[u8]) -> Result<(), Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        self.state.update(data);
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            self.state.update(data);
+        });
         Ok(())
     }
 
@@ -176,8 +180,10 @@ impl Context {
     ///
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub fn sign(self) -> Result<Tag, Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        Ok(Tag(self.state.finish()))
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            Ok(Tag(self.state.finish()))
+        })
     }
 
     /// Finishes and checks `tag` in constant time.
@@ -186,15 +192,10 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
-        let _dit = crate::platform::dit::enable();
-        let mut expected = self.state.finish();
-        let ok = ct::bytes_equal(&expected, tag);
-        crate::platform::zeroize::overwrite(&mut expected, [0; TAG_LEN]);
-        if ok.declassify() {
-            Ok(())
-        } else {
-            Err(Unspecified)
-        }
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            check(self.state, tag)
+        })
     }
 }
 
@@ -212,9 +213,12 @@ impl fmt::Debug for Context {
 ///
 /// Never fails; the `Result` matches `aws-lc-rs`.
 pub fn sign(key: &Key, data: &[u8]) -> Result<Tag, Unspecified> {
-    let mut ctx = Context::with_key(key);
-    ctx.update(data)?;
-    ctx.sign()
+    scrubbed::<{ stack::AES_OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let mut state = Cmac::new(key.inner.clone());
+        state.update(data);
+        Ok(Tag(state.finish()))
+    })
 }
 
 /// Writes the CMAC of `data` under `key` to the start of `output`,
@@ -239,9 +243,24 @@ pub fn sign_to_buffer<'out>(
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    let mut ctx = Context::with_key(key);
-    ctx.update(data)?;
-    ctx.verify(tag)
+    scrubbed::<{ stack::AES_OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let mut state = Cmac::new(key.inner.clone());
+        state.update(data);
+        check(state, tag)
+    })
+}
+
+/// Finishes `state` and checks `tag` in constant time.
+fn check(state: Cmac<CmacKey<Aes>>, tag: &[u8]) -> Result<(), Unspecified> {
+    let mut expected = state.finish();
+    let ok = ct::bytes_equal(&expected, tag);
+    crate::platform::zeroize::overwrite(&mut expected, [0; TAG_LEN]);
+    if ok.declassify() {
+        Ok(())
+    } else {
+        Err(Unspecified)
+    }
 }
 
 #[cfg(test)]

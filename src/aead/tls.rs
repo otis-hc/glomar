@@ -8,6 +8,7 @@
 
 use super::{AES_128_GCM, AES_256_GCM, Aad, Algorithm, NONCE_LEN, Nonce, Tag, UnboundKey};
 use crate::error::Unspecified;
+use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 use core::ops::RangeFrom;
 
@@ -52,11 +53,13 @@ impl TlsRecordSealingKey {
         protocol: TlsProtocolId,
         key_bytes: &[u8],
     ) -> Result<Self, Unspecified> {
-        Ok(Self {
-            key: record_key(algorithm, key_bytes)?,
-            protocol,
-            next: 0,
-            mask: None,
+        scrubbed::<{ stack::KEY }, _>(|| {
+            Ok(Self {
+                key: record_key(algorithm, key_bytes)?,
+                protocol,
+                next: 0,
+                mask: None,
+            })
         })
     }
 
@@ -190,9 +193,11 @@ impl TlsRecordOpeningKey {
         protocol: TlsProtocolId,
         key_bytes: &[u8],
     ) -> Result<Self, Unspecified> {
-        Ok(Self {
-            key: record_key(algorithm, key_bytes)?,
-            protocol,
+        scrubbed::<{ stack::KEY }, _>(|| {
+            Ok(Self {
+                key: record_key(algorithm, key_bytes)?,
+                protocol,
+            })
         })
     }
 
@@ -214,8 +219,8 @@ impl TlsRecordOpeningKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails or the range is too short;
-    /// the plaintext area is then zeroed.
+    /// [`Unspecified`] if the range is too short or authentication fails,
+    /// which zeroes the plaintext area.
     pub fn open_within<'in_out, A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,

@@ -93,11 +93,11 @@ impl State {
         match self {
             Self::Kmac128(mut s) => {
                 right_encode(&mut s, out_bits);
-                XofReader::shake128(&SHAKE128, s.finish(CSHAKE_SUFFIX))
+                XofReader::shake128(&SHAKE128, s.finish(CSHAKE_SUFFIX)).keyed()
             }
             Self::Kmac256(mut s) => {
                 right_encode(&mut s, out_bits);
-                XofReader::shake256(&SHAKE256, s.finish(CSHAKE_SUFFIX))
+                XofReader::shake256(&SHAKE256, s.finish(CSHAKE_SUFFIX)).keyed()
             }
         }
     }
@@ -147,13 +147,15 @@ impl Key {
         customization: &[u8],
         rng: &dyn SecureRandom,
     ) -> Result<Self, Unspecified> {
-        let mut bytes = [0; 64];
-        let bytes = bytes.get_mut(..algorithm.key_len).ok_or(Unspecified)?;
-        let key = rng
-            .fill(bytes)
-            .map(|()| Self::new(algorithm, bytes, customization));
-        bytes.zeroize();
-        key
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let mut bytes = [0; 64];
+            let bytes = bytes.get_mut(..algorithm.key_len).ok_or(Unspecified)?;
+            let key = rng
+                .fill(bytes)
+                .map(|()| Self::new(algorithm, bytes, customization));
+            bytes.zeroize();
+            key
+        })
     }
 
     /// The algorithm of this key.
@@ -182,16 +184,18 @@ impl Context {
     /// Starts a computation with `key`.
     #[must_use]
     pub fn with_key(key: &Key) -> Self {
-        Self {
+        scrubbed::<{ stack::SMALL_OP }, _>(|| Self {
             algorithm: key.algorithm,
             state: key.state.clone(),
-        }
+        })
     }
 
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
-        let _dit = crate::platform::dit::enable();
-        self.state.update(data);
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            self.state.update(data);
+        });
     }
 
     /// Writes the tag, `tag.len()` bytes long, to `tag`.
@@ -200,8 +204,12 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is shorter than 4 bytes.
     pub fn sign(self, tag: &mut [u8]) -> Result<(), Unspecified> {
+        scrubbed::<{ stack::OP }, _>(|| self.sign_unscrubbed(tag))
+    }
+
+    fn sign_unscrubbed(self, tag: &mut [u8]) -> Result<(), Unspecified> {
         let _dit = crate::platform::dit::enable();
-        self.reader(tag.len())?.squeeze(tag);
+        self.reader(tag.len())?.squeeze_unscrubbed(tag);
         Ok(())
     }
 
@@ -211,13 +219,17 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is wrong or shorter than 4 bytes.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
+        scrubbed::<{ stack::OP }, _>(|| self.verify_unscrubbed(tag))
+    }
+
+    fn verify_unscrubbed(self, tag: &[u8]) -> Result<(), Unspecified> {
         let _dit = crate::platform::dit::enable();
         let mut reader = self.reader(tag.len())?;
         let mut expected = [0; 64];
         let mut diff = 0u8;
         for chunk in tag.chunks(expected.len()) {
             let expected = expected.get_mut(..chunk.len()).ok_or(Unspecified)?;
-            reader.squeeze(expected);
+            reader.squeeze_unscrubbed(expected);
             diff = expected
                 .iter()
                 .zip(chunk)
@@ -235,8 +247,21 @@ impl Context {
     /// reader reports SHAKE128 or SHAKE256, the strength, as its algorithm.
     #[must_use]
     pub fn finish_xof(self) -> XofReader {
+        scrubbed::<{ stack::OP }, _>(|| {
+            let _dit = crate::platform::dit::enable();
+            self.state.finish(0)
+        })
+    }
+
+    /// A context that has absorbed `data`, for callers already scrubbed.
+    fn unscrubbed(key: &Key, data: &[u8]) -> Self {
         let _dit = crate::platform::dit::enable();
-        self.state.finish(0)
+        let mut state = key.state.clone();
+        state.update(data);
+        Self {
+            algorithm: key.algorithm,
+            state,
+        }
     }
 
     fn reader(self, tag_len: usize) -> Result<XofReader, Unspecified> {
@@ -264,9 +289,7 @@ impl fmt::Debug for Context {
 ///
 /// [`Unspecified`] if `tag` is shorter than 4 bytes.
 pub fn sign(key: &Key, data: &[u8], tag: &mut [u8]) -> Result<(), Unspecified> {
-    let mut ctx = Context::with_key(key);
-    ctx.update(data);
-    ctx.sign(tag)
+    scrubbed::<{ stack::OP }, _>(|| Context::unscrubbed(key, data).sign_unscrubbed(tag))
 }
 
 /// Checks `tag` against the tag of `data` under `key`, in constant time.
@@ -275,9 +298,7 @@ pub fn sign(key: &Key, data: &[u8], tag: &mut [u8]) -> Result<(), Unspecified> {
 ///
 /// [`Unspecified`] if `tag` is wrong or shorter than 4 bytes.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    let mut ctx = Context::with_key(key);
-    ctx.update(data);
-    ctx.verify(tag)
+    scrubbed::<{ stack::OP }, _>(|| Context::unscrubbed(key, data).verify_unscrubbed(tag))
 }
 
 #[cfg(test)]

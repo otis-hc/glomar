@@ -15,6 +15,7 @@
 use crate::digest::{self, Digest};
 use crate::error::Unspecified;
 use crate::hkdf;
+use crate::platform::stack::{self, scrubbed};
 use crate::platform::{ct, zeroize::Zeroize};
 use crate::rand::SecureRandom;
 use core::fmt;
@@ -124,6 +125,11 @@ impl Key {
     /// than its output weaken the MAC (§3).
     #[must_use]
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Self {
+        scrubbed::<{ stack::KEY }, _>(|| Self::unscrubbed(algorithm, key_value))
+    }
+
+    /// [`Self::new`], for callers already in [`scrubbed`].
+    pub(crate) fn unscrubbed(algorithm: Algorithm, key_value: &[u8]) -> Self {
         let _dit = crate::platform::dit::enable();
         let digest = algorithm.0;
         let mut hashed =
@@ -157,13 +163,15 @@ impl Key {
     ///
     /// [`Unspecified`] if `rng` fails.
     pub fn generate(algorithm: Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        let mut bytes = [0; digest::MAX_OUTPUT_LEN];
-        let bytes = bytes
-            .get_mut(..algorithm.0.output_len())
-            .unwrap_or_default();
-        let key = rng.fill(bytes).map(|()| Self::new(algorithm, bytes));
-        bytes.zeroize();
-        key
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let mut bytes = [0; digest::MAX_OUTPUT_LEN];
+            let bytes = bytes
+                .get_mut(..algorithm.0.output_len())
+                .unwrap_or_default();
+            let key = rng.fill(bytes).map(|()| Self::unscrubbed(algorithm, bytes));
+            bytes.zeroize();
+            key
+        })
     }
 
     /// The algorithm of this key.
@@ -189,15 +197,17 @@ impl hkdf::KeyType for Algorithm {
 
 impl From<hkdf::Okm<'_, Algorithm>> for Key {
     fn from(okm: hkdf::Okm<'_, Algorithm>) -> Self {
-        let algorithm = *okm.len();
-        let mut bytes = [0; digest::MAX_OUTPUT_LEN];
-        let bytes = bytes
-            .get_mut(..algorithm.0.output_len())
-            .unwrap_or_default();
-        okm.fill_exact(bytes);
-        let key = Self::new(algorithm, bytes);
-        bytes.zeroize();
-        key
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let algorithm = *okm.len();
+            let mut bytes = [0; digest::MAX_OUTPUT_LEN];
+            let bytes = bytes
+                .get_mut(..algorithm.0.output_len())
+                .unwrap_or_default();
+            okm.fill_exact(bytes);
+            let key = Self::unscrubbed(algorithm, bytes);
+            bytes.zeroize();
+            key
+        })
     }
 }
 
@@ -212,21 +222,35 @@ impl Context {
     /// Starts an HMAC computation with `signing_key`.
     #[must_use]
     pub fn with_key(signing_key: &Key) -> Self {
+        scrubbed::<{ stack::SMALL_OP }, _>(|| Self::start(signing_key))
+    }
+
+    /// Appends `data` to the message.
+    pub fn update(&mut self, data: &[u8]) {
+        scrubbed::<{ stack::SMALL_OP }, _>(|| self.absorb(data));
+    }
+
+    /// Finishes the computation: `H(K ^ opad || H(K ^ ipad || message))`.
+    #[must_use]
+    pub fn sign(self) -> Tag {
+        scrubbed::<{ stack::OP }, _>(|| self.finish())
+    }
+
+    /// [`Self::with_key`], for callers already in [`scrubbed`]; so are
+    /// [`Self::absorb`] and [`Self::finish`].
+    pub(crate) fn start(signing_key: &Key) -> Self {
         Self {
             inner: signing_key.inner.clone(),
             outer: signing_key.outer.clone(),
         }
     }
 
-    /// Appends `data` to the message.
-    pub fn update(&mut self, data: &[u8]) {
+    pub(crate) fn absorb(&mut self, data: &[u8]) {
         let _dit = crate::platform::dit::enable();
         self.inner.update(data);
     }
 
-    /// Finishes the computation: `H(K ^ opad || H(K ^ ipad || message))`.
-    #[must_use]
-    pub fn sign(self) -> Tag {
+    pub(crate) fn finish(self) -> Tag {
         let _dit = crate::platform::dit::enable();
         let Self { inner, mut outer } = self;
         let mut inner = inner.finish();
@@ -247,9 +271,14 @@ impl fmt::Debug for Context {
 /// The tag of `data` under `key`.
 #[must_use]
 pub fn sign(key: &Key, data: &[u8]) -> Tag {
-    let mut ctx = Context::with_key(key);
-    ctx.update(data);
-    ctx.sign()
+    scrubbed::<{ stack::OP }, _>(|| tag(key, data))
+}
+
+/// [`sign`], for callers already in [`scrubbed`].
+pub(crate) fn tag(key: &Key, data: &[u8]) -> Tag {
+    let mut ctx = Context::start(key);
+    ctx.absorb(data);
+    ctx.finish()
 }
 
 /// Writes the tag of `data` under `key` to the start of `output`, returning
@@ -266,9 +295,11 @@ pub fn sign_to_buffer<'out>(
     let out = output
         .get_mut(..key.algorithm().tag_len())
         .ok_or(Unspecified)?;
-    let mut tag = sign(key, data);
-    out.iter_mut().zip(tag.as_ref()).for_each(|(o, &t)| *o = t);
-    tag.zeroize();
+    scrubbed::<{ stack::OP }, _>(|| {
+        let mut tag = tag(key, data);
+        out.iter_mut().zip(tag.as_ref()).for_each(|(o, &t)| *o = t);
+        tag.zeroize();
+    });
     Ok(out)
 }
 
@@ -278,15 +309,17 @@ pub fn sign_to_buffer<'out>(
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    let _dit = crate::platform::dit::enable();
-    let mut expected = sign(key, data);
-    let ok = ct::bytes_equal(expected.as_ref(), tag);
-    expected.zeroize();
-    if ok.declassify() {
-        Ok(())
-    } else {
-        Err(Unspecified)
-    }
+    scrubbed::<{ stack::OP }, _>(|| {
+        let _dit = crate::platform::dit::enable();
+        let mut expected = self::tag(key, data);
+        let ok = ct::bytes_equal(expected.as_ref(), tag);
+        expected.zeroize();
+        if ok.declassify() {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    })
 }
 
 #[cfg(test)]

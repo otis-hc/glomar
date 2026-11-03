@@ -1,0 +1,695 @@
+//! The cases: every public call that handles a secret.
+
+use super::{Scan, copy_out, random_bytes};
+use crate::encoding::{AsBigEndian, AsDer, AsRawBytes, EcPrivateKeyBin, PqdsaPrivateKeyRaw};
+use crate::error::Unspecified;
+use crate::rand::SystemRandom;
+use crate::rsa::{
+    KeyPair as RsaKeyPair, KeySize, OAEP_SHA256_MGF1SHA256, OaepPrivateDecryptingKey,
+    OaepPublicEncryptingKey, PrivateDecryptingKey,
+};
+use crate::signature::{
+    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
+    ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair,
+    ML_DSA_44_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, RSA_PSS_SHA256, SLH_DSA_SHA2_128F_SIGNING,
+};
+use crate::{aead, agreement, cipher, cmac, gmac, hkdf, hmac, hpke, kem, key_wrap, kmac, tls_prf};
+use std::boxed::Box;
+use std::hint::black_box;
+use std::vec::Vec;
+use std::{format, vec};
+
+pub(super) fn kem_cases(scan: &mut Scan, alg: &'static kem::Algorithm) {
+    let id = format!("{:?}", alg.id());
+    let seed = random_bytes(alg.seed_len());
+    let key = Box::new(kem::DecapsulationKey::from_seed(alg, &seed).unwrap());
+    let stored = key.key_bytes().unwrap().as_ref().to_vec();
+    let ek = Box::new(key.encapsulation_key().unwrap());
+    let public_len = ek.key_bytes().unwrap().as_ref().len();
+    let (ciphertext, secret) = ek.encapsulate().unwrap();
+    let (ciphertext, secret) = (ciphertext.as_ref().to_vec(), secret.as_ref().to_vec());
+    let mut forged = ciphertext.clone();
+    forged[5] ^= 1;
+
+    // A hybrid stores its seed; ML-KEM `dk_PKE || ek || H(ek) || z`.
+    let (dk_pke, z) = stored
+        .len()
+        .checked_sub(public_len + 64)
+        .map_or((&stored[..], &stored[..]), |len| {
+            (&stored[..len], &stored[stored.len() - 32..])
+        });
+    let keys = [("seed", &seed[..]), ("dk_PKE", dk_pke), ("z", z)];
+    let with_secret = [("shared secret", &secret[..]), keys[0], keys[1], keys[2]];
+
+    scan.check(&format!("{id} from_seed"), &keys, || {
+        black_box(&kem::DecapsulationKey::from_seed(alg, &seed));
+    });
+    // At opt-level `s` this closure keeps a moved copy of the key, which
+    // holds `dk` whole: the caller's to wipe, as SECURITY.md says.
+    scan.check(&format!("{id} new"), &keys, || {
+        crate::with_scrubbed_stack(|| {
+            black_box(&kem::DecapsulationKey::new(alg, &stored));
+        });
+    });
+    scan.check(&format!("{id} export"), &keys, || {
+        black_box(&key.key_bytes());
+        black_box(&key.seed_bytes());
+    });
+    scan.check(&format!("{id} decapsulate"), &with_secret, || {
+        black_box(&key.decapsulate(kem::Ciphertext::from(&ciphertext[..])));
+    });
+    scan.check(&format!("{id} decapsulate forged"), &keys, || {
+        black_box(&key.decapsulate(kem::Ciphertext::from(&forged[..])));
+    });
+
+    let mut fresh = Vec::new();
+    let memory = scan.left_behind(|| {
+        let key = kem::DecapsulationKey::generate(alg);
+        let seed = black_box(&key).as_ref().unwrap().seed_bytes();
+        fresh = copy_out(seed.as_ref().unwrap().as_ref());
+    });
+    scan.report(&format!("{id} generate"), &memory, &[("seed", &fresh)]);
+
+    let mut fresh = Vec::new();
+    let memory = scan.left_behind(|| {
+        let encapsulated = ek.encapsulate();
+        fresh = copy_out(black_box(&encapsulated).as_ref().unwrap().1.as_ref());
+    });
+    scan.report(
+        &format!("{id} encapsulate"),
+        &memory,
+        &[("shared secret", &fresh)],
+    );
+}
+
+pub(super) fn eddsa_cases(scan: &mut Scan) {
+    let rng = SystemRandom::new();
+    let msg = b"stack residue";
+
+    let seed = random_bytes(32);
+    let secrets = [("seed", &seed[..])];
+    let key = Box::new(Ed25519KeyPair::from_seed_unchecked(&seed).unwrap());
+    let public = key.public_key().as_ref().to_vec();
+    let pkcs8 = key.to_pkcs8().unwrap();
+    scan.check("Ed25519 from_seed_and_public_key", &secrets, || {
+        black_box(&Ed25519KeyPair::from_seed_and_public_key(&seed, &public));
+    });
+    scan.check("Ed25519 from_pkcs8", &secrets, || {
+        black_box(&Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()));
+    });
+    // Not `seed`: a `const fn`, inlined, so its copy is the caller's own.
+    scan.check("Ed25519 export", &secrets, || {
+        black_box(&key.to_pkcs8());
+    });
+    scan.check("Ed25519 sign", &secrets, || {
+        black_box(&key.sign(msg));
+    });
+    let mut fresh = Vec::new();
+    let memory = scan.left_behind(|| {
+        let document = Ed25519KeyPair::generate_pkcs8(&rng);
+        fresh = copy_out(black_box(&document).as_ref().unwrap().as_ref());
+    });
+    scan.report(
+        "Ed25519 generate_pkcs8",
+        &memory,
+        &[("seed", &fresh[16..48])],
+    );
+
+    let seed = random_bytes(57);
+    let secrets = [("seed", &seed[..])];
+    let key = Box::new(Ed448KeyPair::from_seed_unchecked(&seed).unwrap());
+    scan.check("Ed448 from_seed_unchecked", &secrets, || {
+        black_box(&Ed448KeyPair::from_seed_unchecked(&seed));
+    });
+    scan.check("Ed448 sign", &secrets, || {
+        black_box(&key.sign(msg));
+    });
+}
+
+pub(super) fn ecdsa_cases(scan: &mut Scan) {
+    let rng = SystemRandom::new();
+    for (name, alg) in [
+        ("P-256", &ECDSA_P256_SHA256_FIXED_SIGNING),
+        ("P-384", &ECDSA_P384_SHA384_FIXED_SIGNING),
+        ("P-521", &ECDSA_P521_SHA512_FIXED_SIGNING),
+    ] {
+        let key = Box::new(EcdsaKeyPair::generate(alg).unwrap());
+        let scalar: EcPrivateKeyBin<'_> = key.private_key().as_be_bytes().unwrap();
+        let scalar = scalar.as_ref().to_vec();
+        let pkcs8 = key.to_pkcs8v1().unwrap();
+        let secrets = [("scalar", &scalar[..])];
+        scan.check(&format!("{name} from_private_key"), &secrets, || {
+            black_box(&EcdsaKeyPair::from_private_key(alg, &scalar));
+        });
+        scan.check(&format!("{name} from_pkcs8"), &secrets, || {
+            black_box(&EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng));
+        });
+        scan.check(&format!("{name} export"), &secrets, || {
+            black_box(&key.to_pkcs8v1());
+            let exported: Result<EcPrivateKeyBin<'_>, Unspecified> =
+                key.private_key().as_be_bytes();
+            black_box(&exported);
+        });
+        scan.check(&format!("{name} sign"), &secrets, || {
+            black_box(&key.sign(&rng, b"stack residue"));
+        });
+    }
+}
+
+pub(super) fn pq_signature_cases(scan: &mut Scan) {
+    for (name, alg) in [
+        ("ML-DSA-44", &ML_DSA_44_SIGNING),
+        ("ML-DSA-87", &ML_DSA_87_SIGNING),
+        ("SLH-DSA-SHA2-128f", &SLH_DSA_SHA2_128F_SIGNING),
+    ] {
+        let seed = random_bytes(alg.seed_len());
+        let key = Box::new(PqdsaKeyPair::from_seed(alg, &seed).unwrap());
+        let raw: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+        let raw = raw.as_ref().to_vec();
+        // ML-DSA's `rho` and SLH-DSA's `PK.seed` and `PK.root` are public.
+        let (seed_private, private) = if name.starts_with("SLH") {
+            (&seed[..32], &raw[..32])
+        } else {
+            (&seed[..], &raw[32..])
+        };
+        let mut signature = vec![0; alg.signature_len()];
+        let secrets = [("seed", seed_private), ("secret key", private)];
+        scan.check(&format!("{name} from_seed"), &secrets, || {
+            black_box(&PqdsaKeyPair::from_seed(alg, &seed));
+        });
+        scan.check(&format!("{name} from_raw_private_key"), &secrets, || {
+            black_box(&PqdsaKeyPair::from_raw_private_key(alg, &raw));
+        });
+        scan.check(&format!("{name} sign"), &secrets, || {
+            black_box(&key.sign(b"stack residue", &mut signature));
+        });
+    }
+}
+
+/// The `INTEGER`s of a PKCS#8 RSA key from `d` on.
+fn rsa_private_parts(pkcs8: &[u8]) -> Vec<Vec<u8>> {
+    fn read(der: &[u8]) -> (u8, &[u8], &[u8]) {
+        let (tag, first) = (der[0], der[1]);
+        let (header, len) = match first {
+            0x81 => (3, usize::from(der[2])),
+            0x82 => (4, usize::from(u16::from_be_bytes([der[2], der[3]]))),
+            len => (2, usize::from(len)),
+        };
+        (tag, &der[header..header + len], &der[header + len..])
+    }
+    let (_, info, _) = read(pkcs8);
+    let (_, _, rest) = read(info);
+    let (_, _, rest) = read(rest);
+    let (_, key, _) = read(rest);
+    let (_, sequence, _) = read(key);
+    let mut rest = sequence;
+    let mut integers = Vec::new();
+    while !rest.is_empty() {
+        let (_, value, more) = read(rest);
+        integers.push(value.to_vec());
+        rest = more;
+    }
+    integers.split_off(3)
+}
+
+pub(super) fn rsa_cases(scan: &mut Scan) {
+    let rng = SystemRandom::new();
+    let key = Box::new(RsaKeyPair::generate(KeySize::Rsa2048).unwrap());
+    let pkcs8: crate::encoding::Pkcs8V1Der<'_> = key.as_der().unwrap();
+    let parts = rsa_private_parts(pkcs8.as_ref());
+    let secrets: Vec<(&str, &[u8])> = parts.iter().map(|part| ("private", &part[..])).collect();
+    let mut signature = vec![0; key.public_modulus_len()];
+    scan.check("RSA from_pkcs8", &secrets, || {
+        black_box(&RsaKeyPair::from_pkcs8(pkcs8.as_ref()));
+    });
+    scan.check("RSA sign", &secrets, || {
+        black_box(&key.sign(&RSA_PSS_SHA256, &rng, b"stack residue", &mut signature));
+    });
+    scan.check("RSA export", &secrets, || {
+        let exported: Result<crate::encoding::Pkcs8V1Der<'_>, Unspecified> = key.as_der();
+        black_box(&exported);
+    });
+
+    let private = Box::new(PrivateDecryptingKey::from_pkcs8(pkcs8.as_ref()).unwrap());
+    let oaep = OaepPublicEncryptingKey::new(private.public_key()).unwrap();
+    let message = random_bytes(32);
+    let mut ciphertext = vec![0; private.key_size_bytes()];
+    let ciphertext = oaep
+        .encrypt(&OAEP_SHA256_MGF1SHA256, &message, &mut ciphertext, None)
+        .unwrap()
+        .to_vec();
+    let mut plaintext = vec![0; private.key_size_bytes()];
+    let oaep = Box::new(OaepPrivateDecryptingKey::new((*private).clone()).unwrap());
+    let mut with_message = secrets.clone();
+    with_message.push(("message", &message));
+    scan.check("RSA-OAEP decrypt", &with_message, || {
+        let result = oaep.decrypt(&OAEP_SHA256_MGF1SHA256, &ciphertext, &mut plaintext, None);
+        black_box(&result);
+    });
+}
+
+pub(super) fn agreement_cases(scan: &mut Scan) {
+    for (name, alg) in [
+        ("X25519", &agreement::X25519),
+        ("X448", &agreement::X448),
+        ("ECDH P-256", &agreement::ECDH_P256),
+        ("ECDH P-384", &agreement::ECDH_P384),
+        ("ECDH P-521", &agreement::ECDH_P521),
+    ] {
+        let peer = agreement::PrivateKey::generate(alg).unwrap();
+        let peer = peer.compute_public_key().unwrap().as_ref().to_vec();
+        let peer = agreement::UnparsedPublicKey::new(alg, peer);
+        let key = Box::new(agreement::PrivateKey::generate(alg).unwrap());
+        let kdf = |secret: &[u8]| Ok::<_, Unspecified>(secret.to_vec());
+        let shared = agreement::agree(&key, &peer, Unspecified, kdf).unwrap();
+        let mut scalar = None;
+        for bytes in [
+            AsBigEndian::<EcPrivateKeyBin<'_>>::as_be_bytes(&*key).map(|b| b.as_ref().to_vec()),
+            AsBigEndian::<crate::encoding::Curve25519SeedBin<'_>>::as_be_bytes(&*key)
+                .map(|b| b.as_ref().to_vec()),
+            AsBigEndian::<crate::encoding::Curve448SeedBin<'_>>::as_be_bytes(&*key)
+                .map(|b| b.as_ref().to_vec()),
+        ] {
+            scalar = scalar.or_else(|| bytes.ok());
+        }
+        let scalar = scalar.unwrap();
+        let secrets = [("scalar", &scalar[..]), ("shared secret", &shared[..])];
+        scan.check(&format!("{name} from_private_key"), &secrets, || {
+            black_box(&agreement::PrivateKey::from_private_key(alg, &scalar));
+        });
+        scan.check(&format!("{name} agree"), &secrets, || {
+            black_box(&agreement::agree(&key, &peer, Unspecified, |_| Ok(())));
+        });
+        scan.check(&format!("{name} compute_public_key"), &secrets, || {
+            black_box(&key.compute_public_key());
+        });
+    }
+}
+
+/// HMAC-SHA-256's key-equivalent state: `K ^ ipad` and `K ^ opad`, and
+/// the hash state after each, its words either way round.
+fn hmac_sha256_state(key: &[u8]) -> Vec<Vec<u8>> {
+    const IV: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    let mut out = vec![];
+    for pad in [0x36, 0x5c] {
+        let mut block = [pad; 64];
+        block.iter_mut().zip(key).for_each(|(b, k)| *b ^= k);
+        let mut state = IV;
+        sha2::block_api::compress256(&mut state, &[block]);
+        out.push(block[..key.len()].to_vec());
+        out.push(state.iter().flat_map(|w| w.to_le_bytes()).collect());
+        out.push(state.iter().flat_map(|w| w.to_be_bytes()).collect());
+    }
+    out
+}
+
+pub(super) fn symmetric_cases(scan: &mut Scan) {
+    let key = random_bytes(32);
+    let round_keys = aes_round_keys(&key);
+    let hmac_state = hmac_sha256_state(&key);
+    let mut secrets = vec![("key", &key[..]), ("round keys", &round_keys[..])];
+    secrets.extend(hmac_state.iter().map(|s| ("HMAC state", &s[..])));
+    let secrets = &secrets[..];
+    for (name, alg) in [
+        ("AES-256-GCM", &aead::AES_256_GCM),
+        ("ChaCha20-Poly1305", &aead::CHACHA20_POLY1305),
+    ] {
+        scan.check(&format!("{name} key"), secrets, || {
+            black_box(&aead::UnboundKey::new(alg, &key));
+        });
+    }
+    scan.check("TLS record key", secrets, || {
+        let protocol = aead::TlsProtocolId::TLS13;
+        black_box(&aead::TlsRecordSealingKey::new(
+            &aead::AES_256_GCM,
+            protocol,
+            &key,
+        ));
+    });
+    scan.check("randomized-nonce key", secrets, || {
+        black_box(&aead::RandomizedNonceKey::new(&aead::AES_256_GCM, &key));
+    });
+    scan.check("QUIC header protection key", secrets, || {
+        black_box(&aead::quic::HeaderProtectionKey::new(
+            &aead::quic::AES_256,
+            &key,
+        ));
+    });
+    scan.check("AES cipher key", secrets, || {
+        black_box(&cipher::UnboundCipherKey::new(&cipher::AES_256, &key));
+    });
+    scan.check("AES-CMAC key", secrets, || {
+        black_box(&cmac::Key::new(cmac::AES_256, &key));
+    });
+    scan.check("AES-GMAC key", secrets, || {
+        black_box(&gmac::Key::new(gmac::AES_256, &key));
+    });
+    scan.check("AES key wrap key", secrets, || {
+        black_box(&key_wrap::KeyEncryptionKey::new(&key_wrap::AES_256, &key));
+    });
+    scan.check("KMAC key", secrets, || {
+        black_box(&kmac::Key::new(&kmac::KMAC256, &key, b""));
+    });
+    scan.check("TLS PRF", secrets, || {
+        black_box(&tls_prf::Secret::new(&tls_prf::P_SHA256, &key));
+    });
+    scan.check("HMAC key", secrets, || {
+        black_box(&hmac::Key::new(hmac::HMAC_SHA256, &key));
+    });
+    scan.check("HKDF extract", secrets, || {
+        black_box(&hkdf::Salt::new(hkdf::HKDF_SHA256, b"salt").extract(&key));
+    });
+}
+
+/// `x y` in GF(2^8) mod `x^8 + x^4 + x^3 + x + 1`.
+const fn gf_mul(mut x: u8, mut y: u8) -> u8 {
+    let mut product = 0;
+    while y != 0 {
+        if y & 1 != 0 {
+            product ^= x;
+        }
+        x = (x << 1) ^ if x & 0x80 != 0 { 0x1b } else { 0 };
+        y >>= 1;
+    }
+    product
+}
+
+/// Every round key of `key` (FIPS 197 §5.2) and of its Equivalent Inverse
+/// Cipher (§5.3.5): for AES-128 any one of them gives the key. AES-128 and
+/// AES-256 only, so `Nk` is a power of two.
+fn aes_round_keys(key: &[u8]) -> Vec<u8> {
+    let sbox: [u8; 256] = std::array::from_fn(|x| {
+        let x = u8::try_from(x).unwrap();
+        let inverse = (0..254).fold(1, |acc, _| gf_mul(acc, x));
+        (0..5).fold(0x63, |acc, i| acc ^ inverse.rotate_left(i))
+    });
+    let nk = key.len() >> 2;
+    let mut words: Vec<[u8; 4]> = key.chunks(4).map(|w| w.try_into().unwrap()).collect();
+    let mut rcon = 1;
+    for i in nk..4 * (nk + 7) {
+        let mut t = words[i - 1];
+        if i & (nk - 1) == 0 {
+            t = [t[1], t[2], t[3], t[0]].map(|b| sbox[usize::from(b)]);
+            t[0] ^= rcon;
+            rcon = gf_mul(rcon, 2);
+        } else if nk == 8 && i & 7 == 4 {
+            t = t.map(|b| sbox[usize::from(b)]);
+        }
+        words.push(std::array::from_fn(|j| words[i - nk][j] ^ t[j]));
+    }
+    let inverse = words.iter().map(|&[a, b, c, d]| {
+        let column =
+            |m: [u8; 4]| gf_mul(a, m[0]) ^ gf_mul(b, m[1]) ^ gf_mul(c, m[2]) ^ gf_mul(d, m[3]);
+        [
+            [14, 11, 13, 9],
+            [9, 14, 11, 13],
+            [13, 9, 14, 11],
+            [11, 13, 9, 14],
+        ]
+        .map(column)
+    });
+    let inverse: Vec<[u8; 4]> = inverse.collect();
+    [words, inverse].concat().concat()
+}
+
+/// AES-ECB of `blocks` under `key`.
+fn aes(key: &[u8], blocks: &[u8]) -> Vec<u8> {
+    let alg = if key.len() == 16 {
+        &cipher::AES_128
+    } else {
+        &cipher::AES_256
+    };
+    let key = cipher::EncryptingKey::ecb(cipher::UnboundCipherKey::new(alg, key).unwrap()).unwrap();
+    let mut out = blocks.to_vec();
+    key.encrypt(&mut out).unwrap();
+    out
+}
+
+/// The AES secrets an AEAD derives: GCM's `H` and `E(J0)`, GCM-SIV's
+/// per-nonce keys (RFC 8452 §4), SIV's two keys.
+fn aead_secrets(name: &str, key: &[u8], nonce: &[u8; 12]) -> Vec<Vec<u8>> {
+    let block = |prefix: &[u8]| [prefix, nonce].concat();
+    if name.contains("SIV-CMAC") {
+        let (mac, ctr) = key.split_at(key.len() >> 1);
+        vec![aes_round_keys(mac), aes_round_keys(ctr)]
+    } else if name.contains("GCM-SIV") {
+        let count = if key.len() == 16 { 4 } else { 6 };
+        let blocks: Vec<u8> = (0u32..count)
+            .flat_map(|i| block(&i.to_le_bytes()))
+            .collect();
+        let halves: Vec<u8> = aes(key, &blocks)
+            .chunks(16)
+            .flat_map(|b| b[..8].to_vec())
+            .collect();
+        let (auth, enc) = halves.split_at(16);
+        vec![aes_round_keys(key), auth.to_vec(), aes_round_keys(enc)]
+    } else if name.contains("GCM") {
+        let h = aes(key, &[0; 16]);
+        let mask = aes(key, &[&nonce[..], &[0, 0, 0, 1]].concat());
+        vec![aes_round_keys(key), h, mask]
+    } else if name.starts_with("AES") {
+        vec![aes_round_keys(key)]
+    } else {
+        vec![]
+    }
+}
+
+/// Seal and open with every AEAD: a tail alone, every kernel's groups and
+/// tail, and its widest loop.
+pub(super) fn aead_op_cases(scan: &mut Scan) {
+    let nonce: [u8; 12] = rand::random();
+    for len in [37, 1000, 5000] {
+        aead_op_cases_of_len(scan, &nonce, &random_bytes(len));
+    }
+    let plaintext = random_bytes(1000);
+    let key = random_bytes(64);
+    let mut secrets = vec![("key", &key[..]), ("plaintext", &plaintext[..])];
+    let sealing = Box::new(aead::chacha20_poly1305_openssh::SealingKey::new(
+        key[..].try_into().unwrap(),
+    ));
+    let opening = Box::new(aead::chacha20_poly1305_openssh::OpeningKey::new(
+        key[..].try_into().unwrap(),
+    ));
+    let (mut packet, mut tag) = (plaintext.clone(), [0; 16]);
+    scan.check("OpenSSH ChaCha20-Poly1305 seal", &secrets, || {
+        sealing.seal_in_place(7, &mut packet, &mut tag);
+    });
+    scan.check("OpenSSH ChaCha20-Poly1305 open", &secrets, || {
+        black_box(&opening.open_in_place(7, &mut packet, &tag));
+    });
+
+    let key = random_bytes(16);
+    let round_keys = aes_round_keys(&key);
+    secrets = vec![("key", &key[..]), ("round keys", &round_keys[..])];
+    let hp = Box::new(aead::quic::HeaderProtectionKey::new(&aead::quic::AES_128, &key).unwrap());
+    scan.check("QUIC header protection", &secrets, || {
+        black_box(&hp.new_mask(&plaintext[..16]));
+    });
+}
+
+fn aead_op_cases_of_len(scan: &mut Scan, nonce: &[u8; 12], plaintext: &[u8]) {
+    let (nonce, len) = (*nonce, plaintext.len());
+    for (name, alg) in [
+        ("AES-128-GCM", &aead::AES_128_GCM),
+        ("AES-256-GCM", &aead::AES_256_GCM),
+        ("AES-128-GCM-SIV", &aead::AES_128_GCM_SIV),
+        ("AES-256-GCM-SIV", &aead::AES_256_GCM_SIV),
+        ("AES-128-CCM", &aead::AES_128_CCM),
+        ("AES-256-OCB", &aead::AES_256_OCB),
+        ("AES-SIV-CMAC-256", &aead::AES_SIV_CMAC_256),
+        ("ChaCha20-Poly1305", &aead::CHACHA20_POLY1305),
+    ] {
+        let key = random_bytes(alg.key_len());
+        let derived = aead_secrets(name, &key, &nonce);
+        let mut secrets = vec![("key", &key[..]), ("plaintext", plaintext)];
+        secrets.extend(derived.iter().map(|d| ("derived", &d[..])));
+        let sealing = Box::new(aead::LessSafeKey::new(
+            aead::UnboundKey::new(alg, &key).unwrap(),
+        ));
+        let nonce = || aead::Nonce::assume_unique_for_key(nonce);
+        let mut sealed = plaintext.to_vec();
+        scan.check(&format!("{name} seal {len}"), &secrets, || {
+            black_box(&sealing.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut sealed));
+        });
+        scan.check(&format!("{name} open {len}"), &secrets, || {
+            black_box(&sealing.open_in_place(nonce(), aead::Aad::empty(), &mut sealed));
+        });
+    }
+}
+
+/// Every `cipher` mode both ways.
+pub(super) fn cipher_op_cases(scan: &mut Scan) {
+    use cipher::{DecryptingKey, EncryptingKey, UnboundCipherKey};
+    type Constructors = (
+        fn(UnboundCipherKey) -> Result<EncryptingKey, Unspecified>,
+        fn(UnboundCipherKey) -> Result<DecryptingKey, Unspecified>,
+    );
+    let plaintext = random_bytes(1024);
+    let modes: [(&str, &cipher::Algorithm, Constructors); 5] = [
+        (
+            "AES-128-CTR",
+            &cipher::AES_128,
+            (EncryptingKey::ctr, DecryptingKey::ctr),
+        ),
+        (
+            "AES-256-CBC",
+            &cipher::AES_256,
+            (EncryptingKey::cbc, DecryptingKey::cbc),
+        ),
+        (
+            "AES-256-CFB",
+            &cipher::AES_256,
+            (EncryptingKey::cfb128, DecryptingKey::cfb128),
+        ),
+        (
+            "AES-128-ECB",
+            &cipher::AES_128,
+            (EncryptingKey::ecb, DecryptingKey::ecb),
+        ),
+        (
+            "AES-256-XTS",
+            &cipher::AES_256_XTS,
+            (EncryptingKey::xts, DecryptingKey::xts),
+        ),
+    ];
+    for (name, alg, (encrypting, decrypting)) in modes {
+        let key = random_bytes(alg.key_len());
+        let round_keys: Vec<u8> = key
+            .chunks(alg.key_len().min(32))
+            .flat_map(aes_round_keys)
+            .collect();
+        let secrets = [
+            ("key", &key[..]),
+            ("round keys", &round_keys[..]),
+            ("plaintext", &plaintext[..]),
+        ];
+        let unbound = || UnboundCipherKey::new(alg, &key).unwrap();
+        let (encrypting, decrypting) = (
+            encrypting(unbound()).unwrap(),
+            decrypting(unbound()).unwrap(),
+        );
+        let (encrypting, decrypting) = (Box::new(encrypting), Box::new(decrypting));
+        let mut data = plaintext.clone();
+        let mut context = None;
+        scan.check(&format!("{name} encrypt"), &secrets, || {
+            context = Some(encrypting.encrypt(&mut data).unwrap());
+        });
+        scan.check(&format!("{name} decrypt"), &secrets, || {
+            black_box(&decrypting.decrypt(&mut data, context.unwrap()));
+        });
+    }
+}
+
+/// MACs, KDFs and key wrapping with a key already built.
+pub(super) fn mac_op_cases(scan: &mut Scan) {
+    let data = random_bytes(1000);
+    let key = random_bytes(32);
+    let round_keys = aes_round_keys(&key);
+    let nonce: [u8; 12] = rand::random();
+    let gcm = aead_secrets("GCM", &key, &nonce);
+    let aes_secrets = [("key", &key[..]), ("round keys", &round_keys[..])];
+
+    let cmac_key = Box::new(cmac::Key::new(cmac::AES_256, &key).unwrap());
+    scan.check("AES-CMAC sign", &aes_secrets, || {
+        black_box(&cmac::sign(&cmac_key, &data));
+    });
+    let gmac_key = Box::new(gmac::Key::new(gmac::AES_256, &key).unwrap());
+    let gmac_secrets: Vec<(&str, &[u8])> = gcm.iter().map(|s| ("derived", &s[..])).collect();
+    scan.check("AES-GMAC sign", &gmac_secrets, || {
+        black_box(&gmac::sign(
+            &gmac_key,
+            aead::Nonce::assume_unique_for_key(nonce),
+            &data,
+        ));
+    });
+    scan.check(
+        "AES key wrap",
+        &[aes_secrets[0], aes_secrets[1], ("wrapped", &data[..32])],
+        // `wrap` takes the key by value, so the caller holds a moved-from
+        // copy only it can wipe: here `with_scrubbed_stack`, as SECURITY.md says.
+        || {
+            use key_wrap::KeyWrap;
+            let mut out = [0; 40];
+            crate::with_scrubbed_stack(|| {
+                let kek = key_wrap::KeyEncryptionKey::new(&key_wrap::AES_256, &key).unwrap();
+                black_box(&kek.wrap(&data[..32], &mut out));
+            });
+        },
+    );
+
+    let secrets = [("key", &key[..])];
+    let hmac_state = hmac_sha256_state(&key);
+    let hmac_secrets: Vec<(&str, &[u8])> =
+        hmac_state.iter().map(|s| ("HMAC state", &s[..])).collect();
+    let hmac_key = Box::new(hmac::Key::new(hmac::HMAC_SHA256, &key));
+    scan.check("HMAC sign", &hmac_secrets, || {
+        black_box(&hmac::sign(&hmac_key, &data));
+    });
+    let kmac_key = Box::new(kmac::Key::new(&kmac::KMAC256, &key, b""));
+    scan.check("KMAC sign", &secrets, || {
+        black_box(&kmac::sign(&kmac_key, &data, &mut [0; 32]));
+    });
+    let prk = Box::new(hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, &key));
+    let mut okm = [0; 32];
+    let memory = scan.left_behind(|| {
+        prk.expand(&[b"info"], hkdf::HKDF_SHA256)
+            .unwrap()
+            .fill(&mut okm)
+            .unwrap();
+    });
+    scan.report("HKDF expand", &memory, &[secrets[0], ("output", &okm[..])]);
+
+    let mut fresh = [0; 64];
+    let memory = scan.left_behind(|| crate::rand::fill(&mut fresh).unwrap());
+    scan.report("rand fill", &memory, &[("output", &fresh[..])]);
+}
+
+pub(super) fn hpke_cases(scan: &mut Scan) {
+    let suite = hpke::Suite::new(
+        hpke::Kem::DhKemP256,
+        hpke::Kdf::HkdfSha256,
+        hpke::Aead::Aes128Gcm,
+    );
+    let (public, private) = suite.generate_key_pair().unwrap();
+    let (enc, _) = suite.setup_sender(public.as_ref(), b"", None).unwrap();
+    let private = private.as_ref().to_vec();
+    scan.check("HPKE setup_recipient", &[("key", &private[..])], || {
+        black_box(&suite.setup_recipient(enc.as_ref(), &private, b"", None));
+    });
+
+    let (_, mut sender) = suite.setup_sender(public.as_ref(), b"", None).unwrap();
+    let plaintext = random_bytes(1000);
+    let mut data = plaintext.clone();
+    scan.check("HPKE seal", &[("plaintext", &plaintext[..])], || {
+        black_box(&sender.seal_in_place_separate_tag(b"", &mut data));
+    });
+    let mut exported = [0; 32];
+    let memory = scan.left_behind(|| sender.export(b"context", &mut exported).unwrap());
+    scan.report("HPKE export", &memory, &[("output", &exported[..])]);
+}
+
+/// What `with_scrubbed_stack` is for: the dump holds no copy of a key the
+/// caller moved to the heap.
+pub(super) fn scrubbed_load_case(scan: &mut Scan) {
+    let stored = kem::DecapsulationKey::generate(&kem::ML_KEM_768).unwrap();
+    let stored = stored.key_bytes().unwrap().as_ref().to_vec();
+    scan.check(
+        "with_scrubbed_stack load",
+        &[("dk_PKE", &stored[..384 * 3])],
+        || {
+            let key = crate::with_scrubbed_stack(|| {
+                kem::DecapsulationKey::new(&kem::ML_KEM_768, &stored).map(Box::new)
+            });
+            black_box(&key.unwrap());
+        },
+    );
+}
