@@ -51,6 +51,9 @@ fn group_laws<C: Curve>() {
     );
     let (ga, gb) = (g.mul(&a), g.mul(&b));
     assert_eq!(affine(&ga.add(&gb)), affine(&g.mul(&a.add(&b))));
+    for k in [a, minus_one, C::Scalar::ZERO] {
+        assert_eq!(affine(&Point::<C>::mul_base(&k)), affine(&g.mul(&k)));
+    }
     assert_eq!(affine(&ga.double()), affine(&ga.add(&ga)));
     assert_eq!(affine(&ga.add(&ga.negate())), None);
     assert_eq!(
@@ -87,6 +90,25 @@ fn encoded<C: Curve>(p: &Affine<C>) -> Vec<u8> {
     let mut out = std::vec![0; point_len::<C>()];
     p.encode(&mut out).unwrap();
     out
+}
+
+/// Each comb tooth is the previous one doubled `ceil(N_BITS / 4)` times.
+fn comb_teeth<C: Curve>() {
+    let mut tooth = Point::from_affine(&C::G);
+    for expected in &C::COMB {
+        for _ in 0..C::N_BITS.div_ceil(4) {
+            tooth = tooth.double();
+        }
+        assert_eq!(affine(&tooth), Some(encoded(expected)));
+    }
+}
+
+#[test]
+fn comb_teeth_are_powers_of_two_of_g() {
+    comb_teeth::<P256>();
+    comb_teeth::<P384>();
+    comb_teeth::<P521>();
+    comb_teeth::<Secp256k1>();
 }
 
 #[test]

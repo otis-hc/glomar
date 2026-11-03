@@ -30,6 +30,17 @@ compatible.
 
 ### Changed
 
+- P-256, P-384, P-521 and secp256k1 are faster. `[k]G` (key
+  generation, signing, the ECDH public key) uses a four-tooth comb, so it
+  needs a quarter of the doublings. Its 16 entries are built and blinded on
+  each call, like the variable-base table, so there is no static table for a
+  TEE.fail observer to tabulate. Verification interleaves width-5 NAFs and
+  accepts `x = r` without an inversion. Fermat inversion and square roots, in
+  Ed448 and X448 too, use 4-bit windows of the public exponent, which cuts
+  P-521's field inversion from about 520 multiplications to about 145.
+- The X25519 and X448 ladder swap is unrolled word by word. At opt-level
+  `s`, LLVM kept the loop's counter branch inside the kernel, which failed
+  asm-audit's straight-line rule.
 - RSA is faster: verification about 1.9x and signing about 1.4x at 2048
   bits. Montgomery products scan by column, with a dedicated
   squaring; `R^2 mod n` comes from one constant-time long division instead of

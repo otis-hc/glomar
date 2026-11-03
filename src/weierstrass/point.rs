@@ -9,7 +9,7 @@
 //! every pair of points, the identity included, so nothing branches.
 
 use super::{Affine, Curve};
-use crate::field::Field;
+use crate::field::{Field, MAX_LEN};
 use crate::platform::ct::{Choice, Select};
 use crate::platform::zeroize::{Zeroize, overwrite};
 
@@ -53,7 +53,6 @@ impl<C: Curve> Point<C> {
         (affine, self.z.is_zero())
     }
 
-    #[cfg(test)]
     pub(crate) fn negate(&self) -> Self {
         Self {
             y: self.y.negate(),
@@ -252,36 +251,69 @@ impl<C: Curve> Point<C> {
     }
 
     /// `[k]self`, constant time in `k` and `self`: 4-bit windows from the
-    /// top, each choosing from `[0]P .. [15]P` by scanning every entry.
-    ///
-    /// The table is scaled by `k` itself as a field element (`n < p`, so
-    /// nonzero for `k != 0`): `(kX : kY : kZ)` is the same point, but the
-    /// entries are no longer the same bytes on every call, which a bus
-    /// observer of deterministic memory encryption could tabulate (TEE.fail).
+    /// top, each choosing from a `blind`ed `[0]P .. [15]P` by scanning every
+    /// entry.
     pub(crate) fn mul(&self, k: &C::Scalar) -> Self {
-        const { assert!(C::Scalar::LEN == C::Fe::LEN) };
         let mut bytes = k.to_be();
-        let (mut blind, _) = C::Fe::from_be_ct(bytes.get(..C::Fe::LEN).unwrap_or_default());
-        blind = C::Fe::select(&blind, &C::Fe::ONE, blind.is_zero());
-        let identity = Self {
-            y: blind,
-            ..Self::IDENTITY
-        };
-        let mut table = multiples(&identity, &self.scale(&blind));
+        let mut blind = blind::<C>(&bytes);
+        let mut table = multiples(&Self::blinded_identity(&blind), &self.scale(&blind));
         blind.zeroize();
         let mut acc = Self::IDENTITY;
         for &byte in bytes.iter().take(C::Scalar::LEN) {
             for nibble in [byte >> 4, byte & 0x0f] {
                 acc = acc.double().double().double().double();
-                let entry = (1u8..).zip(&table[1..]).fold(table[0], |out, (i, p)| {
-                    Self::select(&out, p, Choice::equal(i, nibble))
-                });
-                acc = acc.add(&entry);
+                acc = acc.add(&lookup(&table, nibble));
             }
         }
         bytes.zeroize();
         overwrite(&mut table, [Self::IDENTITY; 16]);
         acc
+    }
+
+    /// `[k]G`, constant time in `k`, by a four-tooth comb (Lim and Lee,
+    /// CRYPTO '94). With `d = ceil(N_BITS / 4)`, bits `i`, `i + d`, `i + 2d`
+    /// and `i + 3d` of `k` pick a sum of `G`, `[2^d]G`, `[2^2d]G` and
+    /// `[2^3d]G` from 16 entries, so `d` doublings suffice. The entries are
+    /// built per call, `blind`ed.
+    pub(crate) fn mul_base(k: &C::Scalar) -> Self {
+        let spacing = C::N_BITS.div_ceil(4);
+        let mut bytes = k.to_be();
+        let mut blind = blind::<C>(&bytes);
+        let mut table = [Self::blinded_identity(&blind); 16];
+        // Entry `s` is the sum of the teeth whose bits are set in `s`.
+        for (tooth, half) in core::iter::once(&C::G).chain(&C::COMB).zip([1, 2, 4, 8]) {
+            let tooth = Self {
+                x: tooth.x.mul(&blind),
+                y: tooth.y.mul(&blind),
+                z: blind,
+            };
+            if let Some((low, [first, high @ ..])) = table.split_at_mut_checked(half) {
+                *first = tooth;
+                for (h, l) in high.iter_mut().zip(low.iter().skip(1)) {
+                    *h = l.add(&tooth);
+                }
+            }
+        }
+        blind.zeroize();
+        let mut acc = Self::IDENTITY;
+        for column in (0..spacing).rev() {
+            let digit = (0..4u32).rev().fold(0, |digit, tooth| {
+                let position = column.wrapping_add(tooth.wrapping_mul(spacing));
+                (digit << 1) | bit_le::<C>(&bytes, position)
+            });
+            acc = acc.double().add(&lookup(&table, digit));
+        }
+        bytes.zeroize();
+        overwrite(&mut table, [Self::IDENTITY; 16]);
+        acc
+    }
+
+    /// `(0 : λ : 0)`, so that no table entry is a fixed constant.
+    const fn blinded_identity(lambda: &C::Fe) -> Self {
+        Self {
+            y: *lambda,
+            ..Self::IDENTITY
+        }
     }
 
     fn scale(&self, lambda: &C::Fe) -> Self {
@@ -292,27 +324,56 @@ impl<C: Curve> Point<C> {
         }
     }
 
-    /// `[a]G + [b]Q` by interleaved 4-bit windows. Variable time: public
+    /// `[a]G + [b]Q` by interleaved width-5 NAFs. Variable time: public
     /// inputs only.
     pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
-        let tg = multiples(&Self::IDENTITY, &Self::from_affine(&C::G));
-        let tq = multiples(&Self::IDENTITY, q);
-        let (ea, eb) = (a.to_be(), b.to_be());
-        let len = C::Scalar::LEN;
+        let tables = [odd_multiples(&Self::from_affine(&C::G)), odd_multiples(q)];
+        let (na, nb) = (wnaf::<C>(a), wnaf::<C>(b));
+        let digits = na.iter().zip(&nb).rev();
         let mut acc = Self::IDENTITY;
-        for (&x, &y) in ea.iter().zip(&eb).take(len) {
-            for (da, db) in [(x >> 4, y >> 4), (x & 0x0f, y & 0x0f)] {
-                acc = acc.double().double().double().double();
-                if let Some(p) = tg.get(usize::from(da)).filter(|_| da != 0) {
-                    acc = acc.add(p);
-                }
-                if let Some(p) = tq.get(usize::from(db)).filter(|_| db != 0) {
-                    acc = acc.add(p);
+        for (&da, &db) in digits.skip_while(|&(&a, &b)| a == 0 && b == 0) {
+            acc = acc.double();
+            for (table, digit) in tables.iter().zip([da, db]) {
+                let entry = table.get(usize::from(digit.unsigned_abs() >> 1));
+                if let Some(p) = entry.filter(|_| digit != 0) {
+                    acc = acc.add(&if digit < 0 { p.negate() } else { *p });
                 }
             }
         }
         acc
     }
+
+    /// Whether this is not the identity and has x-coordinate `x`, with no
+    /// inversion. Variable time: public inputs only.
+    pub(crate) fn vartime_has_x(&self, x: &C::Fe) -> bool {
+        !self.z.vartime_eq(&C::Fe::ZERO) && self.x.vartime_eq(&x.mul(&self.z))
+    }
+}
+
+/// `k` as a nonzero field element (`n < p`, so nonzero for `k != 0`), by
+/// which each table is scaled: `(λX : λY : λZ)` is the same point, but the
+/// entries are no longer the same bytes on every call, which a bus observer
+/// of deterministic memory encryption could tabulate (TEE.fail).
+fn blind<C: Curve>(k_be: &[u8; MAX_LEN]) -> C::Fe {
+    const { assert!(C::Scalar::LEN == C::Fe::LEN) };
+    let (blind, _) = C::Fe::from_be_ct(k_be.get(..C::Fe::LEN).unwrap_or_default());
+    C::Fe::select(&blind, &C::Fe::ONE, blind.is_zero())
+}
+
+/// Bit `i` of the `LEN`-byte big-endian scalar `be`; zero past its end.
+fn bit_le<C: Curve>(be: &[u8; MAX_LEN], i: u32) -> u8 {
+    let byte = usize::try_from(i >> 3)
+        .ok()
+        .and_then(|i| C::Scalar::LEN.checked_sub(i)?.checked_sub(1))
+        .and_then(|i| be.get(i));
+    byte.map_or(0, |b| (b >> (i & 7)) & 1)
+}
+
+/// `table[index]`, reading every entry.
+fn lookup<C: Curve>(table: &[Point<C>; 16], index: u8) -> Point<C> {
+    (1u8..).zip(&table[1..]).fold(table[0], |out, (i, p)| {
+        Point::select(&out, p, Choice::equal(i, index))
+    })
 }
 
 /// `[0]P, [1]P, ..., [15]P`, from `identity`, any form of the identity.
@@ -324,6 +385,44 @@ fn multiples<C: Curve>(identity: &Point<C>, p: &Point<C>) -> [Point<C>; 16] {
         next = next.add(p);
     }
     table
+}
+
+/// `P, [3]P, ..., [15]P`.
+fn odd_multiples<C: Curve>(p: &Point<C>) -> [Point<C>; 8] {
+    let double = p.double();
+    let mut table = [*p; 8];
+    let mut next = *p;
+    for entry in table.iter_mut().skip(1) {
+        next = next.add(&double);
+        *entry = next;
+    }
+    table
+}
+
+/// The longest width-5 NAF: one digit per bit of P-521's scalars, and a
+/// carry.
+const NAF_LEN: usize = 8 * MAX_LEN + 1;
+
+/// The width-5 NAF of `k`, little-endian: each digit zero or odd in
+/// `[-15, 15]`, and any nonzero one followed by four zeros. Variable time.
+fn wnaf<C: Curve>(k: &C::Scalar) -> [i8; NAF_LEN] {
+    let be = k.to_be();
+    let mut naf = [0; NAF_LEN];
+    let (mut i, mut carry) = (0u32, 0);
+    while let Some(slot) = naf.get_mut(usize::try_from(i).unwrap_or(usize::MAX)) {
+        let bits = (0..5u32)
+            .rev()
+            .fold(0u8, |w, j| (w << 1) | bit_le::<C>(&be, i.wrapping_add(j)));
+        let window = bits.wrapping_add(carry);
+        if window & 1 == 0 {
+            i = i.wrapping_add(1);
+            continue;
+        }
+        carry = u8::from(window > 16);
+        *slot = i8::try_from(window).map_or(0, |w| if w < 16 { w } else { w.wrapping_sub(32) });
+        i = i.wrapping_add(5);
+    }
+    naf
 }
 
 impl<C: Curve> Select for Point<C> {

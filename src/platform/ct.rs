@@ -115,27 +115,33 @@ impl Blinded {
     }
 }
 
-/// `(left, right)`, swapped if `bit` is 1, word by word as `left + d bit`
-/// and `right - d bit` for `d = right - left`.
+/// `(left, right)`, swapped if `bit` is 1, as `left + d bit` and
+/// `right - d bit` for `d = right - left`.
 ///
 /// A mask swap's `d & mask` is zero for one `bit` only; spilled, that shows
 /// on the bus. Here every intermediate is `left + dk`, `right - dk` or
 /// `d base`, never `d bit`, and barriers keep LLVM from reassociating back
 /// to it. `imul` is data-independent (DOIT).
-pub(crate) fn swap_words<const N: usize>(
-    left: &[u64; N],
-    right: &[u64; N],
-    bit: Blinded,
-) -> ([u64; N], [u64; N]) {
-    let (mut left, mut right) = (*left, *right);
-    for (l, r) in left.iter_mut().zip(&mut right) {
-        let diff = r.wrapping_sub(*l);
-        let (dk, d_base) = (diff.wrapping_mul(bit.k), diff.wrapping_mul(bit.base));
-        *l = barrier::value(l.wrapping_add(dk)).wrapping_sub(d_base);
-        *r = barrier::value(r.wrapping_sub(dk)).wrapping_add(d_base);
-    }
-    (left, right)
+#[inline]
+pub(crate) fn swap_word(left: u64, right: u64, bit: &Blinded) -> (u64, u64) {
+    let diff = right.wrapping_sub(left);
+    let (dk, d_base) = (diff.wrapping_mul(bit.k), diff.wrapping_mul(bit.base));
+    (
+        barrier::value(left.wrapping_add(dk)).wrapping_sub(d_base),
+        barrier::value(right.wrapping_sub(dk)).wrapping_add(d_base),
+    )
 }
+
+/// [`swap_word`] on words `$i` of the arrays `$left` and `$right`, unrolled:
+/// at opt-level `s`, LLVM keeps a loop's counter branch in the kernel.
+macro_rules! swap_words {
+    ($left:expr, $right:expr, $bit:expr, [$($i:literal),+]) => {{
+        let (mut left, mut right) = (*$left, *$right);
+        $((left[$i], right[$i]) = $crate::platform::ct::swap_word(left[$i], right[$i], &$bit);)+
+        (left, right)
+    }};
+}
+pub(crate) use swap_words;
 
 /// `x`, hidden from the optimiser so the loop around it stays scalar: LLVM
 /// otherwise vectorises strided lane accesses into gathers, which are not in

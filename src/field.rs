@@ -6,7 +6,7 @@
 //! function says otherwise.
 
 use crate::platform::ct::{Choice, Select};
-use crate::platform::zeroize::Zeroize;
+use crate::platform::zeroize::{Zeroize, overwrite};
 
 /// Arithmetic modulo a prime `m`, with big-endian encodings of `LEN` bytes.
 pub(crate) trait Field: Copy + Select + Zeroize {
@@ -62,19 +62,30 @@ pub(crate) trait Scalar: Field {
 /// The longest encoding of any field here (P-521's), in bytes.
 pub(crate) const MAX_LEN: usize = 66;
 
-/// `x^e` by square and multiply from the top bit: constant time in `x`, not
-/// in the exponent, which must be public.
+/// `x^e` by fixed 4-bit windows from the top: constant time in `x`, not in
+/// the exponent, which must be public.
 pub(crate) fn pow<F: Field>(x: &F, e: &[u64]) -> F {
-    let mut acc = F::ONE;
+    let mut powers = [*x; 16];
+    powers[0] = F::ONE;
+    let mut power = *x;
+    for p in powers.iter_mut().skip(2) {
+        power = power.mul(x);
+        *p = power;
+    }
+    // `None` until the first nonzero window: no squarings of one.
+    let mut acc: Option<F> = None;
     for word in e.iter().rev() {
-        for i in (0..64).rev() {
-            acc = acc.square();
-            if (word >> i) & 1 == 1 {
-                acc = acc.mul(x);
+        for shift in (0..64).step_by(4).rev() {
+            acc = acc.map(|a| a.square().square().square().square());
+            let window = usize::try_from((word >> shift) & 0xf).unwrap_or(0);
+            if let Some(p) = powers.get(window).filter(|_| window != 0) {
+                acc = Some(acc.map_or(*p, |a| a.mul(p)));
             }
         }
     }
-    acc
+    power.zeroize();
+    overwrite(&mut powers, [F::ZERO; 16]);
+    acc.unwrap_or(F::ONE)
 }
 
 /// Big-endian bytes, at most `8 * W` of them, as little-endian words.

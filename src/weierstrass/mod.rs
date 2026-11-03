@@ -28,6 +28,9 @@ pub(crate) trait Curve: Sized + 'static {
     const A_IS_ZERO: bool;
     const B: Self::Fe;
     const G: Affine<Self>;
+    /// `[2^d]G`, `[2^2d]G` and `[2^3d]G` for `d = ceil(N_BITS / 4)`, the
+    /// teeth of [`Point::mul_base`]'s comb.
+    const COMB: [Affine<Self>; 3];
     /// The bit length of `n`.
     const N_BITS: u32;
     /// The named curve's encoded `OBJECT IDENTIFIER` (RFC 5480 §2.1.1.1,
@@ -41,6 +44,11 @@ pub(crate) trait Curve: Sized + 'static {
     /// case the point is `(0, 0)`. Constant time.
     fn mul(k: &Self::Scalar, p: &Affine<Self>) -> (Affine<Self>, Choice) {
         Point::from_affine(p).mul(k).to_affine()
+    }
+
+    /// [`Self::mul`] for `P = G`.
+    fn mul_base(k: &Self::Scalar) -> (Affine<Self>, Choice) {
+        Point::mul_base(k).to_affine()
     }
 }
 
@@ -197,7 +205,7 @@ pub(crate) fn in_range<C: Curve>(d: &[u8], _: &Guard) -> bool {
 /// `[d]G`, uncompressed, into `out`. `d` is a valid private key.
 pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8], _: &Guard) -> Result<(), Unspecified> {
     let (mut d, valid) = C::Scalar::from_be_ct(d);
-    let (point, identity) = C::mul(&d, &C::G);
+    let (point, identity) = C::mul_base(&d);
     d.zeroize();
     if !valid.declassify() || identity.declassify() {
         return Err(Unspecified);

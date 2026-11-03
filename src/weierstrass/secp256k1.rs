@@ -60,6 +60,32 @@ impl Curve for Secp256k1 {
             "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
         )),
     };
+    const COMB: [Affine<Self>; 3] = [
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "3322d401243c4e2582a2147c104d6ecbf774d163db0f5e5313b7e0e742d0e6bd",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "56e70797e9664ef5bfb019bc4ddaf9b72805f63ea2873af624f3a2e96c28b2a0",
+            )),
+        },
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "8f68b9d2f63b5f339239c1ad981f162ee88c5678723ea3351b7b444c9ec4c0da",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "662a9f2dba063986de1d90c2b6be215dbbea2cfe95510bfdf23cbf79501fff82",
+            )),
+        },
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "eaa649f21f51bdbae7be4ae34ce6e5217a58fdce7f47f9aa7f3b58fa2120e2b3",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "be3279ed5bbbb03ac69a80f89879aa5a01a6b965f13f7e59d47a5305ba5ad93d",
+            )),
+        },
+    ];
     const N_BITS: u32 = 256;
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);

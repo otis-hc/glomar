@@ -53,6 +53,32 @@ impl Curve for P256 {
             "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
         )),
     };
+    const COMB: [Affine<Self>; 3] = [
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "0fa822bc2811aaa58492592e326e25de29493baaad651f7e90e75cb48e14db63",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "bff44ae8f5dba80d6f4ad4bcb3df188b34b1a65050fe82f5e41124545f462ee7",
+            )),
+        },
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "447d739beedb5e67fb982fd588c6766efc35ff7dc297eac357c84fc9d789bd85",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "2d4825ab834131eee12e9d953a4aaff73d349b95a7fae5000c7e33c972e25b32",
+            )),
+        },
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "a6d39677a78492762736ff8344315fc596439591a3c6b94a6cf20ffb313728be",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "674f84749b0b881666b8babd2d27ecdf824a920c2284059bf2bab833c357f5f4",
+            )),
+        },
+    ];
     const N_BITS: u32 = 256;
     const OID: &'static [u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);

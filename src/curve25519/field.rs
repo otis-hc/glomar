@@ -157,7 +157,7 @@ impl Select for Fe {
 impl Fe {
     /// `(a, b)`, swapped if `bit` is 1, through [`swap_words`].
     pub(crate) fn swap(a: &Self, b: &Self, bit: Blinded) -> (Self, Self) {
-        let (left, right) = swap_words(&a.0.0, &b.0.0, bit);
+        let (left, right) = swap_words!(&a.0.0, &b.0.0, bit, [0, 1, 2, 3, 4]);
         (Self(Tight(left)), Self(Tight(right)))
     }
 }

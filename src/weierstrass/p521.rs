@@ -188,6 +188,32 @@ impl Curve for P521 {
             "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650",
         )),
     };
+    const COMB: [Affine<Self>; 3] = [
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "00c21ccfbf17e32a93cbd0ac2f8d6daf7c23b6f992cc8ceb431338b4cfe4a4005eea889980bf73d92d11512e973ed3e0c2706ca52cc16b7fb4901036eb9b66fd07ca",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "0014db813b03625350cfe1fda62beccb07fe9f3b73e7d4d98b5d25e6b77f9a1237f4efc1de8b8cf39fbc25d0297697512873e82d7171595a72af7bd9d6f12f508cca",
+            )),
+        },
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "003999c13124479115ce7fde007761f54643554a9d1cdb699aeec305e12b71c3c5204a92d9bf09919ef9d0ac68b58a5b7c7f6cdd6bb564fd36f55f56b5a41bc0fa77",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "01590ff53eb11534ea4d07190a204ab3b12b1945580a305505f9a8489b5c06c4e3cd9ccd7687be378127c7b5adf6744d40111353ccd394b370ac25f890e1c271ac2d",
+            )),
+        },
+        Affine {
+            x: Fe::from_be_unchecked(&hex(
+                "008850730ca1ff01f6a9882e9886e70ce5c4806c7003509ed794a519395fd5ed6b044c892ea6105a5effe0b239d40ce7c62d647089fb989edd8c05a704cc2934ed82",
+            )),
+            y: Fe::from_be_unchecked(&hex(
+                "0017cd02ae3d561553f86bdc8428777b2bceb47f6b9536bb770a16b10da1a67bf59cdd663f53e19b2ed76f488252cb09e525c1ab078cfd454b5090a78a16dbcc5484",
+            )),
+        },
+    ];
     const N_BITS: u32 = 521;
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
     /// `(p + 1) / 4 = 2^519`.

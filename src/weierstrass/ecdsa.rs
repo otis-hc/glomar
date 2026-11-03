@@ -93,7 +93,7 @@ pub(crate) fn sign_with_nonce<C: Curve>(
     e: &C::Scalar,
     _: &Guard,
 ) -> (C::Scalar, C::Scalar) {
-    let (point, _) = C::mul(k, &C::G);
+    let (point, _) = C::mul_base(k);
     let r = field_to_scalar::<C>(&point.x);
     let s = k.invert().mul(&e.add(&r.mul(x)));
     (r, s)
@@ -110,6 +110,12 @@ pub(crate) fn verify<C: Curve>(q: &Affine<C>, h: &digest::Digest, r: &[u8], s: &
     let e = hash_to_scalar::<C>(h.as_ref());
     let w = s.invert();
     let sum = Point::vartime_mul_double_base(&e.mul(&w), &r.mul(&w), &Point::from_affine(q));
+    // `x mod n = r` almost always means `x = r`, which needs no inversion.
+    let r_bytes = r.to_be();
+    let r_as_x = C::Fe::from_be(r_bytes.get(..C::Fe::LEN).unwrap_or_default());
+    if r_as_x.is_some_and(|x| sum.vartime_has_x(&x)) {
+        return true;
+    }
     let (point, identity) = sum.to_affine();
     !identity.declassify() && field_to_scalar::<C>(&point.x).vartime_eq(&r)
 }
