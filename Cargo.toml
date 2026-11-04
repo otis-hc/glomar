@@ -18,7 +18,7 @@ authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 
 [workspace.dependencies]
 getrandom = { version = "0.4", default-features = false }
-glomar = { path = ".", version = "0.1" }
+glomar = { path = ".", version = "0.2" }
 rand = "0.10"
 # Exact: `hpke` uses `rustls::internal`, which has no semver guarantee.
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
@@ -115,7 +115,7 @@ panic = "abort"
 [package]
 name = "glomar"
 description = "Constant-time cryptography in pure Rust, with the ring and aws-lc-rs APIs"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
