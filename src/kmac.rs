@@ -74,17 +74,24 @@ pub static KMAC256: Algorithm = Algorithm {
     wide: true,
 };
 
+/// `Kmac256` is filled to `Kmac128`'s size, as in `digest::State`.
 #[derive(Clone)]
+#[repr(u64)]
 enum State {
     Kmac128(Sponge<RATE_128>),
-    Kmac256(Sponge<RATE_256>),
+    Kmac256 {
+        sponge: Sponge<RATE_256>,
+        _fill: [u8; RATE_128 - RATE_256],
+    },
 }
+
+const _: () = assert!(size_of::<State>() == size_of::<u64>() + size_of::<Sponge<RATE_128>>());
 
 impl State {
     fn update(&mut self, data: &[u8]) {
         match self {
             Self::Kmac128(s) => s.update(data),
-            Self::Kmac256(s) => s.update(data),
+            Self::Kmac256 { sponge, .. } => sponge.update(data),
         }
     }
 
@@ -95,7 +102,7 @@ impl State {
                 right_encode(&mut s, out_bits);
                 XofReader::shake128(&SHAKE128, s.finish(CSHAKE_SUFFIX)).keyed()
             }
-            Self::Kmac256(mut s) => {
+            Self::Kmac256 { sponge: mut s, .. } => {
                 right_encode(&mut s, out_bits);
                 XofReader::shake256(&SHAKE256, s.finish(CSHAKE_SUFFIX)).keyed()
             }
@@ -129,7 +136,10 @@ impl Key {
         scrubbed::<{ stack::KEY }, _>(|| {
             let _dit = crate::platform::dit::enable();
             let state = if algorithm.wide {
-                State::Kmac256(keyed(key_value, customization))
+                State::Kmac256 {
+                    sponge: keyed(key_value, customization),
+                    _fill: [0; _],
+                }
             } else {
                 State::Kmac128(keyed(key_value, customization))
             };

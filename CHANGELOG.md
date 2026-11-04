@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Security
+
+- A dropped HMAC-SHA1 `hmac::Key` or `hmac::Context` no longer leaves
+  key-derived bytes behind. Hash states smaller than SHA3-224's left the rest
+  of `digest::Context` uninitialised, so each move filled it with stale stack,
+  such as SHA-1 schedule words of `K ⊕ ipad`, and `Drop` never wiped it. Every
+  digest and KMAC state now fills its whole size with initialised bytes, with
+  no padding, and a Miri test checks it. SHA-512 now counts message bytes in
+  a `u64`, so it no longer aligns the state to 16 bytes.
+
 ## [0.2.0] - 2026-11-04
 
 ### Added

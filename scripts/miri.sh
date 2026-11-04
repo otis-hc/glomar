@@ -8,6 +8,7 @@ source scripts/lib.sh
 tests=(
     aes::tests polyval:: aead::tests::matches_rustcrypto cipher::tests::matches_rustcrypto
     cmac::tests::matches key_wrap::tests::matches digest::tests::matches_rustcrypto_incrementally
+    digest::tests::states_have_no_uninit_bytes
     keccak:: digest::parallel:: sha1::tests::tiers_agree sha2::tests::tiers_agree chacha:: poly1305::
     mlkem::tests::avx2_matches_portable mldsa::tests::avx2_matches_portable
 )

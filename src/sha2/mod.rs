@@ -286,7 +286,9 @@ impl Sha256 {
 pub(crate) struct Sha512 {
     state: [u64; 8],
     buffer: BlockBuffer<128>,
-    total: u128,
+    /// Bytes, not the §5.1.2 128-bit bit count: a `u128` would align the
+    /// struct to 16 and pad `digest::State`.
+    total: u64,
 }
 
 impl Sha512 {
@@ -301,7 +303,7 @@ impl Sha512 {
     pub(crate) fn update(&mut self, data: &[u8]) {
         self.total = self
             .total
-            .wrapping_add(u128::try_from(data.len()).unwrap_or(u128::MAX));
+            .wrapping_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         let (state, tier) = (&mut self.state, Sha512Tier::get());
         self.buffer
             .update_runs(data, |blocks| sha512_with(tier, state, blocks));
@@ -309,7 +311,7 @@ impl Sha512 {
 
     /// The full 64-byte state; the truncated variants keep a prefix.
     pub(crate) fn finish(mut self) -> [u8; 64] {
-        let bit_len = self.total.wrapping_mul(8);
+        let bit_len = u128::from(self.total).wrapping_mul(8);
         // §5.1.2: 0x80, then zeros up to 112 mod 128, then the 128-bit length.
         let after = self.buffer.len().wrapping_add(1);
         let zeros = if after <= 112 { 112usize } else { 240 }.wrapping_sub(after);

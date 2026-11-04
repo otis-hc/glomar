@@ -278,16 +278,44 @@ algorithm!(
     SHA3_512_RATE
 );
 
+/// The largest variant of [`State`].
+const STATE_LEN: usize = size_of::<Sponge<SHA3_224_RATE>>();
+
+/// Every variant fills [`STATE_LEN`] with initialised bytes: a shorter one
+/// would leave its tail uninitialised, and each move would carry stale stack
+/// (such as the SHA-1 schedule of an HMAC key) into it, past `Drop`. The
+/// `u64` tag leaves no padding before the payload.
 #[derive(Clone)]
+#[repr(u64)]
 enum State {
-    Sha1(Sha1),
-    Sha256(Sha256),
-    Sha512(Sha512),
+    Sha1 {
+        hash: Sha1,
+        _fill: [u8; STATE_LEN - size_of::<Sha1>()],
+    },
+    Sha256 {
+        hash: Sha256,
+        _fill: [u8; STATE_LEN - size_of::<Sha256>()],
+    },
+    Sha512 {
+        hash: Sha512,
+        _fill: [u8; STATE_LEN - size_of::<Sha512>()],
+    },
     Sha3_224(Sponge<SHA3_224_RATE>),
-    Sha3_256(Sponge<SHA3_256_RATE>),
-    Sha3_384(Sponge<SHA3_384_RATE>),
-    Sha3_512(Sponge<SHA3_512_RATE>),
+    Sha3_256 {
+        hash: Sponge<SHA3_256_RATE>,
+        _fill: [u8; STATE_LEN - size_of::<Sponge<SHA3_256_RATE>>()],
+    },
+    Sha3_384 {
+        hash: Sponge<SHA3_384_RATE>,
+        _fill: [u8; STATE_LEN - size_of::<Sponge<SHA3_384_RATE>>()],
+    },
+    Sha3_512 {
+        hash: Sponge<SHA3_512_RATE>,
+        _fill: [u8; STATE_LEN - size_of::<Sponge<SHA3_512_RATE>>()],
+    },
 }
+
+const _: () = assert!(size_of::<State>() == size_of::<u64>() + STATE_LEN);
 
 /// An in-progress hash computation.
 #[derive(Clone)]
@@ -301,17 +329,47 @@ impl Context {
     #[must_use]
     pub const fn new(algorithm: &'static Algorithm) -> Self {
         let state = match algorithm.id {
-            Id::Sha1 => State::Sha1(Sha1::new()),
-            Id::Sha224 => State::Sha256(Sha256::new(sha2::SHA224_IV)),
-            Id::Sha256 => State::Sha256(Sha256::new(sha2::SHA256_IV)),
-            Id::Sha384 => State::Sha512(Sha512::new(sha2::SHA384_IV)),
-            Id::Sha512 => State::Sha512(Sha512::new(sha2::SHA512_IV)),
-            Id::Sha512_224 => State::Sha512(Sha512::new(sha2::SHA512_224_IV)),
-            Id::Sha512_256 => State::Sha512(Sha512::new(sha2::SHA512_256_IV)),
+            Id::Sha1 => State::Sha1 {
+                hash: Sha1::new(),
+                _fill: [0; _],
+            },
+            Id::Sha224 => State::Sha256 {
+                hash: Sha256::new(sha2::SHA224_IV),
+                _fill: [0; _],
+            },
+            Id::Sha256 => State::Sha256 {
+                hash: Sha256::new(sha2::SHA256_IV),
+                _fill: [0; _],
+            },
+            Id::Sha384 => State::Sha512 {
+                hash: Sha512::new(sha2::SHA384_IV),
+                _fill: [0; _],
+            },
+            Id::Sha512 => State::Sha512 {
+                hash: Sha512::new(sha2::SHA512_IV),
+                _fill: [0; _],
+            },
+            Id::Sha512_224 => State::Sha512 {
+                hash: Sha512::new(sha2::SHA512_224_IV),
+                _fill: [0; _],
+            },
+            Id::Sha512_256 => State::Sha512 {
+                hash: Sha512::new(sha2::SHA512_256_IV),
+                _fill: [0; _],
+            },
             Id::Sha3_224 | Id::Keccak224 => State::Sha3_224(Sponge::new()),
-            Id::Sha3_256 | Id::Keccak256 => State::Sha3_256(Sponge::new()),
-            Id::Sha3_384 | Id::Keccak384 => State::Sha3_384(Sponge::new()),
-            Id::Sha3_512 | Id::Keccak512 => State::Sha3_512(Sponge::new()),
+            Id::Sha3_256 | Id::Keccak256 => State::Sha3_256 {
+                hash: Sponge::new(),
+                _fill: [0; _],
+            },
+            Id::Sha3_384 | Id::Keccak384 => State::Sha3_384 {
+                hash: Sponge::new(),
+                _fill: [0; _],
+            },
+            Id::Sha3_512 | Id::Keccak512 => State::Sha3_512 {
+                hash: Sponge::new(),
+                _fill: [0; _],
+            },
         };
         Self { algorithm, state }
     }
@@ -320,13 +378,13 @@ impl Context {
     pub fn update(&mut self, data: &[u8]) {
         let _dit = crate::platform::dit::enable();
         match &mut self.state {
-            State::Sha1(s) => s.update(data),
-            State::Sha256(s) => s.update(data),
-            State::Sha512(s) => s.update(data),
+            State::Sha1 { hash: s, .. } => s.update(data),
+            State::Sha256 { hash: s, .. } => s.update(data),
+            State::Sha512 { hash: s, .. } => s.update(data),
             State::Sha3_224(s) => s.update(data),
-            State::Sha3_256(s) => s.update(data),
-            State::Sha3_384(s) => s.update(data),
-            State::Sha3_512(s) => s.update(data),
+            State::Sha3_256 { hash: s, .. } => s.update(data),
+            State::Sha3_384 { hash: s, .. } => s.update(data),
+            State::Sha3_512 { hash: s, .. } => s.update(data),
         }
     }
 
@@ -340,13 +398,13 @@ impl Context {
             _ => SHA3_SUFFIX,
         };
         match self.state {
-            State::Sha1(s) => copy(&mut value, &s.finish()),
-            State::Sha256(s) => copy(&mut value, &s.finish()),
-            State::Sha512(s) => copy(&mut value, &s.finish()),
+            State::Sha1 { hash: s, .. } => copy(&mut value, &s.finish()),
+            State::Sha256 { hash: s, .. } => copy(&mut value, &s.finish()),
+            State::Sha512 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha3_224(s) => s.finish(sha3_suffix).squeeze(&mut value),
-            State::Sha3_256(s) => s.finish(sha3_suffix).squeeze(&mut value),
-            State::Sha3_384(s) => s.finish(sha3_suffix).squeeze(&mut value),
-            State::Sha3_512(s) => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_256 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_384 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_512 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
         }
         // Bytes past `output_len` are never exposed, but are zeroed so that
         // `Digest` equality and copies do not depend on discarded state.

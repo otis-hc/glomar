@@ -35,6 +35,9 @@ const ZEROS: [u8; 64] = [0; 64];
 #[derive(Clone)]
 pub(crate) struct Sha1 {
     state: [u32; 5],
+    /// Fills the padding after `state`, so that a copy carries no stale
+    /// bytes (see `digest::State`).
+    _fill: u32,
     buffer: BlockBuffer<64>,
     total: u64,
 }
@@ -43,6 +46,7 @@ impl Sha1 {
     pub(crate) const fn new() -> Self {
         Self {
             state: IV,
+            _fill: 0,
             buffer: BlockBuffer::new(),
             total: 0,
         }
