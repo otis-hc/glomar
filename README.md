@@ -14,9 +14,9 @@ Cryptography in pure Rust, behind the same API as
 dependency:
 
 ```toml
-ring = { package = "glomar", version = "0.1" }
+ring = { package = "glomar", version = "0.2" }
 # or
-aws-lc-rs = { package = "glomar", version = "0.1" }
+aws-lc-rs = { package = "glomar", version = "0.2" }
 ```
 
 Code using the algorithms below should keep compiling. A few signatures and
@@ -80,11 +80,12 @@ it before depending on this crate.
 | [`aead`](https://docs.rs/glomar/latest/glomar/aead/) | AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, ChaCha20-Poly1305, XChaCha20-Poly1305, QUIC header protection, OpenSSH's ChaCha20-Poly1305 |
 | [`cipher`](https://docs.rs/glomar/latest/glomar/cipher/), [`chacha`](https://docs.rs/glomar/latest/glomar/chacha/) | AES in CTR, CFB, CBC, ECB and XTS; raw ChaCha20 and XChaCha20 |
 | [`digest`](https://docs.rs/glomar/latest/glomar/digest/) | SHA-1, SHA-2, SHA-3, SHAKE, cSHAKE, TurboSHAKE |
-| [`hmac`](https://docs.rs/glomar/latest/glomar/hmac/), [`cmac`](https://docs.rs/glomar/latest/glomar/cmac/), [`gmac`](https://docs.rs/glomar/latest/glomar/gmac/), [`kmac`](https://docs.rs/glomar/latest/glomar/kmac/), [`poly1305`](https://docs.rs/glomar/latest/glomar/poly1305/) | The MACs they're named after |
+| [`hmac`](https://docs.rs/glomar/latest/glomar/hmac/), [`cmac`](https://docs.rs/glomar/latest/glomar/cmac/), [`gmac`](https://docs.rs/glomar/latest/glomar/gmac/), [`kmac`](https://docs.rs/glomar/latest/glomar/kmac/), [`poly1305`](https://docs.rs/glomar/latest/glomar/poly1305/), [`siphash`](https://docs.rs/glomar/latest/glomar/siphash/) | The MACs and PRF they're named after |
 | [`hkdf`](https://docs.rs/glomar/latest/glomar/hkdf/), [`pbkdf2`](https://docs.rs/glomar/latest/glomar/pbkdf2/), [`kdf`](https://docs.rs/glomar/latest/glomar/kdf/), [`tls_prf`](https://docs.rs/glomar/latest/glomar/tls_prf/) | HKDF, PBKDF2, SP 800-108 and SP 800-56C KDFs, the TLS 1.2 PRF |
 | [`key_wrap`](https://docs.rs/glomar/latest/glomar/key_wrap/) | AES-KW, AES-KWP |
 | [`agreement`](https://docs.rs/glomar/latest/glomar/agreement/) | X25519, X448, ECDH on P-256, P-384, P-521 and secp256k1 |
-| [`signature`](https://docs.rs/glomar/latest/glomar/signature/) | Ed25519, Ed448, ECDSA on the same curves, RSA, ML-DSA, SLH-DSA |
+| [`elligator2`](https://docs.rs/glomar/latest/glomar/elligator2/) | Elligator 2 map and inverse for X25519 public keys |
+| [`signature`](https://docs.rs/glomar/latest/glomar/signature/) | Ed25519, Ed448, Red25519 (I2P), ECDSA on the same curves, RSA, ML-DSA, SLH-DSA |
 | [`rsa`](https://docs.rs/glomar/latest/glomar/rsa/) | PKCS#1 v1.5, PSS, OAEP, key generation |
 | [`kem`](https://docs.rs/glomar/latest/glomar/kem/) | ML-KEM, X-Wing, MLKEM768-P256, MLKEM1024-P384 |
 | [`hpke`](https://docs.rs/glomar/latest/glomar/hpke/) | RFC 9180, with the post-quantum KEMs above |

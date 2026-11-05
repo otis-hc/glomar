@@ -8,7 +8,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
-## [Unreleased]
+## [0.3.0] - 2026-11-05
+
+### Added
+
+- `siphash`: SipHash-2-4, with `Key`, `sign` and `verify`, as I2P's NTCP2 and
+  obfs4 use it to mask frame lengths.
+- `elligator2`: `map` and `inverse` between X25519 public keys and
+  random-looking 32-byte representatives, as RFC 9380 §6.7.1 maps and the
+  Elligator paper inverts. Matches Monocypher's vectors and I2P's
+  ECIES-X25519 encoding. `KeyPair::generate` adds a random component of
+  order 8 to the public key, so representatives look random even over many
+  handshakes, which keys from `agreement` (prime-order subgroup only) do
+  not. Peers agree on the same secret; Java I2P and i2pd accept such keys.
+- `signature::Red25519KeyPair`: I2P's `RedDSA_SHA512_Ed25519` (signature
+  type 11), as its encrypted `LeaseSet2` specification and its routers
+  define it. Keys from a random scalar, a raw scalar or an Ed25519 seed;
+  `blind` and `blind_public_key` for `BLIND_PRIVKEY` and `BLIND_PUBKEY`.
+  The nonce hashes 80 random bytes and the private scalar, so it stays
+  secret if the RNG fails. Signatures verify with `signature::ED25519`. The
+  separate "Red25519" specification page, which hashes with a domain prefix
+  and the message length, is not implemented: no router does.
+- `signature::RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST`, `_SHA384_RAW_DIGEST`
+  and `_SHA512_RAW_DIGEST`: PKCS#1 v1.5 verification over the bare digest,
+  without `DigestInfo`, for I2P's su3 signature types `RSA_SHA256_2048`,
+  `RSA_SHA384_3072` and `RSA_SHA512_4096` (Java's `NONEwithRSA`), which the
+  standard `RSA_PKCS1_*` parameters reject.
+- Monocypher's Elligator 2 vectors, pinned in `tools/vendor.sh`.
+
+### Changed
+
+- **Breaking:** `cpu::backends()` returns an iterator, not a fixed-size
+  array, so new backends no longer change its type.
+- Poly1305 absorbs four blocks at once in AVX2 registers, in 26-bit limbs,
+  for runs of 16 blocks or more; the powers of `r` still come from
+  fiat-crypto. `cpu::poly1305()` reports it, and `cpu::backends()` lists
+  it.
+- Poly1305 loads each block as two words, not byte by byte, and wipes no
+  copy of it per block.
+- ChaCha20 XORs each keystream group from the vector registers straight
+  into the data, and splats the state into lanes once per call, not once
+  per group. Only a short last group goes through a buffer, which is
+  wiped. Under AVX2 and AVX-512 the four-block tail uses VEX encodings.
+- ChaCha20-Poly1305 and XChaCha20-Poly1305 take the Poly1305 key from the
+  same four-block batch as the first three message blocks, not from a
+  block computed on its own.
+- `glomar` and `glomar-rustls` take their version from the workspace, so
+  both release under one number.
+
+### Fixed
+
+- The README's drop-in snippet asks for `glomar` 0.2, not 0.1.
+- `field::pow` (Ed448, X448 and the Weierstrass curves) shifts with
+  `wrapping_shr`. With overflow checks on, a panic path survived for the
+  4-bit windows that 0.2.0 introduced, and `panic-audit` failed to link.
 
 ### Security
 

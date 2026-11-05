@@ -97,6 +97,12 @@ encodings! {
         0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03,
         0x05, 0x00, 0x04, 0x40,
     ]);
+    /// PKCS#1 v1.5 padding around the bare digest, with no `DigestInfo`
+    /// (Java's `NONEwithRSA` over the digest), as I2P signs su3 files.
+    /// Verification only.
+    pub(super) RSA_PKCS1_SHA256_RAW_DIGEST: SHA256, Scheme::Pkcs1(&[]);
+    pub(super) RSA_PKCS1_SHA384_RAW_DIGEST: SHA384, Scheme::Pkcs1(&[]);
+    pub(super) RSA_PKCS1_SHA512_RAW_DIGEST: SHA512, Scheme::Pkcs1(&[]);
     /// PSS padding with SHA-256, MGF1 with SHA-256 and a 32-byte salt.
     pub RSA_PSS_SHA256: SHA256, Scheme::Pss;
     /// PSS padding with SHA-384, MGF1 with SHA-384 and a 48-byte salt.

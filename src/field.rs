@@ -75,9 +75,9 @@ pub(crate) fn pow<F: Field>(x: &F, e: &[u64]) -> F {
     // `None` until the first nonzero window: no squarings of one.
     let mut acc: Option<F> = None;
     for word in e.iter().rev() {
-        for shift in (0..64).step_by(4).rev() {
+        for shift in (0..64u32).step_by(4).rev() {
             acc = acc.map(|a| a.square().square().square().square());
-            let window = usize::try_from((word >> shift) & 0xf).unwrap_or(0);
+            let window = usize::try_from(word.wrapping_shr(shift) & 0xf).unwrap_or(0);
             if let Some(p) = powers.get(window).filter(|_| window != 0) {
                 acc = Some(acc.map_or(*p, |a| a.mul(p)));
             }

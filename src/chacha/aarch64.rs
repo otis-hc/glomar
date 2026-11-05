@@ -3,14 +3,14 @@
 //! shift and SRI (shift right and insert), and the transposition back to
 //! block order uses ZIP1 and ZIP2.
 
-use super::{BLOCK_LEN, blocks, chacha_rounds, quarter_round, xor_blocks};
+use super::{BLOCK_LEN, chacha_rounds, piece, piece_mut, quarter_round, xor_chunks, xor_lanes};
 use crate::platform::cpu;
-use crate::platform::neon::{load_u32, store_u8};
+use crate::platform::neon::{load_u8, load_u32, store_u8};
 use crate::platform::zeroize::overwrite;
 use core::arch::aarch64::{
-    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u32, vreinterpretq_u8_u32, vreinterpretq_u32_u64,
-    vreinterpretq_u64_u32, vshlq_n_u32, vsriq_n_u32, vzip1q_u32, vzip1q_u64, vzip2q_u32,
-    vzip2q_u64,
+    uint32x4_t, vaddq_u32, vdupq_n_u32, veorq_u32, vreinterpretq_u8_u32, vreinterpretq_u32_u8,
+    vreinterpretq_u32_u64, vreinterpretq_u64_u32, vshlq_n_u32, vsriq_n_u32, vzip1q_u32, vzip1q_u64,
+    vzip2q_u32, vzip2q_u64,
 };
 
 type Block = [u8; 16];
@@ -23,13 +23,10 @@ cpu::kernel! { ChaChaNeon =>
 
 #[target_feature(enable = "neon")]
 fn apply4(state: &mut [u32; 16], in_out: &mut [u8]) {
-    xor_blocks(state, in_out, 0, |s| blocks4(s));
-}
-
-#[target_feature(enable = "neon")]
-fn blocks4(state: &[u32; 16]) -> [[u8; BLOCK_LEN]; 4] {
     let offsets = load_u32(&[0, 1, 2, 3]);
-    blocks!(state, 1, splat, offsets, add, xor, rotl, transpose, store1)
+    xor_lanes!(
+        state, in_out, 0, 1, splat, offsets, add, xor, rotl, transpose, load1, store1
+    );
 }
 
 #[target_feature(enable = "neon")]
@@ -69,6 +66,11 @@ fn transpose([a, b, c, d]: [uint32x4_t; 4]) -> [uint32x4_t; 4] {
         zip(vzip1q_u64, ab_hi, cd_hi),
         zip(vzip2q_u64, ab_hi, cd_hi),
     ]
+}
+
+#[target_feature(enable = "neon")]
+fn load1([piece]: &[Block; 1]) -> uint32x4_t {
+    vreinterpretq_u32_u8(load_u8(piece))
 }
 
 #[target_feature(enable = "neon")]

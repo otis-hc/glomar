@@ -220,6 +220,15 @@ impl PrivateKey {
         })
     }
 
+    /// An X25519 key from its 32 raw bytes.
+    pub(crate) fn x25519(raw: &[u8; 32]) -> Self {
+        let mut key = Self::zero(&X25519);
+        if let Some(scalar) = key.scalar.0.first_chunk_mut::<32>() {
+            *scalar = *raw;
+        }
+        key
+    }
+
     const fn zero(algorithm: &'static Algorithm) -> Self {
         Self {
             scalar: Zeroizing([0; MAX_LEN]),

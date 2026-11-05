@@ -4,6 +4,7 @@
 //! |---|---|---|---|
 //! | Ed25519 | RFC 8032 | PKCS#8 v1 and v2, raw seed | |
 //! | Ed448 | RFC 8032 | PKCS#8, raw seed | Empty context |
+//! | Red25519 | I2P sig type 11 | Raw scalar, Ed25519 seed | [`Red25519KeyPair`]; verify with [`ED25519`] |
 //! | ECDSA P-256, P-384, P-521 | FIPS 186-5 | PKCS#8, RFC 5915, raw scalar | Fixed-length (`r \|\| s`) or ASN.1 DER |
 //! | ECDSA secp256k1 | SEC 1 | PKCS#8, RFC 5915, raw scalar | As above; accepts high `s` |
 //! | RSA PKCS#1 v1.5, PSS | RFC 8017 | PKCS#8, PKCS#1, components | See [`crate::rsa`] |
@@ -52,16 +53,18 @@
 mod ecdsa;
 mod eddsa;
 mod pqdsa;
+mod red25519;
 
 pub use crate::rsa::{
     PublicKey as RsaSubjectPublicKey, PublicKeyComponents as RsaPublicKeyComponents,
     RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
     RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY, RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
-    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
-    RSA_PKCS1_3072_8192_SHA384, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512,
-    RSA_PSS_2048_8192_SHA256, RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512, RSA_PSS_SHA256,
-    RSA_PSS_SHA384, RSA_PSS_SHA512, RsaEncoding, RsaParameters, RsaPssSaltLength,
-    RsaSignatureEncoding,
+    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST, RSA_PKCS1_2048_8192_SHA384,
+    RSA_PKCS1_2048_8192_SHA384_RAW_DIGEST, RSA_PKCS1_2048_8192_SHA512,
+    RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST, RSA_PKCS1_3072_8192_SHA384, RSA_PKCS1_SHA256,
+    RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_2048_8192_SHA256, RSA_PSS_2048_8192_SHA384,
+    RSA_PSS_2048_8192_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512, RsaEncoding,
+    RsaParameters, RsaPssSaltLength, RsaSignatureEncoding,
 };
 pub use ecdsa::{
     ECDSA_P256_SHA1_ASN1, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING,
@@ -97,6 +100,7 @@ pub use pqdsa::{
     SLH_DSA_SHAKE_192S_SIGNING, SLH_DSA_SHAKE_256F, SLH_DSA_SHAKE_256F_SIGNING, SLH_DSA_SHAKE_256S,
     SLH_DSA_SHAKE_256S_SIGNING,
 };
+pub use red25519::Red25519KeyPair;
 
 /// An RSA key pair, for signing.
 pub type RsaKeyPair = crate::rsa::KeyPair;

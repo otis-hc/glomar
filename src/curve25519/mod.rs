@@ -3,8 +3,10 @@
 
 pub(crate) mod ed25519;
 pub(crate) mod edwards;
+pub(crate) mod elligator2;
 mod fiat;
 pub(crate) mod field;
+pub(crate) mod red25519;
 pub(crate) mod scalar;
 
 use crate::montgomery;

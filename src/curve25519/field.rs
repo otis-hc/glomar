@@ -9,7 +9,7 @@ use super::fiat::field::{
     fiat_25519_opp, fiat_25519_relax, fiat_25519_selectznz, fiat_25519_sub,
     fiat_25519_tight_field_element as Tight, fiat_25519_to_bytes,
 };
-use crate::platform::ct::{Blinded, Choice, Select, swap_words};
+use crate::platform::ct::{self, Blinded, Choice, Select, swap_words};
 use core::ops::{Add, Mul, Sub};
 
 #[derive(Clone, Copy)]
@@ -114,6 +114,26 @@ impl Fe {
     /// The low bit of the canonical encoding (RFC 8032's "negative").
     pub(crate) const fn sign_bit(self) -> u8 {
         self.to_bytes()[0] & 1
+    }
+
+    /// `self^((p - 1) / 2)`: 1 for a nonzero square, -1 for a non-square, 0 for 0.
+    pub(crate) fn legendre(self) -> Self {
+        self.pow_p58().square().square() * self.square()
+    }
+
+    /// 1 if the represented values are equal.
+    pub(crate) fn ct_eq(self, other: Self) -> Choice {
+        ct::bytes_equal(&self.to_bytes(), &other.to_bytes())
+    }
+
+    /// `self` or `-self`, whichever is at most `(p - 1) / 2`: above it, and
+    /// only then, `2 self mod p` is odd.
+    pub(crate) fn abs(self) -> Self {
+        Self::select(
+            &self,
+            &self.negate(),
+            Choice::from_bit((self + self).sign_bit()),
+        )
     }
 
     /// Equality of the represented values. Variable time: public inputs only.

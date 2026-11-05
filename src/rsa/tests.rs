@@ -449,3 +449,59 @@ fn acvp_primitives() {
         assert!(computed >= 30, "{dir}: {computed} computed");
     }
 }
+
+/// I2P's su3 signatures, made as the `rsa` crate's unprefixed PKCS#1 v1.5
+/// (Java's `NONEwithRSA`) over the digest, verify only without `DigestInfo`.
+#[test]
+fn raw_digest_matches_unprefixed_pkcs1() {
+    use ::rsa::pkcs8::DecodePrivateKey as _;
+    use ::rsa::{Pkcs1v15Sign, RsaPrivateKey};
+    let json = wycheproof(SIG_GEN[2]);
+    let pkcs8 = field(&groups(&json)[0], "privateKeyPkcs8");
+    let theirs = RsaPrivateKey::from_pkcs8_der(&pkcs8).unwrap();
+    let ours = KeyPair::from_pkcs8(&pkcs8).unwrap();
+    let public_key = ours.public_key().as_ref();
+    for (raw, standard, encoding, digest) in [
+        (
+            &RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST,
+            &RSA_PKCS1_2048_8192_SHA256,
+            &RSA_PKCS1_SHA256,
+            &digest::SHA256,
+        ),
+        (
+            &RSA_PKCS1_2048_8192_SHA384_RAW_DIGEST,
+            &RSA_PKCS1_2048_8192_SHA384,
+            &RSA_PKCS1_SHA384,
+            &digest::SHA384,
+        ),
+        (
+            &RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST,
+            &RSA_PKCS1_2048_8192_SHA512,
+            &RSA_PKCS1_SHA512,
+            &digest::SHA512,
+        ),
+    ] {
+        let msg: Vec<u8> = (0..rand::random_range(1..2000))
+            .map(|_| rand::random())
+            .collect();
+        let hash = digest::digest(digest, &msg);
+        let sig = theirs
+            .sign(Pkcs1v15Sign::new_unprefixed(), hash.as_ref())
+            .unwrap();
+
+        let raw = UnparsedPublicKey::new(raw, public_key);
+        assert!(raw.verify(&msg, &sig).is_ok(), "{digest:?}");
+        assert!(raw.verify_digest(&hash, &sig).is_ok(), "{digest:?}");
+        assert!(raw.verify(&msg[1..], &sig).is_err(), "{digest:?}");
+        assert!(
+            UnparsedPublicKey::new(standard, public_key)
+                .verify(&msg, &sig)
+                .is_err()
+        );
+
+        let mut standard_sig = std::vec![0; ours.public_modulus_len()];
+        ours.sign(encoding, &SystemRandom::new(), &msg, &mut standard_sig)
+            .unwrap();
+        assert!(raw.verify(&msg, &standard_sig).is_err(), "{digest:?}");
+    }
+}

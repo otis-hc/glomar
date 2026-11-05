@@ -62,15 +62,30 @@ impl ExpandedSecret {
     }
 
     fn sign_with_prefix(&self, prefix: &[u8; 32], public_key: &[u8; 32], msg: &[u8]) -> [u8; 64] {
-        let mut r_wide = sha512(&[prefix, msg]);
-        let mut r = Scalar::from_bytes_wide(&r_wide);
-        r_wide.zeroize();
-        let big_r = Point::mul_base(r).encode();
-        let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
-        let s = k * self.scalar + r;
-        r.zeroize();
-        concat(big_r, s.to_bytes())
+        sign_with_nonce_hash(&[prefix, msg], self.scalar, public_key, msg)
     }
+
+    /// The secret scalar, which Red25519 takes from an Ed25519 seed.
+    pub(super) const fn scalar(&self) -> Scalar {
+        self.scalar
+    }
+}
+
+/// RFC 8032 §5.1.6 steps 2–6, with `r = SHA-512(nonce_input) mod L`.
+pub(super) fn sign_with_nonce_hash(
+    nonce_input: &[&[u8]],
+    scalar: Scalar,
+    public_key: &[u8; 32],
+    msg: &[u8],
+) -> [u8; 64] {
+    let mut r_wide = sha512(nonce_input);
+    let mut r = Scalar::from_bytes_wide(&r_wide);
+    r_wide.zeroize();
+    let big_r = Point::mul_base(r).encode();
+    let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
+    let s = k * scalar + r;
+    r.zeroize();
+    concat(big_r, s.to_bytes())
 }
 
 impl Drop for ExpandedSecret {

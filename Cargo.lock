@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "glomar"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-rustls"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "glomar",
  "rand",

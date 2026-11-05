@@ -32,6 +32,8 @@ CONCRETE_KEMS_SHA256=2292aa51d2b0e3bfe5f46ae67d945855c6fe8df7792f1e9af3cc7477a7b
 # TurboSHAKE known-answer tests: Section 5 of this RFC.
 TURBOSHAKE=rfc9861
 TURBOSHAKE_SHA256=ce6d2bc42c4f69e435fec1c3f237e100181c35c188fc672736c92d764e65899d
+# Elligator 2 map and inverse vectors, from Monocypher's test suite.
+MONOCYPHER_COMMIT=ee7f34bee15e8fd29846f81d46debfaf7899827e
 
 FIAT_FILES=(
     curve25519_64 curve25519_scalar_64 p448_solinas_64
@@ -228,6 +230,12 @@ sed -n '/^5\.  Test Vectors$/,/^6\.  IANA Considerations$/p' "$turboshake" | sed
     echo
     sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$turboshake" | sed '$d' | cat -s
 } >"$out/vectors/turboshake/NOTICE.md"
+
+fetch LoupVaillant/Monocypher "$MONOCYPHER_COMMIT" monocypher \
+    /tests/gen/vectors/elligator_dir /tests/gen/vectors/elligator_inv /LICENCE.md
+mkdir -p "$out/vectors/monocypher"
+cp "$work/src/monocypher"/{tests/gen/vectors/elligator_dir,tests/gen/vectors/elligator_inv,LICENCE.md} \
+    "$out/vectors/monocypher/"
 
 # The NIST software notice asks to be kept intact with every copy.
 sed -n '/^## License/,/^## Contributions/p' "$work/src/acvp/README.md" | sed '$d' \

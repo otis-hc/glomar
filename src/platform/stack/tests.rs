@@ -445,6 +445,7 @@ fn no_secret_survives_a_call() {
         coverage::signature_doors(&mut scan);
         coverage::rsa_doors(&mut scan);
         coverage::hpke_doors(&mut scan);
+        coverage::i2p_doors(&mut scan);
         scan.finish();
     });
 }

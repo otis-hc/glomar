@@ -1,6 +1,8 @@
-//! Poly1305 (RFC 8439 §2.5), a one-time authenticator, on fiat-crypto's
-//! verified arithmetic modulo `2^130 - 5`. Neither `ring` nor `aws-lc-rs`
-//! exposes it.
+//! Poly1305 (RFC 8439 §2.5), a one-time authenticator. Neither `ring` nor
+//! `aws-lc-rs` exposes it.
+//!
+//! The arithmetic modulo `2^130 - 5` is fiat-crypto's, verified; with AVX2,
+//! long inputs run four blocks at once in hand-written vector arithmetic.
 //!
 //! **A key authenticates one message.** Two tags under the same key reveal
 //! it, and with it forgeries of any message. [`Key`] is consumed by
@@ -21,13 +23,15 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
 
 use crate::error::Unspecified;
 use crate::fiat::poly1305::{
-    fiat_poly1305_add, fiat_poly1305_carry_mul, fiat_poly1305_from_bytes,
-    fiat_poly1305_loose_field_element as Loose, fiat_poly1305_relax,
-    fiat_poly1305_tight_field_element as Tight, fiat_poly1305_to_bytes,
+    fiat_poly1305_add, fiat_poly1305_carry_mul, fiat_poly1305_loose_field_element as Loose,
+    fiat_poly1305_relax, fiat_poly1305_tight_field_element as Tight, fiat_poly1305_to_bytes,
 };
+use crate::platform::cpu::Poly1305Tier;
 use crate::platform::ct;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::overwrite;
@@ -38,6 +42,12 @@ pub const KEY_LEN: usize = 32;
 
 /// The tag length in bytes.
 pub const TAG_LEN: usize = 16;
+
+type Block = [u8; TAG_LEN];
+
+/// Fewer blocks than this cost more to vectorise, with the powers of `r`
+/// to compute and the lanes to sum, than they save.
+const WIDE_MIN_BLOCKS: usize = 16;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
 pub struct Key([u8; KEY_LEN]);
@@ -199,14 +209,11 @@ impl Poly1305 {
             .map_or([0; 2], |[r, s]| {
                 [u128::from_le_bytes(*r), u128::from_le_bytes(*s)]
             });
-        let mut r_bytes = [0; 17];
-        r_bytes[..16]
-            .copy_from_slice(&(r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff).to_le_bytes());
-        let mut tight = Tight([0; 3]);
-        fiat_poly1305_from_bytes(&mut tight, &r_bytes);
+        let mut r_bytes = (r & 0x0fff_fffc_0fff_fffc_0fff_fffc_0fff_ffff).to_le_bytes();
+        let mut tight = tight(&r_bytes, 0);
         let mut r = Loose([0; 3]);
         fiat_poly1305_relax(&mut r, &tight);
-        overwrite(&mut r_bytes, [0; 17]);
+        overwrite(&mut r_bytes, [0; 16]);
         overwrite(&mut tight.0, [0; 3]);
         Self {
             r,
@@ -217,7 +224,11 @@ impl Poly1305 {
         }
     }
 
-    pub(crate) fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.update_with(Poly1305Tier::get(), data);
+    }
+
+    fn update_with(&mut self, tier: Poly1305Tier, mut data: &[u8]) {
         if self.buffered != 0 {
             let free = self.buffer.get_mut(self.buffered..).unwrap_or_default();
             let n = free.len().min(data.len());
@@ -232,7 +243,7 @@ impl Poly1305 {
             self.absorb_buffer();
         }
         let (blocks, tail) = data.as_chunks::<16>();
-        for block in blocks {
+        for block in self.absorb_wide(tier, blocks) {
             self.absorb(block, 1);
         }
         for (b, t) in self.buffer.iter_mut().zip(tail) {
@@ -281,20 +292,41 @@ impl Poly1305 {
         self.buffered = 0;
     }
 
+    /// Absorbs as many groups of four blocks as `tier` takes at once, and
+    /// returns the blocks left.
+    fn absorb_wide<'a>(&mut self, tier: Poly1305Tier, blocks: &'a [Block]) -> &'a [Block] {
+        match tier {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Poly1305Tier::Poly1305Avx2(t) if blocks.len() >= WIDE_MIN_BLOCKS => {
+                let (groups, rest) = blocks.as_chunks::<4>();
+                x86::absorb(t, &mut self.h, &self.r, groups);
+                rest
+            }
+            _ => blocks,
+        }
+    }
+
     /// `h = (h + block + top * 2^128) * r`.
-    fn absorb(&mut self, block: &[u8; 16], top: u8) {
-        let mut bytes = [0; 17];
-        bytes[..16].copy_from_slice(block);
-        bytes[16] = top;
-        let mut m = Tight([0; 3]);
-        fiat_poly1305_from_bytes(&mut m, &bytes);
+    fn absorb(&mut self, block: &Block, top: u8) {
+        let mut m = tight(block, top);
         let mut sum = Loose([0; 3]);
         fiat_poly1305_add(&mut sum, &self.h, &m);
         fiat_poly1305_carry_mul(&mut self.h, &sum, &self.r);
-        overwrite(&mut bytes, [0; 17]);
         overwrite(&mut m.0, [0; 3]);
         overwrite(&mut sum.0, [0; 3]);
     }
+}
+
+/// `block + top * 2^128` in fiat's 44, 43 and 43-bit limbs: what
+/// `fiat_poly1305_from_bytes` returns, from two loads rather than 17.
+fn tight(block: &Block, top: u8) -> Tight {
+    let word = |b: Option<&[u8; 8]>| u64::from_le_bytes(*b.unwrap_or(&[0; 8]));
+    let (lo, hi) = (word(block.first_chunk()), word(block.last_chunk()));
+    Tight([
+        lo & ((1 << 44) - 1),
+        (lo >> 44 | hi << 20) & ((1 << 43) - 1),
+        hi >> 23 | u64::from(top) << 41,
+    ])
 }
 
 impl Drop for Poly1305 {

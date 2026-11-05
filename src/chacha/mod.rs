@@ -40,7 +40,7 @@ mod x86;
 use crate::error::Unspecified;
 use crate::platform::cpu::ChaChaTier;
 use crate::platform::stack::{self, scrubbed};
-use crate::platform::zeroize::overwrite;
+use crate::platform::zeroize::{Zeroize, overwrite};
 
 /// One quarter round (RFC 8439 §2.1) on words `a`, `b`, `c` and `d` of
 /// `$x`, from the lane operations `$add`, `$xor` and `$rotl!(v, n)`.
@@ -78,39 +78,76 @@ macro_rules! chacha_rounds {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 use chacha_rounds;
 
-/// `4 * $lanes` keystream blocks from `$state`, the block counter (word 12)
-/// stepping by `$offsets` across 32-bit lanes.
+/// XORs `$in_out` with the keystream of `$state`, `4 * $lanes` blocks at a
+/// time (a block per 32-bit lane) while more than `$min` bytes remain, and
+/// returns the rest. The keystream goes from registers straight into
+/// `$in_out`; `$load` and `$store` move one 16-byte piece per 128-bit lane.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-macro_rules! blocks {
-    ($state:expr, $lanes:literal, $splat:path, $offsets:expr, $add:path, $xor:path, $rotl:ident, $transpose:path, $store:path) => {{
-        let mut input = (*$state).map(|w| $splat(w.cast_signed()));
+macro_rules! xor_lanes {
+    ($state:expr, $in_out:expr, $min:expr, $lanes:literal, $splat:path, $offsets:expr,
+     $add:path, $xor:path, $rotl:ident, $transpose:path, $load:path, $store:path) => {{
+        let state: &mut [u32; 16] = $state;
+        let mut input = state.map(|w| $splat(w.cast_signed()));
         input[12] = $add(input[12], $offsets);
-        let mut x = input;
-        chacha_rounds!(x, $add, $xor, $rotl);
-        let mut out = [[0; BLOCK_LEN]; 4 * $lanes];
-        let (x_rows, input_rows) = (x.as_chunks::<4>().0, input.as_chunks::<4>().0);
-        for (g, ([a, b, c, d], [ia, ib, ic, id])) in
-            (0..x_rows.len()).zip(x_rows.iter().zip(input_rows))
-        {
-            let words = [$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)];
-            let rows = $transpose(words).map(|row| $store(row));
-            for (lane, quad) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                for (block, row) in quad.iter_mut().zip(&rows) {
-                    if let (Some(dst), Some(src)) =
-                        (block.as_chunks_mut::<16>().0.get_mut(g), row.get(lane))
-                    {
-                        *dst = *src;
+        let step = $splat(4 * $lanes);
+        let rest = xor_chunks::<{ 4 * BLOCK_LEN * $lanes }>(state, $in_out, $min, |chunk| {
+            let mut x = input;
+            chacha_rounds!(x, $add, $xor, $rotl);
+            // Lane `l` of row `r` of word group `g` is bytes `16g..16g + 16`
+            // of block `4l + r`.
+            let lanes = chunk.as_chunks_mut::<{ 4 * BLOCK_LEN }>().0;
+            let (x_rows, input_rows) = (x.as_chunks::<4>().0, input.as_chunks::<4>().0);
+            for (g, ([a, b, c, d], [ia, ib, ic, id])) in
+                (0..x_rows.len()).zip(x_rows.iter().zip(input_rows))
+            {
+                let rows = $transpose([$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)]);
+                for (r, row) in (0..rows.len()).zip(rows) {
+                    let mut data = [[0; 16]; $lanes];
+                    for (d, lane) in data.iter_mut().zip(lanes.iter()) {
+                        if let Some(piece) = piece(lane, r, g) {
+                            *d = *piece;
+                        }
+                    }
+                    let out = $store($xor($load(&data), row));
+                    for (o, lane) in out.iter().zip(lanes.iter_mut()) {
+                        if let Some(piece) = piece_mut(lane, r, g) {
+                            *piece = *o;
+                        }
                     }
                 }
             }
-        }
-        overwrite(&mut x, [$splat(0); 16]);
+            overwrite(&mut x, [$splat(0); 16]);
+            input[12] = $add(input[12], step);
+        });
         overwrite(&mut input, [$splat(0); 16]);
-        out
+        rest
     }};
 }
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-use blocks;
+use xor_lanes;
+
+/// Bytes `16g..16g + 16` of block `r` of `blocks`.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+fn piece(blocks: &[u8; 4 * BLOCK_LEN], r: usize, g: usize) -> Option<&[u8; 16]> {
+    blocks
+        .as_chunks::<BLOCK_LEN>()
+        .0
+        .get(r)?
+        .as_chunks()
+        .0
+        .get(g)
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+fn piece_mut(blocks: &mut [u8; 4 * BLOCK_LEN], r: usize, g: usize) -> Option<&mut [u8; 16]> {
+    blocks
+        .as_chunks_mut::<BLOCK_LEN>()
+        .0
+        .get_mut(r)?
+        .as_chunks_mut()
+        .0
+        .get_mut(g)
+}
 
 const fn add(a: u32, b: u32) -> u32 {
     a.wrapping_add(b)
@@ -286,29 +323,47 @@ fn apply_keystream_with(tier: ChaChaTier, state: &mut [u32; 16], in_out: &mut [u
         #[cfg(target_arch = "aarch64")]
         ChaChaTier::ChaChaNeon(t) => aarch64::apply_neon(t, state, in_out),
         ChaChaTier::SoftChaCha(_) => {
-            xor_blocks(state, in_out, 0, |s| [block(s)]);
+            let mut s = *state;
+            xor_chunks::<BLOCK_LEN>(state, in_out, 0, |chunk| {
+                let mut keystream = block(&s);
+                for (b, k) in chunk.iter_mut().zip(&keystream) {
+                    *b ^= k;
+                }
+                overwrite(&mut keystream, [0; BLOCK_LEN]);
+                s[12] = s[12].wrapping_add(1);
+            });
+            overwrite(&mut s, [0; 16]);
         }
     }
 }
 
-/// XORs `N` keystream blocks at a time from `blocks` into `in_out` while
-/// more than `min` bytes remain, and returns the rest. The last group may be
-/// partial; the counter advances by the blocks it used.
-fn xor_blocks<'a, const N: usize>(
+/// Runs `xor`, which XORs `N` bytes with the keystream and moves its own
+/// counter on by `N / 64` blocks, over `in_out` while more than `min` bytes
+/// remain, and returns the rest. A short last chunk goes through a buffer,
+/// wiped after. The counter advances by the blocks used.
+fn xor_chunks<'a, const N: usize>(
     state: &mut [u32; 16],
     mut in_out: &'a mut [u8],
     min: usize,
-    blocks: impl Fn(&[u32; 16]) -> [[u8; BLOCK_LEN]; N],
+    mut xor: impl FnMut(&mut [u8; N]),
 ) -> &'a mut [u8] {
     while in_out.len() > min {
-        let mut keystream = blocks(state);
-        let len = in_out.len().min(size_of::<[[u8; BLOCK_LEN]; N]>());
+        let len = in_out.len().min(N);
         let (chunk, rest) = core::mem::take(&mut in_out).split_at_mut(len);
-        for (b, k) in chunk.iter_mut().zip(keystream.as_flattened()) {
-            *b ^= k;
+        if let Ok(chunk) = <&mut [u8; N]>::try_from(&mut *chunk) {
+            xor(chunk);
+        } else {
+            let mut buffer = [0; N];
+            for (b, c) in buffer.iter_mut().zip(chunk.iter()) {
+                *b = *c;
+            }
+            xor(&mut buffer);
+            for (c, b) in chunk.iter_mut().zip(buffer.iter()) {
+                *c = *b;
+            }
+            buffer.zeroize();
         }
-        overwrite(&mut keystream, [[0; BLOCK_LEN]; N]);
-        // The blocks used, not `N`: a later call continues the keystream.
+        // The blocks used, not `N / 64`: a later call continues the keystream.
         let used = u32::try_from(len.div_ceil(BLOCK_LEN)).unwrap_or_default();
         state[12] = state[12].wrapping_add(used);
         in_out = rest;

@@ -12,7 +12,7 @@ use glomar::digest::{self, Context, ParallelXofContext, XofContext};
 use glomar::error::Unspecified;
 use glomar::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
 use glomar::rand::SystemRandom;
-use glomar::{cmac, constant_time, gmac, iv, kmac};
+use glomar::{cmac, constant_time, gmac, iv, kmac, siphash};
 use glomar::{hkdf, hmac, pbkdf2};
 
 pub(super) fn exercise_digest() {
@@ -408,6 +408,17 @@ fn streaming_cipher(
 
 pub(super) fn exercise_mac_and_wrap() {
     let data = [0x5au8; 300];
+    if let Ok(key) = siphash::Key::new(opaque_len(&data, siphash::KEY_LEN)) {
+        debug(&key);
+        let tag = siphash::sign(&key, opaque_slice(&data));
+        debug(&tag);
+        let _ = black_box(siphash::verify(
+            &key,
+            opaque_slice(&data),
+            opaque_len(&data, 8),
+        ));
+        let _ = black_box(tag.as_ref().len());
+    }
     for algorithm in [cmac::AES_128, cmac::AES_192, cmac::AES_256] {
         if let Ok(key) = cmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
             debug(&key);

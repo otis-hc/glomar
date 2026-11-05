@@ -41,9 +41,11 @@
 //! | Encrypt without authenticating | [`cipher`], [`chacha`] |
 //! | Hash, or stretch output with an XOF | [`digest`] |
 //! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`poly1305`] |
+//! | Keyed short-input hash (`SipHash`) | [`siphash`] |
 //! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`] |
 //! | Wrap keys | [`key_wrap`] |
 //! | Agree on a secret | [`agreement`], [`kem`] for post-quantum |
+//! | Hide X25519 keys as random bytes | [`elligator2`] |
 //! | Sign and verify | [`signature`], [`rsa`] |
 //! | Encrypt with RSA | [`rsa`] |
 //! | Get random bytes | [`rand`] |
@@ -51,10 +53,10 @@
 //!
 //! Most of this follows both crates. Some modules have only one model:
 //! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
-//! `aws-lc-rs`, and neither has [`chacha`], [`gmac`], [`hpke`], [`kmac`] or
-//! [`poly1305`]. Inside the shared modules, the additions are
-//! XChaCha20-Poly1305, cSHAKE, `TurboSHAKE`, parallel SHAKE, X448, ECDH on
-//! secp256k1, Ed448, SLH-DSA and the hybrid KEMs.
+//! `aws-lc-rs`, and neither has [`chacha`], [`elligator2`], [`gmac`],
+//! [`hpke`], [`kmac`], [`poly1305`] or [`siphash`]. Inside the shared modules,
+//! the additions are XChaCha20-Poly1305, cSHAKE, `TurboSHAKE`, parallel SHAKE,
+//! X448, ECDH on secp256k1, Ed448, Red25519, SLH-DSA and the hybrid KEMs.
 //!
 //! # Hashes in each MAC and KDF
 //!
@@ -179,6 +181,7 @@ pub mod cmac;
 pub mod constant_time;
 pub mod cpu;
 pub mod digest;
+pub mod elligator2;
 pub mod encoding;
 pub mod error;
 pub mod gmac;
@@ -197,6 +200,7 @@ pub mod poly1305;
 pub mod rand;
 pub mod rsa;
 pub mod signature;
+pub mod siphash;
 pub mod tls_prf;
 
 // The primitives behind them.

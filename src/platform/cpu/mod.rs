@@ -158,9 +158,9 @@ macro_rules! families {
             )+
 
             /// Every primitive above with its backend, for logs and diagnostics.
-            #[must_use]
-            pub fn backends() -> [(&'static str, Backend); 10] {
-                [$(($label, $report()),)+]
+            /// More primitives may appear in any release.
+            pub fn backends() -> impl Iterator<Item = (&'static str, Backend)> {
+                [$(($label, $report()),)+].into_iter()
             }
         }
 
@@ -445,6 +445,14 @@ families!($
         ChaChaNeon: arm ["neon"] "Advanced SIMD" Extension;
         // One block at a time.
         _ => SoftChaCha "portable";
+    }
+
+    /// Poly1305.
+    Poly1305Tier poly1305 "Poly1305" [x86] {
+        /// Four blocks in 256-bit registers, in 26-bit limbs.
+        Poly1305Avx2: x86 ["avx2"] "AVX2" Extension;
+        // fiat-crypto's 64-bit arithmetic, one block at a time.
+        _ => SoftPoly1305 "portable";
     }
 
     /// SHA-1.

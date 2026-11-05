@@ -123,6 +123,9 @@ c1df29dfde7f009273577f98f2a47a1ab303c5c6e547e2fe2485385cf1c1c1e4  ./concrete-hyb
 54ef68a779b6cda5b9853ca90355999a17a6157bf2eb8cb79f8c6f1fd1c120d7  ./hpke-pq/CONTRIBUTING.md
 f2d139fc36f558a45f0ec2410e79edea167322fb4623173e493b8d75393f1ebf  ./hpke-pq/LICENSE.md
 35c59f4a0132e5631e50ac039d8ca3a72e99f5e92dfd94d45338d6ae243f613c  ./hpke-pq/test-vectors.json
+41ff36956dd3a8775e064f5ff300f940d2872adc8c34e0be8b9356b1cecc3ae8  ./monocypher/elligator_dir
+8d4d40f67334492e9295ce74cc033e4ae8f95eb8ad5397e36987aeb3f8087473  ./monocypher/elligator_inv
+e7a7f01d32877e150d527cf5510bddac12ab3eb6bdc3d25c104b48eb9426e61d  ./monocypher/LICENCE.md
 f10ea3b2ead7a05a1ab44990dc24e90a17e06b75af092af4b782e327c8c9435e  ./rsa-guidance/draft-irtf-cfrg-rsa-guidance-08-appendix-b.txt
 1fc7a6440edec36bea9a9345ec9ce3b65ce05bd11b482bb0eb002d013b62589e  ./rsa-guidance/NOTICE.md
 3f7fb9a9ba09b6c6ed7d85be2473789692b06e06618c43577b5716fe8929e692  ./turboshake/NOTICE.md

@@ -12,8 +12,8 @@ use glomar::encoding::{
 use glomar::rand::{SecureRandom, SystemRandom};
 use glomar::rsa;
 use glomar::signature::{
-    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, RsaKeyPair,
-    RsaPssSaltLength,
+    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, Red25519KeyPair,
+    RsaKeyPair, RsaPssSaltLength,
 };
 
 pub(super) fn exercise_agreement() {
@@ -88,6 +88,8 @@ pub(super) fn exercise_signature() {
     eddsa::<Ed25519KeyPair>(&signature::ED25519);
     eddsa::<Ed448KeyPair>(&signature::ED448);
     eddsa_seeds();
+    red25519();
+    elligator2();
 
     for alg in [
         &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -174,6 +176,9 @@ pub(super) fn exercise_rsa() {
         &signature::RSA_PKCS1_2048_8192_SHA384,
         &signature::RSA_PKCS1_2048_8192_SHA512,
         &signature::RSA_PKCS1_3072_8192_SHA384,
+        &signature::RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST,
+        &signature::RSA_PKCS1_2048_8192_SHA384_RAW_DIGEST,
+        &signature::RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST,
         &signature::RSA_PSS_2048_8192_SHA256,
         &signature::RSA_PSS_2048_8192_SHA384,
         &signature::RSA_PSS_2048_8192_SHA512,
@@ -408,6 +413,43 @@ fn eddsa<K: EdKeyPair<PublicKey = signature::PublicKey>>(
     // Malformed keys and signatures of any length.
     let bad = signature::UnparsedPublicKey::new(algorithm, opaque_slice(&junk));
     let _ = black_box(bad.verify(opaque_slice(&junk), opaque_slice(&junk)));
+}
+
+fn red25519() {
+    let junk = [0x5au8; 300];
+    let alpha = black_box(&[0x5a; 64]);
+    for key_pair in [
+        Red25519KeyPair::generate().ok(),
+        Red25519KeyPair::from_private_key(opaque_len(&junk, 32)).ok(),
+        Red25519KeyPair::from_ed25519_seed(opaque_len(&junk, 32)).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        debug(&key_pair);
+        if let Ok(bytes) = key_pair.private_key_bytes() {
+            let _ = black_box(bytes.as_ref().len());
+        }
+        let _ = black_box(key_pair.sign(opaque_slice(&junk)).as_ref().len());
+        if let Ok(blinded) = key_pair.blind(alpha) {
+            let _ = black_box(blinded.public_key().as_ref().len());
+        }
+        let public_key = key_pair.public_key().as_ref();
+        if let Ok(blinded) = Red25519KeyPair::blind_public_key(black_box(public_key), alpha) {
+            debug(&blinded);
+        }
+    }
+    let _ = black_box(Red25519KeyPair::blind_public_key(opaque_slice(&junk), alpha).is_ok());
+}
+
+fn elligator2() {
+    if let Ok(key_pair) = glomar::elligator2::KeyPair::generate() {
+        debug(&key_pair);
+        let _ = black_box(key_pair.representative);
+    }
+    let representative = black_box(&[0x5a; glomar::elligator2::LEN]);
+    let public_key = glomar::elligator2::map(representative);
+    let _ = black_box(glomar::elligator2::inverse(black_box(&public_key)).is_ok());
 }
 
 /// What the `EdDSA` key pairs don't share: seeds, and their own constructors.

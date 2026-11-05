@@ -4,9 +4,10 @@
 //! into PSHUFB for 8 and 16 bits, and into VPROLD on AVX-512.
 //!
 //! Back in block order, each group of four words is transposed with in-lane
-//! unpacks only, so 128-bit lane `l` of transposed row `r` is block `4l + r`.
+//! unpacks only, so 128-bit lane `l` of transposed row `r` is block `4l + r`,
+//! and each 16-byte piece of it goes straight into the data.
 
-use super::{BLOCK_LEN, blocks, chacha_rounds, quarter_round, xor_blocks};
+use super::{BLOCK_LEN, chacha_rounds, piece, piece_mut, quarter_round, xor_chunks, xor_lanes};
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_or_si128, _mm_set1_epi32, _mm_setr_epi32,
@@ -18,7 +19,7 @@ use crate::platform::simd::arch::{
     _mm512_srli_epi32, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi32,
     _mm512_unpacklo_epi64, _mm512_xor_si512,
 };
-use crate::platform::simd::{store128, store256, store512};
+use crate::platform::simd::{load128, load256, load512, store128, store256, store512};
 use crate::platform::zeroize::overwrite;
 
 type Block = [u8; 16];
@@ -44,63 +45,11 @@ cpu::kernel! { ChaChaSsse3 =>
 /// Sixteen blocks at a time while more than eight remain, then narrower.
 #[target_feature(enable = "avx512f")]
 fn apply16(state: &mut [u32; 16], in_out: &mut [u8]) {
-    let rest = xor_blocks(state, in_out, size_of::<[[u8; BLOCK_LEN]; 8]>(), |s| {
-        blocks16(s)
-    });
-    apply8(state, rest);
-}
-
-/// Eight blocks at a time while more than four remain, then four.
-#[target_feature(enable = "avx2")]
-fn apply8(state: &mut [u32; 16], in_out: &mut [u8]) {
-    let rest = xor_blocks(state, in_out, size_of::<[[u8; BLOCK_LEN]; 4]>(), |s| {
-        blocks8(s)
-    });
-    apply4(state, rest);
-}
-
-#[target_feature(enable = "ssse3")]
-fn apply4(state: &mut [u32; 16], in_out: &mut [u8]) {
-    xor_blocks(state, in_out, 0, |s| blocks4(s));
-}
-
-#[target_feature(enable = "ssse3")]
-fn blocks4(state: &[u32; 16]) -> [[u8; BLOCK_LEN]; 4] {
-    let offsets = _mm_setr_epi32(0, 1, 2, 3);
-    blocks!(
-        state,
-        1,
-        _mm_set1_epi32,
-        offsets,
-        add128,
-        xor128,
-        rotl128,
-        transpose128,
-        store1
-    )
-}
-
-#[target_feature(enable = "avx2")]
-fn blocks8(state: &[u32; 16]) -> [[u8; BLOCK_LEN]; 8] {
-    let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-    blocks!(
-        state,
-        2,
-        _mm256_set1_epi32,
-        offsets,
-        add256,
-        xor256,
-        rotl256,
-        transpose256,
-        store256
-    )
-}
-
-#[target_feature(enable = "avx512f")]
-fn blocks16(state: &[u32; 16]) -> [[u8; BLOCK_LEN]; 16] {
     let offsets = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-    blocks!(
+    let rest = xor_lanes!(
         state,
+        in_out,
+        size_of::<[[u8; BLOCK_LEN]; 8]>(),
         4,
         _mm512_set1_epi32,
         offsets,
@@ -108,9 +57,59 @@ fn blocks16(state: &[u32; 16]) -> [[u8; BLOCK_LEN]; 16] {
         xor512,
         rotl512,
         transpose512,
+        load512,
         store512
-    )
+    );
+    apply8(state, rest);
 }
+
+/// Eight blocks at a time while more than four remain, then four.
+#[target_feature(enable = "avx2")]
+fn apply8(state: &mut [u32; 16], in_out: &mut [u8]) {
+    let offsets = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    let rest = xor_lanes!(
+        state,
+        in_out,
+        size_of::<[[u8; BLOCK_LEN]; 4]>(),
+        2,
+        _mm256_set1_epi32,
+        offsets,
+        add256,
+        xor256,
+        rotl256,
+        transpose256,
+        load256,
+        store256
+    );
+    apply4_vex(state, rest);
+}
+
+/// Four blocks at a time: in SSE encodings for the SSSE3 tier, and in VEX
+/// ones, which need no register copies, under the wider tiers.
+macro_rules! apply4 {
+    ($name:ident, $feature:literal) => {
+        #[target_feature(enable = $feature)]
+        fn $name(state: &mut [u32; 16], in_out: &mut [u8]) {
+            let offsets = _mm_setr_epi32(0, 1, 2, 3);
+            xor_lanes!(
+                state,
+                in_out,
+                0,
+                1,
+                _mm_set1_epi32,
+                offsets,
+                add128,
+                xor128,
+                rotl128,
+                transpose128,
+                load1,
+                store1
+            );
+        }
+    };
+}
+apply4!(apply4, "ssse3");
+apply4!(apply4_vex, "avx2");
 
 #[target_feature(enable = "ssse3")]
 fn add128(a: __m128i, b: __m128i) -> __m128i {
@@ -141,6 +140,11 @@ fn transpose128([a, b, c, d]: [__m128i; 4]) -> [__m128i; 4] {
         _mm_unpacklo_epi64(ab_hi, cd_hi),
         _mm_unpackhi_epi64(ab_hi, cd_hi),
     ]
+}
+
+#[target_feature(enable = "ssse3")]
+fn load1([piece]: &[Block; 1]) -> __m128i {
+    load128(piece)
 }
 
 #[target_feature(enable = "ssse3")]

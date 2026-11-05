@@ -16,12 +16,13 @@
 
 use super::registers;
 
-/// One step of a context (key setup, update), Poly1305, GMAC, key wrapping,
-/// QUIC header protection.
+/// One step of a context (key setup, update), Poly1305, GMAC, `SipHash`, key
+/// wrapping, QUIC header protection.
 pub(crate) const SMALL_OP: usize = 4 << 10;
 /// AES modes: AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC.
 pub(crate) const AES_OP: usize = 5 << 10;
-/// Other symmetric operations: HMAC, KMAC, `ChaCha20`, GCM-SIV, XTS.
+/// Other symmetric operations: HMAC, KMAC, `ChaCha20`, GCM-SIV, XTS; and
+/// Elligator 2.
 pub(crate) const OP: usize = 8 << 10;
 /// `ChaCha20-Poly1305` seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;

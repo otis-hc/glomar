@@ -18,32 +18,56 @@ fn rfc8439() {
     );
 }
 
-/// Agrees with `RustCrypto` on random messages fed in random pieces;
-/// `verify` accepts the tag and rejects any other.
+/// Agrees with `RustCrypto` on random messages fed in random pieces, short
+/// ones through the buffer and long ones vectorised, on every tier; `verify`
+/// accepts the tag and rejects any other.
 #[test]
 fn matches_rustcrypto() {
-    for _ in 0..64 {
+    let tiers = Poly1305Tier::available();
+    for _ in 0..if cfg!(miri) { 4 } else { 64 } {
         let key: [u8; KEY_LEN] = rand::random();
-        let msg: Vec<u8> = (0..rand::random_range(0..300))
+        let msg: Vec<u8> = (0..rand::random_range(0..1200))
             .map(|_| rand::random())
             .collect();
         let expected = ::poly1305::Poly1305::new_from_slice(&key)
             .unwrap()
             .compute_unpadded(&msg);
 
-        let mut context = Context::with_key(Key::new(&key).unwrap());
-        let mut rest = msg.as_slice();
-        while !rest.is_empty() {
-            let (piece, tail) = rest.split_at(rand::random_range(0..=rest.len().min(40)));
-            context.update(piece);
-            rest = tail;
+        for tier in &tiers {
+            let mut mac = Poly1305::new(&key);
+            let mut rest = msg.as_slice();
+            while !rest.is_empty() {
+                let max = if rand::random() {
+                    40.min(rest.len())
+                } else {
+                    rest.len()
+                };
+                let (piece, tail) = rest.split_at(rand::random_range(0..=max));
+                mac.update_with(*tier, piece);
+                rest = tail;
+            }
+            assert_eq!(mac.finish(), expected.as_slice(), "len {}", msg.len());
         }
-        let tag = context.sign();
-        assert_eq!(tag.as_ref(), expected.as_slice());
 
+        let tag = sign(Key::new(&key).unwrap(), &msg);
+        assert_eq!(tag.as_ref(), expected.as_slice());
         assert!(verify(Key::new(&key).unwrap(), &msg, tag.as_ref()).is_ok());
         let mut forged = tag.as_ref().to_vec();
         forged[rand::random_range(0..TAG_LEN)] ^= 1 << rand::random_range(0..8);
         assert!(verify(Key::new(&key).unwrap(), &msg, &forged).is_err());
+    }
+}
+
+/// `tight` loads what fiat's `from_bytes` does.
+#[test]
+fn tight_matches_fiat() {
+    for _ in 0..64 {
+        let (block, top): (Block, u8) = (rand::random(), rand::random_range(0..=1));
+        let mut bytes = [0; 17];
+        bytes[..16].copy_from_slice(&block);
+        bytes[16] = top;
+        let mut expected = Tight([0; 3]);
+        crate::fiat::poly1305::fiat_poly1305_from_bytes(&mut expected, &bytes);
+        assert_eq!(tight(&block, top).0, expected.0);
     }
 }

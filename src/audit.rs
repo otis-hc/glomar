@@ -310,7 +310,8 @@ fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let _ = chacha::chacha20(key, nonce, 7, data.get_mut(..len).unwrap_or_default());
     }
     fold(&mut out, &data);
-    for len in [0, 1, 15, 16, 17, 77] {
+    // 1100 bytes reach the four-block kernels.
+    for len in [0, 1, 15, 16, 17, 77, 1100] {
         if let Ok(k) = poly1305::Key::new(key) {
             let tag = poly1305::sign(k, data.get(..len).unwrap_or_default());
             let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[32..48]);

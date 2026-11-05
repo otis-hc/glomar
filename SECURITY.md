@@ -472,9 +472,9 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305, GMAC, key wrapping, QUIC header protection | 4 KiB |
+| A context's key setup and update, Poly1305, GMAC, SipHash, key wrapping, QUIC header protection | 4 KiB |
 | AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC | 5 KiB |
-| HMAC, KMAC, ChaCha20, GCM-SIV, XTS | 8 KiB |
+| HMAC, KMAC, ChaCha20, GCM-SIV, XTS, Elligator 2 | 8 KiB |
 | ChaCha20-Poly1305, HKDF output | 9 KiB |
 | Key setup, loading, export and derivation, random bytes | 24 KiB |
 | Classical private-key operations | 28 KiB |

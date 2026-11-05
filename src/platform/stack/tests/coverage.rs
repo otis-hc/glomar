@@ -14,9 +14,12 @@ use crate::rand::SystemRandom;
 use crate::rsa::{
     KeySize, Pkcs1PrivateDecryptingKey, Pkcs1PublicEncryptingKey, PrivateDecryptingKey,
 };
-use crate::signature::{self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair};
+use crate::signature::{
+    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair, Red25519KeyPair,
+};
 use crate::{
-    agreement, chacha, cmac, gmac, hkdf, hmac, hpke, kdf, key_wrap, kmac, pbkdf2, poly1305, tls_prf,
+    agreement, chacha, cmac, elligator2, gmac, hkdf, hmac, hpke, kdf, key_wrap, kmac, pbkdf2,
+    poly1305, siphash, tls_prf,
 };
 use core::num::NonZeroU32;
 use std::boxed::Box;
@@ -546,4 +549,70 @@ pub(super) fn hpke_doors(scan: &mut Scan) {
         &memory,
         &[("output", &exported[..])],
     );
+}
+
+/// SipHash, Elligator 2 and Red25519, which I2P uses.
+pub(super) fn i2p_doors(scan: &mut Scan) {
+    let key = random_bytes(siphash::KEY_LEN);
+    let data = random_bytes(1000);
+    let secrets = [("key", &key[..])];
+    scan.check("SipHash key", &secrets, || {
+        black_box(&siphash::Key::new(&key));
+    });
+    let sip_key = Box::new(siphash::Key::new(&key).unwrap());
+    let tag = siphash::sign(&sip_key, &data);
+    scan.check("SipHash sign", &secrets, || {
+        black_box(&siphash::sign(&sip_key, &data));
+    });
+    scan.check("SipHash verify", &secrets, || {
+        black_box(&siphash::verify(&sip_key, &data, tag.as_ref()));
+    });
+
+    let representative: [u8; 32] = rand::random();
+    scan.check(
+        "Elligator 2 map",
+        &[("representative", &representative[..])],
+        || {
+            black_box(&elligator2::map(&representative));
+        },
+    );
+    scan.check("Elligator 2 key pair", &[], || {
+        black_box(&elligator2::KeyPair::generate());
+    });
+    let public_key = elligator2::map(&representative);
+    scan.check("Elligator 2 inverse", &[], || {
+        black_box(&elligator2::inverse(&public_key));
+    });
+
+    let seed = random_bytes(32);
+    let key = Box::new(Red25519KeyPair::from_ed25519_seed(&seed).unwrap());
+    let scalar = key.private_key_bytes().unwrap().as_ref().to_vec();
+    let alpha: [u8; 64] = core::array::from_fn(|_| rand::random());
+    let secrets = [
+        ("seed", &seed[..]),
+        ("scalar", &scalar[..]),
+        ("alpha", &alpha[..]),
+    ];
+    scan.check("Red25519 generate", &[], || {
+        black_box(&Red25519KeyPair::generate());
+    });
+    scan.check("Red25519 from_ed25519_seed", &secrets, || {
+        black_box(&Red25519KeyPair::from_ed25519_seed(&seed));
+    });
+    scan.check("Red25519 from_private_key", &secrets, || {
+        black_box(&Red25519KeyPair::from_private_key(&scalar));
+    });
+    scan.check("Red25519 export", &secrets, || {
+        black_box(&key.private_key_bytes());
+    });
+    scan.check("Red25519 sign", &secrets, || {
+        black_box(&key.sign(&data));
+    });
+    scan.check("Red25519 blind", &secrets, || {
+        black_box(&key.blind(&alpha));
+    });
+    let public_key = key.public_key().as_ref().to_vec();
+    scan.check("Red25519 blind_public_key", &secrets, || {
+        black_box(&Red25519KeyPair::blind_public_key(&public_key, &alpha));
+    });
 }

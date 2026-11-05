@@ -125,6 +125,25 @@ parameters! {
     RSA_PKCS1_2048_8192_SHA512: 2048, RSA_PKCS1_SHA512;
     /// PKCS#1 v1.5 with SHA-384, moduli of 3072 to 8192 bits.
     RSA_PKCS1_3072_8192_SHA384: 3072, RSA_PKCS1_SHA384;
+    /// PKCS#1 v1.5 over the bare SHA-256 digest, moduli of 2048 to 8192 bits:
+    /// I2P's su3 signature type `RSA_SHA256_2048`. As
+    /// [`RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST`] says.
+    RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST: 2048, RSA_PKCS1_SHA256_RAW_DIGEST;
+    /// PKCS#1 v1.5 over the bare SHA-384 digest, moduli of 2048 to 8192 bits:
+    /// I2P's su3 signature type `RSA_SHA384_3072`. As
+    /// [`RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST`] says.
+    RSA_PKCS1_2048_8192_SHA384_RAW_DIGEST: 2048, RSA_PKCS1_SHA384_RAW_DIGEST;
+    /// PKCS#1 v1.5 over the bare SHA-512 digest, moduli of 2048 to 8192 bits.
+    ///
+    /// Without the `DigestInfo` that RFC 8017 §9.2 puts around the digest:
+    /// I2P's su3 signatures (signature type `RSA_SHA512_4096`), which Java
+    /// makes with `NONEwithRSA` over the digest. Standard verifiers reject
+    /// them. Not in `ring` or `aws-lc-rs`.
+    ///
+    /// The message is the signed content, hashed here; `verify_digest` takes
+    /// its digest. Prefer [`RSA_PKCS1_2048_8192_SHA512`] for anything but
+    /// I2P.
+    RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST: 2048, RSA_PKCS1_SHA512_RAW_DIGEST;
     /// PSS with SHA-256 (MGF1 with SHA-256, 32-byte salt), moduli of 2048 to
     /// 8192 bits.
     RSA_PSS_2048_8192_SHA256: 2048, RSA_PSS_SHA256;
