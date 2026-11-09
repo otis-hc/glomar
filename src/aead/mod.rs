@@ -204,8 +204,7 @@ impl Id {
     fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
         match self {
             Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv => scrubbed::<{ stack::AES_OP }, _>(f),
-            Self::GcmSiv => scrubbed::<{ stack::OP }, _>(f),
-            Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => {
+            Self::GcmSiv | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => {
                 scrubbed::<{ stack::LARGE_OP }, _>(f)
             }
         }

@@ -481,7 +481,8 @@ below the calling frame, stepping the stack pointer down a page at a time as a
 stack probe does. Each depth covers its calls' peak with a quarter and 1 KiB to
 spare, the peak being the highest of four builds: fat LTO, no LTO with 16
 codegen units (Cargo's default release profile, so most dependents' build),
-opt-level `s`, and the portable tier. The test in `src/platform/stack/tests.rs`
+opt-level `s`, and the portable tier, on x86-64 with every hardware tier,
+AVX-512 included. The test in `src/platform/stack/tests.rs`
 fails if any call site goes without a case, if a call reaches deeper than its
 wipe allows with that margin, whatever its bytes hold, or if a known secret
 (key, round keys, GCM's `H` and `E(J0)`, HMAC's padded-key states, plaintext)
@@ -489,12 +490,12 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305, GMAC, SipHash, key wrapping, QUIC header protection | 4 KiB |
-| AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC | 5 KiB |
-| HMAC, KMAC, ChaCha20, GCM-SIV, XTS, Elligator 2 | 8 KiB |
-| ChaCha20-Poly1305, HKDF output | 9 KiB |
+| A context's key setup and update, Poly1305, SipHash, key wrapping, QUIC header protection | 4 KiB |
+| AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC, GMAC | 7 KiB |
+| HMAC, KMAC, ChaCha20, XTS, Elligator 2 | 8 KiB |
+| ChaCha20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
 | Key setup, loading, export and derivation, random bytes | 24 KiB |
-| Classical private-key operations | 28 KiB |
+| Classical private-key operations | 32 KiB |
 
 A short message pays most for this, as a wipe costs the same whatever the
 length.

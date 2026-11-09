@@ -11,20 +11,20 @@
 //! Each depth covers its calls' peak with a quarter and 1 KiB to spare, for
 //! other CPUs and compilers: the highest peak of fat LTO, no LTO with 16
 //! codegen units (Cargo's default, so most dependents' build), opt-level
-//! `s`, and the portable tier, on x86-64 (the residue test in `tests.rs`
-//! fails without that margin). SECURITY.md lists the peaks.
+//! `s`, and the portable tier, on x86-64 with every hardware tier, AVX-512
+//! included (the residue test in `tests.rs` fails without that margin).
+//! SECURITY.md lists the depths.
 
 use super::registers;
 
-/// One step of a context (key setup, update), Poly1305, GMAC, `SipHash`, key
+/// One step of a context (key setup, update), Poly1305, `SipHash`, key
 /// wrapping, QUIC header protection.
 pub(crate) const SMALL_OP: usize = 4 << 10;
-/// AES modes: AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC.
-pub(crate) const AES_OP: usize = 5 << 10;
-/// Other symmetric operations: HMAC, KMAC, `ChaCha20`, GCM-SIV, XTS; and
-/// Elligator 2.
+/// AES modes: AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC, GMAC.
+pub(crate) const AES_OP: usize = 7 << 10;
+/// Other symmetric operations: HMAC, KMAC, `ChaCha20`, XTS; and Elligator 2.
 pub(crate) const OP: usize = 8 << 10;
-/// `ChaCha20-Poly1305` seal and open, and HKDF output.
+/// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
 /// Key loading, generation, export and derivation (PBKDF2, KBKDF, SSKDF),
 /// symmetric and classical; random bytes.

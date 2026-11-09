@@ -54,6 +54,12 @@ compatible.
   as it was. An `open_within` from a nonzero offset, refused for its tag's
   length or a usage limit, has already moved the ciphertext to the front;
   the docs now say so.
+- Stack wipes were sized on CPUs without AVX-512. On Sapphire Rapids the
+  VAES and VPCLMULQDQ 512-bit kernels reach deeper, and AES-GCM (4.2 KiB),
+  AES-GCM-SIV (5.9 KiB) and GMAC (3.9 KiB) left less than the stated margin
+  under their wipes. GMAC was 128 bytes from leaving frames unwiped. AES
+  modes and GMAC now wipe 7 KiB, and AES-GCM-SIV 9 KiB.
+- SECURITY.md listed 28 KiB for classical private-key wipes; they are 32 KiB.
 
 ### Changed
 

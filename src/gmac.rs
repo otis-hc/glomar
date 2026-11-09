@@ -162,7 +162,7 @@ impl fmt::Debug for Tag {
 /// [`Unspecified`] if `nonce` is not 12 bytes, `data` is too long, or the
 /// key's usage limit is spent.
 pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
-    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+    scrubbed::<{ stack::AES_OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
         let tag = key.tag(nonce, data)?;
         if key.usage.seal(&LIMITS, data.len(), 0) {
@@ -179,7 +179,7 @@ pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, nonce: Nonce, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+    scrubbed::<{ stack::AES_OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
         let mut expected = key.tag(nonce, data)?;
         let ok = ct::bytes_equal(&expected, tag);
