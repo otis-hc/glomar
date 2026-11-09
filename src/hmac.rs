@@ -252,11 +252,10 @@ impl Context {
 
     pub(crate) fn finish(self) -> Tag {
         let _dit = crate::platform::dit::enable();
-        let Self { inner, mut outer } = self;
-        let mut inner = inner.finish();
-        outer.update(inner.as_ref());
+        let mut inner = self.inner.digest_with(&[]);
+        let tag = Tag(self.outer.digest_with(inner.as_ref()));
         inner.zeroize();
-        Tag(outer.finish())
+        tag
     }
 }
 
@@ -276,9 +275,11 @@ pub fn sign(key: &Key, data: &[u8]) -> Tag {
 
 /// [`sign`], for callers already in [`scrubbed`].
 pub(crate) fn tag(key: &Key, data: &[u8]) -> Tag {
-    let mut ctx = Context::start(key);
-    ctx.absorb(data);
-    ctx.finish()
+    let _dit = crate::platform::dit::enable();
+    let mut inner = key.inner.digest_with(data);
+    let tag = Tag(key.outer.digest_with(inner.as_ref()));
+    inner.zeroize();
+    tag
 }
 
 /// Writes the tag of `data` under `key` to the start of `output`, returning

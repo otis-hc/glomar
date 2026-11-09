@@ -188,10 +188,11 @@ pub(super) fn fqmul(a: i16, b: i16) -> i16 {
 }
 
 /// `a mod q`, in `[-(q - 1) / 2, (q - 1) / 2]`: the reference's
-/// `(20159 a + 2^25) >> 26`, all in 32 bits (a 16-bit sum would be widened
-/// with CWDE, which is not in Intel's DOIT list).
+/// `(20159 a + 2^25) >> 26`, as `(mulhi(a, 20159) + 2^9) >> 10` like the
+/// AVX2 code. The fused form vectorises to VNNI's VPDPWSSD, which is not
+/// in Intel's DOIT list.
 pub(super) fn barrett_reduce(a: i16) -> i16 {
-    let quotient = i32::from(a).wrapping_mul(20159).wrapping_add(1 << 25) >> 26;
+    let quotient = i32::from(mulhi(a, 20159)).wrapping_add(1 << 9) >> 10;
     a.wrapping_sub(low_i16(quotient).wrapping_mul(Q))
 }
 

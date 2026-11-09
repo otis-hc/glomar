@@ -201,6 +201,10 @@ pub(super) fn exercise_rsa() {
         let _ = black_box((alg.min_modulus_len(), alg.max_modulus_len()));
     }
     let _ = black_box(signature::RsaParameters::public_modulus_len(opaque_slice(&junk)).is_ok());
+    // At runtime too: the `const` blocks above leave no call for panic-coverage.
+    let salt = black_box(RsaPssSaltLength::Custom(black_box(32)));
+    black_box(black_box(signature::RSA_PSS_2048_8192_SHA256).with_pss_salt_length(salt));
+    black_box(black_box(signature::RSA_PSS_SHA256).with_pss_salt_length(salt));
     if let Ok(key) = rsa::PublicKey::from_der(opaque_slice(&junk)) {
         rsa_public_key(&key);
     }

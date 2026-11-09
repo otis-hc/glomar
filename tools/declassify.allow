@@ -13,10 +13,12 @@ src/gmac.rs 1 verify: whether the tag matched
 src/hmac.rs 1 verify: whether the tag matched
 src/kmac.rs 1 verify: whether the tag matched
 src/poly1305/mod.rs 1 verify: whether the tag matched
+src/siphash.rs 1 verify: whether the tag matched
+src/curve25519/elligator2.rs 1 inverse: whether the key has a representative (`None`), which key generation retries on
 src/pbkdf2.rs 1 verify: whether the derived key matched
 src/key_wrap.rs 2 unwrap, unwrap_with_padding: whether the integrity check passed
 src/cipher/mod.rs 1 PKCS#7 and ISO 10126 unpadding: whether the padding was valid (padding oracle: the caller must authenticate first)
-src/cipher/streaming.rs 1 streaming PKCS#7 unpadding: as src/cipher/mod.rs
+src/cipher/streaming.rs 2 streaming PKCS#7 unpadding: as src/cipher/mod.rs, then the unpadded length, which the caller gets with the plaintext
 src/modes/xts.rs 1 XTS key setup: whether the two halves are equal, which is rejected
 src/rsa/encryption.rs 1 OAEP decryption: whether the padding was valid (PKCS#1 v1.5 uses implicit rejection instead)
 src/signature/pqdsa.rs 2 key import: whether the private key matches the one its seed expands to

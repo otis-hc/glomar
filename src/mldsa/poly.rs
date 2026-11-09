@@ -91,7 +91,7 @@ pub(crate) fn caddq(a: i32) -> i32 {
     a.wrapping_add(low_i32(negative.cast_signed().wrapping_neg()) & Q)
 }
 
-/// `a mod± q`, in `(-(q - 1) / 2, (q - 1) / 2]`, for `a` in `[0, q)`.
+/// `a mod± q`, in `[-(q - 1) / 2, (q - 1) / 2]`, for `a` in `[0, q)`.
 pub(crate) const fn centered(a: i32) -> i32 {
     a.wrapping_sub(HALF_Q.wrapping_sub(a) >> 31 & Q)
 }

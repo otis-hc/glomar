@@ -59,8 +59,13 @@ DOIT = re.compile(
       | v?pclmul[lh]q[lh]qdq | v?pm(ax|in)u[bd] | v?psadbw
       | sha1(rnds4|nexte|msg1|msg2) | sha256(rnds2|msg1|msg2) | v?pshuflw | v?punpckhqdq
       | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vprol[dq] | vmovdq[au](8|16|32|64)
-      | vbroadcasti(32x4|64x2) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
-      | vshufi(32x4|64x2) | kmov[wq]
+      | vbroadcasti(32x4|64x2|64x4) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
+      | vshufi(32x4|64x2)
+      | k(add|and|andn|mov|not|or|ortest|shiftl|shiftr|test|xnor|xor)[bwdq] | kunpck(bw|wd|dq)
+      | vpcmp(eq|lt|le|neq|nlt|nle)(u?[bwq]|ud) | vpm(ax|in)u[wq] | vpmullq | vprolvq | valignq
+      | vperm(i2|t2)[wdq] | vpermw | vpblendm[bwdq] | vpshldv?q | vpmadd52[lh]uq | vgf2p8affineqb
+      | vptestn?m[bwdq]
+      | vpmov(db|dw|qb|qd|qw|wb|[bwdq]2m|m2[bwdq]) | vpmovu?s(db|dw|qb|qd|qw|wb)
       | vbroadcastf(128|32x4|64x2) | vinsertf(128|64x4) | vextractf(128|32x4|64x4)
       | vperm2f128 | vshuff(32x4|64x2) | vpermilps | vpermpd
       | v?pmov[zs]x(bw|bd|bq|wd|wq|dq) | vmovsd
@@ -121,6 +126,16 @@ REVIEWED = {
     "vsha512rnds2": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
     "vsha512msg1": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
     "vsha512msg2": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
+    # AVX-512 targets (x86-64-v4, sapphirerapids, znver5).
+    "vmovw": "AVX512-FP16's 16-bit move between XMM and a GPR or memory, as VPINSRW, VPEXTRW and MOVD (Table 1)",
+    "vpermb": "VBMI byte permute: VPERMW (Table 1) at byte granularity",
+    "vpermi2b": "VBMI byte permute: VPERMI2W (Table 1) at byte granularity",
+    "vpermt2b": "VBMI byte permute: VPERMT2W (Table 1) at byte granularity",
+    "vpcmpneqd": "VPCMPD into a mask: VPCMPQ (Table 1, same opcode 0x1f) on dwords, VPCMPUD (Table 1) signed",
+    "vpcmpltd": "VPCMPD into a mask: VPCMPQ (Table 1, same opcode 0x1f) on dwords, VPCMPUD (Table 1) signed",
+    "bextr": "BMI1 field extract: SHR then AND with a mask, both by register (Table 1)",
+    "extrq": "AMD SSE4a field extract by immediate within the low qword, as PSRLQ and PAND (Table 1)",
+    "insertq": "AMD SSE4a field insert by immediate within the low qword, as PSLLQ, PAND and POR (Table 1)",
 }
 # Not in Table 1, accepted after review only inside functions whose names
 # start with one of the given prefixes.
@@ -136,10 +151,6 @@ SCOPED = {
     "vzeroall": (
         ("glomar::platform::registers::",),
         "zeroes ZMM0-15 after a scrub; it has no data operands",
-    ),
-    "kxorw": (
-        ("glomar::platform::registers::",),
-        "zeroes the mask registers after a scrub (`kxorw k, k, k`)",
     ),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
@@ -161,8 +172,9 @@ TARGET = re.compile(r"^([0-9a-f]+) <(.+)>$")
 REFERENCE = re.compile(r"# ([0-9a-f]+) <(.+)>$")
 COMMENT = re.compile(r"\s+# [0-9a-f]+ <.+>$")
 TABLE_ENTRY = re.compile(r"^DWORD PTR \[(\w+)\+(\w+)\*4(?:\+0x0)?\]$")
-# A stack slot as LLVM spills a pointer to it.
-SLOT = re.compile(r"^QWORD PTR \[rsp(\+0x[0-9a-f]+)?\]$")
+# A stack slot as LLVM spills a pointer to it; leaf functions use the red
+# zone, below `rsp`.
+SLOT = re.compile(r"^QWORD PTR \[rsp([+-]0x[0-9a-f]+)?\]$")
 # General-purpose registers by every name of their parts.
 GPR = {
     name: full
@@ -502,9 +514,9 @@ def stack_change(mnemonic, operands):
 
 
 def slot_offset(operand):
-    """The displacement of a stack slot `[rsp+d]`."""
+    """The displacement of a stack slot `[rsp+d]` or `[rsp-d]`."""
     displacement = SLOT.match(operand)[1]
-    return int(displacement[1:], 16) if displacement else 0
+    return int(displacement, 16) if displacement else 0
 
 
 def is_noop_xchg(mnemonic, operands):

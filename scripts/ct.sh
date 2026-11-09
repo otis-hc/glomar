@@ -39,7 +39,9 @@ configs=(
     "3 fat 1 $base portable"
     "3 fat 1 $base overflow-checks"
 )
-$x86 && configs+=("3 fat 1 x86-64-v3" "2 thin 16 x86-64-v2")
+# AVX-512 targets let LLVM pick VNNI, VBMI, FP16, SSE4a and gathers anywhere.
+$x86 && configs+=("3 fat 1 x86-64-v3" "2 thin 16 x86-64-v2" "3 fat 1 x86-64-v4"
+    "3 fat 1 sapphirerapids" "3 fat 1 znver5")
 configs+=("0 false 16 $base debug")
 # Dispatch on a modern host never reaches the portable tier, so also audit a
 # build with detection compiled out. Baseline x86-64 has no AVX2 or AES-NI.
@@ -51,6 +53,11 @@ declare -A variants=(
     [overflow-checks]="-C overflow-checks=on"
     [debug]="-C overflow-checks=on -C debug-assertions=on"
 )
+
+# Valgrind has no AVX-512, so builds that enable it get asm-audit only.
+avx512() {
+    rustc --print cfg -C target-cpu="$1" | rg -q '^target_feature="avx512f"$'
+}
 
 build() {
     local opt=$1 lto=$2 units=$3 cpu=$4
@@ -98,7 +105,11 @@ for config in "${configs[@]}"; do
         fi
         rg '^asm-audit: reviewed' <<<"$report" || true
     fi
-    "${valgrind[@]}" --error-exitcode=1 "$bin"
+    if avx512 "$cpu"; then
+        echo "ct: Valgrind skipped: target-cpu=$cpu enables AVX-512"
+    else
+        "${valgrind[@]}" --error-exitcode=1 "$bin"
+    fi
 done
 
 echo "ct: ok"

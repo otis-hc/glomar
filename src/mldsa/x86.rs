@@ -19,7 +19,7 @@ use crate::platform::simd::arch::{
     _mm256_srai_epi32, _mm256_srlv_epi32, _mm256_sub_epi32, _mm256_sub_epi64,
     _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
-use crate::platform::simd::{load_i32x8, load_u8x32, load256, store_i32x8};
+use crate::platform::simd::{load_i32x8, load_u8x32, load256, opaque256, store_i32x8};
 use crate::platform::zeroize::overwrite;
 
 type Rows = [__m256i; 32];
@@ -533,19 +533,7 @@ fn montgomery_reduce(even: __m256i, odd: __m256i) -> __m256i {
 /// list.
 #[target_feature(enable = "avx2")]
 fn sign_mask(a: __m256i) -> __m256i {
-    #[cfg_attr(miri, expect(unused_mut))]
-    let mut mask = _mm256_srai_epi32::<31>(a);
-    #[cfg(not(miri))]
-    #[allow(
-        unsafe_code,
-        reason = "the optimisation barrier is an empty inline asm block"
-    )]
-    // SAFETY: an empty asm block that only claims to read and write one
-    // register; it touches no memory, stack or flags.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(ymm_reg) mask, options(pure, nomem, nostack, preserves_flags));
-    }
-    mask
+    opaque256(_mm256_srai_epi32::<31>(a))
 }
 
 /// Whether any byte of `x` has its top bit set. The mask passes a barrier,

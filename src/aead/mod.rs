@@ -29,7 +29,9 @@
 //!
 //! When authentication fails, the buffer is zeroed: unauthenticated
 //! plaintext is never released. Input refused before decrypting (a length,
-//! nonce or usage limit) is left as it was, for open as for seal.
+//! nonce or usage limit) is left as it was, for open as for seal; but an
+//! `open_within` from a nonzero offset refused for its tag's length or a
+//! usage limit has already moved the ciphertext to the front.
 //!
 //! [`TlsRecordSealingKey`] and [`TlsRecordOpeningKey`] (TLS 1.2 and 1.3,
 //! AES-GCM) refuse a sequence number that doesn't increase.
@@ -40,17 +42,20 @@
 //! Every key enforces usage limits (draft-irtf-cfrg-aead-limits): it counts
 //! the data it seals and the forgeries it rejects, and stops at the point
 //! where an attacker's advantage could exceed `2^-57` (`2^-20` for 4-byte CCM
-//! tags, which cannot do better). Past the data limit every seal fails, and
-//! so does every open for CCM, OCB, GCM-SIV and SIV, whose bounds count
-//! opens; GCM, for example, allows `2^36` blocks (1 TiB) of seals per key.
-//! Past the forgery limit every open fails and seals still work.
+//! tags, which cannot do better). Past the data limit every seal fails;
+//! GCM, for example, allows `2^36` blocks (1 TiB) of seals per key. Past
+//! the forgery limit every open fails and seals still work. CCM, OCB,
+//! GCM-SIV and SIV, whose integrity bounds count both, also fail every open
+//! once seals and failed opens together pass the data limit.
 //!
-//! Anyone who can inject messages can spend the forgery limit, and a short
-//! tag's is small: 64 failed opens for `AES_*_CCM_8` and
-//! `AES_*_OCB_TAGLEN64`, 2048 for 4-byte CCM tags. A protocol that drops bad
-//! messages and keeps its key must count them and rekey before then, or a
-//! spoofer can end its traffic for good; one that closes on the first bad
-//! message, as TLS over TCP does, is unaffected.
+//! Anyone who can inject messages can spend a key's opens, never its seals.
+//! A short tag's forgery limit is small: 64 failed opens for `AES_*_CCM_8`
+//! and `AES_*_OCB_TAGLEN64`, 2048 for 4-byte CCM tags; the data limit takes
+//! about 128 GiB of forgeries for OCB, 256 GiB for CCM, 512 GiB for GCM-SIV
+//! and SIV. A protocol that drops bad messages and keeps its key must count
+//! them and rekey before then, or a spoofer can end its incoming traffic for
+//! good; one that closes on the first bad message, as TLS over TCP does, is
+//! unaffected.
 //!
 //! # Example
 //!

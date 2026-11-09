@@ -44,7 +44,7 @@ pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
 /// non-secret operands, and returns outputs that are meant to be revealed.
 /// `scratch` holds at least [`SCRATCH_LEN`] bytes.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 47] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 48] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -101,6 +101,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_aead(secret, public),
         op_chacha_poly1305(secret, public),
         op_cipher(secret, public),
+        op_cipher_streaming(secret, public),
         op_cmac(secret),
         op_key_wrap(secret),
         op_kwp(secret),
@@ -322,8 +323,9 @@ fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// CTR, CFB, CBC and ECB both ways, then XTS and PKCS#7 unpadding. Modes are
-/// picked by `match`, not function pointers, which asm-audit cannot follow.
+/// CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB both ways, then XTS and PKCS#7
+/// unpadding. Modes are picked by `match`, not function pointers, which
+/// asm-audit cannot follow.
 #[inline(never)]
 fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     use cipher::{DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
@@ -338,9 +340,9 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     data.iter_mut()
         .zip(secret.iter().cycle())
         .for_each(|(d, s)| *d = *s);
-    for i in 0..4 {
+    for i in 0..7 {
         let context = || {
-            if i == 3 {
+            if i == 6 {
                 EncryptionContext::None
             } else {
                 iv()
@@ -352,13 +354,16 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let (Ok(e), Ok(d)) = (match i {
             0 => (EncryptingKey::ctr(k1), DecryptingKey::ctr(k2)),
             1 => (EncryptingKey::cfb128(k1), DecryptingKey::cfb128(k2)),
-            2 => (EncryptingKey::cbc(k1), DecryptingKey::cbc(k2)),
+            2 => (EncryptingKey::cfb8(k1), DecryptingKey::cfb8(k2)),
+            3 => (EncryptingKey::cfb1(k1), DecryptingKey::cfb1(k2)),
+            4 => (EncryptingKey::ofb(k1), DecryptingKey::ofb(k2)),
+            5 => (EncryptingKey::cbc(k1), DecryptingKey::cbc(k2)),
             _ => (EncryptingKey::ecb(k1), DecryptingKey::ecb(k2)),
         }) else {
             continue;
         };
         // Stream modes take any length, block modes whole blocks.
-        let lens: &[usize] = if i < 2 { &[1, 15, 17, 597] } else { &[16, 592] };
+        let lens: &[usize] = if i < 5 { &[1, 15, 17, 597] } else { &[16, 592] };
         for &len in lens {
             let _ = e.less_safe_encrypt(data.get_mut(..len).unwrap_or_default(), context());
             fold(&mut out, &data);
@@ -370,6 +375,81 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     fold(&mut out, &data);
     fold(&mut out, &[valid.bit(), len.to_le_bytes()[0]]);
     out
+}
+
+/// The streaming API both ways, in two updates that split a block. CBC pads
+/// on `finish` and unpads on mask. Not ECB: its only constructor draws an
+/// unused random IV, which at `opt-level = "z"` links the RNG in; it shares
+/// CBC's buffering and padding.
+#[inline(never)]
+fn op_cipher_streaming(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use cipher::{EncryptionContext, StreamingDecryptingKey as D, StreamingEncryptingKey as E};
+    let mut out = [0; 32];
+    let iv = *public.first_chunk::<16>().unwrap_or(&[0; 16]);
+    let mut plain = [0u8; 597];
+    plain
+        .iter_mut()
+        .zip(secret.iter().cycle())
+        .for_each(|(d, s)| *d = *s);
+    let (mut sealed, mut opened) = ([0u8; 640], [0u8; 640]);
+    for i in 0..6 {
+        let key = || cipher::UnboundCipherKey::new(&cipher::AES_128, &secret[..16]);
+        let context = || EncryptionContext::Iv128(iv.into());
+        let (Ok(k1), Ok(k2)) = (key(), key()) else {
+            continue;
+        };
+        let Ok(mut e) = (match i {
+            0 => E::less_safe_ctr(k1, context()),
+            1 => E::less_safe_cfb128(k1, context()),
+            2 => E::less_safe_cfb8(k1, context()),
+            3 => E::less_safe_cfb1(k1, context()),
+            4 => E::less_safe_ofb(k1, context()),
+            _ => E::less_safe_cbc_pkcs7(k1, context()),
+        }) else {
+            continue;
+        };
+        let len = in_two_pieces(&plain, &mut sealed, |piece, output| {
+            e.update(piece, output).ok().map(|u| u.written().len())
+        });
+        let Ok((decryption, update)) = e.finish(sealed.get_mut(len..).unwrap_or_default()) else {
+            continue;
+        };
+        let len = len.saturating_add(update.written().len());
+        let ciphertext = sealed.get(..len).unwrap_or_default();
+        fold(&mut out, ciphertext);
+
+        let Ok(mut d) = (match i {
+            0 => D::ctr(k2, decryption),
+            1 => D::cfb128(k2, decryption),
+            2 => D::cfb8(k2, decryption),
+            3 => D::cfb1(k2, decryption),
+            4 => D::ofb(k2, decryption),
+            _ => D::cbc_pkcs7(k2, decryption),
+        }) else {
+            continue;
+        };
+        let len = in_two_pieces(ciphertext, &mut opened, |piece, output| {
+            d.update(piece, output).ok().map(|u| u.written().len())
+        });
+        let _ = d.finish(opened.get_mut(len..).unwrap_or_default());
+        fold(&mut out, &opened);
+    }
+    out
+}
+
+/// Feeds `input` to `update` split inside its second block, appending to
+/// `output`; returns the bytes written.
+fn in_two_pieces(
+    input: &[u8],
+    output: &mut [u8],
+    mut update: impl FnMut(&[u8], &mut [u8]) -> Option<usize>,
+) -> usize {
+    let mut len = 0usize;
+    for piece in [input.get(..17), input.get(17..)].into_iter().flatten() {
+        let written = update(piece, output.get_mut(len..).unwrap_or_default());
+        len = len.saturating_add(written.unwrap_or(0));
+    }
+    len
 }
 
 #[inline(never)]

@@ -73,3 +73,23 @@ moves! {
         store store512: __m512i => [[u8; 16]; 4];
         store store_u64x8: __m512i => [u64; 8];
 }
+
+/// `v`, opaque to the optimiser, so LLVM cannot fuse the operations on
+/// either side into one outside Intel's DOIT list (VNNI's VPDPWSSD from
+/// VPMADDWD and VPADDD, or VBLENDVPS from mask arithmetic).
+#[target_feature(enable = "avx")]
+pub(crate) fn opaque256(v: __m256i) -> __m256i {
+    #[cfg_attr(miri, expect(unused_mut))]
+    let mut v = v;
+    #[cfg(not(miri))]
+    #[allow(
+        unsafe_code,
+        reason = "the optimisation barrier is an empty inline asm block"
+    )]
+    // SAFETY: an empty asm block that only claims to read and write one
+    // register; it touches no memory, stack or flags.
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(ymm_reg) v, options(pure, nomem, nostack, preserves_flags));
+    }
+    v
+}

@@ -68,7 +68,8 @@ pub(crate) fn pow<F: Field>(x: &F, e: &[u64]) -> F {
     let mut powers = [*x; 16];
     powers[0] = F::ONE;
     let mut power = *x;
-    for p in powers.iter_mut().skip(2) {
+    // Not `skip(2)`: at `opt-level = "z"` it divides by `size_of::<F>()`.
+    for p in powers.get_mut(2..).unwrap_or_default() {
         power = power.mul(x);
         *p = power;
     }

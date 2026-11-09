@@ -32,6 +32,7 @@ use crate::hkdf;
 use crate::iv::{FixedLength, IV_LEN_128_BIT};
 use crate::modes::sp800_38a as modes;
 use crate::modes::{pkcs7, xts};
+use crate::platform::array::copy;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use core::fmt;
@@ -608,10 +609,28 @@ impl PaddedBlockEncryptingKey {
     where
         InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
     {
-        self.inner.iv(&context)?;
-        let pad = pkcs7::padding(in_out.as_mut().len());
-        in_out.extend(pad.as_ref());
-        self.inner.encrypt(in_out.as_mut(), context)
+        // The whole blocks are encrypted in place and the padded last block
+        // aside before `in_out` grows, so a reallocation copies and frees
+        // only ciphertext.
+        let iv = self.inner.iv(&context)?;
+        let (decryption, last, kept) = {
+            let (blocks, tail) = in_out.as_mut().as_chunks_mut::<BLOCK_LEN>();
+            let mut last = [0; BLOCK_LEN];
+            copy(&mut last, tail);
+            copy(
+                last.get_mut(tail.len()..).unwrap_or_default(),
+                pkcs7::padding(tail.len()).as_ref(),
+            );
+            let decryption = self.inner.encrypt(blocks.as_flattened_mut(), context)?;
+            let chain = iv.map_or(EncryptionContext::None, |iv| {
+                EncryptionContext::Iv128(FixedLength::from(blocks.last().copied().unwrap_or(iv)))
+            });
+            self.inner.encrypt(&mut last, chain)?;
+            copy(tail, &last);
+            (decryption, last, tail.len())
+        };
+        in_out.extend(last.get(kept..).unwrap_or_default());
+        Ok(decryption)
     }
 }
 

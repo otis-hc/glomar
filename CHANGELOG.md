@@ -8,6 +8,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Fixed
+
+- Constant time on AVX-512 builds (`-C target-cpu=x86-64-v4`,
+  `sapphirerapids`, `znver5`, or `native` on such a CPU), where LLVM emitted
+  instructions outside Intel's DOIT list. No leak is known; each is now
+  prevented:
+  - ML-KEM's Barrett reduction became VNNI's `VPDPWSSD` on secret
+    coefficients (key generation's `s`, decapsulation's message). It is now
+    computed as the AVX2 code computes it. On Zen 5 the AVX2 base case
+    products fused into `VPDPWSSD` too, and no longer do.
+  - The bignum column sums of RSA's private operation counted carries with
+    `POPCNT` on Zen 5.
+  - Gathers, on public data only: ML-KEM's noise lengths and X448's
+    decoding of the peer's u-coordinate.
+- `scripts/ct.sh` failed its first check since 0.3.0: the verdicts of
+  `siphash::verify` and Elligator 2's `inverse` were missing from
+  `tools/declassify.allow`.
+- At `opt-level = "z"`, 0.3.0's P-384 and P-521 inversions and RSA's
+  modular inverse left a `DIV` in the machine code, on public operands
+  only (an array length, the modulus length). No leak; it no longer does.
+- `scripts/check.sh` failed panic-coverage: `with_pss_salt_length` was
+  only called in `const` blocks, and `cpu::poly1305` not at all.
+- Every non-x86 build (aarch64, armv7, riscv64, and glomar as a path
+  dependency there) failed to compile in 0.3.0: Poly1305's
+  `WIDE_MIN_BLOCKS`, used only on x86, was an unused-item error under the
+  workspace lints.
+- Failed opens could stop a CCM, OCB, GCM-SIV or SIV key from sealing: they
+  charged the data budget that seals draw on, so about 128 GiB of injected
+  forgeries (OCB; 256 GiB for CCM, 512 GiB for GCM-SIV and SIV) disabled
+  sealing for good. Seals now count against the confidentiality bound alone,
+  which has no forgery term; failed opens can only stop opens.
+- `PaddedBlockEncryptingKey` appended the padding before encrypting, so a
+  `Vec` that grew to take it freed a copy of the plaintext without wiping
+  it. It now encrypts the whole blocks in place and appends only ciphertext.
+- Streaming CBC and ECB decryption branched on the unpadded length, which
+  `ct-audit` flags once it covers the streaming API. No leak: only after the
+  padding is found valid, when the caller gets that length anyway. It is now
+  declassified there, as `tools/declassify.allow` records.
+- XTS accepted `2^20` whole blocks and a partial one; SP 800-38E §4 caps a
+  data unit at `2^20` blocks, the partial one included, now enforced.
+- The `aead` docs said an open refused before decrypting leaves its buffer
+  as it was. An `open_within` from a nonzero offset, refused for its tag's
+  length or a usage limit, has already moved the ciphertext to the front;
+  the docs now say so.
+
+### Changed
+
+- `scripts/ct.sh` audits `x86-64-v4`, `sapphirerapids` and `znver5` machine
+  code with asm-audit, and skips Valgrind (which has no AVX-512) for any
+  build that enables AVX-512. Before, its `native` configuration died with
+  `SIGILL` on an AVX-512 host.
+- `tools/asm-audit.py` accepts the AVX-512 instructions in Intel's DOIT
+  table that LLVM emits (mask instructions, EVEX compares and mask tests,
+  two-table permutes, down-converts, masked blends, IFMA, GFNI, VBMI2
+  shifts) and, as reviewed exceptions, VBMI byte permutes, `VPCMPD`, `VMOVW`, `BEXTR`
+  and SSE4a's `EXTRQ` and `INSERTQ`.
+- `tools/asm-audit.py` follows pointers spilled to the red zone (below
+  `rsp`, in leaf functions), as LLVM does with CFB1's jump table on AES's
+  tier at `target-cpu=native`.
+- Tests: the fused-kernel test covers AES-192, and `ct-audit` OFB, CFB8,
+  CFB1 and the streaming API (all but ECB, which shares CBC's code). The
+  `aes` fuzz target tries every nonce length RustCrypto takes for OCB (6 to
+  15 bytes) and SIV (1 to 16), and a new `aes_modes` target checks XTS
+  against a reference, streaming against one-shot encryption, and KW and
+  KWP against aws-lc-rs.
+- SECURITY.md: DOITM is a precondition of Intel's DOIT guarantees on Ice
+  Lake and later, which no library can set; ML-DSA and SLH-DSA, like
+  Ed25519, sign deterministically if the RNG fails.
+- Short SHA-1 and SHA-2 hashes, and so HMAC, HKDF and PBKDF2, are faster.
+  The AVX2 kernels no longer fill and wipe the second block's schedule when
+  given a lone block, the final padding is compressed in one call (two
+  blocks as a pair), and HMAC copies only the hash state it finishes, not
+  the whole `digest::Context`. On a Coffee Lake (AVX2, no SHA-NI), cycles
+  per PBKDF2 iteration drop 9% with HMAC-SHA256 and 13% with HMAC-SHA512,
+  and a 64-byte SHA-512 6%.
+
 ## [0.3.0] - 2026-11-05
 
 ### Added

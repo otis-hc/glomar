@@ -5,7 +5,8 @@
 //! BMI2's RORX and BMI1's ANDN serve Σ and `Ch`. The first block's rounds are
 //! interleaved with the schedule, a group of words every few rounds, so that
 //! neither waits on the other; the second's read it back from the stack. A
-//! lone block fills both lanes and skips the second's rounds.
+//! lone block fills both lanes, and the second lane is neither stored nor
+//! run.
 //!
 //! AVX2 has no vector rotate: `ROTR^n` is a shift each way, `XOR`ed.
 
@@ -72,28 +73,34 @@ cpu::kernel! { Sha512Avx2 =>
 
 #[target_feature(enable = "avx2,bmi1,bmi2")]
 fn sha256_avx2(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
-    let mut second = [[[0; 4]; 4]; 4];
     let (pairs, single) = blocks.as_chunks::<2>();
-    for pair in pairs {
-        first_of_pair256(state, pair.each_ref(), &mut second);
-        let mut v = *state;
-        for chunk in &second {
-            rounds16!(step256, v, chunk);
+    if !pairs.is_empty() {
+        let mut second = [[[0; 4]; 4]; 4];
+        for pair in pairs {
+            first_of_pair256(state, pair.each_ref(), Some(&mut second));
+            let mut v = *state;
+            for chunk in &second {
+                rounds16!(step256, v, chunk);
+            }
+            for (word, add) in state.iter_mut().zip(v) {
+                *word = word.wrapping_add(add);
+            }
         }
-        for (word, add) in state.iter_mut().zip(v) {
-            *word = word.wrapping_add(add);
-        }
+        overwrite(&mut second, [[[0; 4]; 4]; 4]);
     }
     if let [block] = single {
-        first_of_pair256(state, [block, block], &mut second);
+        first_of_pair256(state, [block, block], None);
     }
-    overwrite(&mut second, [[[0; 4]; 4]; 4]);
 }
 
 /// Compresses `pair[0]` into `state` and leaves `W_t + K_t` of `pair[1]` in
-/// `second`.
+/// `second`, if given.
 #[target_feature(enable = "avx2,bmi1,bmi2")]
-fn first_of_pair256(state: &mut [u32; 8], pair: [&[u8; 64]; 2], second: &mut [Chunk256; 4]) {
+fn first_of_pair256(
+    state: &mut [u32; 8],
+    pair: [&[u8; 64]; 2],
+    second: Option<&mut [Chunk256; 4]>,
+) {
     let swap = _mm256_set_epi64x(
         0x0c0d_0e0f_0809_0a0b,
         0x0405_0607_0001_0203,
@@ -113,10 +120,15 @@ fn first_of_pair256(state: &mut [u32; 8], pair: [&[u8; 64]; 2], second: &mut [Ch
     let mut k = K256.as_chunks::<16>().0.iter();
     let mut wk = add_k256(x, k.next().unwrap_or(&[0; 16]));
     let mut first: Chunk256 = [[0; 4]; 4];
-    for chunk in second.iter_mut() {
-        for ((lo, hi), wk) in first.iter_mut().zip(chunk.iter_mut()).zip(wk) {
+    let slots = second.map_or([const { None }; 4], |s| s.each_mut().map(Some));
+    for slot in slots {
+        for (lo, wk) in first.iter_mut().zip(wk) {
             *lo = store_u32x4(_mm256_castsi256_si128(wk));
-            *hi = store_u32x4(_mm256_extracti128_si256::<1>(wk));
+        }
+        if let Some(chunk) = slot {
+            for (hi, wk) in chunk.iter_mut().zip(wk) {
+                *hi = store_u32x4(_mm256_extracti128_si256::<1>(wk));
+            }
         }
         let next = k.next();
         let more = next.is_some();
@@ -181,28 +193,34 @@ fn small_sigma1_256(x: __m256i) -> __m256i {
 
 #[target_feature(enable = "avx2,bmi1,bmi2")]
 fn sha512_avx2(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
-    let mut second = [[[0; 2]; 8]; 5];
     let (pairs, single) = blocks.as_chunks::<2>();
-    for pair in pairs {
-        first_of_pair512(state, pair.each_ref(), &mut second);
-        let mut v = *state;
-        for chunk in &second {
-            rounds16!(step512, v, chunk);
+    if !pairs.is_empty() {
+        let mut second = [[[0; 2]; 8]; 5];
+        for pair in pairs {
+            first_of_pair512(state, pair.each_ref(), Some(&mut second));
+            let mut v = *state;
+            for chunk in &second {
+                rounds16!(step512, v, chunk);
+            }
+            for (word, add) in state.iter_mut().zip(v) {
+                *word = word.wrapping_add(add);
+            }
         }
-        for (word, add) in state.iter_mut().zip(v) {
-            *word = word.wrapping_add(add);
-        }
+        overwrite(&mut second, [[[0; 2]; 8]; 5]);
     }
     if let [block] = single {
-        first_of_pair512(state, [block, block], &mut second);
+        first_of_pair512(state, [block, block], None);
     }
-    overwrite(&mut second, [[[0; 2]; 8]; 5]);
 }
 
 /// Compresses `pair[0]` into `state` and leaves `W_t + K_t` of `pair[1]` in
-/// `second`.
+/// `second`, if given.
 #[target_feature(enable = "avx2,bmi1,bmi2")]
-fn first_of_pair512(state: &mut [u64; 8], pair: [&[u8; 128]; 2], second: &mut [Chunk512; 5]) {
+fn first_of_pair512(
+    state: &mut [u64; 8],
+    pair: [&[u8; 128]; 2],
+    second: Option<&mut [Chunk512; 5]>,
+) {
     let swap = _mm256_set_epi64x(
         0x0809_0a0b_0c0d_0e0f,
         0x0001_0203_0405_0607,
@@ -222,10 +240,15 @@ fn first_of_pair512(state: &mut [u64; 8], pair: [&[u8; 128]; 2], second: &mut [C
     let mut k = K512.as_chunks::<16>().0.iter();
     let mut wk = add_k512(x, k.next().unwrap_or(&[0; 16]));
     let mut first: Chunk512 = [[0; 2]; 8];
-    for chunk in second.iter_mut() {
-        for ((lo, hi), wk) in first.iter_mut().zip(chunk.iter_mut()).zip(wk) {
+    let slots = second.map_or([const { None }; 5], |s| s.each_mut().map(Some));
+    for slot in slots {
+        for (lo, wk) in first.iter_mut().zip(wk) {
             *lo = store_u64x2(_mm256_castsi256_si128(wk));
-            *hi = store_u64x2(_mm256_extracti128_si256::<1>(wk));
+        }
+        if let Some(chunk) = slot {
+            for (hi, wk) in chunk.iter_mut().zip(wk) {
+                *hi = store_u64x2(_mm256_extracti128_si256::<1>(wk));
+            }
         }
         let next = k.next();
         let more = next.is_some();

@@ -288,12 +288,14 @@ impl Stream {
                         return Err(Unspecified);
                     }
                     self.blocks(&mut block)?;
-                    let (valid, len) = pkcs7::unpad(&block);
+                    let (valid, mut len) = pkcs7::unpad(&block);
                     crate::platform::ct::keep_or_wipe(&mut block, valid);
                     if !valid.declassify() {
                         block.zeroize();
                         return Err(Unspecified);
                     }
+                    // Valid padding: the caller gets the length.
+                    crate::platform::ct::declassify(&mut len);
                     len
                 }
             };

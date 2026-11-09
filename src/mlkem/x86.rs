@@ -13,7 +13,7 @@ use crate::platform::simd::arch::{
     _mm256_sub_epi16, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
     _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
-use crate::platform::simd::{load_i16x16, store_i16x16};
+use crate::platform::simd::{load_i16x16, opaque256, store_i16x16};
 use crate::platform::zeroize::overwrite;
 
 type Rows = [__m256i; 16];
@@ -116,8 +116,9 @@ fn inner_product_avx2(a: &[Poly], b: &[Poly]) -> Poly {
                 (c1_lo, a_lo, _mm256_unpacklo_epi16(b1, b0)),
                 (c1_hi, a_hi, _mm256_unpackhi_epi16(b1, b0)),
             ];
+            // Unfused: VNNI targets would make this one VPDPWSSD.
             for (c, x, y) in products {
-                *c = _mm256_add_epi32(*c, _mm256_madd_epi16(x, y));
+                *c = _mm256_add_epi32(*c, opaque256(_mm256_madd_epi16(x, y)));
             }
         }
         let [c0_lo, c0_hi, c1_lo, c1_hi] = acc;

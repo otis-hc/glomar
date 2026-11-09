@@ -393,10 +393,7 @@ impl Context {
     pub fn finish(self) -> Digest {
         let _dit = crate::platform::dit::enable();
         let mut value = [0; MAX_OUTPUT_LEN];
-        let sha3_suffix = match self.algorithm.id {
-            Id::Keccak224 | Id::Keccak256 | Id::Keccak384 | Id::Keccak512 => KECCAK_SUFFIX,
-            _ => SHA3_SUFFIX,
-        };
+        let sha3_suffix = self.sha3_suffix();
         match self.state {
             State::Sha1 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha256 { hash: s, .. } => copy(&mut value, &s.finish()),
@@ -406,15 +403,45 @@ impl Context {
             State::Sha3_384 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
             State::Sha3_512 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
         }
-        // Bytes past `output_len` are never exposed, but are zeroed so that
-        // `Digest` equality and copies do not depend on discarded state.
-        value
-            .iter_mut()
-            .skip(self.algorithm.output_len)
-            .for_each(|b| *b = 0);
-        Digest {
-            value,
-            algorithm: self.algorithm,
+        self.algorithm.digest(value)
+    }
+
+    /// The digest of the input so far and then `data`, leaving `self` as it
+    /// is. Copies only the hash engine, not the whole [`State`]: HMAC
+    /// finishes its two precomputed states this way.
+    pub(crate) fn digest_with(&self, data: &[u8]) -> Digest {
+        macro_rules! with_data {
+            ($engine:expr) => {{
+                let mut engine = $engine.clone();
+                engine.update(data);
+                engine
+            }};
+        }
+        let _dit = crate::platform::dit::enable();
+        let mut value = [0; MAX_OUTPUT_LEN];
+        let sha3_suffix = self.sha3_suffix();
+        match &self.state {
+            State::Sha1 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::Sha256 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::Sha512 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::Sha3_224(s) => with_data!(s).finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_256 { hash: s, .. } => {
+                with_data!(s).finish(sha3_suffix).squeeze(&mut value);
+            }
+            State::Sha3_384 { hash: s, .. } => {
+                with_data!(s).finish(sha3_suffix).squeeze(&mut value);
+            }
+            State::Sha3_512 { hash: s, .. } => {
+                with_data!(s).finish(sha3_suffix).squeeze(&mut value);
+            }
+        }
+        self.algorithm.digest(value)
+    }
+
+    const fn sha3_suffix(&self) -> u8 {
+        match self.algorithm.id {
+            Id::Keccak224 | Id::Keccak256 | Id::Keccak384 | Id::Keccak512 => KECCAK_SUFFIX,
+            _ => SHA3_SUFFIX,
         }
     }
 
@@ -422,6 +449,19 @@ impl Context {
     #[must_use]
     pub const fn algorithm(&self) -> &'static Algorithm {
         self.algorithm
+    }
+}
+
+impl Algorithm {
+    /// `value` as this algorithm's digest. Bytes past `output_len` are never
+    /// exposed, but are zeroed so that `Digest` equality and copies do not
+    /// depend on discarded state.
+    fn digest(&'static self, mut value: [u8; MAX_OUTPUT_LEN]) -> Digest {
+        value.iter_mut().skip(self.output_len).for_each(|b| *b = 0);
+        Digest {
+            value,
+            algorithm: self,
+        }
     }
 }
 

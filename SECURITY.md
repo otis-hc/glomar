@@ -176,6 +176,7 @@ a no-op otherwise:
 | Which SHAKE256 nibbles ML-DSA's `RejBoundedPoly` discarded | Independent of the kept ones, as in the reference implementation |
 | Which SHAKE256 bytes ML-DSA's `SampleInBall` rejected | Independent of the kept ones: an accepted `j` is uniform in `[0, i]` whatever came before it |
 | Pass-or-fail verdicts: tags, MACs, padding, key wrap integrity, consistency of imported keys | The caller gets them anyway, as `Ok` or `Err` |
+| Streaming CBC and ECB decryption's unpadded length, once the padding is valid | The caller gets it as the plaintext's length |
 | Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding | Independent of the draw that's kept |
 
 Every call site is listed, per file, in `tools/declassify.allow`, and
@@ -188,13 +189,17 @@ configurations of opt-level, LTO, codegen units and target CPU, plus one with
 detection compiled out, one with overflow checks on, and a debug build
 (opt-level 0, overflow checks and debug assertions on). The debug build gets
 Valgrind only: unoptimised `core` keeps a `div` by a public constant and calls
-through vtables, which asm-audit rejects.
+through vtables, which asm-audit rejects. Three AVX-512 targets (`x86-64-v4`,
+`sapphirerapids`, `znver5`) get asm-audit only, as Valgrind can't run AVX-512;
+so does `native` on a host that has it.
 
 `tools/asm-audit.py` requires every function reachable from a secret-handling
 entry point to use only instructions in Intel's DOIT table, or a reviewed
 exception that the run prints (VEX forms of listed moves, `movbe`, `bzhi` for
-constant masks on BMI2). Field, scalar, point and ladder kernels must be
-straight-line.
+constant masks on BMI2; on AVX-512 targets, the byte permutes, dword compares,
+16-bit moves and field extracts whose listed counterparts it names). No
+gathers, which aren't listed and leak through Gather Data Sampling. Field,
+scalar, point and ladder kernels must be straight-line.
 
 It follows every call and jump, conditional ones included. An indirect one must
 resolve, by a dataflow over its function, to known functions or the function's
@@ -229,7 +234,13 @@ These checks have limits:
   supports). The others (VAES, VPCLMULQDQ, AVX-512 and SHA-NI on the current
   machine) are linked into the runtime-dispatch builds, so asm-audit checks
   their instructions, and `scripts/miri.sh` checks them for correctness and
-  undefined behaviour.
+  undefined behaviour. Valgrind never runs AVX-512 code.
+- Intel's DOIT guarantees hold, on CPUs that enumerate DOITM
+  (`IA32_ARCH_CAPABILITIES[12]`, Ice Lake and later), only while the OS sets
+  `IA32_UARCH_MISC_CTL[DOITM]`. A library can't set it: Linux doesn't by
+  default, and an EC2 `c7i` guest (Sapphire Rapids, which enumerates DOITM)
+  can't even read it. On those CPUs, DOIT-listed means listed, not
+  guaranteed.
 
 ### Functional correctness
 
@@ -309,7 +320,9 @@ the public key against the private key.
 
 Ed25519 and Ed448 hedge their nonces with 32 fresh random bytes (§3), so a fault
 can't yield two signatures sharing `r`. If the RNG fails they fall back to
-RFC 8032's deterministic nonce.
+RFC 8032's deterministic nonce. ML-DSA and SLH-DSA likewise fall back to their
+deterministic variants (FIPS 204 §3.4, FIPS 205 §9.2). Those signatures are
+still secure, but without the hedge's protection against faults.
 
 Their verification is the cofactorless check, plus canonical public keys
 (RFC 8032 §5.1.3) and no `A` or `R` of small order, as in ed25519-dalek's
@@ -356,13 +369,17 @@ Each AEAD key also counts sealed data and rejected forgeries, by length, and
 fails closed once an attacker's advantage could pass `2^-57`. The bounds come
 from draft-irtf-cfrg-aead-limits-13 (GCM, ChaCha20-Poly1305, CCM), RFC 8452 §9
 (GCM-SIV), and the OCB3 and SIV birthday bounds. A 4-byte CCM tag can't meet
-that bound and gets `2^-20`, or 2048 failed opens. Past the forgery limit only
-opens fail, so a key can still seal a rekey or a close. Counters live in the
-key, so a second key from the same bytes starts afresh.
+that bound and gets `2^-20`, or 2048 failed opens. Seals are counted against
+the confidentiality bound alone. CCM, OCB, GCM-SIV and SIV's integrity bounds
+also count failed opens' data, against a separate counter, so failed opens can
+only ever stop opens, and a key can still seal a rekey or a close. Counters
+live in the key, so a second key from the same bytes starts afresh.
 
-That forgery limit can be used for denial of service: anyone who can inject
-messages can spend it, at 64 failed opens for 8-byte tags and 2048 for 4-byte
-ones. Protocols that drop bad messages and keep the key must rekey before then.
+Those open limits can be used for denial of service: anyone who can inject
+messages can spend them, at 64 failed opens for 8-byte tags and 2048 for 4-byte
+ones, or about 128 GiB of forgeries for OCB (256 GiB for CCM, 512 GiB for
+GCM-SIV and SIV). Protocols that drop bad messages and keep the key must rekey
+before then.
 TLS over TCP closes on the first. `CCM_8` isn't in `glomar-rustls`'s default
 suites and is never offered for QUIC.
 

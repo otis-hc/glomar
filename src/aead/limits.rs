@@ -1,15 +1,16 @@
 //! Per-key usage limits (draft-irtf-cfrg-aead-limits-13): past them an
 //! attacker's advantage exceeds `p = 2^-57`, so the key fails closed: every
-//! open once `forgeries` is spent, every seal once `data` is, and every open
-//! too where a failed open charges `data`.
+//! seal once `sealed` is spent, every open once `forgeries` is, or `opened`
+//! where a failed open charges it.
 //!
-//! Each key counts two budgets. `data` is what the confidentiality bound
-//! (and, where the bound has a `(v + q)` term, the integrity one) charges
-//! per message: the draft's `s + q` for GCM, `2L` per message for CCM, `σ`
-//! for the others. `forgeries` is what a failed open costs: one per attempt
-//! where the bound is `v / 2^t`, `L' + 1` for Poly1305. Charging by each
-//! message's own length makes the bounds hold without assuming a maximum
-//! `L`.
+//! The `data` budget is what a message costs: the draft's `s + q` for GCM,
+//! `2L` per message for CCM, `σ` for the others. The confidentiality bound
+//! counts only seals, in `sealed`; where the integrity bound has a `(v + q)`
+//! term, `opened` counts seals and failed opens against the same budget.
+//! So injected forgeries can stop opens but never seals. `forgeries` is
+//! what a failed open costs: one per attempt where the bound is `v / 2^t`,
+//! `L' + 1` for Poly1305. Charging by each message's own length makes the
+//! bounds hold without assuming a maximum `L`.
 
 use core::sync::atomic::Ordering;
 
@@ -57,7 +58,7 @@ impl Charge {
 /// An algorithm's budgets; `u64::MAX` is unlimited.
 pub(crate) struct Limits {
     pub(super) seal: Charge,
-    /// Charged to `data` per failed open, for bounds with a `(v + q)` term.
+    /// Charged per failed open, for bounds with a `(v + q)` term.
     pub(super) failure_data: Charge,
     pub(super) data: u64,
     pub(super) failure: Charge,
@@ -149,29 +150,33 @@ const fn full_tag(tag_len: usize, budget: u64) -> u64 {
 /// A key's spent budgets. Only a reservation is ever given back, so an
 /// exhausted budget stays so.
 pub(crate) struct Usage {
-    data: Counter,
+    sealed: Counter,
+    opened: Counter,
     forgeries: Counter,
 }
 
 impl Usage {
     pub(crate) const fn new() -> Self {
         Self {
-            data: Counter::new(0),
+            sealed: Counter::new(0),
+            opened: Counter::new(0),
             forgeries: Counter::new(0),
         }
     }
 
     /// Charges a seal; `false`, charging nothing, if it would overspend.
-    /// The forgery budget does not stop it: a seal gives a forger no guess,
+    /// Spent open budgets do not stop it: a seal gives a forger no guess,
     /// and the owner of a key that can no longer open may still have to send
-    /// a rekey or a close under it.
+    /// a rekey or a close under it. Opens see it, past their budget too.
     pub(crate) fn seal(&self, limits: &Limits, aad_len: usize, input_len: usize) -> bool {
-        limits.forgeries != 0
-            && charge(
-                &self.data,
-                limits.seal.cost(aad_len, input_len),
-                limits.data,
-            )
+        let cost = limits.seal.cost(aad_len, input_len);
+        if limits.forgeries == 0 || !charge(&self.sealed, cost, limits.data) {
+            return false;
+        }
+        if !matches!(limits.failure_data, Charge::Nothing) && limits.data != UNLIMITED {
+            update(&self.opened, |c| Some(c.saturating_add(narrow(cost))));
+        }
+        true
     }
 
     /// Reserves an open's cost as if it fails: the draft's `v` counts every
@@ -184,7 +189,7 @@ impl Usage {
             return false;
         }
         let data = limits.failure_data.cost(aad_len, input_len);
-        if charge(&self.data, data, limits.data) {
+        if charge(&self.opened, data, limits.data) {
             return true;
         }
         refund(&self.forgeries, forgeries, limits.forgeries);
@@ -196,7 +201,7 @@ impl Usage {
     /// side.
     pub(super) fn opened(&self, limits: &Limits, aad_len: usize, input_len: usize) {
         let cost = |charge: Charge| charge.cost(aad_len, input_len);
-        refund(&self.data, cost(limits.failure_data), limits.data);
+        refund(&self.opened, cost(limits.failure_data), limits.data);
         refund(&self.forgeries, cost(limits.failure), limits.forgeries);
     }
 }
@@ -290,6 +295,7 @@ mod tests {
     /// Seals are charged by length and refused, uncharged, past the budget.
     /// An open reserves its failure's cost first, so a concurrent one that
     /// would overspend is refused, and gets it back only once it succeeds.
+    /// Failed opens never stop seals.
     #[test]
     fn data_budget_is_charged_by_length() {
         let blocks = rand::random_range(1..100u64);
@@ -310,6 +316,8 @@ mod tests {
         assert!(!usage.reserve_open(&limits, 0, 0));
         usage.opened(&limits, 0, len);
         assert!(usage.reserve_open(&limits, 0, len));
+        assert!(usage.seal(&limits, 0, len));
         assert!(!usage.seal(&limits, 0, 0));
+        assert!(!usage.reserve_open(&limits, 0, 0));
     }
 }

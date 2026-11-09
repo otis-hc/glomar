@@ -287,10 +287,10 @@ impl Column {
         let (mid, c1) = a1.overflowing_add(b1);
         let (mid, c2) = mid.overflowing_add(u64::from(c0));
         (*a0, *a1) = (sum, mid);
-        *a2 = a2
-            .wrapping_add(b2)
-            .wrapping_add(u64::from(c1))
-            .wrapping_add(u64::from(c2));
+        // The carries pass a barrier: LLVM otherwise sums them across a
+        // column as a mask count, POPCNT, which is not in Intel's DOIT list.
+        let carries = ct::opaque(u64::from(c1).wrapping_add(u64::from(c2)));
+        *a2 = a2.wrapping_add(b2).wrapping_add(carries);
     }
 
     const fn doubled(self) -> Self {

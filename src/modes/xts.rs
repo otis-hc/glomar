@@ -6,8 +6,9 @@ use crate::error::Unspecified;
 use crate::platform::ct;
 use crate::platform::zeroize::overwrite;
 
-/// SP 800-38E §4: at most `2^20` blocks per data unit.
-const MAX_BLOCKS: usize = 1 << 20;
+/// SP 800-38E §4: at most `2^20` blocks per data unit, a partial one
+/// included.
+const MAX_LEN: usize = BLOCK_LEN << 20;
 
 pub(crate) struct Key<C> {
     data: C,
@@ -46,8 +47,11 @@ impl<C: BlockCipher> Key<C> {
         data: &mut [u8],
         direction: Direction,
     ) -> Result<(), Unspecified> {
+        if data.len() > MAX_LEN {
+            return Err(Unspecified);
+        }
         let (blocks, tail) = data.as_chunks_mut::<BLOCK_LEN>();
-        if blocks.is_empty() || blocks.len() > MAX_BLOCKS {
+        if blocks.is_empty() {
             return Err(Unspecified);
         }
         let t = u128::from_le_bytes(self.tweak.encrypt_block(*tweak));

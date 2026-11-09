@@ -109,6 +109,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "aes_modes"
+path = "fuzz_targets/aes_modes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rsa"
 path = "fuzz_targets/rsa.rs"
 test = false

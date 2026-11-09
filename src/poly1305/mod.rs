@@ -47,6 +47,7 @@ type Block = [u8; TAG_LEN];
 
 /// Fewer blocks than this cost more to vectorise, with the powers of `r`
 /// to compute and the lanes to sum, than they save.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const WIDE_MIN_BLOCKS: usize = 16;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
@@ -243,7 +244,18 @@ impl Poly1305 {
             self.absorb_buffer();
         }
         let (blocks, tail) = data.as_chunks::<16>();
-        for block in self.absorb_wide(tier, blocks) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let blocks = match tier {
+            Poly1305Tier::Poly1305Avx2(t) if blocks.len() >= WIDE_MIN_BLOCKS => {
+                let (groups, rest) = blocks.as_chunks::<4>();
+                x86::absorb(t, &mut self.h, &self.r, groups);
+                rest
+            }
+            _ => blocks,
+        };
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let Poly1305Tier::SoftPoly1305(_) = tier;
+        for block in blocks {
             self.absorb(block, 1);
         }
         for (b, t) in self.buffer.iter_mut().zip(tail) {
@@ -290,20 +302,6 @@ impl Poly1305 {
         let block = self.buffer;
         self.absorb(&block, 1);
         self.buffered = 0;
-    }
-
-    /// Absorbs as many groups of four blocks as `tier` takes at once, and
-    /// returns the blocks left.
-    fn absorb_wide<'a>(&mut self, tier: Poly1305Tier, blocks: &'a [Block]) -> &'a [Block] {
-        match tier {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            Poly1305Tier::Poly1305Avx2(t) if blocks.len() >= WIDE_MIN_BLOCKS => {
-                let (groups, rest) = blocks.as_chunks::<4>();
-                x86::absorb(t, &mut self.h, &self.r, groups);
-                rest
-            }
-            _ => blocks,
-        }
     }
 
     /// `h = (h + block + top * 2^128) * r`.

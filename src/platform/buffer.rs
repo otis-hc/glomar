@@ -33,6 +33,23 @@ impl<const B: usize> BlockBuffer<B> {
         block
     }
 
+    /// FIPS 180-4 §5.1's padding of the buffered bytes: `0x80`, zeros, then
+    /// `length` ending the last block. One block, or two where `length`
+    /// does not fit after the `0x80`, so the kernel gets them in one call.
+    /// The blocks hold message bytes: the caller wipes them.
+    pub(crate) fn md_tail(&self, length: &[u8]) -> ([[u8; B]; 2], usize) {
+        let mut tail = [self.padded(), [0; B]];
+        let flat = tail.as_flattened_mut();
+        if let Some(byte) = flat.get_mut(self.len) {
+            *byte = 0x80;
+        }
+        let fits = self.len.wrapping_add(1).saturating_add(length.len()) <= B;
+        let (blocks, end) = if fits { (1, B) } else { (2, B.wrapping_mul(2)) };
+        let start = end.saturating_sub(length.len());
+        copy(flat.get_mut(start..end).unwrap_or_default(), length);
+        (tail, blocks)
+    }
+
     /// Appends `data`, handing every completed block to `compress`.
     ///
     /// Walks the input block by block: `as_chunks` would divide the length by

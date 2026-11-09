@@ -14,7 +14,7 @@ use crate::error::Unspecified;
 use crate::keccak::parallel::Sponge;
 use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, sha3_256, sha3_512, shake256_into};
 use crate::platform::buffer::{blocks, blocks_mut};
-use crate::platform::ct::{bytes_equal, declassify};
+use crate::platform::ct::{bytes_equal, declassify, opaque};
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::{Zeroize, overwrite};
 use poly::{N, Poly};
@@ -232,8 +232,14 @@ fn sample_noise(seed: &[u8], f: &mut [Poly], eta: impl Fn(usize) -> usize) {
                 .zip(seed.iter().chain(&[byte(nonce(lane))]))
                 .for_each(|(i, &b)| *i = b);
         }
-        let eta_max = (0..f.len()).map(|lane| eta(nonce(lane))).max();
-        let len = eta_max.unwrap_or(0).wrapping_mul(64);
+        // Each `η` passes a barrier: vectorised, LLVM picks them with a
+        // gather (AVX-512) or VBLENDVPD (AVX2), neither in Intel's DOIT list.
+        let eta_max = (0..f.len())
+            .map(|lane| opaque(u64::from(byte(eta(nonce(lane))))))
+            .max();
+        let len = usize::try_from(eta_max.unwrap_or(0))
+            .unwrap_or(0)
+            .wrapping_mul(64);
         let mut prf = Sponge::<4, RATE_256>::new();
         prf.update(inputs.each_ref().map(<[u8; 33]>::as_slice));
         let mut bytes = [[0; 64 * 3]; 4];

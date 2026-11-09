@@ -1,13 +1,11 @@
-//! Differential: every AEAD and the CTR and CBC modes must agree with
-//! RustCrypto on arbitrary keys, nonces, associated data and messages, and a
-//! tampered ciphertext must fail to open and come back zeroed. CTR and CFB
-//! must decrypt what they encrypt, on any length.
+//! Differential: the AEADs must agree with RustCrypto on arbitrary keys,
+//! nonces (of every length OCB and SIV take), associated data and messages,
+//! and a tampered ciphertext must fail to open and come back zeroed.
 
 #![no_main]
 
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::cipher::{self, DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
 use libfuzzer_sys::fuzz_target;
 
 fn theirs<C: AeadInOut + KeyInit>(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -55,7 +53,7 @@ fuzz_target!(|input: ([u8; 64], [u8; 16], Vec<u8>, Vec<u8>)| {
     let n12 = &nonce[..12];
     type A128 = aes::Aes128;
     type A256 = aes::Aes256;
-    use aes_gcm::aead::consts::{U8, U12, U13, U16};
+    use aes_gcm::aead::consts::{U6, U7, U8, U9, U10, U11, U12, U13, U14, U15, U16};
 
     assert_eq!(
         ours(&aead::AES_256_GCM, &key, n12, &aad, &msg),
@@ -75,54 +73,38 @@ fuzz_target!(|input: ([u8; 64], [u8; 16], Vec<u8>, Vec<u8>)| {
         ours(&aead::AES_256_CCM, &key, n12, &aad, &msg),
         theirs::<ccm::Ccm<A256, U16, U12>>(&key[..32], n12, &aad, &msg)
     );
+    // OCB on every nonce length RustCrypto takes: 6 to 15 bytes.
+    let n = &nonce[..6 + usize::from(nonce[0] % 10)];
+    let theirs_ocb = match n.len() {
+        6 => theirs::<ocb3::Ocb3<A128, U6>>,
+        7 => theirs::<ocb3::Ocb3<A128, U7>>,
+        8 => theirs::<ocb3::Ocb3<A128, U8>>,
+        9 => theirs::<ocb3::Ocb3<A128, U9>>,
+        10 => theirs::<ocb3::Ocb3<A128, U10>>,
+        11 => theirs::<ocb3::Ocb3<A128, U11>>,
+        12 => theirs::<ocb3::Ocb3<A128, U12>>,
+        13 => theirs::<ocb3::Ocb3<A128, U13>>,
+        14 => theirs::<ocb3::Ocb3<A128, U14>>,
+        _ => theirs::<ocb3::Ocb3<A128, U15>>,
+    };
     assert_eq!(
-        ours(&aead::AES_128_OCB, &key, n12, &aad, &msg),
-        theirs::<ocb3::Ocb3<A128, U12, U16>>(&key[..16], n12, &aad, &msg)
+        ours(&aead::AES_128_OCB, &key, n, &aad, &msg),
+        theirs_ocb(&key[..16], n, &aad, &msg),
+        "OCB, {}-byte nonce",
+        n.len()
     );
+
+    // RFC 5297 §3: SIV as an AEAD is S2V over the AAD then the nonce.
+    let nonce = &nonce[..1 + usize::from(nonce[1] & 15)];
+    let mut v_c = aes_siv::siv::Aes256Siv::new_from_slice(&key)
+        .unwrap()
+        .encrypt([&aad[..], nonce], &msg)
+        .unwrap();
+    v_c.rotate_left(16);
     assert_eq!(
-        ours(&aead::AES_SIV_CMAC_512, &key, &nonce, &aad, &msg),
-        theirs::<aes_siv::Aes256SivAead>(&key, &nonce, &aad, &msg)
+        ours(&aead::AES_SIV_CMAC_512, &key, nonce, &aad, &msg),
+        v_c,
+        "SIV, {}-byte nonce",
+        nonce.len()
     );
-
-    // CTR on any length, CBC on whole blocks.
-    use aes::cipher::{Array, BlockModeEncrypt, KeyIvInit, StreamCipher};
-    let iv = || EncryptionContext::Iv128(glomar::iv::FixedLength::from(nonce));
-    let mut a = msg.clone();
-    EncryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_256, &key[..32]).unwrap())
-        .unwrap()
-        .less_safe_encrypt(&mut a, iv())
-        .unwrap();
-    let mut b = msg.clone();
-    ctr::Ctr128BE::<A256>::new_from_slices(&key[..32], &nonce)
-        .unwrap()
-        .apply_keystream(&mut b);
-    assert_eq!(a, b, "CTR");
-    let plain = DecryptingKey::ctr(UnboundCipherKey::new(&cipher::AES_256, &key[..32]).unwrap())
-        .unwrap()
-        .decrypt(&mut a, iv().into())
-        .unwrap();
-    assert_eq!(plain, msg, "CTR decryption");
-
-    let mut a = msg.clone();
-    EncryptingKey::cfb128(UnboundCipherKey::new(&cipher::AES_128, &key[..16]).unwrap())
-        .unwrap()
-        .less_safe_encrypt(&mut a, iv())
-        .unwrap();
-    let plain = DecryptingKey::cfb128(UnboundCipherKey::new(&cipher::AES_128, &key[..16]).unwrap())
-        .unwrap()
-        .decrypt(&mut a, iv().into())
-        .unwrap();
-    assert_eq!(plain, msg, "CFB decryption");
-
-    let whole = msg.len() & !15;
-    let mut a = msg[..whole].to_vec();
-    EncryptingKey::cbc(UnboundCipherKey::new(&cipher::AES_128, &key[..16]).unwrap())
-        .unwrap()
-        .less_safe_encrypt(&mut a, iv())
-        .unwrap();
-    let mut b = msg[..whole].to_vec();
-    cbc::Encryptor::<A128>::new_from_slices(&key[..16], &nonce)
-        .unwrap()
-        .encrypt_blocks(Array::slice_as_chunks_mut(&mut b).0);
-    assert_eq!(a, b, "CBC");
 });

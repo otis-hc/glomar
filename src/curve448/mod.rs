@@ -8,7 +8,7 @@ pub(crate) mod scalar;
 
 use crate::field::Field;
 use crate::montgomery;
-use crate::platform::ct::Blinded;
+use crate::platform::ct::{Blinded, opaque};
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use field::Fe;
@@ -38,7 +38,19 @@ pub(crate) fn x448(scalar: &[u8; 56], point: &[u8; 56], _: &Guard) -> [u8; 56] {
     // Even and below 2p, so not p, the one multiple of p it could be: a
     // nonzero blind.
     let blind = Fe::from_le(&clamped);
-    let u = montgomery::ladder(Fe::from_le(point), &clamped, 448, blind);
+    // Word by word through a barrier: decoding `point` in place, LLVM
+    // gathers its 7-byte limbs (AVX-512), and gathers are not in Intel's
+    // DOIT list.
+    let mut copied = [0; 56];
+    for (out, word) in copied
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(point.as_chunks().0)
+    {
+        *out = opaque(u64::from_le_bytes(*word)).to_le_bytes();
+    }
+    let u = montgomery::ladder(Fe::from_le(&copied), &clamped, 448, blind);
     clamped.zeroize();
     u.to_le()
 }

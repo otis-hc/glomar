@@ -51,7 +51,7 @@ fn fused_kernels_match_portable() {
     use crate::polyval::HashKey;
 
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
-    for key_len in [16, 32] {
+    for key_len in [16, 24, 32] {
         let key = random(key_len);
         let blocks = if cfg!(miri) {
             37

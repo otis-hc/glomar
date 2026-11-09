@@ -28,8 +28,6 @@ const IV: [u32; 5] = [
 /// FIPS 180-4 §4.2.1, one per 20 rounds.
 const K: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
 
-const ZEROS: [u8; 64] = [0; 64];
-
 /// The SHA-1 engine. Wiped on drop (best effort): the state of a keyed hash
 /// is secret.
 #[derive(Clone)]
@@ -62,13 +60,13 @@ impl Sha1 {
     }
 
     pub(crate) fn finish(mut self) -> [u8; 20] {
-        let bit_len = self.total.wrapping_mul(8);
         // §5.1.1, as for SHA-256.
-        let after = self.buffer.len().wrapping_add(1);
-        let zeros = if after <= 56 { 56usize } else { 120 }.wrapping_sub(after);
-        self.update(&[0x80]);
-        self.update(ZEROS.get(..zeros).unwrap_or_default());
-        self.update(&bit_len.to_be_bytes());
+        let (mut tail, blocks) = self
+            .buffer
+            .md_tail(&self.total.wrapping_mul(8).to_be_bytes());
+        let tail_blocks = tail.get(..blocks).unwrap_or_default();
+        compress_with(Sha1Tier::get(), &mut self.state, tail_blocks);
+        overwrite(&mut tail, [[0; 64]; 2]);
 
         let mut out = [0; 20];
         for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {

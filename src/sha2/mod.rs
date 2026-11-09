@@ -233,8 +233,6 @@ pub(crate) const SHA512_256_IV: [u64; 8] = [
     0x0eb7_2ddc_81c5_2ca2,
 ];
 
-const ZEROS: [u8; 128] = [0; 128];
-
 /// The SHA-224 / SHA-256 engine (32-bit words, 64-byte blocks). Wiped on
 /// drop (best effort): the state of a keyed hash is secret.
 #[derive(Clone)]
@@ -264,13 +262,13 @@ impl Sha256 {
 
     /// The full 32-byte state; SHA-224 keeps the first 28 bytes.
     pub(crate) fn finish(mut self) -> [u8; 32] {
-        let bit_len = self.total.wrapping_mul(8);
-        // §5.1.1: 0x80, then zeros up to 56 mod 64, then the 64-bit length.
-        let after = self.buffer.len().wrapping_add(1);
-        let zeros = if after <= 56 { 56usize } else { 120 }.wrapping_sub(after);
-        self.update(&[0x80]);
-        self.update(ZEROS.get(..zeros).unwrap_or_default());
-        self.update(&bit_len.to_be_bytes());
+        // §5.1.1: the 64-bit length.
+        let (mut tail, blocks) = self
+            .buffer
+            .md_tail(&self.total.wrapping_mul(8).to_be_bytes());
+        let tail_blocks = tail.get(..blocks).unwrap_or_default();
+        sha256_with(Sha256Tier::get(), &mut self.state, tail_blocks);
+        overwrite(&mut tail, [[0; 64]; 2]);
 
         let mut out = [0; 32];
         for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
@@ -311,13 +309,12 @@ impl Sha512 {
 
     /// The full 64-byte state; the truncated variants keep a prefix.
     pub(crate) fn finish(mut self) -> [u8; 64] {
+        // §5.1.2: the 128-bit length.
         let bit_len = u128::from(self.total).wrapping_mul(8);
-        // §5.1.2: 0x80, then zeros up to 112 mod 128, then the 128-bit length.
-        let after = self.buffer.len().wrapping_add(1);
-        let zeros = if after <= 112 { 112usize } else { 240 }.wrapping_sub(after);
-        self.update(&[0x80]);
-        self.update(ZEROS.get(..zeros).unwrap_or_default());
-        self.update(&bit_len.to_be_bytes());
+        let (mut tail, blocks) = self.buffer.md_tail(&bit_len.to_be_bytes());
+        let tail_blocks = tail.get(..blocks).unwrap_or_default();
+        sha512_with(Sha512Tier::get(), &mut self.state, tail_blocks);
+        overwrite(&mut tail, [[0; 128]; 2]);
 
         let mut out = [0; 64];
         for (chunk, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {

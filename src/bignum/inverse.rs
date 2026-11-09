@@ -22,8 +22,12 @@ impl<const L: usize> Modulus<L> {
         let (mut a, mut b, mut u, mut v) = (*value, self.m, one::<L>(), [0; L]);
         let mut next = [0; L];
         let modulus = self.cut(&self.m);
-        // Stein's GCD takes at most `2 * bits - 1` steps.
-        for _ in (0..(self.len << 7).saturating_sub(1)).step_by(STEPS) {
+        // Stein's GCD takes at most `2 * bits - 1` steps. Counted by hand:
+        // `step_by`'s trip count is a `div` at `opt-level = "z"`.
+        let bound = (self.len << 7).saturating_sub(1);
+        let mut done = 0;
+        while done < bound {
+            done = done.saturating_add(STEPS);
             let (a, b) = (self.cut_mut(&mut a), self.cut_mut(&mut b));
             let (u, v) = (self.cut_mut(&mut u), self.cut_mut(&mut v));
             let next = self.cut_mut(&mut next);

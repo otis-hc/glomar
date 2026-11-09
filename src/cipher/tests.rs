@@ -337,6 +337,68 @@ fn random_ivs_round_trip() {
     }
 }
 
+/// Padded CBC and ECB are the unpadded modes on the PKCS#7-padded message.
+#[test]
+fn padded_matches_unpadded() {
+    let raw: [u8; 32] = rand::random();
+    let iv_bytes: [u8; 16] = rand::random();
+    let msg: Vec<u8> = (0..rand::random_range(0..80))
+        .map(|_| rand::random())
+        .collect();
+    let pad = 16 - (msg.len() & 15);
+    let padded_msg: Vec<u8> = msg
+        .iter()
+        .copied()
+        .chain(core::iter::repeat_n(u8::try_from(pad).unwrap(), pad))
+        .collect();
+    let context = |mode| match mode {
+        OperatingMode::CBC => iv(&iv_bytes),
+        _ => EncryptionContext::None,
+    };
+    for mode in [OperatingMode::CBC, OperatingMode::ECB] {
+        let (padded, unpadded) = match mode {
+            OperatingMode::CBC => (
+                PaddedBlockEncryptingKey::cbc_pkcs7(key(&AES_256, &raw)),
+                EncryptingKey::cbc(key(&AES_256, &raw)),
+            ),
+            _ => (
+                PaddedBlockEncryptingKey::ecb_pkcs7(key(&AES_256, &raw)),
+                EncryptingKey::ecb(key(&AES_256, &raw)),
+            ),
+        };
+        let (mut ours, mut expected) = (msg.clone(), padded_msg.clone());
+        padded
+            .unwrap()
+            .less_safe_encrypt(&mut ours, context(mode))
+            .unwrap();
+        unpadded
+            .unwrap()
+            .less_safe_encrypt(&mut expected, context(mode))
+            .unwrap();
+        assert_eq!(ours, expected, "{mode:?}, {} bytes", msg.len());
+    }
+}
+
+/// An XTS data unit is at most `2^20` blocks, a partial last one included
+/// (SP 800-38E §4).
+#[test]
+#[cfg_attr(miri, ignore = "16 MiB")]
+fn xts_data_unit_limit() {
+    let encrypting = EncryptingKey::xts(key(&AES_128_XTS, &rand::random::<[u8; 32]>())).unwrap();
+    let mut data = std::vec![0; 16 << 20];
+    assert!(
+        encrypting
+            .less_safe_encrypt(&mut data, iv(&[0; 16]))
+            .is_ok()
+    );
+    data.resize(data.len() + rand::random_range(1..=16), 0);
+    assert!(
+        encrypting
+            .less_safe_encrypt(&mut data, iv(&[0; 16]))
+            .is_err()
+    );
+}
+
 /// A key from HKDF output is the key built from the same bytes.
 #[test]
 fn hkdf_keys_match_their_bytes() {
