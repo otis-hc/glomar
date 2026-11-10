@@ -224,6 +224,8 @@ pub(super) fn exercise_rsa() {
     debug(&components);
     let rejected = RsaKeyPair::from_components(&components).map(|_| ());
     let _ = black_box(rejected.map_err(|e| e.description_()));
+    let primes = RsaKeyPair::from_primes(opaque_len(&junk, 128), opaque_len(&junk, 128));
+    let _ = black_box(primes.map(|_| ()).map_err(|e| e.description_()));
     let Ok(key_pair) = RsaKeyPair::from_pkcs8(opaque_slice(&junk)) else {
         return;
     };
@@ -492,10 +494,29 @@ fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], 
 
 pub(super) fn exercise_kem() {
     use glomar::kem::{
-        Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024, X_WING,
+        Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024,
+        NTRULPR_653, NTRULPR_761, NTRULPR_857, NTRULPR_953, NTRULPR_1013, NTRULPR_1277, SNTRUP_653,
+        SNTRUP_761, SNTRUP_857, SNTRUP_953, SNTRUP_1013, SNTRUP_1277, X_WING,
     };
     let junk = [0x5au8; 3200];
-    for alg in [&ML_KEM_512, &ML_KEM_768, &ML_KEM_1024, &X_WING] {
+    for alg in [
+        &ML_KEM_512,
+        &ML_KEM_768,
+        &ML_KEM_1024,
+        &X_WING,
+        &SNTRUP_653,
+        &SNTRUP_761,
+        &SNTRUP_857,
+        &SNTRUP_953,
+        &SNTRUP_1013,
+        &SNTRUP_1277,
+        &NTRULPR_653,
+        &NTRULPR_761,
+        &NTRULPR_857,
+        &NTRULPR_953,
+        &NTRULPR_1013,
+        &NTRULPR_1277,
+    ] {
         let alg = black_box(alg);
         black_box(alg.id());
         debug(alg);

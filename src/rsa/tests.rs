@@ -351,6 +351,40 @@ fn rejects_bad_keys() {
     );
 }
 
+/// `from_primes` rebuilds Wycheproof's keys from `p` and `q` alone: the
+/// same modulus and the same (deterministic) PKCS#1 v1.5 signatures.
+#[test]
+fn from_primes_rebuilds_keys() {
+    let json = wycheproof(SIG_GEN[0]);
+    for group in groups(&json) {
+        let pkcs8 = field(group, "privateKeyPkcs8");
+        let parts = integers(&pkcs8);
+        if parts[2] != [1, 0, 1] {
+            assert!(KeyPair::from_primes(&parts[4], &parts[5]).is_err());
+            continue;
+        }
+        let rebuilt = KeyPair::from_primes(&parts[4], &parts[5]).unwrap();
+        let original = KeyPair::from_pkcs8(&pkcs8).unwrap();
+        assert_eq!(
+            rebuilt.public().modulus().big_endian_without_leading_zero(),
+            &parts[1][..]
+        );
+        let msg: Vec<u8> = (0..64).map(|_| rand::random()).collect();
+        let mut sigs = [
+            std::vec![0; rebuilt.public_modulus_len()],
+            std::vec![0; rebuilt.public_modulus_len()],
+        ];
+        for (key, sig) in [&rebuilt, &original].into_iter().zip(&mut sigs) {
+            key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), &msg, sig)
+                .unwrap();
+        }
+        assert_eq!(sigs[0], sigs[1]);
+        let mut even = parts[4].clone();
+        *even.last_mut().unwrap() ^= 1;
+        assert!(KeyPair::from_primes(&even, &parts[5]).is_err());
+    }
+}
+
 /// NIST ACVP's PKCS#1 v1.5 SHA-256 signatures (FIPS 186-5 `SigVer`, and the
 /// server's own `SigGen` results): NIST's verdicts, except that exponents of
 /// `2^33` or more are rejected, as in `ring`. NIST's PSS sets use SHA-3,

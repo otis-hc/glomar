@@ -33,6 +33,7 @@ src/rsa/keygen.rs 6 prime and d generation: whether a candidate was discarded (s
 src/rsa/keypair.rs 6 blinding draws and the components check; the result check on the private operation (fault attacks)
 src/mldsa/mod.rs 5 rho and pk (public); whether a signing attempt was rejected; the hint h (in the signature); the key consistency verdict
 src/mldsa/poly.rs 2 RejBoundedPoly and SampleInBall: which SHAKE bytes were rejected
+src/ntruprime/mod.rs 1 Streamlined NTRU Prime key generation: whether g was invertible mod 3, which is redrawn
 
 # Public by definition.
 src/mlkem/mod.rs 1 rho, which the encapsulation key carries

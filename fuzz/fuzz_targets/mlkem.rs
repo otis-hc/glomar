@@ -37,7 +37,7 @@ fuzz_target!(|input: (u8, [u8; 32], [u8; 32], [u8; 32], Vec<u8>)| {
     let ek = ours::EncapsulationKey::new(our_alg, ek_bytes).unwrap();
     let their_ek = theirs::EncapsulationKey::new(their_alg, ek_bytes).unwrap();
 
-    let (ct, secret) = fuzzing::ml_kem_encapsulate(&ek, &m).unwrap();
+    let (ct, secret) = fuzzing::kem_encapsulate(&ek, &m).unwrap();
     let theirs_out = their_dk.decapsulate(ct.as_ref().into()).unwrap();
     assert_eq!(theirs_out.as_ref(), secret.as_ref());
     let (their_ct, their_secret) = their_ek.encapsulate().unwrap();

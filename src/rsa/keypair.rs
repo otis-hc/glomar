@@ -160,6 +160,27 @@ impl KeyPair {
         })
     }
 
+    /// Builds the key pair with `e = 65537` from its primes `p` and `q`
+    /// (big-endian), deriving `n`, `d`, `dP`, `dQ` and `qInv` as
+    /// [`Self::generate`] does. This suits formats that store the primes but
+    /// not the CRT exponents, such as OpenSSH's (`PROTOCOL.key`); compare
+    /// [`Self::public`] with the stored `n`. Not in `ring` or `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRejected`] if `p` and `q` aren't odd and of the same length, a
+    /// multiple of 512 bits from 1024 to 4096, or fail the checks of
+    /// [`Self::from_components`].
+    pub fn from_primes(p: &[u8], q: &[u8]) -> Result<Self, KeyRejected> {
+        scrubbed::<{ stack::RSA_KEY }, _>(|| {
+            let half = p.first().map_or(0, |&first| bit_len(p.len(), first));
+            if half & 511 != 0 || !(1024..=4096).contains(&half) {
+                return Err(KeyRejected::invalid_component());
+            }
+            super::keygen::from_primes(prime(p, half)?, prime(q, half)?, half)
+        })
+    }
+
     /// The components of [`Self::from_components`], each checked on its own.
     pub(super) fn parse_components<Public: AsRef<[u8]>, Private: AsRef<[u8]>>(
         components: &KeyPairComponents<Public, Private>,

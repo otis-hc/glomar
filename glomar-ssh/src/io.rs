@@ -1,0 +1,228 @@
+//! The session task's I/O: one wait over the socket, the command queue,
+//! channel-open replies, drained channel readers and the timer.
+
+use std::future::{Future, poll_fn};
+use std::io;
+use std::pin::{Pin, pin};
+use std::task::Poll;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf, ReadHalf, WriteHalf};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, Sleep};
+
+use crate::Error;
+use crate::open::OpenReply;
+
+/// What woke the session task.
+pub(crate) enum Wake<M> {
+    /// Bytes read into [`Io::input`]; 0 at end of stream.
+    Read(usize),
+    /// Bytes of the output written.
+    Written(usize),
+    /// A command, or `None` once every sender dropped.
+    Command(Option<M>),
+    Open(OpenReply),
+    /// A channel reader made room.
+    Drained,
+    Timer,
+}
+
+const SOURCES: usize = 6;
+
+pub(crate) struct Io<R> {
+    reader: ReadHalf<R>,
+    writer: WriteHalf<R>,
+    buffer: Vec<u8>,
+    sleep: Pin<Box<Sleep>>,
+    /// The source polled first, rotated so none starves.
+    turn: usize,
+}
+
+impl<R: AsyncRead + AsyncWrite> Io<R> {
+    pub(crate) fn new(stream: R) -> Self {
+        let (reader, writer) = tokio::io::split(stream);
+        Self {
+            reader,
+            writer,
+            buffer: vec![0; 64 * 1024],
+            sleep: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            turn: 0,
+        }
+    }
+
+    pub(crate) fn input(&self, n: usize) -> &[u8] {
+        self.buffer.get(..n).unwrap_or_default()
+    }
+
+    pub(crate) async fn next<M>(
+        &mut self,
+        output: &[u8],
+        deadline: Instant,
+        commands: &mut mpsc::Receiver<M>,
+        opens: &mut mpsc::UnboundedReceiver<OpenReply>,
+        drained: &mut mpsc::Receiver<()>,
+    ) -> io::Result<Wake<M>> {
+        self.sleep.as_mut().reset(deadline);
+        let first = self.turn;
+        self.turn = if first.saturating_add(1) == SOURCES {
+            0
+        } else {
+            first.saturating_add(1)
+        };
+        poll_fn(|cx| {
+            for k in 0..SOURCES {
+                let mut source = first.saturating_add(k);
+                if source >= SOURCES {
+                    source = source.saturating_sub(SOURCES);
+                }
+                let ready = match source {
+                    0 => {
+                        let mut buf = ReadBuf::new(&mut self.buffer);
+                        match Pin::new(&mut self.reader).poll_read(cx, &mut buf) {
+                            Poll::Ready(r) => Some(r.map(|()| Wake::Read(buf.filled().len()))),
+                            Poll::Pending => None,
+                        }
+                    }
+                    1 if !output.is_empty() => {
+                        match Pin::new(&mut self.writer).poll_write(cx, output) {
+                            Poll::Ready(r) => Some(r.map(Wake::Written)),
+                            Poll::Pending => None,
+                        }
+                    }
+                    2 => match commands.poll_recv(cx) {
+                        Poll::Ready(m) => Some(Ok(Wake::Command(m))),
+                        Poll::Pending => None,
+                    },
+                    3 => match opens.poll_recv(cx) {
+                        Poll::Ready(Some(reply)) => Some(Ok(Wake::Open(reply))),
+                        _ => None,
+                    },
+                    4 => match drained.poll_recv(cx) {
+                        Poll::Ready(Some(())) => Some(Ok(Wake::Drained)),
+                        _ => None,
+                    },
+                    5 => self
+                        .sleep
+                        .as_mut()
+                        .poll(cx)
+                        .is_ready()
+                        .then_some(Ok(Wake::Timer)),
+                    _ => None,
+                };
+                if let Some(wake) = ready {
+                    return Poll::Ready(wake);
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// Writes what's left, best effort, and closes the stream.
+    pub(crate) async fn finish(&mut self, output: &[u8]) {
+        let flush = async {
+            self.writer.write_all(output).await?;
+            self.writer.shutdown().await
+        };
+        drop(tokio::time::timeout(Duration::from_secs(1), flush).await);
+    }
+}
+
+/// Which of two futures finished first.
+pub(crate) enum Either<A, B> {
+    Left(A),
+    Right(B),
+}
+
+/// Waits for `a` or `b`, whichever is ready first; `a` wins a tie.
+pub(crate) async fn first<A: Future, B: Future>(a: A, b: B) -> Either<A::Output, B::Output> {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    poll_fn(|cx| {
+        if let Poll::Ready(out) = a.as_mut().poll(cx) {
+            return Poll::Ready(Either::Left(out));
+        }
+        b.as_mut().poll(cx).map(Either::Right)
+    })
+    .await
+}
+
+/// The inactivity timeout and keepalives, from the peer's last packet.
+pub(crate) struct Liveness {
+    inactivity_timeout: Option<Duration>,
+    keepalive_interval: Option<Duration>,
+    keepalive_max: usize,
+    last_rx: Instant,
+    last_keepalive: Instant,
+    unanswered: usize,
+}
+
+impl Liveness {
+    pub(crate) fn new(
+        inactivity_timeout: Option<Duration>,
+        keepalive_interval: Option<Duration>,
+        keepalive_max: usize,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            inactivity_timeout,
+            keepalive_interval,
+            keepalive_max,
+            last_rx: now,
+            last_keepalive: now,
+            unanswered: 0,
+        }
+    }
+
+    /// The peer sent something, which answers any keepalive.
+    pub(crate) fn received(&mut self) {
+        self.last_rx = Instant::now();
+        self.unanswered = 0;
+    }
+
+    fn timers(&self) -> [(Instant, Option<Duration>); 2] {
+        [
+            (self.last_rx, self.inactivity_timeout),
+            (
+                self.last_rx.max(self.last_keepalive),
+                self.keepalive_interval,
+            ),
+        ]
+    }
+
+    /// The next timer, and at most 60 s, to check the rekey time limit.
+    pub(crate) fn deadline(&self) -> Instant {
+        let now = Instant::now();
+        let mut deadline = now.checked_add(Duration::from_secs(60)).unwrap_or(now);
+        for (since, after) in self.timers() {
+            if let Some(at) = after.and_then(|d| since.checked_add(d)) {
+                deadline = deadline.min(at);
+            }
+        }
+        deadline
+    }
+
+    /// Whether a keepalive is due now.
+    ///
+    /// # Errors
+    ///
+    /// When the session timed out.
+    pub(crate) fn tick(&mut self) -> Result<bool, Error> {
+        let elapsed = |(since, after): (Instant, Option<Duration>)| {
+            after.is_some_and(|d| since.elapsed() >= d)
+        };
+        let [inactivity, keepalive] = self.timers();
+        if elapsed(inactivity) {
+            return Err(Error::InactivityTimeout);
+        }
+        if !elapsed(keepalive) {
+            return Ok(false);
+        }
+        if self.unanswered >= self.keepalive_max {
+            return Err(Error::KeepaliveTimeout);
+        }
+        self.unanswered = self.unanswered.saturating_add(1);
+        self.last_keepalive = Instant::now();
+        Ok(true)
+    }
+}

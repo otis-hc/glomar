@@ -137,6 +137,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ntruprime"
+path = "fuzz_targets/ntruprime.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mldsa"
 path = "fuzz_targets/mldsa.rs"
 test = false

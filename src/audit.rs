@@ -34,7 +34,7 @@ use crate::weierstrass::point::Point as WPoint;
 use crate::weierstrass::secp256k1::Secp256k1;
 use crate::weierstrass::{Curve, shared_point};
 use crate::{aead, aes, chacha, cipher, cmac, gmac, hkdf, hmac, key_wrap, kmac, poly1305, polyval};
-use crate::{mldsa, mlkem, slhdsa};
+use crate::{mldsa, mlkem, ntruprime, slhdsa};
 
 /// The bytes of [`run`]'s scratch buffer: SLH-DSA's largest signature here,
 /// too large for the stack.
@@ -44,7 +44,7 @@ pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
 /// non-secret operands, and returns outputs that are meant to be revealed.
 /// `scratch` holds at least [`SCRATCH_LEN`] bytes.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 48] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 49] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -135,6 +135,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_rsa(secret, public),
         op_rsa_padding(secret),
         op_ml_kem(secret, public),
+        op_ntru_prime(secret, public),
         op_ml_dsa(secret, public),
         op_slh_dsa(secret, public, scratch),
     ]
@@ -928,6 +929,47 @@ fn op_ml_kem(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         }
         let secret = set.decaps(dk, &ek, c, &dit::enable());
         fold(&mut out, &secret.unwrap_or_default());
+    }
+    out
+}
+
+/// NTRU Prime key generation and encapsulation on secret randomness (SHAKE256
+/// of a seed), and decapsulation of that ciphertext and of a forged one
+/// (implicit rejection), on every parameter set. Keys and ciphertexts are
+/// public.
+#[inline(never)]
+fn op_ntru_prime(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    struct Shake(crate::keccak::sponge::Squeeze<{ crate::keccak::sponge::RATE_256 }>);
+    impl ntruprime::Randomness for Shake {
+        fn fill(&mut self, out: &mut [u8]) {
+            self.0.squeeze(out);
+        }
+    }
+    let [seed, encapsulation_seed] = halves(secret);
+    let mut out = [0; 32];
+    for set in ntruprime::ParameterSet::ALL {
+        let params = set.params();
+        let mut sk = [0; ntruprime::MAX_SK_LEN];
+        let sk = sk.get_mut(..params.sk_len()).unwrap_or_default();
+        params.keygen(&mut Shake(crate::keccak::sponge::shake256(&[&seed])), sk);
+        let (mut pk, mut cache) = ([0; ntruprime::MAX_PK_LEN], [0; 32]);
+        if let Some((key, hash)) = params.public_parts(sk) {
+            crate::platform::array::copy(&mut pk, key);
+            cache = *hash;
+        }
+        let pk = pk.get_mut(..params.pk_len()).unwrap_or_default();
+        declassify(pk);
+        declassify(&mut cache);
+        let mut c = [0; ntruprime::MAX_CT_LEN];
+        let c = c.get_mut(..params.ct_len()).unwrap_or_default();
+        let mut rng = Shake(crate::keccak::sponge::shake256(&[&encapsulation_seed]));
+        fold(&mut out, &params.encap(&mut rng, pk, &cache, c));
+        declassify(c);
+        fold(&mut out, &params.decap(sk, c));
+        if let Some(first) = c.first_mut() {
+            *first ^= public[0] | 1;
+        }
+        fold(&mut out, &params.decap(sk, c));
     }
     out
 }

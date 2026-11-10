@@ -30,7 +30,6 @@ aws_lc_rs error::Unspecified From<untrusted::EndOfInput>
 # (`try_fips_mode` and `init` are kept, truthfully: always Err, and a no-op.)
 aws_lc_rs awslc_version no AWS-LC inside
 aws_lc_rs fips_version no AWS-LC inside
-aws_lc_rs try_fips_cpu_jitter_entropy no FIPS module
 aws_lc_rs kem::AlgorithmIdentifier::nid AWS-LC NIDs
 
 # Sealed, so methods can be added later without a breaking change; nothing

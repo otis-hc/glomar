@@ -31,13 +31,28 @@ pub(super) fn kem_cases(scan: &mut Scan, alg: &'static kem::Algorithm) {
     let mut forged = ciphertext.clone();
     forged[5] ^= 1;
 
-    // A hybrid stores its seed; ML-KEM `dk_PKE || ek || H(ek) || z`.
-    let (dk_pke, z) = stored
-        .len()
-        .checked_sub(public_len + 64)
-        .map_or((&stored[..], &stored[..]), |len| {
-            (&stored[..len], &stored[stored.len() - 32..])
-        });
+    // A hybrid stores its seed; ML-KEM `dk_PKE || ek || H(ek) || z`; NTRU
+    // Prime its secret then `pk || rho || Hash4(pk)`, where `rho` is half
+    // the secret's length for sntrup and 32 bytes for ntrulpr.
+    let (dk_pke, z) = if id.starts_with("Sntrup") || id.starts_with("Ntrulpr") {
+        let secret_and_rho = stored.len() - public_len - 32;
+        let secret = if id.starts_with("Sntrup") {
+            secret_and_rho.checked_div(3).unwrap() * 2
+        } else {
+            secret_and_rho - 32
+        };
+        (
+            &stored[..secret],
+            &stored[secret + public_len..stored.len() - 32],
+        )
+    } else {
+        stored
+            .len()
+            .checked_sub(public_len + 64)
+            .map_or((&stored[..], &stored[..]), |len| {
+                (&stored[..len], &stored[stored.len() - 32..])
+            })
+    };
     let keys = [("seed", &seed[..]), ("dk_PKE", dk_pke), ("z", z)];
     let with_secret = [("shared secret", &secret[..]), keys[0], keys[1], keys[2]];
 
@@ -221,6 +236,11 @@ pub(super) fn rsa_cases(scan: &mut Scan) {
     let mut signature = vec![0; key.public_modulus_len()];
     scan.check("RSA from_pkcs8", &secrets, || {
         black_box(&RsaKeyPair::from_pkcs8(pkcs8.as_ref()));
+    });
+    let unsigned = |int: &[u8]| int.strip_prefix(&[0]).unwrap_or(int).to_vec();
+    let (p, q) = (unsigned(&parts[1]), unsigned(&parts[2]));
+    scan.check("RSA from_primes", &secrets, || {
+        black_box(&RsaKeyPair::from_primes(&p, &q));
     });
     scan.check("RSA sign", &secrets, || {
         black_box(&key.sign(&RSA_PSS_SHA256, &rng, b"stack residue", &mut signature));

@@ -8,6 +8,7 @@
 
 use super::ml_kem::{self, MlKem};
 use super::ml_kem_ecdh::{self, MlKemEcdh};
+use super::ntru_prime::{self, NtruPrime};
 use super::x_wing::{self, XWing};
 use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
@@ -75,12 +76,14 @@ pub(super) enum Scheme {
     MlKem(MlKem),
     XWing(XWing),
     MlKemEcdh(MlKemEcdh),
+    NtruPrime(NtruPrime),
 }
 
 pub(super) enum AnyDecapsulationKey {
     MlKem(ml_kem::DecapsulationKey),
     XWing(x_wing::DecapsulationKey),
     MlKemEcdh(ml_kem_ecdh::DecapsulationKey),
+    NtruPrime(ntru_prime::DecapsulationKey),
 }
 
 #[derive(Clone)]
@@ -88,6 +91,7 @@ pub(super) enum AnyEncapsulationKey {
     MlKem(ml_kem::EncapsulationKey),
     XWing(x_wing::EncapsulationKey),
     MlKemEcdh(ml_kem_ecdh::EncapsulationKey),
+    NtruPrime(ntru_prime::EncapsulationKey),
 }
 
 impl From<ml_kem::DecapsulationKey> for AnyDecapsulationKey {
@@ -105,6 +109,12 @@ impl From<x_wing::DecapsulationKey> for AnyDecapsulationKey {
 impl From<ml_kem_ecdh::DecapsulationKey> for AnyDecapsulationKey {
     fn from(key: ml_kem_ecdh::DecapsulationKey) -> Self {
         Self::MlKemEcdh(key)
+    }
+}
+
+impl From<ntru_prime::DecapsulationKey> for AnyDecapsulationKey {
+    fn from(key: ntru_prime::DecapsulationKey) -> Self {
+        Self::NtruPrime(key)
     }
 }
 
@@ -126,6 +136,12 @@ impl From<ml_kem_ecdh::EncapsulationKey> for AnyEncapsulationKey {
     }
 }
 
+impl From<ntru_prime::EncapsulationKey> for AnyEncapsulationKey {
+    fn from(key: ntru_prime::EncapsulationKey) -> Self {
+        Self::NtruPrime(key)
+    }
+}
+
 /// `$body` with `$x` bound to the scheme's own value inside `$value`, one
 /// of the enums above (all share variant names).
 macro_rules! dispatch {
@@ -134,6 +150,7 @@ macro_rules! dispatch {
             Self::MlKem($x) => $body,
             Self::XWing($x) => $body,
             Self::MlKemEcdh($x) => $body,
+            Self::NtruPrime($x) => $body,
         }
     };
 }
@@ -144,6 +161,7 @@ impl Scheme {
             Self::MlKem(s) => s.lengths(),
             Self::XWing(_) => x_wing::LENGTHS,
             Self::MlKemEcdh(s) => s.lengths(),
+            Self::NtruPrime(s) => s.lengths(),
         }
     }
 }

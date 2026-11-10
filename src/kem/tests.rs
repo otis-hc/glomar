@@ -1,12 +1,10 @@
 use super::*;
 use std::vec::Vec;
 
-/// Whether the decapsulation key is the seed: every hybrid's is.
+/// Whether the decapsulation key is the seed: every hybrid's is. ML-KEM's
+/// `dk` and NTRU Prime's secret key are not.
 fn is_hybrid(alg: &Algorithm) -> bool {
-    !matches!(
-        alg.id(),
-        AlgorithmId::MlKem512 | AlgorithmId::MlKem768 | AlgorithmId::MlKem1024
-    )
+    matches!(alg.scheme, Scheme::XWing(_) | Scheme::MlKemEcdh(_))
 }
 
 /// Every algorithm's keys serialize: the encoding buffers are sized from
@@ -181,4 +179,12 @@ fn rejects_bad_keys() {
     inner.copy_from_slice(&ek);
     h[..32].copy_from_slice(&crate::keccak::sponge::sha3_256(&[&ek]));
     assert!(DecapsulationKey::new(&ML_KEM_512, &bytes).is_err());
+
+    // NTRU Prime: the public key inside the secret key must match its
+    // cached hash, and a public key must be canonical.
+    let dk = DecapsulationKey::generate(&SNTRUP_761).unwrap();
+    let mut sk = Vec::from(dk.key_bytes().unwrap().as_ref());
+    sk[382 + rand::random_range(0..1158)] ^= 1;
+    assert!(DecapsulationKey::new(&SNTRUP_761, &sk).is_err());
+    assert!(EncapsulationKey::new(&SNTRUP_761, &[0xff; 1158]).is_err());
 }

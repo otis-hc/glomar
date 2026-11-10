@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Drop-in API check against the locked ring and aws-lc-rs (nightly rustdoc JSON).
-# Arguments go to tools/api-compat.py.
+# Drop-in API checks (nightly rustdoc JSON): glomar against the locked ring and
+# aws-lc-rs, glomar-ssh against russh. Arguments go to tools/api-compat.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
+
+# The russh release glomar-ssh mirrors.
+russh=0.65.1
 
 locked() {
     rg -A1 "^name = \"$1\"$" Cargo.lock | rg -o '^version = "\K[^"]+' -P
@@ -23,6 +26,7 @@ publish = false
 [dependencies]
 ring = "=$(locked ring)"
 aws-lc-rs = "=$(locked aws-lc-rs)"
+russh = "=$russh"
 
 [workspace]
 TOML
@@ -32,8 +36,13 @@ cp Cargo.lock "$refs/Cargo.lock"
 export RUSTDOCFLAGS="-Z unstable-options --output-format json"
 export CARGO_TARGET_DIR="$target"
 cargo +nightly doc -q --no-deps -p glomar
-cargo +nightly doc -q --no-deps --manifest-path "$refs/Cargo.toml" -p ring -p aws-lc-rs
+cargo +nightly doc -q --no-deps -p glomar-ssh --all-features
+cargo +nightly doc -q --no-deps --manifest-path "$refs/Cargo.toml" -p ring -p aws-lc-rs -p russh
 
 doc="$target/doc"
-exec python3 -I tools/api-compat.py --allow tools/api-compat.allow "$@" \
-    "$doc/glomar.json" "$doc/ring.json" "$doc/aws_lc_rs.json"
+status=0
+python3 -I tools/api-compat.py --allow tools/api-compat.allow "$@" \
+    "$doc/glomar.json" "$doc/ring.json" "$doc/aws_lc_rs.json" || status=1
+python3 -I tools/api-compat.py --allow tools/api-compat-ssh.allow "$@" \
+    "$doc/glomar_ssh.json" "$doc/russh.json" || status=1
+exit "$status"

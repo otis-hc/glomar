@@ -56,7 +56,8 @@
 //! `aws-lc-rs`, and neither has [`chacha`], [`elligator2`], [`gmac`],
 //! [`hpke`], [`kmac`], [`poly1305`] or [`siphash`]. Inside the shared modules,
 //! the additions are XChaCha20-Poly1305, cSHAKE, `TurboSHAKE`, parallel SHAKE,
-//! X448, ECDH on secp256k1, Ed448, Red25519, SLH-DSA and the hybrid KEMs.
+//! X448, ECDH on secp256k1, Ed448, Red25519, SLH-DSA, the hybrid KEMs and NTRU
+//! Prime.
 //!
 //! # Hashes in each MAC and KDF
 //!
@@ -218,6 +219,7 @@ mod mldsa;
 mod mlkem;
 mod modes;
 mod montgomery;
+mod ntruprime;
 mod platform;
 mod polyval;
 mod sha1;

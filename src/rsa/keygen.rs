@@ -16,7 +16,7 @@ use super::primes::{PRIMES, SQRT2};
 use super::{PublicKey, RSA_PKCS1_SHA256};
 use crate::bignum::division::{self, SmallDivisor};
 use crate::bignum::{self, Modulus, Secret};
-use crate::error::Unspecified;
+use crate::error::{KeyRejected, Unspecified};
 use crate::field::{words_from_be, words_to_be};
 use crate::platform::ct::Choice;
 use crate::platform::dit::Guard;
@@ -106,6 +106,19 @@ pub(super) fn generate(size: KeySize, rng: &dyn SecureRandom) -> Result<KeyPair,
         }
     }
     Err(Unspecified)
+}
+
+/// [`KeyPair::from_primes`]: [`assemble`] on given primes.
+pub(super) fn from_primes(
+    p: Secret<PRIME_LIMBS>,
+    q: Secret<PRIME_LIMBS>,
+    half: usize,
+) -> Result<KeyPair, KeyRejected> {
+    let dit = crate::platform::dit::enable();
+    match assemble(p, q, half, &dit) {
+        Ok(Some(key)) => Ok(key),
+        _ => Err(KeyRejected::inconsistent_components()),
+    }
 }
 
 /// The key from `p` and `q`, or `None` if `d <= 2^half`.

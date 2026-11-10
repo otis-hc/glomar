@@ -4,7 +4,10 @@
 //! ML-KEM with an elliptic curve: X-Wing (ML-KEM-768 and X25519,
 //! draft-connolly-cfrg-xwing-kem-11), MLKEM768-P256 and MLKEM1024-P384
 //! (draft-irtf-cfrg-concrete-hybrid-kems-03, whose MLKEM768-X25519 is
-//! X-Wing).
+//! X-Wing). And the NTRU Prime round-3 KEMs, Streamlined NTRU Prime
+//! (`sntrup653` to `sntrup1277`) and NTRU `LPRime` (`ntrulpr653` to
+//! `ntrulpr1277`), which never fail to decrypt; `sntrup761` is the one
+//! OpenSSH uses.
 //!
 //! Keys, ciphertexts and shared secrets live in fixed-size buffers, so no
 //! allocator is needed. Every key is checked as FIPS 203 §7 requires: an
@@ -39,6 +42,7 @@
 
 mod ml_kem;
 mod ml_kem_ecdh;
+mod ntru_prime;
 mod scheme;
 #[cfg(test)]
 mod tests;
@@ -49,13 +53,15 @@ pub use crate::encoding::{
 };
 
 use crate::error::{KeyRejected, Unspecified};
-use crate::mlkem::{self, ParameterSet};
+use crate::mlkem::{self, ParameterSet as MlKemSet};
+use crate::ntruprime::{self, ParameterSet};
 use crate::platform::hex::Hex;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
 use ml_kem::MlKem;
 use ml_kem_ecdh::MlKemEcdh;
+use ntru_prime::NtruPrime;
 use scheme::{AnyDecapsulationKey, AnyEncapsulationKey, Decapsulate, Encapsulate, Kem, Scheme};
 use x_wing::XWing;
 
@@ -89,12 +95,12 @@ macro_rules! algorithms {
 
 algorithms! {
     /// ML-KEM-512 (FIPS 203): NIST security category 1.
-    ML_KEM_512: MlKem512("ML-KEM-512 (FIPS 203).") = Scheme::MlKem(MlKem(ParameterSet::MlKem512));
+    ML_KEM_512: MlKem512("ML-KEM-512 (FIPS 203).") = Scheme::MlKem(MlKem(MlKemSet::MlKem512));
     /// ML-KEM-768 (FIPS 203): NIST security category 3.
-    ML_KEM_768: MlKem768("ML-KEM-768 (FIPS 203).") = Scheme::MlKem(MlKem(ParameterSet::MlKem768));
+    ML_KEM_768: MlKem768("ML-KEM-768 (FIPS 203).") = Scheme::MlKem(MlKem(MlKemSet::MlKem768));
     /// ML-KEM-1024 (FIPS 203): NIST security category 5.
     ML_KEM_1024: MlKem1024("ML-KEM-1024 (FIPS 203).") =
-        Scheme::MlKem(MlKem(ParameterSet::MlKem1024));
+        Scheme::MlKem(MlKem(MlKemSet::MlKem1024));
     /// X-Wing (draft-connolly-cfrg-xwing-kem-11): ML-KEM-768 and X25519,
     /// combined with SHA3-256, secure while either one holds.
     ///
@@ -117,6 +123,60 @@ algorithms! {
     /// ciphertext 1665 bytes. Not in `aws-lc-rs`.
     ML_KEM_1024_P384: MlKem1024P384("MLKEM1024-P384 (draft-irtf-cfrg-concrete-hybrid-kems-03).") =
         Scheme::MlKemEcdh(MlKemEcdh::MlKem1024P384);
+    /// `sntrup653`, Streamlined NTRU Prime (NTRU Prime round 3).
+    ///
+    /// Its encapsulation key is 994 bytes, its decapsulation key 1518, its
+    /// ciphertext 897. Like every NTRU Prime set here: the decapsulation
+    /// key is the submission's secret key, and the 32-byte seed of
+    /// [`DecapsulationKey::from_seed`] is glomar's own (SHAKE256 in place
+    /// of `randombytes`). Not in `aws-lc-rs`.
+    SNTRUP_653: Sntrup653("sntrup653 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Sntrup653));
+    /// `sntrup761`, Streamlined NTRU Prime, as in OpenSSH's
+    /// `sntrup761x25519-sha512`: keys of 1158 and 1763 bytes, ciphertext
+    /// 1039. See [`SNTRUP_653`].
+    SNTRUP_761: Sntrup761("sntrup761 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Sntrup761));
+    /// `sntrup857`: keys of 1322 and 1999 bytes, ciphertext 1184. See
+    /// [`SNTRUP_653`].
+    SNTRUP_857: Sntrup857("sntrup857 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Sntrup857));
+    /// `sntrup953`: keys of 1505 and 2254 bytes, ciphertext 1349. See
+    /// [`SNTRUP_653`].
+    SNTRUP_953: Sntrup953("sntrup953 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Sntrup953));
+    /// `sntrup1013`: keys of 1623 and 2417 bytes, ciphertext 1455. See
+    /// [`SNTRUP_653`].
+    SNTRUP_1013: Sntrup1013("sntrup1013 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Sntrup1013));
+    /// `sntrup1277`: keys of 2067 and 3059 bytes, ciphertext 1847. See
+    /// [`SNTRUP_653`].
+    SNTRUP_1277: Sntrup1277("sntrup1277 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Sntrup1277));
+    /// `ntrulpr653`, NTRU `LPRime` (NTRU Prime round 3): keys of 897 and
+    /// 1125 bytes, ciphertext 1025. See [`SNTRUP_653`].
+    NTRULPR_653: Ntrulpr653("ntrulpr653 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr653));
+    /// `ntrulpr761`: keys of 1039 and 1294 bytes, ciphertext 1167. See
+    /// [`SNTRUP_653`].
+    NTRULPR_761: Ntrulpr761("ntrulpr761 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr761));
+    /// `ntrulpr857`: keys of 1184 and 1463 bytes, ciphertext 1312. See
+    /// [`SNTRUP_653`].
+    NTRULPR_857: Ntrulpr857("ntrulpr857 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr857));
+    /// `ntrulpr953`: keys of 1349 and 1652 bytes, ciphertext 1477. See
+    /// [`SNTRUP_653`].
+    NTRULPR_953: Ntrulpr953("ntrulpr953 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr953));
+    /// `ntrulpr1013`: keys of 1455 and 1773 bytes, ciphertext 1583. See
+    /// [`SNTRUP_653`].
+    NTRULPR_1013: Ntrulpr1013("ntrulpr1013 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr1013));
+    /// `ntrulpr1277`: keys of 1847 and 2231 bytes, ciphertext 1975. See
+    /// [`SNTRUP_653`].
+    NTRULPR_1277: Ntrulpr1277("ntrulpr1277 (NTRU Prime round 3).") =
+        Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr1277));
 }
 
 /// The largest of [`ALL`]'s `Lengths::$len`.
@@ -134,7 +194,11 @@ macro_rules! max_len {
 }
 
 pub(crate) const MAX_EK_LEN: usize = max_len!(ek);
-pub(crate) const MAX_DK_LEN: usize = mlkem::MAX_DK_LEN;
+pub(crate) const MAX_DK_LEN: usize = if mlkem::MAX_DK_LEN > ntruprime::MAX_SK_LEN {
+    mlkem::MAX_DK_LEN
+} else {
+    ntruprime::MAX_SK_LEN
+};
 pub(crate) const MAX_SEED_LEN: usize = max_len!(seed);
 pub(crate) const MAX_CT_LEN: usize = max_len!(ct);
 const MAX_ENCAPSULATION_SEED_LEN: usize = max_len!(encapsulation_seed);

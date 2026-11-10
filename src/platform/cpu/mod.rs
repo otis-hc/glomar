@@ -526,6 +526,15 @@ families!($
         // Portable coefficients.
         _ => SoftMlDsa "portable";
     }
+
+    /// NTRU Prime's polynomial products and inversions.
+    NtruPrimeTier ntru_prime "NTRU Prime" [x86] {
+        /// Sixteen 16-bit coefficients, or eight 32-bit sums, per 256-bit
+        /// register.
+        NtruPrimeAvx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable coefficients.
+        _ => SoftNtruPrime "portable";
+    }
 );
 
 /// The widest x86 vector registers any tier may have written, for

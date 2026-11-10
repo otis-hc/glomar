@@ -87,8 +87,8 @@ it before depending on this crate.
 | [`elligator2`](https://docs.rs/glomar/latest/glomar/elligator2/) | Elligator 2 map and inverse for X25519 public keys |
 | [`signature`](https://docs.rs/glomar/latest/glomar/signature/) | Ed25519, Ed448, Red25519 (I2P), ECDSA on the same curves, RSA, ML-DSA, SLH-DSA |
 | [`rsa`](https://docs.rs/glomar/latest/glomar/rsa/) | PKCS#1 v1.5, PSS, OAEP, key generation |
-| [`kem`](https://docs.rs/glomar/latest/glomar/kem/) | ML-KEM, X-Wing, MLKEM768-P256, MLKEM1024-P384 |
-| [`hpke`](https://docs.rs/glomar/latest/glomar/hpke/) | RFC 9180, with the post-quantum KEMs above |
+| [`kem`](https://docs.rs/glomar/latest/glomar/kem/) | ML-KEM, X-Wing, MLKEM768-P256, MLKEM1024-P384, NTRU Prime (`sntrup*`, `ntrulpr*`) |
+| [`hpke`](https://docs.rs/glomar/latest/glomar/hpke/) | RFC 9180, with ML-KEM and its hybrids |
 
 Each module's docs give the exact variants and standards. All of the
 post-quantum code runs without an allocator.

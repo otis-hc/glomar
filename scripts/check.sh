@@ -31,7 +31,7 @@ CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \
     cargo test -p glomar --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap:: \
     curve25519:: curve448:: weierstrass:: signature:: agreement:: keccak:: digest:: \
-    hmac:: hkdf:: sha1:: sha2:: chacha:: poly1305:: mlkem:: kem::
+    hmac:: hkdf:: sha1:: sha2:: chacha:: poly1305:: mlkem:: ntruprime:: kem::
 # `SystemRandom`'s other sources (src/rand.rs).
 rng_dir="$(target_dir)/rng"
 for rng in "" os drbg; do

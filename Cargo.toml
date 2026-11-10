@@ -3,11 +3,12 @@ resolver = "3"
 members = [
     ".",
     "glomar-rustls",
+    "glomar-ssh",
     "tools/ct-audit",
     "tools/jitter-dump",
     "tools/panic-audit",
 ]
-default-members = [".", "glomar-rustls"]
+default-members = [".", "glomar-rustls", "glomar-ssh"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -18,12 +19,16 @@ license = "0BSD OR Apache-2.0"
 authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 
 [workspace.dependencies]
+bytes = "1"
+futures-core = { version = "0.3", default-features = false }
 getrandom = { version = "0.4", default-features = false }
 glomar = { path = ".", version = "0.3" }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 rand = "0.10"
 # Exact: `hpke` uses `rustls::internal`, which has no semver guarantee.
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
 serde_json = "1"
+tokio = { version = "1", default-features = false }
 zeroize = "1"
 
 [workspace.lints.rust]
@@ -178,6 +183,8 @@ ml-dsa = "0.1"
 ml-kem = { version = "0.3", features = ["getrandom"] }
 rsa = { version = "=0.10.0-rc.19", features = ["sha2"] }
 slh-dsa = "=0.2.0-rc.5"
+# Also NTRU Prime's oracle in its tests.
+sntrup-kem = "=0.1.0-rc.0"
 x448 = "=0.14.0-pre.12"
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
@@ -237,6 +244,10 @@ harness = false
 
 [[bench]]
 name = "mlkem"
+harness = false
+
+[[bench]]
+name = "ntruprime"
 harness = false
 
 [[bench]]

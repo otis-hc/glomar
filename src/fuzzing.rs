@@ -141,12 +141,13 @@ pub fn ml_kem_keygen(
     crate::kem::DecapsulationKey::expand(alg, [*d, *z].as_flattened())
 }
 
-/// Deterministic ML-KEM encapsulation, `ML-KEM.Encaps_internal(ek, m)`.
+/// Deterministic encapsulation with a 32-byte seed: ML-KEM's
+/// `ML-KEM.Encaps_internal(ek, m)`, or NTRU Prime's `randombytes` stream.
 ///
 /// # Errors
 ///
-/// Never for ML-KEM.
-pub fn ml_kem_encapsulate(
+/// Never for ML-KEM or NTRU Prime.
+pub fn kem_encapsulate(
     ek: &crate::kem::EncapsulationKey,
     m: &[u8; 32],
 ) -> Result<(crate::kem::Ciphertext<'static>, crate::kem::SharedSecret), crate::error::Unspecified>

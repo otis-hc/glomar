@@ -267,5 +267,5 @@ fn exercise_cpu() {
         cpu::keccak_parallel(),
         cpu::ml_kem(),
     ));
-    black_box((cpu::ml_dsa(), cpu::poly1305()));
+    black_box((cpu::ml_dsa(), cpu::poly1305(), cpu::ntru_prime()));
 }

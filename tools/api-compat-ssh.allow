@@ -1,0 +1,78 @@
+# Deliberate differences of glomar-ssh from russh, read by tools/api-compat.py:
+#   russh <public path> <reason>
+# The crate docs list the same under "Differences from russh".
+
+# Not supported yet: finite-field Diffie-Hellman and its group exchange.
+russh kex::dh::* finite-field DH
+russh client::GexParams::* group exchange
+russh client::Config::gex group exchange
+russh server::Handler::lookup_dh_gex_group group exchange
+
+# Not supported yet: OpenSSL's legacy PKCS#5 encryption (MD5 key derivation).
+russh keys::Encryption::* PKCS#5 encryption
+russh keys::pkcs5::* PKCS#5 encryption
+russh keys::decode_pkcs5 PKCS#5 encryption
+
+# By design: keys come from glomar's system RNG.
+russh keys::key::safe_rng no caller-supplied RNG
+
+# By design: left out rather than silently ignored, so callers find out at
+# compile time.
+russh cipher::AES_128_CBC CBC packet ciphers
+russh cipher::AES_192_CBC CBC packet ciphers
+russh cipher::AES_256_CBC CBC packet ciphers
+russh kex::DH_GEX_SHA1 finite-field DH
+russh kex::DH_GEX_SHA256 finite-field DH
+russh kex::DH_G1_SHA1 finite-field DH
+russh kex::DH_G14_SHA1 finite-field DH
+russh kex::DH_G14_SHA256 finite-field DH
+russh kex::DH_G15_SHA512 finite-field DH
+russh kex::DH_G16_SHA512 finite-field DH
+russh kex::DH_G17_SHA512 finite-field DH
+russh kex::DH_G18_SHA512 finite-field DH
+russh client::Config::anonymous never read
+russh keys::agent::client::AgentClient::query_extension asked with no contents
+
+# By design: messages to the session task are opaque, made only by
+# Channels and Handles.
+russh client::Msg::* opaque
+russh server::Msg::* opaque
+# One non-generic ChannelOpenHandle serves client and server.
+russh ChannelOpenHandleInner::* client::ChannelOpenHandle and server::ChannelOpenHandle
+russh client::ChannelOpenHandle a struct, not an alias
+russh server::ChannelOpenHandle a struct, not an alias
+# Its writer holds a boxed `Send` future; `Sync` would need `S: Sync`.
+russh ChannelStream Sync
+
+# By design: no ssh-encoding, flate2 or RustCrypto types in the API.
+russh ChannelId ssh-encoding's Encode and Decode
+russh cipher::Name ssh-encoding's Encode
+russh compression::Name ssh-encoding's Encode
+russh kex::Name ssh-encoding's Encode
+russh mac::Name ssh-encoding's Encode
+russh compression::Compress::* flate2 internals
+russh compression::Decompress::* flate2 internals
+russh compression::Compression::init_compress flate2 internals
+russh compression::Compression::init_decompress flate2 internals
+russh Error::Compress unit variant, without flate2's error
+russh Error::Decompress unit variant, without flate2's error
+russh Error From<CompressError> and From<DecompressError>: flate2's
+russh Error::Signature signature crate
+russh Error::SshEncoding ssh-encoding
+russh Error::SshKey ssh-key
+russh keys::Error From<DecodeError>, From<PadError>, From<FromUtf8Error>
+russh keys::Error::Decode data-encoding
+russh keys::Error::Der der crate
+russh keys::Error::EcdsaKeyError elliptic-curve crate
+russh keys::Error::Ed25519KeyError ed25519-dalek
+russh keys::Error::Pad block-padding
+russh keys::Error::Unpad block-padding
+russh keys::Error::Pkcs1 pkcs1 crate
+russh keys::Error::Pkcs8 pkcs8 crate
+russh keys::Error::Rsa rsa crate
+russh keys::Error::Sec1 sec1 crate
+russh keys::Error::Spki spki crate
+russh keys::Error::SshEncoding ssh-encoding
+russh keys::Error::SshKey ssh-key
+russh keys::Error::UnknownAlgorithm a pkcs8 OID
+russh keys::Error::Utf8 never produced: names are checked as they're read

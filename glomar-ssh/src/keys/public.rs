@@ -1,0 +1,304 @@
+use std::fmt;
+
+use glomar::signature::{self, UnparsedPublicKey};
+
+use super::{Algorithm, EcdsaCurve, Error, HashAlg};
+use crate::wire::{Reader, Writer as _};
+
+/// The key material, as in the SSH public key blob (RFC 4253 §6.6,
+/// RFC 5656 §3.1, RFC 8709 §4).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum KeyData {
+    Ed25519([u8; 32]),
+    /// An uncompressed SEC 1 point.
+    Ecdsa {
+        curve: EcdsaCurve,
+        point: Vec<u8>,
+    },
+    /// Big-endian, without leading zeros.
+    Rsa {
+        e: Vec<u8>,
+        n: Vec<u8>,
+    },
+}
+
+/// An SSH public key, with its comment.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PublicKey {
+    pub(crate) key: KeyData,
+    comment: String,
+}
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "PublicKey({} {})",
+            self.algorithm(),
+            self.fingerprint(HashAlg::Sha256)
+        )
+    }
+}
+
+impl PublicKey {
+    pub(crate) const fn new(key: KeyData, comment: String) -> Self {
+        Self { key, comment }
+    }
+
+    /// Parses an OpenSSH public key line: `<type> <base64> [comment]`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CouldNotReadKey`] for a malformed line, or a blob error.
+    pub fn from_openssh(line: &str) -> Result<Self, Error> {
+        let mut fields = line.trim().splitn(3, char::is_whitespace);
+        let (Some(kind), Some(encoded)) = (fields.next(), fields.next()) else {
+            return Err(Error::CouldNotReadKey);
+        };
+        let blob = crate::base64::decode(encoded.as_bytes()).ok_or(Error::CouldNotReadKey)?;
+        let mut key = Self::from_bytes(&blob)?;
+        if key.algorithm().as_str() != kind {
+            return Err(Error::KeyIsCorrupt);
+        }
+        fields
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .clone_into(&mut key.comment);
+        Ok(key)
+    }
+
+    /// The key as an OpenSSH public key line.
+    ///
+    /// # Errors
+    ///
+    /// Never; the `Result` matches `ssh-key`.
+    pub fn to_openssh(&self) -> Result<String, Error> {
+        let mut line = format!(
+            "{} {}",
+            self.algorithm(),
+            crate::base64::encode(&self.blob())
+        );
+        if !self.comment.is_empty() {
+            line.push(' ');
+            line.push_str(&self.comment);
+        }
+        Ok(line)
+    }
+
+    /// Parses an SSH public key blob.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedKeyType`] or [`Error::KeyIsCorrupt`].
+    pub fn from_bytes(blob: &[u8]) -> Result<Self, Error> {
+        let mut r = Reader::new(blob);
+        let key = Self::read_key(&mut r)?;
+        r.finish()?;
+        Ok(Self::new(key, String::new()))
+    }
+
+    /// Reads the key-specific fields that follow the type name in blobs and
+    /// in OpenSSH private keys.
+    pub(crate) fn read_key(r: &mut Reader<'_>) -> Result<KeyData, Error> {
+        let name = r.string()?;
+        Self::read_key_fields(name, r)
+    }
+
+    /// The fields after the type name `name`, as also in certificates
+    /// after their nonce.
+    pub(crate) fn read_key_fields(name: &[u8], r: &mut Reader<'_>) -> Result<KeyData, Error> {
+        match Algorithm::from_bytes(name)? {
+            Algorithm::Ed25519 => Ok(KeyData::Ed25519(
+                r.string()?.try_into().map_err(|_| Error::KeyIsCorrupt)?,
+            )),
+            Algorithm::Ecdsa { curve } => {
+                if EcdsaCurve::from_name(r.string()?)? != curve {
+                    return Err(Error::KeyIsCorrupt);
+                }
+                let point = r.string()?;
+                // Uncompressed points only, as OpenSSH writes.
+                let expected = curve.field_size().saturating_mul(2).saturating_add(1);
+                if point.len() != expected || point.first() != Some(&4) {
+                    return Err(Error::KeyIsCorrupt);
+                }
+                Ok(KeyData::Ecdsa {
+                    curve,
+                    point: point.to_vec(),
+                })
+            }
+            Algorithm::Rsa { hash: None } => {
+                let e = r.mpint()?.to_vec();
+                let n = r.mpint()?.to_vec();
+                Ok(KeyData::Rsa { e, n })
+            }
+            Algorithm::Rsa { .. } => Err(Error::unsupported(name)),
+        }
+    }
+
+    /// The SSH public key blob.
+    ///
+    /// # Errors
+    ///
+    /// Never; the `Result` matches `ssh-key`.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        Ok(self.blob())
+    }
+
+    pub(crate) fn blob(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.put_string(self.algorithm().as_str());
+        self.put_key_fields(&mut out);
+        out
+    }
+
+    pub(crate) fn put_key_fields(&self, out: &mut Vec<u8>) {
+        match &self.key {
+            KeyData::Ed25519(key) => out.put_string(key),
+            KeyData::Ecdsa { curve, point } => {
+                out.put_string(curve.as_str());
+                out.put_string(point);
+            }
+            KeyData::Rsa { e, n } => {
+                out.put_mpint(e);
+                out.put_mpint(n);
+            }
+        }
+    }
+
+    /// The key type; RSA has no hash.
+    #[must_use]
+    pub const fn algorithm(&self) -> Algorithm {
+        match &self.key {
+            KeyData::Ed25519(_) => Algorithm::Ed25519,
+            KeyData::Ecdsa { curve, .. } => Algorithm::Ecdsa { curve: *curve },
+            KeyData::Rsa { .. } => Algorithm::Rsa { hash: None },
+        }
+    }
+
+    /// The comment.
+    #[must_use]
+    pub fn comment(&self) -> &str {
+        &self.comment
+    }
+
+    /// Replaces the comment.
+    pub fn set_comment(&mut self, comment: impl Into<String>) {
+        self.comment = comment.into();
+    }
+
+    /// The fingerprint of the blob, as `ssh-keygen -l` prints it.
+    #[must_use]
+    pub fn fingerprint(&self, hash_alg: HashAlg) -> Fingerprint {
+        Fingerprint {
+            hash_alg,
+            digest: hash_alg.digest(&self.blob()),
+        }
+    }
+
+    /// Whether the key material is equal, ignoring comments.
+    pub(crate) fn same_key(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
+    /// Verifies an SSH signature blob (`string` algorithm, `string`
+    /// signature) over `msg`.
+    pub(crate) fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), Error> {
+        let mut r = Reader::new(signature);
+        let name = r.string()?;
+        let sig = r.string()?;
+        r.finish()?;
+        let alg = Algorithm::from_bytes(name).map_err(|_| Error::UnknownSignatureType {
+            sig_type: String::from_utf8_lossy(name).into_owned(),
+        })?;
+        if alg.key_type() != self.algorithm() {
+            return Err(Error::InvalidSignature);
+        }
+        let verified = match (&self.key, alg) {
+            (KeyData::Ed25519(key), _) => {
+                UnparsedPublicKey::new(&signature::ED25519, key).verify(msg, sig)
+            }
+            (KeyData::Ecdsa { curve, point }, _) => {
+                let fixed = ecdsa_fixed(*curve, sig)?;
+                UnparsedPublicKey::new(ecdsa_verification(*curve), point).verify(msg, &fixed)
+            }
+            (KeyData::Rsa { e, n }, Algorithm::Rsa { hash: Some(hash) }) => {
+                // OpenSSH accepts signatures shorter than the modulus.
+                let mut padded = vec![0; n.len().saturating_sub(sig.len())];
+                padded.extend_from_slice(sig);
+                let params = match hash {
+                    HashAlg::Sha256 => &signature::RSA_PKCS1_2048_8192_SHA256,
+                    HashAlg::Sha512 => &signature::RSA_PKCS1_2048_8192_SHA512,
+                };
+                signature::RsaPublicKeyComponents { n, e }.verify(params, msg, &padded)
+            }
+            // `ssh-rsa`: SHA-1.
+            (KeyData::Rsa { .. }, _) => {
+                return Err(Error::UnknownSignatureType {
+                    sig_type: alg.as_str().to_owned(),
+                });
+            }
+        };
+        verified.map_err(|_| Error::InvalidSignature)
+    }
+}
+
+pub(crate) fn ecdsa_verification(
+    curve: EcdsaCurve,
+) -> &'static signature::EcdsaVerificationAlgorithm {
+    match curve {
+        EcdsaCurve::NistP256 => &signature::ECDSA_P256_SHA256_FIXED,
+        EcdsaCurve::NistP384 => &signature::ECDSA_P384_SHA384_FIXED,
+        EcdsaCurve::NistP521 => &signature::ECDSA_P521_SHA512_FIXED,
+    }
+}
+
+/// RFC 5656 §3.1.2's `mpint r, mpint s` as fixed-length `r || s`.
+fn ecdsa_fixed(curve: EcdsaCurve, sig: &[u8]) -> Result<Vec<u8>, Error> {
+    let size = curve.field_size();
+    let mut r = Reader::new(sig);
+    let mut out = vec![0; size.saturating_mul(2)];
+    for half in out.chunks_mut(size) {
+        let value = r.mpint()?;
+        let start = size
+            .checked_sub(value.len())
+            .ok_or(Error::InvalidSignature)?;
+        half.get_mut(start..)
+            .ok_or(Error::InvalidSignature)?
+            .copy_from_slice(value);
+    }
+    r.finish()?;
+    Ok(out)
+}
+
+/// A key fingerprint: `SHA256:` and the unpadded base64 digest.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Fingerprint {
+    hash_alg: HashAlg,
+    digest: Vec<u8>,
+}
+
+impl Fingerprint {
+    /// The hash.
+    #[must_use]
+    pub const fn algorithm(&self) -> HashAlg {
+        self.hash_alg
+    }
+
+    /// The raw digest.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.digest
+    }
+}
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = match self.hash_alg {
+            HashAlg::Sha256 => "SHA256",
+            HashAlg::Sha512 => "SHA512",
+        };
+        let encoded = crate::base64::encode(&self.digest);
+        write!(f, "{prefix}:{}", encoded.trim_end_matches('='))
+    }
+}

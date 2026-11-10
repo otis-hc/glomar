@@ -102,7 +102,7 @@ variable-latency instructions.
 | Division forbidden (lint) | Everywhere |
 | Bitsliced, table-free | Software AES |
 | Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL |
-| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN, AVX2 / AVX-512 integer ops in Keccak and fused AES kernels |
+| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime and fused AES kernels |
 | Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, EOR3, RAX1, XAR, BCAX |
 | Vector arithmetic, never branches | Fused kernels' counters and tweaks |
 
@@ -157,12 +157,16 @@ charged once its `Err` is returned.
 
 #### Post-quantum
 
-ML-KEM, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s matrix.
+ML-KEM, NTRU Prime, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s matrix.
 
 Arithmetic is Barrett (ML-KEM) or Montgomery (ML-DSA) reduction by
-multiplication, never division, which rules out KyberSlash. ML-KEM decapsulation
-compares the re-encrypted ciphertext and selects the implicit-rejection secret
-on masks, and message bits pass an optimiser barrier (Clangover).
+multiplication, or NTRU Prime's division by a reciprocal (its AVX2 kernels add
+Barrett and Montgomery), never division, which rules out KyberSlash. ML-KEM and NTRU Prime decapsulation compare the
+re-encrypted ciphertext and select the implicit-rejection secret on masks, and
+message bits pass an optimiser barrier (Clangover). NTRU Prime's inversion is
+Bernstein and Yang's constant-time division steps, and its short polynomials
+come from a sorting network (Batcher's, or bitonic with AVX2). Every step
+works on a coefficient count that depends on the step number alone.
 
 Values the algorithm makes public mid-operation are declassified inside the
 library with `platform::ct::declassify`, a Valgrind request in audit builds and
@@ -177,7 +181,7 @@ a no-op otherwise:
 | Which SHAKE256 bytes ML-DSA's `SampleInBall` rejected | Independent of the kept ones: an accepted `j` is uniform in `[0, i]` whatever came before it |
 | Pass-or-fail verdicts: tags, MACs, padding, key wrap integrity, consistency of imported keys | The caller gets them anyway, as `Ok` or `Err` |
 | Streaming CBC and ECB decryption's unpadded length, once the padding is valid | The caller gets it as the plaintext's length |
-| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding | Independent of the draw that's kept |
+| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g` | Independent of the draw that's kept |
 
 Every call site is listed, per file, in `tools/declassify.allow`, and
 `scripts/ct.sh` fails if the counts change.
@@ -446,9 +450,9 @@ its peak on x86-64 and AArch64:
 | `with_scrubbed_stack` | 384 KiB |
 | ML-DSA signing | 320 KiB |
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
-| ML-KEM and hybrid KEM key generation and loading | 240 KiB |
+| KEM key generation and loading | 240 KiB |
 | RSA key generation and loading | 128 KiB |
-| ML-KEM encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 56 KiB |
+| KEM encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 56 KiB |
 | RSA private-key operations | 52 KiB |
 
 Rust's spawned threads get 2 MiB by default. Size embedded and green-thread

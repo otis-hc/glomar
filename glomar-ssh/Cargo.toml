@@ -1,0 +1,36 @@
+[package]
+name = "glomar-ssh"
+description = "SSH client and server with russh's API, backed by glomar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+documentation = "https://docs.rs/glomar-ssh"
+readme = "README.md"
+keywords = ["ssh", "openssh", "russh", "crypto", "post-quantum"]
+categories = ["cryptography", "network-programming"]
+include = ["/src", "/LICENSE-*", "/README.md"]
+
+[lints]
+workspace = true
+
+[features]
+# zlib compression (RFC 4253 §6.2, and OpenSSH's delayed `zlib@openssh.com`).
+zlib = ["dep:miniz_oxide"]
+
+[dependencies]
+bytes.workspace = true
+futures-core.workspace = true
+glomar.workspace = true
+miniz_oxide = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+tokio = { workspace = true, features = ["process", "rt-multi-thread"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

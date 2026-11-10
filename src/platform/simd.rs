@@ -60,12 +60,15 @@ moves! {
         load load_u64x4: [u64; 4] => __m256i;
         load load_i16x16: [i16; 16] => __m256i;
         load load_i32x8: [i32; 8] => __m256i;
+        load load_u32x8: [u32; 8] => __m256i;
         load load_u8x32: [u8; 32] => __m256i;
     "avx" _mm256_storeu_si256:
         store store256: __m256i => [[u8; 16]; 2];
         store store_u64x4: __m256i => [u64; 4];
         store store_i16x16: __m256i => [i16; 16];
         store store_i32x8: __m256i => [i32; 8];
+        store store_u32x8: __m256i => [u32; 8];
+        store store_u8x32: __m256i => [u8; 32];
     "avx512f" _mm512_loadu_si512:
         load load512: [[u8; 16]; 4] => __m512i;
         load load_u64x8: [u64; 8] => __m512i;

@@ -10,6 +10,67 @@ compatible.
 
 ## [Unreleased]
 
+### Added
+
+- `glomar-ssh`: an SSH client and server with russh 0.65's API (`client`,
+  `server`, `Channel`, `ChannelMsg`, `keys`, ...), on tokio, backed by
+  glomar. Key exchange `mlkem768x25519-sha256`, `sntrup761x25519-sha512`
+  (also under its `@openssh.com` name; not in russh), RFC 10042's
+  `mlkem768nistp256-sha256` and `mlkem1024nistp384-sha384` and RFC 8731's
+  `curve448-sha512` (not in russh), `curve25519-sha256` and
+  `ecdh-sha2-nistp256/384/521`. A `Preferred` list left with no algorithm
+  glomar-ssh implements fails early with `Error::InvalidConfig`; Ed25519, ECDSA and RSA-SHA2 keys;
+  ChaCha20-Poly1305, AES-GCM and AES-CTR with HMAC-SHA2 (encrypt-then-MAC
+  first) or HMAC-SHA1. Strict key exchange against Terrapin, RFC 8308's
+  `server-sig-algs`, rekeying, and OpenSSH's private key and
+  `authorized_keys` formats. Encrypted OpenSSH keys are read as
+  `ssh-keygen` writes them (`bcrypt_pbkdf`, in-house, with AES-CTR, -CBC or
+  -GCM) and written with `PrivateKey::to_openssh_encrypted`; PKCS#8 keys,
+  plain or PBES2-encrypted (`keys::pkcs8`, `encode_pkcs8_pem*`), PKCS#1
+  and RFC 5915 keys are read too. `PrivateKey::random` generates RSA keys
+  (4096 bits) with `rsa::KeyPair::generate`. Tested against OpenSSH 10.0's `ssh` and
+  `sshd` both ways. With the `zlib` feature, compression: RFC 4253's
+  `zlib` and OpenSSH's `zlib@openssh.com`, which waits for authentication;
+  only `Preferred::COMPRESSED` offers it, as compressing before encrypting
+  leaks through packet lengths. OpenSSH certificates (user and host),
+  `known_hosts`, an agent client and server (`keys::agent`), signing
+  through any `Signer`, keyboard-interactive on both sides, client GSS-API,
+  host key rotation (`hostkeys-00`/`hostkeys-prove-00@openssh.com`),
+  forwarding and every channel type from a `Handle` or a handler's
+  `Session`, global requests, and `RunningServer`'s graceful shutdown;
+  the agent, certificates and key rotation are tested against OpenSSH's
+  `ssh-agent`, `ssh-keygen` and `sshd`, and PKCS#8 against `openssl`.
+  SHA-1 signatures, DSA, CBC packet ciphers and 3DES are left out on
+  purpose; finite-field DH and OpenSSL's legacy PKCS#5 encryption aren't
+  there yet. Their algorithm names, `client::Config::anonymous` and
+  `AgentClient::query_extension`'s contents are left out too, and
+  `PrivateKey::random` takes only `OsRng`, so code relying on what would be
+  ignored fails to compile instead.
+  `scripts/api-compat.sh` checks the API against russh's, with each
+  difference in `tools/api-compat-ssh.allow`.
+- `kem`: NTRU Prime, every parameter set of its round-3 submission:
+  Streamlined NTRU Prime (`SNTRUP_653` to `SNTRUP_1277`; `SNTRUP_761` is
+  OpenSSH's) and NTRU LPRime (`NTRULPR_653` to `NTRULPR_1277`). Neither
+  ever fails to decrypt. A port of the submission's reference `kem.c`, one
+  core for all twelve, matching all 100 of each set's known answers.
+  Keys are the submission's; `from_seed`'s 32-byte seed is glomar's own,
+  expanded with SHAKE256 in place of `randombytes`. Public keys must be
+  canonically encoded, and a secret key's must match its cached hash.
+  AVX2 kernels (`cpu::ntru_prime`) for the products, both inversions, the
+  sort and `Decode`, with the portable code as the fallback; sntrup761 key
+  generation, encapsulation and decapsulation take 0.50 ms, 41 µs and 55 µs
+  on an i7-8750H (portable: 18 ms, 0.39 ms and 0.97 ms). Benched
+  (`benches/ntruprime.rs`) against `RustCrypto`'s `sntrup-kem`
+  0.1.0-rc.0, which is 3.5x, 2.2x and 2x slower with its AVX2 enabled.
+  Tested against it too, both ways, for sntrup653 to sntrup1013: about one
+  in six of its sntrup1277 ciphertexts differs from the reference's (it
+  rounds an unreduced coefficient `q12 + 1`), so the two fail to agree on
+  the key there. Fuzzed (`fuzz_targets/ntruprime.rs`, against the scheme's
+  own invariants); `fuzzing::ml_kem_encapsulate` is now `kem_encapsulate`.
+- `rsa::KeyPair::from_primes`: a key with `e = 65537` from `p` and `q`,
+  deriving the other components as `generate` does, for formats that omit
+  `dP` and `dQ`, such as OpenSSH's.
+
 ### Fixed
 
 - Constant time on AVX-512 builds (`-C target-cpu=x86-64-v4`,

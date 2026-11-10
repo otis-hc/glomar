@@ -420,6 +420,18 @@ fn no_secret_survives_a_call() {
             &crate::kem::X_WING,
             &crate::kem::ML_KEM_768_P256,
             &crate::kem::ML_KEM_1024_P384,
+            &crate::kem::SNTRUP_653,
+            &crate::kem::SNTRUP_761,
+            &crate::kem::SNTRUP_857,
+            &crate::kem::SNTRUP_953,
+            &crate::kem::SNTRUP_1013,
+            &crate::kem::SNTRUP_1277,
+            &crate::kem::NTRULPR_653,
+            &crate::kem::NTRULPR_761,
+            &crate::kem::NTRULPR_857,
+            &crate::kem::NTRULPR_953,
+            &crate::kem::NTRULPR_1013,
+            &crate::kem::NTRULPR_1277,
         ] {
             cases::kem_cases(&mut scan, alg);
         }

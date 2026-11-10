@@ -35,9 +35,9 @@ pub(crate) const PRIVATE_OP: usize = 32 << 10;
 pub(crate) const RSA_KEY: usize = 136 << 10;
 /// RSA private-key operations.
 pub(crate) const RSA_OP: usize = 52 << 10;
-/// ML-KEM encapsulation and decapsulation, HPKE setup, and SLH-DSA signing.
+/// KEM encapsulation and decapsulation, HPKE setup, and SLH-DSA signing.
 pub(crate) const PQ_OP: usize = 56 << 10;
-/// ML-KEM key generation and loading.
+/// KEM key generation and loading.
 pub(crate) const KEM_KEY: usize = 240 << 10;
 /// ML-DSA and SLH-DSA key generation and loading.
 pub(crate) const DSA_KEY: usize = 256 << 10;

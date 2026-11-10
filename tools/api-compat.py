@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Drop-in API check of glomar against ring and aws-lc-rs.
+"""Drop-in API check of a crate (OURS) against the crates it replaces: glomar
+against ring and aws-lc-rs, glomar-ssh against russh.
 
-    tools/api-compat.py [--allow FILE] [--extra] GLOMAR.json REF.json...
+    tools/api-compat.py [--allow FILE] [--extra] OURS.json REF.json...
 
 Each JSON is rustdoc's `--output-format json` for one crate. Every public
 item of a REF (by its public path, re-exports included) must exist in
-glomar with the same kind and signature: functions, methods, associated
+OURS with the same kind and signature: functions, methods, associated
 items, constants, statics, type aliases, struct fields, enum variants and
 trait members, plus every trait impl of a REF type (Send and Sync
 included; blanket, `!Send`, `!Sync` and `Drop` impls excluded) and every
@@ -15,18 +16,22 @@ Signatures are compared after normalization: crate-relative paths, generic
 parameters renamed by position, bounds flattened into one sorted list,
 lifetimes other than 'static dropped. Parameter names are ignored, and
 `pub type X = Y;` counts as a re-export of `Y`. A type a REF defines in a
-private module matches any type, as callers cannot name it.
-Compatible differences pass: glomar gaining `const fn`, having fewer
-bounds, a default body for a required trait method, an impl naming its
-type by another of the type's paths, `Self` for the type it names, a
-`From` or `TryFrom` impl for the `Into` or `TryInto` it provides, and `static` for a REF `const` or
+private module matches any type, as callers cannot name it, and a type a
+REF takes from another crate matches one of ours with the same name, which
+replaces it (russh's `keys::PrivateKey` is ssh-key's).
+Compatible differences pass: OURS gaining `const fn`, having fewer
+bounds, a default body for a required trait method, naming a type by
+another of its paths, `Self` for the type it names, a method reached
+through `Deref` (as method calls find it), a `From` or `TryFrom` impl for
+the `Into` or `TryInto` it provides, and `static` for a REF `const` or
 back (ring declares its algorithms `static`, aws-lc-rs `const`; no crate
 can match both, and `&ALGORITHM` works with either).
 
 A difference listed in the allow file (`<crate> <path> <reason>`, crate
 as rustdoc names it, e.g. `aws_lc_rs`, and a
 path ending in `::*` covers a subtree) is reported but does not fail the
-check. `--extra` also lists glomar items neither REF has.
+check; an entry that waives nothing fails it. `--extra` also lists items
+of OURS no REF has.
 """
 
 import json
@@ -36,6 +41,9 @@ import sys
 AUTO_TRAITS = {"Send", "Sync"}
 # A type in a private module, rendered `{?Name}` and escaped by re.escape.
 UNNAMEABLE = re.compile(r"\\\{\\\?\w+\\\}")
+# A type from another crate, rendered `{!Name}`: escaped, and as printed.
+EXTERNAL = re.compile(r"\\\{!(\w+)\\\}")
+PRINTED_EXTERNAL = re.compile(r"\{!(\w+)\}")
 
 
 class Crate:
@@ -57,6 +65,7 @@ class Crate:
         self._rank = {}
         self.items = {}
         self.impls = {}
+        self.deref = {}
         self._seen = set()
         self._collect_paths(str(doc["root"]), ())
         self._aliases = [
@@ -196,15 +205,27 @@ class Crate:
                 continue
             if name in ("Drop", "StructuralPartialEq"):
                 continue
+            if name == "Deref":
+                self._deref_target(impl, key)
             header = Renderer(self).impl_header(impl)
             if name in AUTO_TRAITS:
                 # rustdoc derives these bounds from private fields.
                 header = header.partition(" where ")[0]
             self.impls.setdefault(key, set()).add(header)
 
+    def _deref_target(self, impl, key):
+        for mid in impl["items"]:
+            m = self.index[str(mid)]
+            target = m["inner"].get("assoc_type", {}).get("type") or {}
+            id_ = str(target.get("resolved_path", {}).get("id"))
+            if m["name"] == "Target" and id_ in self.public:
+                self.deref[key] = "::".join(self.public[id_])
+
     def _assoc(self, m, impl, path):
         kind, inner = next(iter(m["inner"].items()))
         r = Renderer(self)
+        r.declare(impl["generics"])
+        r.names["Self"] = r.ty(impl["for"])
         if kind == "function":
             sig = r.function(inner, m["name"], impl)
         elif kind == "assoc_const":
@@ -333,6 +354,8 @@ class Renderer:
             name = "::".join(self.crate.public[id_])
         elif id_ in self.crate.index:
             name = f"{{?{name}}}"
+        else:
+            name = f"{{!{name}}}"
         return name + self.args(p.get("args"))
 
     def args(self, a):
@@ -431,12 +454,13 @@ def load_allow(path):
 
 
 def allowed(allow, crate, path):
+    """The entry of `allow` that waives `path` of `crate`, if any."""
     for c, p in allow:
         if c != crate:
             continue
         if p == path or (p.endswith("::*") and (path + "::").startswith(p[:-1])):
-            return True
-    return False
+            return c, p
+    return None
 
 
 def split_where(sig):
@@ -452,13 +476,14 @@ def compatible(ref_sig, our_sig):
     ref_body, ref_bounds = split_where(ref_sig)
     our_body, our_bounds = split_where(our_sig)
     pattern = UNNAMEABLE.sub(".+?", re.escape(ref_body))
+    pattern = EXTERNAL.sub(lambda m: rf"(?:\{{!{m[1]}\}}|(?:\w+::)*{m[1]})", pattern)
     return re.fullmatch(pattern, our_body) is not None and our_bounds <= ref_bounds
 
 
 def flipped(header):
     """`impl From<A> for B` as the `impl Into<B> for A` it provides; `TryFrom` likewise."""
     for source, target in (("TryFrom", "TryInto"), ("From", "Into")):
-        head, sep, rest = header.partition(f" {source}<")
+        head, sep, rest = header.partition(f" {{!{source}}}<")
         if not sep or not head.startswith("impl") or " for " in head:
             continue
         depth = 1
@@ -470,24 +495,39 @@ def flipped(header):
         if not tail.startswith(" for "):
             return None
         ty, where, bounds = tail[len(" for "):].partition(" where ")
-        return f"{head} {target}<{ty}> for {arg}{where}{bounds}"
+        return f"{head} {{!{target}}}<{ty}> for {arg}{where}{bounds}"
     return None
 
 
-def compare(ours, ref, allow):
+def through_deref(ours, path):
+    """`path`, a method of a type of ours that derefs to one that has it."""
+    parent, _, name = path.rpartition("::")
+    target = ours.deref.get(parent)
+    mine = ours.items.get(f"{target}::{name}")
+    if mine is None or mine[0] != "function":
+        return None
+    kind, sig, deprecated = mine
+    return kind, re.sub(rf"(?<![\w:]){re.escape(target)}(?!\w)", parent, sig), deprecated
+
+
+def compare(ours, ref, allow, used):
     failures, waived, matched = [], [], 0
 
     def report(path, lines):
-        (waived if allowed(allow, ref.name, path) else failures).append(lines)
+        lines = [PRINTED_EXTERNAL.sub(r"\1", line) for line in lines]
+        entry = allowed(allow, ref.name, path)
+        if entry:
+            used.add(entry)
+        (waived if entry else failures).append(lines)
 
     for path, (kind, sig, deprecated) in sorted(ref.items.items()):
         parent = path.rpartition("::")[0]
         deprecated |= parent in ref.items and ref.items[parent][2]
         tag = " [deprecated]" if deprecated else ""
-        mine = ours.items.get(path)
+        mine = ours.items.get(path) or through_deref(ours, path)
         if mine is None:
             report(path, [f"missing  {path}  ({kind}){tag}"])
-        elif mine[0] != kind or not compatible(sig, mine[1]):
+        elif mine[0] != kind or not any(compatible(sig, s) for s in ours.spellings(mine[1])):
             report(path, [f"differs  {path}{tag}",
                           f"    {ref.name}: {kind} {sig}",
                           f"    {ours.name}: {mine[0]} {mine[1]}"])
@@ -522,10 +562,10 @@ def main(argv):
         return 2
     allow = load_allow(allow_file)
     refs = [Crate(f) for f in files[1:]]
-    failed = False
+    failed, used = False, set()
     for ref in refs:
         ours = Crate(files[0], prefer=frozenset(ref.items))
-        matched, failures, waived = compare(ours, ref, allow)
+        matched, failures, waived = compare(ours, ref, allow, used)
         print(f"api-compat: {ref.label}: {len(ref.items)} items, {matched} match, "
               f"{len(failures)} problems, {len(waived)} allowed")
         for lines in failures:
@@ -533,6 +573,10 @@ def main(argv):
         for lines in waived:
             print("allowed  " + lines[0][9:])
         failed |= bool(failures)
+    for crate, path in allow:
+        if (crate, path) not in used and crate in {r.name for r in refs}:
+            print(f"unused allow  {crate} {path}")
+            failed = True
     if extra:
         known = set().union(*(r.items for r in refs))
         for path in sorted(set(ours.items) - known):
