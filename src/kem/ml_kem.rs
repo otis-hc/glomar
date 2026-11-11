@@ -30,40 +30,50 @@ impl Kem for MlKem {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
 
+    fn empty_key(self) -> DecapsulationKey {
+        DecapsulationKey {
+            set: self.0,
+            dk: Zeroizing([0; MAX_DK_LEN]),
+            public: PublicKey::new(),
+            seed: Zeroizing(None),
+        }
+    }
+
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16).
-    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn keygen(
+        self,
+        seed: &[u8],
+        key: &mut DecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected> {
         KeyRejected::check_len(seed.len(), SEED_LEN)?;
         let (Some(d), Some(z)) = (seed.first_chunk(), seed.last_chunk()) else {
             return Err(KeyRejected::too_small());
         };
-        let mut dk = Zeroizing([0; MAX_DK_LEN]);
-        let dk_used = dk
+        let dk = key
+            .dk
             .get_mut(..self.0.dk_len())
             .ok_or_else(KeyRejected::too_small)?;
-        let public = self.0.keygen(d, z, dk_used, dit);
-        Ok(DecapsulationKey {
-            set: self.0,
-            dk,
-            public,
-            seed: Zeroizing(seed.first_chunk().copied()),
-        })
+        self.0.keygen(d, z, dk, &mut key.public, dit);
+        key.seed = Zeroizing(seed.first_chunk().copied());
+        Ok(())
     }
 
     /// `dk`, with §7.3's hash check (`aws-lc-rs` checks the length only).
-    fn decapsulation_key(self, bytes: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn decapsulation_key(
+        self,
+        bytes: &[u8],
+        key: &mut DecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected> {
         KeyRejected::check_len(bytes.len(), self.0.dk_len())?;
         if !self.0.check_dk(bytes, dit) {
             return Err(KeyRejected::inconsistent_components());
         }
         let ek = self.0.ek_and_hash(bytes).map_or(&[][..], |(ek, _)| ek);
-        let mut dk = Zeroizing([0; MAX_DK_LEN]);
-        copy(&mut *dk, bytes);
-        Ok(DecapsulationKey {
-            set: self.0,
-            dk,
-            public: self.0.public_key(ek),
-            seed: Zeroizing(None),
-        })
+        copy(&mut *key.dk, bytes);
+        self.0.public_key(ek, &mut key.public);
+        Ok(())
     }
 
     /// `ek`, with §7.2's modulus check.
@@ -72,11 +82,9 @@ impl Kem for MlKem {
         if !self.0.check_ek(bytes) {
             return Err(KeyRejected::invalid_encoding());
         }
-        Ok(EncapsulationKey::new(
-            self.0,
-            bytes,
-            self.0.public_key(bytes),
-        ))
+        let mut key = EncapsulationKey::new(self.0, bytes);
+        self.0.public_key(bytes, &mut key.public);
+        Ok(key)
     }
 }
 
@@ -111,7 +119,9 @@ impl Decapsulate for DecapsulationKey {
             .set
             .ek_and_hash(self.dk())
             .map_or(&[][..], |(ek, _)| ek);
-        EncapsulationKey::new(self.set, ek, self.public.clone())
+        let mut key = EncapsulationKey::new(self.set, ek);
+        key.public.clone_from(&self.public);
+        key
     }
 
     /// `ML-KEM.Decaps_internal(dk, c)` (Algorithm 18).
@@ -129,14 +139,15 @@ pub(super) struct EncapsulationKey {
 }
 
 impl EncapsulationKey {
-    fn new(set: ParameterSet, ek: &[u8], public: PublicKey) -> Self {
-        let mut bytes = [0; MAX_EK_LEN];
-        copy(&mut bytes, ek);
-        Self {
+    /// `ek`, with `public` still [`PublicKey::new`] to fill in place.
+    fn new(set: ParameterSet, ek: &[u8]) -> Self {
+        let mut key = Self {
             set,
-            ek: bytes,
-            public,
-        }
+            ek: [0; MAX_EK_LEN],
+            public: PublicKey::new(),
+        };
+        copy(&mut key.ek, ek);
+        key
     }
 }
 

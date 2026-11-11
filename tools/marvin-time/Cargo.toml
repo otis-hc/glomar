@@ -1,0 +1,21 @@
+[package]
+name = "marvin-time"
+description = "Times RSA decryption per ciphertext for marvin-toolkit's timing analysis (dev-only)"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "marvin-time"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+glomar.workspace = true
+
+[lints]
+workspace = true

@@ -32,15 +32,26 @@ pub(super) trait Kem: Copy {
     type DecapsulationKey: Decapsulate<EncapsulationKey = Self::EncapsulationKey>;
     type EncapsulationKey: Encapsulate;
 
-    /// Deterministic key generation from a `seed_len`-byte seed. Fails only
-    /// where a NIST curve rejects every scalar candidate (below `2^-128`).
-    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<Self::DecapsulationKey, KeyRejected>;
-    /// Parses [`Decapsulate::encode`]'s output, with the scheme's checks.
+    /// A zeroed key for [`Self::keygen`] or [`Self::decapsulation_key`] to
+    /// fill in place: keys run to kilobytes, and each move is a copy.
+    fn empty_key(self) -> Self::DecapsulationKey;
+    /// Deterministic key generation from a `seed_len`-byte seed into `key`,
+    /// an [`Self::empty_key`]. Fails only where a NIST curve rejects every
+    /// scalar candidate (below `2^-128`); `key` is then partly filled.
+    fn keygen(
+        self,
+        seed: &[u8],
+        key: &mut Self::DecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected>;
+    /// Parses [`Decapsulate::encode`]'s output into `key`, an
+    /// [`Self::empty_key`], with the scheme's checks.
     fn decapsulation_key(
         self,
         bytes: &[u8],
+        key: &mut Self::DecapsulationKey,
         dit: &Guard,
-    ) -> Result<Self::DecapsulationKey, KeyRejected>;
+    ) -> Result<(), KeyRejected>;
     /// Parses [`Encapsulate::encode`]'s output, with the scheme's checks.
     fn encapsulation_key(self, bytes: &[u8]) -> Result<Self::EncapsulationKey, KeyRejected>;
 }
@@ -155,6 +166,20 @@ macro_rules! dispatch {
     };
 }
 
+/// `$body` with `$s` and `$k` bound to the scheme and its own key inside
+/// `$key`, an [`AnyDecapsulationKey`] from the scheme's `empty_key`.
+macro_rules! dispatch_key {
+    ($scheme:expr, $key:expr, ($s:ident, $k:ident) => $body:expr) => {
+        match ($scheme, $key) {
+            (Self::MlKem($s), AnyDecapsulationKey::MlKem($k)) => $body,
+            (Self::XWing($s), AnyDecapsulationKey::XWing($k)) => $body,
+            (Self::MlKemEcdh($s), AnyDecapsulationKey::MlKemEcdh($k)) => $body,
+            (Self::NtruPrime($s), AnyDecapsulationKey::NtruPrime($k)) => $body,
+            _ => Err(KeyRejected::wrong_algorithm()),
+        }
+    };
+}
+
 impl Scheme {
     pub(super) const fn lengths(self) -> Lengths {
         match self {
@@ -170,21 +195,39 @@ impl Kem for Scheme {
     type DecapsulationKey = AnyDecapsulationKey;
     type EncapsulationKey = AnyEncapsulationKey;
 
-    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<AnyDecapsulationKey, KeyRejected> {
-        dispatch!(self, s => s.keygen(seed, dit).map(Into::into))
+    fn empty_key(self) -> AnyDecapsulationKey {
+        dispatch!(self, s => apart(|| s.empty_key().into()))
+    }
+
+    fn keygen(
+        self,
+        seed: &[u8],
+        key: &mut AnyDecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected> {
+        dispatch_key!(self, key, (s, k) => apart(|| s.keygen(seed, k, dit)))
     }
 
     fn decapsulation_key(
         self,
         bytes: &[u8],
+        key: &mut AnyDecapsulationKey,
         dit: &Guard,
-    ) -> Result<AnyDecapsulationKey, KeyRejected> {
-        dispatch!(self, s => s.decapsulation_key(bytes, dit).map(Into::into))
+    ) -> Result<(), KeyRejected> {
+        dispatch_key!(self, key, (s, k) => apart(|| s.decapsulation_key(bytes, k, dit)))
     }
 
     fn encapsulation_key(self, bytes: &[u8]) -> Result<AnyEncapsulationKey, KeyRejected> {
-        dispatch!(self, s => s.encapsulation_key(bytes).map(Into::into))
+        dispatch!(self, s => apart(|| s.encapsulation_key(bytes).map(Into::into)))
     }
+}
+
+/// `f()` in a frame of its own. Inlined side by side under `dispatch!`,
+/// every scheme's frames would add up, and each scheme's wipe would have to
+/// cover them all.
+#[inline(never)]
+fn apart<R>(f: impl FnOnce() -> R) -> R {
+    f()
 }
 
 impl Decapsulate for AnyDecapsulationKey {
@@ -203,7 +246,7 @@ impl Decapsulate for AnyDecapsulationKey {
     }
 
     fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified> {
-        dispatch!(self, k => k.decapsulate(ct, dit))
+        dispatch!(self, k => apart(|| k.decapsulate(ct, dit)))
     }
 }
 
@@ -218,6 +261,6 @@ impl Encapsulate for AnyEncapsulationKey {
         ct: &mut [u8],
         dit: &Guard,
     ) -> Result<[u8; 32], Unspecified> {
-        dispatch!(self, k => k.encapsulate(seed, ct, dit))
+        dispatch!(self, k => apart(|| k.encapsulate(seed, ct, dit)))
     }
 }

@@ -82,45 +82,52 @@ use chacha_rounds;
 /// time (a block per 32-bit lane) while more than `$min` bytes remain, and
 /// returns the rest. The keystream goes from registers straight into
 /// `$in_out`; `$load` and `$store` move one 16-byte piece per 128-bit lane.
+/// With nothing to do, the registers are not set up (or wiped).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! xor_lanes {
     ($state:expr, $in_out:expr, $min:expr, $lanes:literal, $splat:path, $offsets:expr,
      $add:path, $xor:path, $rotl:ident, $transpose:path, $load:path, $store:path) => {{
         let state: &mut [u32; 16] = $state;
-        let mut input = state.map(|w| $splat(w.cast_signed()));
-        input[12] = $add(input[12], $offsets);
-        let step = $splat(4 * $lanes);
-        let rest = xor_chunks::<{ 4 * BLOCK_LEN * $lanes }>(state, $in_out, $min, |chunk| {
-            let mut x = input;
-            chacha_rounds!(x, $add, $xor, $rotl);
-            // Lane `l` of row `r` of word group `g` is bytes `16g..16g + 16`
-            // of block `4l + r`.
-            let lanes = chunk.as_chunks_mut::<{ 4 * BLOCK_LEN }>().0;
-            let (x_rows, input_rows) = (x.as_chunks::<4>().0, input.as_chunks::<4>().0);
-            for (g, ([a, b, c, d], [ia, ib, ic, id])) in
-                (0..x_rows.len()).zip(x_rows.iter().zip(input_rows))
-            {
-                let rows = $transpose([$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)]);
-                for (r, row) in (0..rows.len()).zip(rows) {
-                    let mut data = [[0; 16]; $lanes];
-                    for (d, lane) in data.iter_mut().zip(lanes.iter()) {
-                        if let Some(piece) = piece(lane, r, g) {
-                            *d = *piece;
+        let in_out: &mut [u8] = $in_out;
+        if in_out.len() <= $min {
+            in_out
+        } else {
+            let mut input = state.map(|w| $splat(w.cast_signed()));
+            input[12] = $add(input[12], $offsets);
+            let step = $splat(4 * $lanes);
+            let rest = xor_chunks::<{ 4 * BLOCK_LEN * $lanes }>(state, in_out, $min, |chunk| {
+                let mut x = input;
+                chacha_rounds!(x, $add, $xor, $rotl);
+                // Lane `l` of row `r` of word group `g` is bytes `16g..16g + 16`
+                // of block `4l + r`.
+                let lanes = chunk.as_chunks_mut::<{ 4 * BLOCK_LEN }>().0;
+                let (x_rows, input_rows) = (x.as_chunks::<4>().0, input.as_chunks::<4>().0);
+                for (g, ([a, b, c, d], [ia, ib, ic, id])) in
+                    (0..x_rows.len()).zip(x_rows.iter().zip(input_rows))
+                {
+                    let rows =
+                        $transpose([$add(*a, *ia), $add(*b, *ib), $add(*c, *ic), $add(*d, *id)]);
+                    for (r, row) in (0..rows.len()).zip(rows) {
+                        let mut data = [[0; 16]; $lanes];
+                        for (d, lane) in data.iter_mut().zip(lanes.iter()) {
+                            if let Some(piece) = piece(lane, r, g) {
+                                *d = *piece;
+                            }
                         }
-                    }
-                    let out = $store($xor($load(&data), row));
-                    for (o, lane) in out.iter().zip(lanes.iter_mut()) {
-                        if let Some(piece) = piece_mut(lane, r, g) {
-                            *piece = *o;
+                        let out = $store($xor($load(&data), row));
+                        for (o, lane) in out.iter().zip(lanes.iter_mut()) {
+                            if let Some(piece) = piece_mut(lane, r, g) {
+                                *piece = *o;
+                            }
                         }
                     }
                 }
-            }
-            overwrite(&mut x, [$splat(0); 16]);
-            input[12] = $add(input[12], step);
-        });
-        overwrite(&mut input, [$splat(0); 16]);
-        rest
+                overwrite(&mut x, [$splat(0); 16]);
+                input[12] = $add(input[12], step);
+            });
+            overwrite(&mut input, [$splat(0); 16]);
+            rest
+        }
     }};
 }
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
@@ -242,16 +249,27 @@ fn fits(counter: u32, len: usize) -> bool {
 
 /// The initial state (RFC 8439 §2.3): constants, key, block counter, nonce.
 pub(crate) fn state(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u32; 16] {
-    let mut state = [0; 16];
-    let words = CONSTANTS
-        .into_iter()
-        .chain(le_words(key))
-        .chain([counter])
-        .chain(le_words(nonce));
-    for (s, w) in state.iter_mut().zip(words) {
-        *s = w;
-    }
-    state
+    let [k, n] = [key.as_chunks::<4>().0, nonce.as_chunks::<4>().0];
+    let word = |words: &[[u8; 4]], i: usize| words.get(i).map_or(0, |w| u32::from_le_bytes(*w));
+    let [c0, c1, c2, c3] = CONSTANTS;
+    [
+        c0,
+        c1,
+        c2,
+        c3,
+        word(k, 0),
+        word(k, 1),
+        word(k, 2),
+        word(k, 3),
+        word(k, 4),
+        word(k, 5),
+        word(k, 6),
+        word(k, 7),
+        counter,
+        word(n, 0),
+        word(n, 1),
+        word(n, 2),
+    ]
 }
 
 /// `XChaCha20`'s state: `ChaCha20` under the `HChaCha20` subkey of the nonce's

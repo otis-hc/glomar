@@ -215,7 +215,9 @@ const fn low_u16(x: u32) -> u16 {
 impl Params {
     /// `(q + 2) / 3`, the rounded values' modulus.
     const fn rounded_m(&self) -> u32 {
-        Modulus::new(3).divmod(self.q.get().wrapping_add(2)).0
+        Modulus::new(3)
+            .divmod_public(self.q.get().wrapping_add(2))
+            .0
     }
 
     fn q12_u32(&self) -> u32 {

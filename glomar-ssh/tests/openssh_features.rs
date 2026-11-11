@@ -546,18 +546,16 @@ fn certificates_with_sshd() {
         let login = std::env::var("USER").unwrap();
         let login_cert = certify(&kg, &ca_path, &user_path, false, &login);
         let sshd_config = dir.0.join("sshd_config");
-        let libexec = root.join("usr/lib/openssh");
         std::fs::write(
             &sshd_config,
             format!(
                 "HostKey {}\nHostCertificate {}\nTrustedUserCAKeys {}\n\
-                 AuthorizedKeysFile none\nSshdSessionPath {}\nSshdAuthPath {}\n\
+                 AuthorizedKeysFile none\n{}\
                  StrictModes no\nPidFile none\nUsePAM no\nLogLevel ERROR\n",
                 host_path.display(),
                 dir.0.join("host-cert.pub").display(),
                 ca_path.with_extension("pub").display(),
-                libexec.join("sshd-session").display(),
-                libexec.join("sshd-auth").display(),
+                libexec_options(&root),
             ),
         )
         .unwrap();
@@ -599,6 +597,24 @@ fn certificates_with_sshd() {
 }
 
 /// `sshd` and its root, if installed there.
+/// `SshdSessionPath` and `SshdAuthPath` for the binaries `root` has:
+/// OpenSSH 9.8 split off `sshd-session`, and 10.0 `sshd-auth`; older
+/// releases reject the options.
+fn libexec_options(root: &Path) -> String {
+    use std::fmt::Write as _;
+    let libexec = root.join("usr/lib/openssh");
+    let mut options = String::new();
+    for (option, file) in [
+        ("SshdSessionPath", "sshd-session"),
+        ("SshdAuthPath", "sshd-auth"),
+    ] {
+        if libexec.join(file).is_file() {
+            writeln!(options, "{option} {}", libexec.join(file).display()).unwrap();
+        }
+    }
+    options
+}
+
 fn sshd() -> Option<(PathBuf, PathBuf)> {
     let root = PathBuf::from(std::env::var_os("GLOMAR_SSHD_ROOT").unwrap_or_else(|| "/".into()));
     let sshd = root.join("usr/sbin/sshd");
@@ -616,7 +632,10 @@ fn sshd_child(sshd: &Path, root: &Path, config: &Path, dir: &Path) -> tokio::pro
         .arg(config)
         .arg("-E")
         .arg(dir.join("sshd.log"))
-        .env("LD_LIBRARY_PATH", root.join("usr/lib/x86_64-linux-gnu"))
+        .env(
+            "LD_LIBRARY_PATH",
+            root.join(format!("usr/lib/{}-linux-gnu", std::env::consts::ARCH)),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

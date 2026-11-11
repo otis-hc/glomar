@@ -50,24 +50,34 @@ impl Kem for NtruPrime {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
 
-    fn keygen(self, seed: &[u8], _: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn empty_key(self) -> DecapsulationKey {
+        DecapsulationKey {
+            set: self.0,
+            sk: Zeroizing([0; MAX_SK_LEN]),
+            seed: Zeroizing(None),
+        }
+    }
+
+    fn keygen(self, seed: &[u8], key: &mut DecapsulationKey, _: &Guard) -> Result<(), KeyRejected> {
         let seed: &[u8; SEED_LEN] = seed.try_into().map_err(|_| KeyRejected::too_small())?;
         let params = self.0.params();
-        let mut sk = Zeroizing([0; MAX_SK_LEN]);
-        let used = sk
+        let used = key
+            .sk
             .get_mut(..params.sk_len())
             .ok_or_else(KeyRejected::too_small)?;
         params.keygen(&mut Shake::new(seed), used);
-        Ok(DecapsulationKey {
-            set: self.0,
-            sk,
-            seed: Zeroizing(Some(*seed)),
-        })
+        key.seed = Zeroizing(Some(*seed));
+        Ok(())
     }
 
     /// The submission's secret key, whose public key must be canonical and
     /// match its cached hash.
-    fn decapsulation_key(self, bytes: &[u8], _: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn decapsulation_key(
+        self,
+        bytes: &[u8],
+        key: &mut DecapsulationKey,
+        _: &Guard,
+    ) -> Result<(), KeyRejected> {
         let params = self.0.params();
         KeyRejected::check_len(bytes.len(), params.sk_len())?;
         let (pk, cache) = params
@@ -76,13 +86,8 @@ impl Kem for NtruPrime {
         if !params.check_pk(pk) || ntruprime::hash(4, &[pk]) != *cache {
             return Err(KeyRejected::inconsistent_components());
         }
-        let mut sk = Zeroizing([0; MAX_SK_LEN]);
-        copy(&mut *sk, bytes);
-        Ok(DecapsulationKey {
-            set: self.0,
-            sk,
-            seed: Zeroizing(None),
-        })
+        copy(&mut *key.sk, bytes);
+        Ok(())
     }
 
     /// A canonically encoded public key.

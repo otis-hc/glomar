@@ -31,7 +31,7 @@ CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \
 CARGO_TARGET_DIR="$(target_dir)/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \
     cargo test -p glomar --lib -- aes:: polyval:: aead:: cipher:: cmac:: key_wrap:: \
     curve25519:: curve448:: weierstrass:: signature:: agreement:: keccak:: digest:: \
-    hmac:: hkdf:: sha1:: sha2:: chacha:: poly1305:: mlkem:: ntruprime:: kem::
+    hmac:: hkdf:: sha1:: sha2:: blake2:: argon2:: chacha:: poly1305:: mlkem:: ntruprime:: kem::
 # `SystemRandom`'s other sources (src/rand.rs).
 rng_dir="$(target_dir)/rng"
 for rng in "" os drbg; do
@@ -61,9 +61,20 @@ audit_configs=(
     "soft 1 3 --cfg glomar_static_dispatch"
     "size 1 s"
 )
-if [[ "$(uname -m)" == x86_64 ]]; then
-    audit_configs+=("x86-64-v3 1 3 -C target-cpu=x86-64-v3")
-fi
+case "$(uname -m)" in
+    x86_64) audit_configs+=("x86-64-v3 1 3 -C target-cpu=x86-64-v3"
+        "x86-64-v4 1 3 -C target-cpu=x86-64-v4") ;;
+    aarch64) audit_configs+=("neoverse-v2 1 3 -C target-cpu=neoverse-v2") ;;
+esac
+# Whether a build with these RUSTFLAGS uses only features this CPU has.
+runs_here() {
+    local cpu=native flag
+    for flag in "$@"; do
+        [[ $flag == target-cpu=* ]] && cpu=${flag#target-cpu=}
+    done
+    ! comm -23 <(rustc --print cfg -C target-cpu="$cpu" | rg '^target_feature=' | sort) \
+        <(rustc --print cfg -C target-cpu=native | rg '^target_feature=' | sort) | rg -q .
+}
 for overflow in off on; do
     for config in "${audit_configs[@]}"; do
         read -r name units opt flags <<<"$config"
@@ -72,7 +83,10 @@ for overflow in off on; do
         CARGO_TARGET_DIR="$dir" CARGO_PROFILE_AUDIT_CODEGEN_UNITS=$units \
             CARGO_PROFILE_AUDIT_OPT_LEVEL=$opt RUSTFLAGS="$flags -C overflow-checks=$overflow" \
             cargo build -p panic-audit --profile audit
-        "$dir/audit/panic-audit"
+        # Linking is the proof; it runs only where the CPU has the target's features.
+        if runs_here $flags; then
+            "$dir/audit/panic-audit"
+        fi
     done
 done
 # Must fail at the link, on the sentinel.

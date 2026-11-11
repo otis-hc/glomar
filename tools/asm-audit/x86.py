@@ -1,42 +1,8 @@
-#!/usr/bin/env python3
-"""Constant-time audit of the machine code in a linked ct-audit binary.
+"""x86-64: Intel's DOIT table, objdump's Intel syntax, and the dataflow that
+resolves indirect calls and PIC jump tables."""
 
-    tools/asm-audit.py [--loops] BINARY SOURCE...
-
-Every `fn kernel_*` and `fn op_*` defined in the SOURCE files must exist in
-BINARY. From each such root, every function reachable through calls and jumps
-is checked:
-
-  all roots  Each instruction is in Intel's data-operand-independent timing
-             (DOIT) table, is control flow or stack handling, or is a reviewed
-             exception, some only within named functions (listed on every
-             run). This rejects `div`, `bsf` and
-             friends, whose latency depends on their operands, wherever LLVM
-             emits them. Calls may leave the binary only for memcpy, memmove
-             and memset, whose timing depends on the length alone. An indirect
-             jump or call must resolve, or be a jump table, whose targets are
-             in the same function: anything else could reach unchecked code.
-  kernel_*   Additionally no conditional branch and no jump table:
-             straight-line code, whatever LLVM did to the masks.
-             `--loops` drops the branch rule for opt-levels 1 and z, which
-             keep fixed-count loops; Valgrind still checks those branches.
-
-Reachability is conservative: a function whose address appears in reachable
-code is checked too, and so is the target of every jump, conditional or not.
-Calls through a register, stack slot or GOT slot are resolved by a dataflow
-over the function's own code (`code_pointers`) and the binary's relocations;
-a call resolves only if every path to it leaves a known target.
-
-Secret-dependent branches and addresses are Valgrind's job (scripts/ct.sh);
-this checks what Valgrind cannot see.
-"""
-
-import bisect
 import collections
 import re
-import subprocess
-import sys
-from dataclasses import dataclass, field
 
 # Intel, "Data Operand Independent Timing Instruction Set Architecture (ISA)
 # Guidance", Table 1: the subset LLVM emits for this crate, in objdump's
@@ -118,6 +84,10 @@ REVIEWED = {
     "vpermilpd": "qword select by immediate within lanes, as VPSHUFD (Table 1)",
     "extractps": "dword extract by immediate in the float domain, as PEXTRD (Table 1)",
     "vextractps": "VEX form of EXTRACTPS, as VPEXTRD (Table 1)",
+    "insertps": "dword insert and zeroing by immediate in the float domain, as PINSRD (Table 1)",
+    "vinsertps": "VEX form of INSERTPS, as VPINSRD (Table 1)",
+    "vpermi2pd": "two-table qword permute in the double domain, as VPERMI2Q (Table 1)",
+    "vpermt2pd": "two-table qword permute in the double domain, as VPERMT2Q (Table 1)",
     "movlps": "64-bit move in the float domain, as MOVQ (Table 1)",
     "vmovlps": "VEX form of MOVLPS, a 64-bit move as MOVQ (Table 1)",
     "vmovss": "VEX form of MOVSS (Table 1)",
@@ -156,17 +126,9 @@ SCOPED = {
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
 # String instructions under `rep` (REP_MOVSB etc. in Table 1).
 STRING = {"movs", "stos"}
-PREFIXES = {"rep", "repz", "repe", "repnz", "repne", "lock", "bnd", "notrack", "data16", "cs", "ds"}
-EXTERNAL_OK = {"memcpy", "memmove", "memset"}
-# Run only on a panic, which tools/panic-audit rules out: whether one can
-# happen depends on the source, not on the opt-level that keeps these calls
-# (e.g. a bounds check opt-level z leaves in). Landing pads call the first two
-# when LLVM cannot prove a callee does not unwind.
-UNWIND_ONLY = {"_Unwind_Resume", "core::panicking::panic_in_cleanup"}
-PANIC_ONLY = "core::panicking::"
-
-FUNCTION = re.compile(r"^([0-9a-f]+) <(.+)>:$")
-INSTRUCTION = re.compile(r"^\s+([0-9a-f]+):\t(.*)$")
+# Older binutils (2.42) also print the encoding as a pseudo-prefix.
+PREFIXES = {"rep", "repz", "repe", "repnz", "repne", "lock", "bnd", "notrack", "data16", "cs", "ds",
+            "{evex}", "{vex}", "{vex3}"}
 TARGET = re.compile(r"^([0-9a-f]+) <(.+)>$")
 # objdump's annotation of a RIP-relative operand: `# 47380 <symbol>`.
 REFERENCE = re.compile(r"# ([0-9a-f]+) <(.+)>$")
@@ -207,65 +169,6 @@ IMPLICIT = {
 }
 # Also write their second operand.
 TWO_WRITES = {"xchg", "xadd", "mulx"}
-
-
-@dataclass
-class Function:
-    name: str
-    start: int
-    instructions: list = field(default_factory=list)  # (address, mnemonic, operands, text)
-
-
-def run(*command):
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
-
-
-def disassemble(binary):
-    functions, current = {}, None
-    for line in run("objdump", "-d", "-C", "-w", "--no-show-raw-insn", "-M", "intel", binary).splitlines():
-        if m := FUNCTION.match(line):
-            current = Function(m[2], int(m[1], 16))
-            functions[current.start] = current
-        elif current and (m := INSTRUCTION.match(line)):
-            tokens = m[2].split(None, 1)
-            while len(tokens) == 2 and tokens[0] in PREFIXES:
-                tokens = tokens[1].split(None, 1)
-            if tokens:
-                # Only objdump's trailing comment goes: Rust names contain `#`
-                # (`{closure#0}`), and cutting there unresolves the call.
-                operands = COMMENT.sub("", tokens[1]).strip() if len(tokens) == 2 else ""
-                current.instructions.append((int(m[1], 16), tokens[0], operands, m[2]))
-    return functions
-
-
-def got_slots(binary):
-    """GOT slot address -> function address (RELATIVE) or external name."""
-    slots = {}
-    for line in run("readelf", "-rW", binary).splitlines():
-        fields = line.split()
-        if len(fields) >= 4 and fields[2] == "R_X86_64_RELATIVE":
-            slots[int(fields[0], 16)] = int(fields[3], 16)
-        elif len(fields) >= 5 and fields[2] in {"R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLOT"}:
-            slots[int(fields[0], 16)] = fields[4].split("@")[0]
-    return slots
-
-
-def sections(binary):
-    """(address, file offset, size) of each section with file contents."""
-    found = []
-    for line in run("readelf", "-SW", binary).splitlines():
-        m = re.match(r"^\s*\[\s*\d+\]\s+\S+\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", line)
-        if m and m[1] != "NOBITS" and int(m[2], 16):
-            found.append((int(m[2], 16), int(m[3], 16), int(m[4], 16)))
-    return found
-
-
-def roots_in(sources):
-    names = set()
-    for path in sources:
-        with open(path, encoding="utf-8") as f:
-            names.update(re.findall(r"\bfn ((?:kernel|op)_\w+)", f.read()))
-    return sorted(names)
 
 
 def writes(mnemonic, operands):
@@ -525,155 +428,83 @@ def is_noop_xchg(mnemonic, operands):
     return mnemonic == "xchg" and len(parts) == 2 and parts[0] == parts[1]
 
 
-class Audit:
-    def __init__(self, binary):
-        self.functions = disassemble(binary)
-        self.starts = sorted(self.functions)
-        self.slots = got_slots(binary)
-        self.sections = sections(binary)
-        with open(binary, "rb") as f:
-            self.image = f.read()
-        # Tables are packed together: each ends at the next one's start.
-        self.tables = sorted({t for f in self.functions.values() for t in table_sizes(f)})
-        self.reviewed = collections.Counter()
-        self.scoped = collections.Counter()
 
-    def owner(self, address):
-        return self.starts[bisect.bisect_right(self.starts, address) - 1]
 
-    def word(self, address):
-        """The signed 32-bit word at `address`, or None outside the file."""
-        for start, offset, size in self.sections:
-            if start <= address and address + 4 <= start + size:
-                at = offset + address - start
-                return int.from_bytes(self.image[at : at + 4], "little", signed=True)
+RELATIVE = "R_X86_64_RELATIVE"
+SYMBOLIC = {"R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLOT"}
+UNCONDITIONAL = {"call", "jmp"}
+EXTERNAL = {}
+CALLEES = {}
+
+
+def objdump():
+    return ["objdump", "-M", "intel"]
+
+
+def split(text):
+    """(mnemonic, operands) of one disassembled instruction, or None."""
+    tokens = text.split(None, 1)
+    while len(tokens) == 2 and tokens[0] in PREFIXES:
+        tokens = tokens[1].split(None, 1)
+    if not tokens:
         return None
-
-    def table_targets(self, function, table, count):
-        """Indices of `function`'s instructions that the jump table at
-        `table`, of `count` entries if known, points to. Its entries are
-        offsets from its start; without a count it ends at the next table,
-        or at the first entry that does not land on one of the function's
-        instructions."""
-        index = {address: i for i, (address, *_) in enumerate(function.instructions)}
-        after = bisect.bisect_right(self.tables, table)
-        end = self.tables[after] if after < len(self.tables) else None
-        targets, entry = [], table
-        while (end is None or entry < end) and (offset := self.word(entry)) is not None \
-                and table + offset in index:
-            targets.append(index[table + offset])
-            entry += 4
-            if count is not None and len(targets) == count:
-                break
-        return targets
-
-    def check(self, root, straight_line):
-        """Violations reachable from `root` as (path, message), and the number
-        of functions reached."""
-        violations, parent, todo = [], {root.start: None}, [root.start]
-
-        def path(start):
-            names = []
-            while start is not None:
-                names.append(self.functions[start].name)
-                start = parent[start]
-            return " <- ".join(names)
-
-        def queue(f, address):
-            if address not in parent:
-                parent[address] = f.start
-                todo.append(address)
-
-        def follow(f, target):
-            if isinstance(target, str):
-                if target not in EXTERNAL_OK | UNWIND_ONLY:
-                    violations.append((path(f.start), f"call out of the binary to {target}"))
-            else:
-                queue(f, self.owner(target))
-
-        while todo:
-            f = self.functions[todo.pop()]
-            if f.name in UNWIND_ONLY or f.name.startswith(PANIC_ONLY):
-                continue
-            if f.name.endswith("@plt"):
-                follow(f, f.name.removesuffix("@plt"))
-                continue
-            # Every possible table target, from tables read to their ends,
-            # can enter between a bounds check and its table read.
-            entered = {
-                f.instructions[t][0] for table in table_sizes(f)
-                for t in self.table_targets(f, table, None)
-            }
-            sizes = table_sizes(f, entered)
-            pointers = code_pointers(
-                f, self.functions, self.slots,
-                lambda table, f=f: self.table_targets(f, table, sizes.get(table)),
-            )
-            for i, (_, mnemonic, operands, text) in enumerate(f.instructions):
-                reference = REFERENCE.search(text)
-                address = int(reference[1], 16) if reference else None
-                # Only exact function starts: other references are data.
-                if address in self.functions:
-                    queue(f, address)
-
-                if not mnemonic.startswith(("j", "call")):
-                    if mnemonic in REVIEWED:
-                        self.reviewed[mnemonic] += 1
-                    elif mnemonic in SCOPED and f.name.startswith(SCOPED[mnemonic][0]):
-                        self.scoped[mnemonic] += 1
-                    elif not (DOIT.match(mnemonic) or mnemonic in CONTROL or mnemonic in STRING
-                              or is_noop_xchg(mnemonic, operands)):
-                        violations.append((path(f.start), f"{mnemonic} {operands}".strip()))
-                elif target := TARGET.match(operands):
-                    # Conditional tail calls leave the function too.
-                    follow(f, int(target[1], 16))
-                    if straight_line and mnemonic not in {"call", "jmp"}:
-                        violations.append((path(f.start), f"conditional branch {mnemonic}"))
-                elif address in self.slots:
-                    follow(f, self.slots[address])
-                elif (values := pointers.get(i)) and all(not isinstance(v, tuple) for v in values):
-                    for pointer in values:
-                        follow(f, pointer)
-                elif mnemonic == "jmp" and values and all(v[0] == "table" for v in values):
-                    if straight_line:
-                        violations.append((path(f.start), f"jump table {operands}"))
-                else:
-                    violations.append((path(f.start), f"unresolved indirect {mnemonic} {operands}"))
-        return violations, len(parent)
+    # Only objdump's trailing comment goes: Rust names contain `#`
+    # (`{closure#0}`), and cutting there unresolves the call.
+    return tokens[0], COMMENT.sub("", tokens[1]).strip() if len(tokens) == 2 else ""
 
 
-def main(args):
-    loops = "--loops" in args
-    binary, *sources = [a for a in args if a != "--loops"]
-    audit = Audit(binary)
-    # Every function of a root's name is checked: two modules, or two
-    # monomorphizations, may share it.
-    by_name = collections.defaultdict(list)
-    for f in audit.functions.values():
-        by_name[f.name.rsplit("::", 1)[-1]].append(f)
-    failed = False
-    for name in roots_in(sources):
-        if name not in by_name:
-            print(f"asm-audit: FAIL {name}: not in the binary (keep it #[inline(never)])")
-            failed = True
-            continue
-        straight_line = name.startswith("kernel_") and not loops
-        for root in by_name[name]:
-            violations, reached = audit.check(root, straight_line)
-            print(f"asm-audit: {'FAIL' if violations else 'ok'} {root.name} ({reached} functions)")
-            for where, message in sorted(set(violations)):
-                print(f"    {message}\n        in {where}")
-            failed |= bool(violations)
-    for mnemonic, count in sorted(audit.reviewed.items()):
-        print(f"asm-audit: reviewed {mnemonic} x{count}: {REVIEWED[mnemonic]}")
-    for mnemonic, count in sorted(audit.scoped.items()):
-        prefixes, reason = SCOPED[mnemonic]
-        where = ", ".join(f"{p}*" for p in prefixes)
-        print(f"asm-audit: reviewed {mnemonic} x{count} in {where}: {reason}")
-    return 1 if failed else 0
+def allowed(mnemonic, operands):
+    return bool(DOIT.match(mnemonic)) or mnemonic in CONTROL or mnemonic in STRING \
+        or is_noop_xchg(mnemonic, operands)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        sys.exit(__doc__)
-    sys.exit(main(sys.argv[1:]))
+tables = table_sizes
+
+
+def table_targets(audit, function, table, count):
+    """Indices of `function`'s instructions that the jump table at
+    `table`, of `count` entries if known, points to. Its entries are
+    offsets from its start; without a count it ends at the next table,
+    or at the first entry that does not land on one of the function's
+    instructions."""
+    index = {address: i for i, (address, *_) in enumerate(function.instructions)}
+    end = audit.table_end(table)
+    targets, entry = [], table
+    while (end is None or entry < end) and (offset := audit.read(entry, 4, True)) is not None \
+            and table + offset in index:
+        targets.append(index[table + offset])
+        entry += 4
+        if count is not None and len(targets) == count:
+            break
+    return targets
+
+
+def events(audit, f):
+    """What the audit checks in `f`, instruction by instruction."""
+    # Every possible table target, from tables read to their ends, can
+    # enter between a bounds check and its table read.
+    entered = {
+        f.instructions[t][0] for table in table_sizes(f)
+        for t in table_targets(audit, f, table, None)
+    }
+    sizes = table_sizes(f, entered)
+    pointers = code_pointers(
+        f, audit.functions, audit.slots,
+        lambda table: table_targets(audit, f, table, sizes.get(table)),
+    )
+    for i, (_, mnemonic, operands, text) in enumerate(f.instructions):
+        if reference := REFERENCE.search(text):
+            yield "reference", int(reference[1], 16)
+        address = int(reference[1], 16) if reference else None
+        if not mnemonic.startswith(("j", "call")):
+            yield "instruction", mnemonic, operands
+        elif target := TARGET.match(operands):
+            yield "jump", int(target[1], 16), mnemonic
+        elif address in audit.slots:
+            yield "pointers", [audit.slots[address]]
+        elif (values := pointers.get(i)) and all(not isinstance(v, tuple) for v in values):
+            yield "pointers", values
+        elif mnemonic == "jmp" and values and all(v[0] == "table" for v in values):
+            yield "table", operands
+        else:
+            yield "unresolved", mnemonic, operands

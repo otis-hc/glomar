@@ -4,6 +4,7 @@ use crate::{Buffer, debug, opaque_len, opaque_slice};
 use core::hint::black_box;
 use core::num::NonZeroU32;
 use glomar::aead::{self, Nonce, UnboundKey, chacha20_poly1305_openssh as openssh, quic};
+use glomar::argon2::{self, Argon2, Block, Params};
 use glomar::cipher::{
     self, DecryptingKey, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
     PaddedBlockEncryptingKey, StreamingDecryptingKey, StreamingEncryptingKey, UnboundCipherKey,
@@ -12,7 +13,7 @@ use glomar::digest::{self, Context, ParallelXofContext, XofContext};
 use glomar::error::Unspecified;
 use glomar::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
 use glomar::rand::SystemRandom;
-use glomar::{cmac, constant_time, gmac, iv, kmac, siphash};
+use glomar::{blake2, cmac, constant_time, gmac, iv, kmac, siphash};
 use glomar::{hkdf, hmac, pbkdf2};
 
 pub(super) fn exercise_digest() {
@@ -33,6 +34,9 @@ pub(super) fn exercise_digest() {
         &digest::KECCAK256,
         &digest::KECCAK384,
         &digest::KECCAK512,
+        &digest::BLAKE2B_256,
+        &digest::BLAKE2B_512,
+        &digest::BLAKE2S_256,
     ];
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);
@@ -78,6 +82,70 @@ pub(super) fn exercise_digest() {
             black_box(out);
         }
     }
+}
+
+/// BLAKE2 keyed and not, checked SHA-1, and Argon2 at any lengths.
+pub(super) fn exercise_blake2_argon2_sha1_checked() {
+    let data = [0x5au8; 300];
+    for algorithm in [&blake2::BLAKE2B, &blake2::BLAKE2S] {
+        let algorithm = black_box(algorithm);
+        debug(algorithm);
+        let _ = black_box(algorithm.max_len());
+        if let Ok(mut ctx) = blake2::Context::new(algorithm, black_box(40)) {
+            ctx.update(opaque_slice(&data));
+            debug(&ctx);
+            let _ = black_box(ctx.algorithm());
+            let _ = black_box(ctx.clone().verify(opaque_len(&data, 40)));
+            let output = ctx.finish();
+            debug(&output);
+            let _ = black_box(output.as_ref().len());
+        }
+        if let Ok(key) = blake2::Key::new(algorithm, opaque_len(&data, 20), black_box(24)) {
+            debug(&key);
+            let _ = black_box(key.algorithm() == algorithm);
+            let mut ctx = blake2::Context::with_key(&key);
+            ctx.update(opaque_slice(&data));
+            let _ = black_box(ctx.finish());
+            let _ = black_box(blake2::sign(&key, opaque_slice(&data)));
+            let _ = black_box(blake2::verify(
+                &key,
+                opaque_slice(&data),
+                opaque_len(&data, 24),
+            ));
+        }
+    }
+
+    let mut ctx = digest::Sha1CheckedContext::default();
+    ctx.update(opaque_slice(&data));
+    debug(&ctx);
+    let _ = black_box(ctx.finish());
+    let _ = black_box(digest::sha1_checked(opaque_slice(&data)));
+    drop(black_box(digest::Sha1CheckedContext::new()));
+
+    let mut memory = [Block::ZERO; 16];
+    let _ = black_box(Block::default());
+    debug(&memory[0]);
+    for algorithm in [&argon2::ARGON2D, &argon2::ARGON2I, &argon2::ARGON2ID] {
+        let algorithm = black_box(algorithm);
+        debug(algorithm);
+        let _ = black_box(algorithm == &argon2::ARGON2ID);
+        let Ok(params) = Params::new(black_box(16), black_box(2), black_box(2)) else {
+            continue;
+        };
+        let _ = black_box(params.block_count());
+        let argon2 = Argon2::new(algorithm, params)
+            .with_secret_key(opaque_len(&data, 8))
+            .with_associated_data(opaque_len(&data, 12));
+        debug(&argon2);
+        let mut out = [0u8; 300];
+        let out = black_box(&mut out)
+            .get_mut(..black_box(100))
+            .unwrap_or_default();
+        let salt = opaque_len(&data, 16);
+        let _ = black_box(argon2.derive(salt, opaque_slice(&data), out, black_box(&mut memory)));
+        let _ = black_box(argon2.verify(salt, opaque_slice(&data), out, black_box(&mut memory)));
+    }
+    let _ = black_box(Params::FIRST_RECOMMENDED.block_count());
 }
 
 pub(super) fn exercise_hmac_hkdf() {

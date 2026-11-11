@@ -24,7 +24,9 @@ use crate::montgomery::{cswap, ladder_step};
 use crate::platform::ct::{Blinded, Choice, Select, declassify};
 use crate::platform::dit;
 pub use crate::platform::valgrind::{poison, running_on_valgrind, unpoison};
+use crate::rand::ctr_drbg::CtrDrbg;
 use crate::rand::hmac_drbg::HmacDrbg;
+use crate::rand::jitter;
 use crate::rsa::crt::{Crt, N_LIMBS, PRIME_LIMBS};
 use crate::weierstrass::ecdsa::{candidate, sign_with_nonce};
 use crate::weierstrass::p256::{self, P256};
@@ -34,6 +36,7 @@ use crate::weierstrass::point::Point as WPoint;
 use crate::weierstrass::secp256k1::Secp256k1;
 use crate::weierstrass::{Curve, shared_point};
 use crate::{aead, aes, chacha, cipher, cmac, gmac, hkdf, hmac, key_wrap, kmac, poly1305, polyval};
+use crate::{argon2, blake2};
 use crate::{mldsa, mlkem, ntruprime, slhdsa};
 
 /// The bytes of [`run`]'s scratch buffer: SLH-DSA's largest signature here,
@@ -44,7 +47,7 @@ pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
 /// non-secret operands, and returns outputs that are meant to be revealed.
 /// `scratch` holds at least [`SCRATCH_LEN`] bytes.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 49] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 51] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -132,12 +135,14 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_x448(secret, public),
         op_ed448(secret, public),
         op_mac_kdf(secret, public),
+        op_argon2i(secret, public),
         op_rsa(secret, public),
         op_rsa_padding(secret),
         op_ml_kem(secret, public),
         op_ntru_prime(secret, public),
         op_ml_dsa(secret, public),
         op_slh_dsa(secret, public, scratch),
+        op_drbg(secret),
     ]
 }
 
@@ -243,6 +248,7 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &aead::AES_128_CCM_13_8,
         &aead::AES_192_OCB,
         &aead::AES_SIV_CMAC_256,
+        &aead::AES_128_EAX,
         &aead::CHACHA20_POLY1305,
         &aead::XCHACHA20_POLY1305,
     ] {
@@ -628,6 +634,8 @@ fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
         &SHA256,
         &SHA512,
         &SHA3_256,
+        &digest::BLAKE2B_512,
+        &digest::BLAKE2S_256,
     ] {
         let digest = digest::digest(algorithm, msg);
         out.iter_mut()
@@ -821,12 +829,33 @@ fn op_mac_kdf(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let key = hmac::Key::new(algorithm, &secret[..32]);
         fold(&mut out, hmac::sign(&key, &secret[32..]).as_ref());
     }
+    for algorithm in [&blake2::BLAKE2B, &blake2::BLAKE2S] {
+        if let Ok(key) = blake2::Key::new(algorithm, &secret[..32], 32) {
+            let tag = blake2::sign(&key, &secret[32..]);
+            fold(&mut out, tag.as_ref());
+        }
+    }
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, public).extract(secret);
     let mut okm = [0; 80];
     if let Ok(expanded) = prk.expand(&[public], Len) {
         let _ = expanded.fill(&mut okm);
     }
     fold(&mut out, &okm);
+    out
+}
+
+/// Argon2i over a secret password, for two passes, the second combining
+/// into memory by XOR; the salt and parameters are public. Argon2d and
+/// Argon2id index memory by the password, by design.
+#[inline(never)]
+fn op_argon2i(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let mut memory = [argon2::Block::ZERO; 16];
+    if let Ok(params) = argon2::Params::new(16, 2, 2) {
+        let _ = argon2::Argon2::new(&argon2::ARGON2I, params)
+            .with_secret_key(&secret[32..])
+            .derive(public, &secret[..32], &mut out, &mut memory);
+    }
     out
 }
 
@@ -879,7 +908,8 @@ fn be_words(x: &[u64]) -> [u8; 32] {
 /// past their first checks. Only the verdict and the message's offset are
 /// revealed, as the API does: the timing side of Bleichenbacher's, Manger's
 /// and Marvin's attacks. The session-key decoding reveals nothing; implicit
-/// rejection, under a secret key, only the offset of its chosen message.
+/// rejection, under a secret key, only the offset of its chosen message,
+/// which the move of the message into place doesn't reveal either.
 #[inline(never)]
 fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
     let mut em = cycled::<256>(secret);
@@ -891,6 +921,8 @@ fn op_rsa_padding(secret: &[u8; 64]) -> [u8; 32] {
     let mut implicit = em;
     let implicit_start =
         crate::rsa::eme::pkcs1_decode_implicit(&mut implicit, &cycled(&secret[3..]));
+    // The result's move into place, by the secret offset.
+    crate::rsa::eme::shift_out(&mut implicit, implicit_start);
     let (oaep_valid, oaep_start) = crate::rsa::eme::oaep_decode(&SHA256, b"", &mut em);
     let mut out = fold_slice(&em);
     fold(&mut out, &session_key);
@@ -917,7 +949,8 @@ fn op_ml_kem(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     for set in [MlKem512, MlKem768, MlKem1024] {
         let mut dk = [0; mlkem::MAX_DK_LEN];
         let dk = dk.get_mut(..set.dk_len()).unwrap_or_default();
-        let ek = set.keygen(&d, &z, dk, &dit::enable());
+        let mut ek = mlkem::PublicKey::new();
+        set.keygen(&d, &z, dk, &mut ek, &dit::enable());
         let mut c = [0; mlkem::MAX_CT_LEN];
         let c = c.get_mut(..set.ct_len()).unwrap_or_default();
         fold(&mut out, &set.encaps(&ek, &m, c, &dit::enable()));
@@ -1032,8 +1065,48 @@ fn op_slh_dsa(secret: &[u8; 64], public: &[u8; 32], sig: &mut [u8]) -> [u8; 32] 
     out
 }
 
+/// The DRBG tree on secret seeds: the root's `HMAC_DRBG` and a leaf's
+/// `CTR_DRBG` through instantiate, reseed and generate, and the jitter
+/// source's health tests on secret samples.
+#[inline(never)]
+fn op_drbg(secret: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let mut root = HmacDrbg::instantiate(&SHA512, &[secret]);
+    root.reseed(secret, &[]);
+    root.generate(&mut out, &[]);
+    let mut leaf = CtrDrbg::instantiate(&cycled(secret));
+    leaf.reseed(&cycled(&out));
+    let mut block = [0; 40];
+    leaf.generate(&mut block, None);
+    fold(&mut out, &block);
+    let samples = secret
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|s| u64::from_le_bytes(*s));
+    if let Some(first) = out.first_mut() {
+        *first ^= u8::from(jitter::health_passes(samples));
+    }
+    out
+}
+
 /// Raw samples of [`Drbg`](crate::rand::Drbg)'s CPU-jitter noise source,
-/// for SP 800-90B assessment. `false` where there is no cycle counter.
-pub fn jitter_samples(out: &mut [u64]) -> bool {
-    crate::rand::jitter::samples(out)
+/// `accesses` memory updates each, for SP 800-90B assessment. `false`
+/// where there is no cycle counter.
+pub fn jitter_samples(out: &mut [u64], accesses: usize) -> bool {
+    jitter::samples(out, accesses)
+}
+
+/// The jitter source's memory updates per sample.
+pub const JITTER_ACCESSES: usize = jitter::ACCESSES;
+
+/// Raw samples per bit of min-entropy the jitter source credits.
+pub const JITTER_SAMPLES_PER_BIT: u32 = jitter::SAMPLES_PER_BIT;
+
+/// One full output of the jitter entropy source: its health tests and
+/// conditioning over every sample. `false` if a health test failed.
+#[must_use]
+pub fn jitter_entropy() -> bool {
+    let mut out = [0; jitter::OUTPUT_LEN];
+    jitter::entropy(&mut out).is_ok()
 }

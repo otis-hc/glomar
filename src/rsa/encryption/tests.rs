@@ -171,3 +171,19 @@ fn round_trips() {
     assert_ne!(pkcs1_public.encrypt(&msg, &mut ct).unwrap(), first);
     assert!(pkcs1_public.encrypt(&random(max + 1), &mut ct).is_err());
 }
+
+#[test]
+fn shift_out_moves_any_offset() {
+    for len in [1, 255, 256, 512] {
+        let block: Vec<u8> = (0..len).map(|_| rand::random()).collect();
+        let by = rand::random_range(0..=len);
+        let mut shifted = block.clone();
+        eme::shift_out(&mut shifted, by);
+        let mut expected = block[by..].to_vec();
+        expected.resize(len, 0);
+        assert_eq!(shifted, expected, "len {len}, by {by}");
+    }
+    let mut block = [7; 256];
+    eme::shift_out(&mut block, 256);
+    assert_eq!(block, [0; 256]);
+}

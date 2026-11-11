@@ -70,9 +70,69 @@ compatible.
 - `rsa::KeyPair::from_primes`: a key with `e = 65537` from `p` and `q`,
   deriving the other components as `generate` does, for formats that omit
   `dP` and `dQ`, such as OpenSSH's.
+- `argon2`: Argon2d, Argon2i and Argon2id (RFC 9106, version `0x13`), with
+  the optional secret key and associated data, and RFC 9106 §4's two
+  recommended parameter sets. glomar still allocates nothing: the caller
+  passes the memory (`Params::block_count` blocks), wiped before return.
+  Lanes run in turn, not in parallel. Argon2i is constant time and in
+  `scripts/ct.sh`'s matrix; Argon2d and Argon2id's later passes index memory
+  by the password, by design. `BlaMka`'s multiply is built from 16-bit limbs
+  on 32-bit targets. An AVX2 kernel (`cpu::blake2`) halves the time:
+  Argon2id at 19 MiB and two passes takes 16 ms on an i7-8750H (portable:
+  31 ms; RustCrypto's `argon2`: 20 ms). Tested against RFC 9106 §5 and
+  RustCrypto's `argon2`, and each tier against the portable code.
+- `blake2`: keyed `BLAKE2b` and `BLAKE2s` (RFC 7693) with any output length,
+  as a MAC (`Key`, `sign`, `verify`) or a hash (`Context::new`); and
+  `digest::BLAKE2B_256`, `BLAKE2B_512` and `BLAKE2S_256`. AVX2 kernels
+  (`cpu::blake2`): 3.4 cycles per byte for BLAKE2b and 5.2 for BLAKE2s on an
+  i7-8750H (portable: 4.4 and 7.1). Tested against the BLAKE2 team's known
+  answers (vendored) and RustCrypto's `blake2`, and each tier against the
+  portable code.
+- `aead::AES_128_EAX`, `AES_192_EAX` and `AES_256_EAX`: EAX (Bellare,
+  Rogaway and Wagner), as in OpenPGP, with nonces of 1 to 128 bytes (16
+  recommended) and usage limits from the paper's Corollary 6. Tested against
+  Wycheproof's EAX vectors (vendored).
+- `digest::Sha1CheckedContext` and `digest::sha1_checked`: SHA-1 that fails
+  on the near-collision blocks of `SHAttered`, `SHA-mbles` and any attack on
+  the same 32 disturbance vectors (Stevens and Shumow's detection, as in Git),
+  and is plain SHA-1 otherwise. For public data: it branches on the message.
+  `tools/sha1dc-gen.py` generates its vectors and checks from
+  sha1collisiondetection's pinned `lib/ubc_check.c`, one Rust line per C
+  statement (`vendor/sha1dc`); `SHAttered`'s colliding blocks are the test
+  vectors.
 
 ### Fixed
 
+- RSA decryption's time depended on the message's length: it copied just
+  the message out of the decrypted block. With PKCS#1 v1.5's implicit
+  rejection, that tells a valid message of a known length (TLS's 48-byte
+  premaster secret) from a rejected ciphertext's pseudo-random one, a
+  Bleichenbacher oracle for an attacker who can time enough decryptions. The
+  whole block is now shifted into place on masks, as OpenSSL does, and
+  `ct-audit` checks the shift. `decrypt_session_key` was not affected.
+- NTRU Prime (unreleased) branched on secret coefficients on AArch64:
+  LLVM turned the add-back mask of `uint32_divmod_uint14` and
+  `int32_mod_uint14` into `TBNZ`, in every reduction mod `q` and mod 3
+  (decapsulation, key generation, encoding of secret keys). The mask now
+  passes an optimiser barrier. Found by `scripts/ct.sh` on Graviton4.
+- KWP unwrapping branched on the secret padding length in debug builds:
+  core's precondition check of `wrapping_shl`'s shift count. The shift is a
+  rotate now, which has no check.
+- The audit build (`--cfg glomar_audit`, so `scripts/ct.sh`) failed to
+  compile off x86: NTRU Prime's `Modulus::reciprocal` was unused there.
+- `glomar-ssh`'s OpenSSH tests failed or hung with OpenSSH before 10.0
+  (Ubuntu 24.04 has 9.6) and found an extracted `sshd`'s libraries only on
+  x86-64. They skip the suites and key types the local OpenSSH lacks
+  (`ssh -Q`), set `SshdSessionPath` and `SshdAuthPath` only where those
+  binaries exist, use the host's library directory, and fail after 120 s
+  without progress instead of hanging `scripts/check.sh`.
+- `tools/asm-audit` failed every AVX-512 build with binutils 2.42 (Ubuntu
+  24.04), whose objdump prints an `{evex}` pseudo-prefix on EVEX encodings
+  of VEX instructions; it is skipped like other prefixes now.
+- `scripts/check.sh` ran each panic-audit binary after linking it, so a
+  fixed-CPU build beyond the host (now `x86-64-v4`) died with `SIGILL`. The
+  link is the proof; the binary runs only where the CPU has the target's
+  features.
 - Constant time on AVX-512 builds (`-C target-cpu=x86-64-v4`,
   `sapphirerapids`, `znver5`, or `native` on such a CPU), where LLVM emitted
   instructions outside Intel's DOIT list. No leak is known; each is now
@@ -124,6 +184,45 @@ compatible.
 
 ### Changed
 
+- `rand`: the default source is now a DRBG tree after SP 800-90C §7, no
+  longer trusting the OS alone. Its root, an RBG2(NP) `HMAC_DRBG` with
+  SHA-512, is seeded once per process (per `Drbg` without `std`) from the
+  OS CSPRNG and a CPU-jitter entropy source, concatenated, each bringing
+  512 bits on its own (3s/2 = 384 needed), so it holds if either source
+  does. The jitter source is now SP 800-90B-shaped: the repetition count
+  and adaptive proportion tests (α = 2^-30, constant-time) on every raw
+  sample, the first 1024 as the start-up test, and SHA-512 conditioning to
+  full entropy at a credited 1/4 bit per sample. Before, its raw samples
+  went into the personalization string, untested and uncredited. `Drbg` is
+  now AES-256 `CTR_DRBG` (no derivation function) seeded from the root,
+  still reseeded from the OS before every request, and checked against
+  ACVP's `ctrDRBG` vectors (now vendored). Known-answer tests of both
+  mechanisms run before the root's first use. `SystemRandom::fill` of 32
+  bytes went from 6.9 µs to 0.35-0.4 µs on x86-64 (1 µs on Graviton4), its
+  stack wipe from 24 KiB to 6 KiB, and a thread's `Drbg` from 7 ms
+  to 4-7 µs; the process's first takes 40-75 ms to collect jitter. A host
+  whose cycle counter fails the health tests (an emulated counter) now
+  gets an error from the default source; `--cfg glomar_rng="os"` opts out.
+  `scripts/jitter.sh` and `tools/jitter-dump` also run the whole source
+  1000 times, counting health-test failures and timing each output, and
+  `ea_restart` now runs at the lower of the estimate and the claimed
+  entropy (SP 800-90B §3.1.3); SECURITY.md has the results on five EC2
+  instance types.
+- README no longer cites RustCrypto's `rsa` as open to the Marvin attack
+  (RUSTSEC-2023-0071); 0.10 fixed it.
+- `tools/asm-audit` (was `tools/asm-audit.py`) also audits AArch64 machine
+  code, against Arm's `PSTATE.DIT` list (2026-09, SVE included), with the
+  same reachability, straight-line kernels and resolution of indirect
+  branches and jump tables as on x86-64. Its reviewed exceptions are listed
+  in SECURITY.md. `scripts/ct.sh` runs it on both, and on AArch64 also
+  builds for `neoverse-v1` and `neoverse-v2` (SVE) and `apple-m4`. A build
+  beyond the baseline that stops Valgrind at an instruction it can't
+  decode (SVE, SHA-512 and SHA-3 in Valgrind 3.22, so `native` on
+  Graviton4) gets asm-audit only, and says so; before, `ct.sh` failed
+  there.
+- `scripts/check.sh`'s panic audit also builds for `x86-64-v4` on x86-64
+  and `neoverse-v2` on AArch64, the code `native` gives on AVX-512 and SVE
+  hosts.
 - `scripts/ct.sh` audits `x86-64-v4`, `sapphirerapids` and `znver5` machine
   code with asm-audit, and skips Valgrind (which has no AVX-512) for any
   build that enables AVX-512. Before, its `native` configuration died with

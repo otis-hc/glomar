@@ -14,12 +14,12 @@ use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_clmulepi64_si128, _mm_set_epi8, _mm_set_epi64x,
     _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_si128, _mm_srli_si128, _mm_xor_si128,
     _mm256_broadcastsi128_si256, _mm256_castsi256_si128, _mm256_clmulepi64_epi128,
-    _mm256_extracti128_si256, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_xor_si256,
-    _mm256_zextsi128_si256, _mm512_broadcast_i32x4, _mm512_castsi512_si256,
+    _mm256_extracti128_si256, _mm256_permute2x128_si256, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_xor_si256, _mm256_zextsi128_si256, _mm512_broadcast_i32x4, _mm512_castsi512_si256,
     _mm512_clmulepi64_epi128, _mm512_extracti64x4_epi64, _mm512_setzero_si512, _mm512_shuffle_epi8,
-    _mm512_xor_si512, _mm512_zextsi128_si512,
+    _mm512_shuffle_i64x2, _mm512_xor_si512, _mm512_zextsi128_si512,
 };
-use crate::platform::simd::{load128, load256, load512, store128};
+use crate::platform::simd::{load_u128x2, load_u128x4, load128, load256, load512, store128};
 use crate::platform::zeroize::overwrite;
 
 cpu::kernel! { Clmul =>
@@ -199,7 +199,8 @@ pub(crate) fn fold512(v: __m512i) -> __m128i {
 macro_rules! bulk {
     (
         $name:ident, $features:literal, $vec:ty, $lanes:literal, $group:literal, $load:ident, $zero:ident,
-        $broadcast:ident, $zext:ident, $fold:ident, $xor:ident, $clmul:ident, $shuffle:ident
+        $broadcast:ident, $zext:ident, $fold:ident, $xor:ident, $clmul:ident, $shuffle:ident,
+        $keys:ident
     ) => {
         #[target_feature(enable = $features)]
         fn $name<'a>(
@@ -212,16 +213,7 @@ macro_rules! bulk {
             if groups.is_empty() {
                 return (acc, rest);
             }
-            // Block j of each group is multiplied by H^($group - j).
-            let mut table = [[0; 16]; $group];
-            for (t, p) in table.iter_mut().zip(powers.iter().rev()) {
-                *t = p.to_le_bytes();
-            }
-            let mut keys = [$zero(); 8];
-            for (k, t) in keys.iter_mut().zip(table.as_chunks::<$lanes>().0) {
-                *k = $load(t);
-            }
-            overwrite(&mut table, [[0; 16]; $group]);
+            let mut keys = $keys(powers);
             let reverse = $broadcast(reverse_mask());
 
             let mut acc = to_vector(acc);
@@ -264,7 +256,8 @@ bulk!(
     identity,
     _mm_xor_si128,
     _mm_clmulepi64_si128,
-    _mm_shuffle_epi8
+    _mm_shuffle_epi8,
+    keys128
 );
 bulk!(
     bulk256,
@@ -279,7 +272,8 @@ bulk!(
     fold256,
     _mm256_xor_si256,
     _mm256_clmulepi64_epi128,
-    _mm256_shuffle_epi8
+    _mm256_shuffle_epi8,
+    keys256
 );
 bulk!(
     bulk512,
@@ -294,5 +288,40 @@ bulk!(
     fold512,
     _mm512_xor_si512,
     _mm512_clmulepi64_epi128,
-    _mm512_shuffle_epi8
+    _mm512_shuffle_epi8,
+    keys512
 );
+
+/// The key registers for a group of eight registers of `LANES` blocks:
+/// lane `j` of register `k` holds `H^(8 LANES - LANES k - j)`, which block
+/// `LANES k + j` of the group is multiplied by. Loaded straight from the
+/// ascending powers with their lanes reversed: a table built on the stack
+/// would stall each load (no store forwarding) and leave a copy behind.
+#[target_feature(enable = "sse2")]
+pub(crate) fn keys128(powers: &[u128; 8]) -> [__m128i; 8] {
+    let mut keys = [_mm_setzero_si128(); 8];
+    for (k, &p) in keys.iter_mut().rev().zip(powers) {
+        *k = to_vector(p);
+    }
+    keys
+}
+
+#[target_feature(enable = "avx2")]
+pub(crate) fn keys256(powers: &[u128; 16]) -> [__m256i; 8] {
+    let mut keys = [_mm256_setzero_si256(); 8];
+    for (k, p) in keys.iter_mut().rev().zip(powers.as_chunks::<2>().0) {
+        let v = load_u128x2(p);
+        *k = _mm256_permute2x128_si256::<0x01>(v, v);
+    }
+    keys
+}
+
+#[target_feature(enable = "avx512f")]
+pub(crate) fn keys512(powers: &[u128; 32]) -> [__m512i; 8] {
+    let mut keys = [_mm512_setzero_si512(); 8];
+    for (k, p) in keys.iter_mut().rev().zip(powers.as_chunks::<4>().0) {
+        let v = load_u128x4(p);
+        *k = _mm512_shuffle_i64x2::<0x1b>(v, v);
+    }
+    keys
+}

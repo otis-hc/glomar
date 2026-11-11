@@ -13,7 +13,9 @@ use crate::signature::{
     ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair,
     ML_DSA_44_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, RSA_PSS_SHA256, SLH_DSA_SHA2_128F_SIGNING,
 };
-use crate::{aead, agreement, cipher, cmac, gmac, hkdf, hmac, hpke, kem, key_wrap, kmac, tls_prf};
+use crate::{
+    aead, agreement, blake2, cipher, cmac, gmac, hkdf, hmac, hpke, kem, key_wrap, kmac, tls_prf,
+};
 use std::boxed::Box;
 use std::hint::black_box;
 use std::vec::Vec;
@@ -379,6 +381,9 @@ pub(super) fn symmetric_cases(scan: &mut Scan) {
     scan.check("KMAC key", secrets, || {
         black_box(&kmac::Key::new(&kmac::KMAC256, &key, b""));
     });
+    scan.check("BLAKE2 key", secrets, || {
+        black_box(&blake2::Key::new(&blake2::BLAKE2B, &key, 64));
+    });
     scan.check("TLS PRF", secrets, || {
         black_box(&tls_prf::Secret::new(&tls_prf::P_SHA256, &key));
     });
@@ -476,6 +481,9 @@ fn aead_secrets(name: &str, key: &[u8], nonce: &[u8; 12]) -> Vec<Vec<u8>> {
         let h = aes(key, &[0; 16]);
         let mask = aes(key, &[&nonce[..], &[0, 0, 0, 1]].concat());
         vec![aes_round_keys(key), h, mask]
+    } else if name.contains("EAX") {
+        // CMAC's `L`, which its subkeys double.
+        vec![aes_round_keys(key), aes(key, &[0; 16])]
     } else if name.starts_with("AES") {
         vec![aes_round_keys(key)]
     } else {
@@ -526,6 +534,7 @@ fn aead_op_cases_of_len(scan: &mut Scan, nonce: &[u8; 12], plaintext: &[u8]) {
         ("AES-128-CCM", &aead::AES_128_CCM),
         ("AES-256-OCB", &aead::AES_256_OCB),
         ("AES-SIV-CMAC-256", &aead::AES_SIV_CMAC_256),
+        ("AES-256-EAX", &aead::AES_256_EAX),
         ("ChaCha20-Poly1305", &aead::CHACHA20_POLY1305),
     ] {
         let key = random_bytes(alg.key_len());
@@ -657,6 +666,10 @@ pub(super) fn mac_op_cases(scan: &mut Scan) {
     let kmac_key = Box::new(kmac::Key::new(&kmac::KMAC256, &key, b""));
     scan.check("KMAC sign", &secrets, || {
         black_box(&kmac::sign(&kmac_key, &data, &mut [0; 32]));
+    });
+    let blake2_key = Box::new(blake2::Key::new(&blake2::BLAKE2S, &key, 32).unwrap());
+    scan.check("BLAKE2 sign", &secrets, || {
+        black_box(&blake2::sign(&blake2_key, &data));
     });
     let prk = Box::new(hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, &key));
     let mut okm = [0; 32];

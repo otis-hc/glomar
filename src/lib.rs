@@ -39,10 +39,11 @@
 //! |---|---|
 //! | Encrypt and authenticate | [`aead`], or [`hpke`] to a public key |
 //! | Encrypt without authenticating | [`cipher`], [`chacha`] |
-//! | Hash, or stretch output with an XOF | [`digest`] |
-//! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`poly1305`] |
+//! | Hash, or stretch output with an XOF | [`digest`], [`blake2`] |
+//! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`blake2`], [`poly1305`] |
 //! | Keyed short-input hash (`SipHash`) | [`siphash`] |
 //! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`] |
+//! | Hash passwords | [`argon2`], [`pbkdf2`] |
 //! | Wrap keys | [`key_wrap`] |
 //! | Agree on a secret | [`agreement`], [`kem`] for post-quantum |
 //! | Hide X25519 keys as random bytes | [`elligator2`] |
@@ -53,11 +54,12 @@
 //!
 //! Most of this follows both crates. Some modules have only one model:
 //! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
-//! `aws-lc-rs`, and neither has [`chacha`], [`elligator2`], [`gmac`],
-//! [`hpke`], [`kmac`], [`poly1305`] or [`siphash`]. Inside the shared modules,
-//! the additions are XChaCha20-Poly1305, cSHAKE, `TurboSHAKE`, parallel SHAKE,
-//! X448, ECDH on secp256k1, Ed448, Red25519, SLH-DSA, the hybrid KEMs and NTRU
-//! Prime.
+//! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`chacha`],
+//! [`elligator2`], [`gmac`], [`hpke`], [`kmac`], [`poly1305`] or [`siphash`].
+//! Inside the shared modules, the additions are AES-EAX, XChaCha20-Poly1305,
+//! BLAKE2, cSHAKE, `TurboSHAKE`, parallel SHAKE, SHA-1 with collision
+//! detection, X448, ECDH on secp256k1, Ed448, Red25519, SLH-DSA, the hybrid
+//! KEMs and NTRU Prime.
 //!
 //! # Hashes in each MAC and KDF
 //!
@@ -139,8 +141,8 @@
 //!
 //! # Feature flags
 //!
-//! - `std` (default): a per-thread [`rand::Drbg`] behind `SystemRandom`. Turn
-//!   it off for `no_std`.
+//! - `std` (default): a per-thread [`rand::Drbg`], seeded from one process-wide
+//!   root, behind `SystemRandom`. Turn it off for `no_std`.
 //! - `wasm-js`: Web Crypto randomness on `wasm32-unknown-unknown`.
 //!
 //! Two `--cfg` options stay out of Cargo's reach, so no dependency can set them
@@ -176,6 +178,8 @@ extern crate std;
 // The public API: `ring` / `aws-lc-rs` compatible facades.
 pub mod aead;
 pub mod agreement;
+pub mod argon2;
+pub mod blake2;
 pub mod chacha;
 pub mod cipher;
 pub mod cmac;

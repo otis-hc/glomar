@@ -142,10 +142,16 @@ impl PrivateDecryptingKey {
         if !valid.declassify() {
             return Err(Unspecified);
         }
-        let msg = em.get(start..).ok_or(Unspecified)?;
-        let out = plaintext.get_mut(..msg.len()).ok_or(Unspecified)?;
-        out.iter_mut().zip(msg).for_each(|(o, &m)| *o = m);
-        Ok(out)
+        // The whole block, shifted: copying just the message would take
+        // time in its length, which tells a valid PKCS#1 v1.5 message of a
+        // known length from implicit rejection's (OpenSSL shifts too).
+        let len = k.checked_sub(start).ok_or(Unspecified)?;
+        eme::shift_out(em, start);
+        plaintext
+            .iter_mut()
+            .zip(em.iter())
+            .for_each(|(o, &m)| *o = m);
+        plaintext.get_mut(..len).ok_or(Unspecified)
     }
 }
 

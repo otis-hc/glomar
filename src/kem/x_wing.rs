@@ -33,30 +33,41 @@ impl Kem for XWing {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
 
+    fn empty_key(self) -> DecapsulationKey {
+        DecapsulationKey {
+            sk: Zeroizing([0; LENGTHS.seed]),
+            ml_kem: ML_KEM.empty_key(),
+            sk_x: Zeroizing([0; 32]),
+            pk_x: [0; 32],
+        }
+    }
+
     /// `expandDecapsulationKey(sk)`, keeping the expansion: the draft
     /// allows caching it instead of redoing it on every decapsulation.
-    fn keygen(self, sk: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
-        let sk = Zeroizing(*sk.first_chunk().ok_or_else(KeyRejected::too_small)?);
+    fn keygen(self, sk: &[u8], key: &mut DecapsulationKey, dit: &Guard) -> Result<(), KeyRejected> {
+        key.sk = Zeroizing(*sk.first_chunk().ok_or_else(KeyRejected::too_small)?);
         let mut expanded = [0; 96];
-        shake256_into(&[&*sk], &mut expanded);
+        shake256_into(&[&*key.sk], &mut expanded);
         let (d_z, sk_x) = expanded
             .split_at_checked(ml_kem::SEED_LEN)
             .unwrap_or_default();
-        let sk_x = Zeroizing::<[u8; 32]>(sk_x.first_chunk().copied().unwrap_or_default());
-        let ml_kem = ML_KEM.keygen(d_z, dit);
+        key.sk_x = Zeroizing(sk_x.first_chunk().copied().unwrap_or_default());
+        let ml_kem = ML_KEM.keygen(d_z, &mut key.ml_kem, dit);
         expanded.zeroize();
-        Ok(DecapsulationKey {
-            sk,
-            ml_kem: ml_kem?,
-            pk_x: x25519_base(&sk_x, dit),
-            sk_x,
-        })
+        ml_kem?;
+        key.pk_x = x25519_base(&key.sk_x, dit);
+        Ok(())
     }
 
     /// `sk`: every 32-byte string is a key.
-    fn decapsulation_key(self, sk: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn decapsulation_key(
+        self,
+        sk: &[u8],
+        key: &mut DecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected> {
         KeyRejected::check_len(sk.len(), LENGTHS.seed)?;
-        self.keygen(sk, dit)
+        self.keygen(sk, key, dit)
     }
 
     /// `pk_M || pk_X`, with ML-KEM's checks on `pk_M`.

@@ -7,6 +7,7 @@
 mod aarch64;
 #[cfg(all(target_arch = "aarch64", miri))]
 mod aarch64_miri;
+pub(crate) mod dc;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), miri))]

@@ -15,6 +15,7 @@
 //! | SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | Software |
 //! | SHA-224, SHA-256 | SHA-NI, AVX2 + BMI2 | SHA256H/H2/SU0/SU1 | Software |
 //! | SHA-384, SHA-512 | SHA512 extension, AVX2 + BMI2 | `FEAT_SHA512` | Software |
+//! | `BLAKE2b`, `BLAKE2s`, Argon2 | AVX2 | | Software |
 //! | Keccak-f\[1600\] | BMI1 (ANDN) | | Software |
 //! | Keccak-f\[1600\], 4 or 8 lanes | AVX-512 (8), AVX2 (4) | `FEAT_SHA3` (2 lanes: EOR3, RAX1, XAR, BCAX) | Software |
 //!

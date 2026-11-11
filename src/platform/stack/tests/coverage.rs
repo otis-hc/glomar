@@ -18,13 +18,13 @@ use crate::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair, Red25519KeyPair,
 };
 use crate::{
-    agreement, chacha, cmac, elligator2, gmac, hkdf, hmac, hpke, kdf, key_wrap, kmac, pbkdf2,
-    poly1305, siphash, tls_prf,
+    agreement, argon2, blake2, chacha, cmac, elligator2, gmac, hkdf, hmac, hpke, kdf, key_wrap,
+    kmac, pbkdf2, poly1305, siphash, tls_prf,
 };
 use core::num::NonZeroU32;
 use std::boxed::Box;
 use std::hint::black_box;
-use std::vec;
+use std::{format, vec};
 
 struct Once([u8; 12]);
 
@@ -269,6 +269,34 @@ pub(super) fn keyed_hash_doors(scan: &mut Scan) {
         });
     });
 
+    let blake2_key = Box::new(blake2::Key::new(&blake2::BLAKE2B, &key, 32).unwrap());
+    let tag = blake2::sign(&blake2_key, &data);
+    scan.check("BLAKE2 verify", &secrets, || {
+        black_box(&blake2::verify(&blake2_key, &data, tag.as_ref()));
+    });
+    let mut context = Box::new(None);
+    scan.check("BLAKE2 context", &secrets, || {
+        crate::with_scrubbed_stack(|| {
+            *context = Some(blake2::Context::with_key(&blake2_key));
+        });
+    });
+    scan.check("BLAKE2 update", &secrets, || {
+        crate::with_scrubbed_stack(|| {
+            (*context).as_mut().unwrap().update(&data);
+        });
+    });
+    let verifying = Box::new(context.clone());
+    scan.check("BLAKE2 context finish", &secrets, || {
+        crate::with_scrubbed_stack(|| {
+            black_box(&context.take().unwrap().finish());
+        });
+    });
+    scan.check("BLAKE2 context verify", &secrets, || {
+        crate::with_scrubbed_stack(|| {
+            black_box(&verifying.unwrap().verify(tag.as_ref()));
+        });
+    });
+
     let key = random_bytes(32);
     let poly = || poly1305::Key::new(&key).unwrap();
     let secrets = [("key", &key[..])];
@@ -336,6 +364,17 @@ pub(super) fn kdf_doors(scan: &mut Scan) {
     scan.check("PBKDF2 verify", &secrets, || {
         black_box(&pbkdf2::verify(alg, iterations, b"salt", &secret, &out));
     });
+    let params = argon2::Params::new(64, 1, 2).unwrap();
+    let mut memory = vec![argon2::Block::ZERO; params.block_count()];
+    for algorithm in [&argon2::ARGON2I, &argon2::ARGON2ID] {
+        let argon2 = argon2::Argon2::new(algorithm, params);
+        scan.check(&format!("{algorithm:?} derive"), &secrets, || {
+            black_box(&argon2.derive(b"saltsalt", &secret, &mut out, &mut memory));
+        });
+        scan.check(&format!("{algorithm:?} verify"), &secrets, || {
+            black_box(&argon2.verify(b"saltsalt", &secret, &out, &mut memory));
+        });
+    }
     let prf = || tls_prf::Secret::new(&tls_prf::P_SHA256, &secret).unwrap();
     scan.check("TLS PRF derive", &secrets, || {
         black_box(&prf().derive_with_seed_concatination(b"label", b"one", b"two", 48));

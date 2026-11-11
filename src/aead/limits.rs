@@ -39,6 +39,10 @@ pub(super) enum Charge {
     BlocksPlusTwo,
     /// `2 (L + 2)`: CCM's `2L`, with `B_0` and the AAD length (§6.4).
     TwiceBlocksPlusTwo,
+    /// `L + 13`: EAX's `σ` for a message, which counts its nonce (at most
+    /// 8 blocks), AAD and plaintext as at least one block each, plus one
+    /// per string.
+    BlocksPlusThirteen,
 }
 
 impl Charge {
@@ -51,6 +55,7 @@ impl Charge {
             Self::BlocksPlusOne => l.saturating_add(1),
             Self::BlocksPlusTwo => l.saturating_add(2),
             Self::TwiceBlocksPlusTwo => l.saturating_add(2).saturating_mul(2),
+            Self::BlocksPlusThirteen => l.saturating_add(13),
         }
     }
 }
@@ -125,6 +130,20 @@ pub(super) const fn ocb(tag_len: usize) -> Limits {
             16 => UNLIMITED,
             _ => 0,
         },
+    }
+}
+
+/// Not in the draft. EAX (Bellare, Rogaway and Wagner, FSE 2004, Cor. 6):
+/// `11 σ² / 2^128` over every query, seals and opens, plus `2^-τ` per
+/// forgery; each half at `p / 2`, as for CCM. (The paper proves the `σ²`
+/// term once per forgery attempt and conjectures it once overall, as here.)
+pub(super) const fn eax(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::BlocksPlusThirteen,
+        failure_data: Charge::BlocksPlusThirteen,
+        data: 1 << 33,
+        failure: Charge::One,
+        forgeries: full_tag(tag_len, UNLIMITED),
     }
 }
 

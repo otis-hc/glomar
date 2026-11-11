@@ -20,25 +20,31 @@ use super::registers;
 /// One step of a context (key setup, update), Poly1305, `SipHash`, key
 /// wrapping, QUIC header protection.
 pub(crate) const SMALL_OP: usize = 4 << 10;
-/// AES modes: AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC, GMAC.
+/// Random bytes from a [`Drbg`](crate::rand::Drbg) already instantiated.
+pub(crate) const RANDOM: usize = 6 << 10;
+/// AES modes: AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC.
 pub(crate) const AES_OP: usize = 7 << 10;
-/// Other symmetric operations: HMAC, KMAC, `ChaCha20`, XTS; and Elligator 2.
+/// Other symmetric operations: HMAC, KMAC, BLAKE2, `ChaCha20`, XTS; and
+/// Elligator 2.
 pub(crate) const OP: usize = 8 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
-/// Key loading, generation, export and derivation (PBKDF2, KBKDF, SSKDF),
-/// symmetric and classical; random bytes.
+/// Key loading, generation, export and derivation (PBKDF2, Argon2, KBKDF,
+/// SSKDF), symmetric and classical; DRBG instantiation.
 pub(crate) const KEY: usize = 24 << 10;
 /// Classical private-key operations.
 pub(crate) const PRIVATE_OP: usize = 32 << 10;
 /// RSA key loading and generation.
-pub(crate) const RSA_KEY: usize = 136 << 10;
+pub(crate) const RSA_KEY: usize = 140 << 10;
 /// RSA private-key operations.
 pub(crate) const RSA_OP: usize = 52 << 10;
-/// KEM encapsulation and decapsulation, HPKE setup, and SLH-DSA signing.
-pub(crate) const PQ_OP: usize = 56 << 10;
+/// ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation.
+pub(crate) const ML_KEM_OP: usize = 48 << 10;
+/// NTRU Prime encapsulation and decapsulation, HPKE setup, and SLH-DSA
+/// signing.
+pub(crate) const PQ_OP: usize = 64 << 10;
 /// KEM key generation and loading.
-pub(crate) const KEM_KEY: usize = 240 << 10;
+pub(crate) const KEM_KEY: usize = 96 << 10;
 /// ML-DSA and SLH-DSA key generation and loading.
 pub(crate) const DSA_KEY: usize = 256 << 10;
 /// ML-DSA signing.

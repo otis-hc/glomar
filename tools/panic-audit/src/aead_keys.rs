@@ -33,6 +33,9 @@ pub(super) fn exercise_aead() {
         &aead::AES_SIV_CMAC_256,
         &aead::AES_SIV_CMAC_384,
         &aead::AES_SIV_CMAC_512,
+        &aead::AES_128_EAX,
+        &aead::AES_192_EAX,
+        &aead::AES_256_EAX,
         &aead::CHACHA20_POLY1305,
         &aead::XCHACHA20_POLY1305,
     ];

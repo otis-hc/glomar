@@ -7,6 +7,7 @@
 pub(crate) mod ccm;
 pub(crate) mod chacha20_poly1305;
 pub(crate) mod cmac;
+pub(crate) mod eax;
 pub(crate) mod gcm;
 pub(crate) mod gcm_siv;
 pub(crate) mod kw;

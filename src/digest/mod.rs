@@ -5,7 +5,12 @@
 //! protocols only, as [`SHA1_FOR_LEGACY_USE_ONLY`]. [`KECCAK224`],
 //! [`KECCAK256`], [`KECCAK384`] and [`KECCAK512`] are the pre-standard Keccak
 //! (Ethereum uses Keccak-256), which `aws-lc-rs` has only behind its
-//! `unstable` feature.
+//! `unstable` feature. [`BLAKE2B_256`], [`BLAKE2B_512`] and [`BLAKE2S_256`]
+//! are unkeyed BLAKE2 (RFC 7693); [`blake2`](crate::blake2) has keys and
+//! other lengths.
+//!
+//! [`Sha1CheckedContext`] is SHA-1 that refuses the near-collision blocks
+//! of known attacks, as Git hashes objects.
 //!
 //! [`XofContext`] does SHAKE128/256 (FIPS 202), cSHAKE128/256 (SP 800-185)
 //! and TurboSHAKE128/256 (RFC 9861). [`ParallelXofContext`] runs 4 or 8
@@ -24,12 +29,15 @@
 //! assert_eq!(one_shot.as_ref(), ctx.finish().as_ref());
 //! ```
 
+mod checked;
 mod parallel;
 pub(crate) mod xof;
 
+pub use checked::{Sha1CheckedContext, sha1_checked};
 pub use parallel::{ParallelXofContext, ParallelXofReader};
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
+use crate::blake2::engine::{Blake2b, Blake2s};
 use crate::keccak::sponge::{KECCAK_SUFFIX, SHA3_SUFFIX, Sponge, rate};
 use crate::platform::array::copy;
 use crate::sha1::Sha1;
@@ -73,6 +81,12 @@ pub const KECCAK256_OUTPUT_LEN: usize = 32;
 pub const KECCAK384_OUTPUT_LEN: usize = 48;
 /// The output length of [`KECCAK512`], in bytes.
 pub const KECCAK512_OUTPUT_LEN: usize = 64;
+/// The output length of [`BLAKE2B_256`], in bytes.
+pub const BLAKE2B_256_OUTPUT_LEN: usize = 32;
+/// The output length of [`BLAKE2B_512`], in bytes.
+pub const BLAKE2B_512_OUTPUT_LEN: usize = 64;
+/// The output length of [`BLAKE2S_256`], in bytes.
+pub const BLAKE2S_256_OUTPUT_LEN: usize = 32;
 
 const SHA3_224_RATE: usize = rate(SHA3_224_OUTPUT_LEN);
 const SHA3_256_RATE: usize = rate(SHA3_256_OUTPUT_LEN);
@@ -104,6 +118,9 @@ enum Id {
     Keccak256,
     Keccak384,
     Keccak512,
+    Blake2b256,
+    Blake2b512,
+    Blake2s256,
 }
 
 impl Algorithm {
@@ -126,6 +143,8 @@ impl Algorithm {
         match self.id {
             Id::Sha224 | Id::Sha256 => SHA256_OUTPUT_LEN,
             Id::Sha384 | Id::Sha512 | Id::Sha512_224 | Id::Sha512_256 => SHA512_OUTPUT_LEN,
+            Id::Blake2b256 | Id::Blake2b512 => Blake2b::MAX_LEN,
+            Id::Blake2s256 => Blake2s::MAX_LEN,
             _ => self.output_len,
         }
     }
@@ -277,9 +296,33 @@ algorithm!(
     KECCAK512_OUTPUT_LEN,
     SHA3_512_RATE
 );
+algorithm!(
+    /// BLAKE2b-256 (RFC 7693), unkeyed. Not in `ring` or `aws-lc-rs`.
+    BLAKE2B_256,
+    Blake2b256,
+    BLAKE2B_256_OUTPUT_LEN,
+    Blake2b::BLOCK_LEN
+);
+algorithm!(
+    /// BLAKE2b-512 (RFC 7693), unkeyed. Not in `ring` or `aws-lc-rs`.
+    BLAKE2B_512,
+    Blake2b512,
+    BLAKE2B_512_OUTPUT_LEN,
+    Blake2b::BLOCK_LEN
+);
+algorithm!(
+    /// BLAKE2s-256 (RFC 7693), unkeyed. Not in `ring` or `aws-lc-rs`.
+    BLAKE2S_256,
+    Blake2s256,
+    BLAKE2S_256_OUTPUT_LEN,
+    Blake2s::BLOCK_LEN
+);
 
 /// The largest variant of [`State`].
-const STATE_LEN: usize = size_of::<Sponge<SHA3_224_RATE>>();
+const STATE_LEN: usize = {
+    let (sponge, blake2b) = (size_of::<Sponge<SHA3_224_RATE>>(), size_of::<Blake2b>());
+    if sponge > blake2b { sponge } else { blake2b }
+};
 
 /// Every variant fills [`STATE_LEN`] with initialised bytes: a shorter one
 /// would leave its tail uninitialised, and each move would carry stale stack
@@ -300,7 +343,10 @@ enum State {
         hash: Sha512,
         _fill: [u8; STATE_LEN - size_of::<Sha512>()],
     },
-    Sha3_224(Sponge<SHA3_224_RATE>),
+    Sha3_224 {
+        hash: Sponge<SHA3_224_RATE>,
+        _fill: [u8; STATE_LEN - size_of::<Sponge<SHA3_224_RATE>>()],
+    },
     Sha3_256 {
         hash: Sponge<SHA3_256_RATE>,
         _fill: [u8; STATE_LEN - size_of::<Sponge<SHA3_256_RATE>>()],
@@ -312,6 +358,14 @@ enum State {
     Sha3_512 {
         hash: Sponge<SHA3_512_RATE>,
         _fill: [u8; STATE_LEN - size_of::<Sponge<SHA3_512_RATE>>()],
+    },
+    Blake2b {
+        hash: Blake2b,
+        _fill: [u8; STATE_LEN - size_of::<Blake2b>()],
+    },
+    Blake2s {
+        hash: Blake2s,
+        _fill: [u8; STATE_LEN - size_of::<Blake2s>()],
     },
 }
 
@@ -357,7 +411,10 @@ impl Context {
                 hash: Sha512::new(sha2::SHA512_256_IV),
                 _fill: [0; _],
             },
-            Id::Sha3_224 | Id::Keccak224 => State::Sha3_224(Sponge::new()),
+            Id::Sha3_224 | Id::Keccak224 => State::Sha3_224 {
+                hash: Sponge::new(),
+                _fill: [0; _],
+            },
             Id::Sha3_256 | Id::Keccak256 => State::Sha3_256 {
                 hash: Sponge::new(),
                 _fill: [0; _],
@@ -368,6 +425,14 @@ impl Context {
             },
             Id::Sha3_512 | Id::Keccak512 => State::Sha3_512 {
                 hash: Sponge::new(),
+                _fill: [0; _],
+            },
+            Id::Blake2b256 | Id::Blake2b512 => State::Blake2b {
+                hash: Blake2b::unkeyed(algorithm.output_len),
+                _fill: [0; _],
+            },
+            Id::Blake2s256 => State::Blake2s {
+                hash: Blake2s::unkeyed(algorithm.output_len),
                 _fill: [0; _],
             },
         };
@@ -381,10 +446,12 @@ impl Context {
             State::Sha1 { hash: s, .. } => s.update(data),
             State::Sha256 { hash: s, .. } => s.update(data),
             State::Sha512 { hash: s, .. } => s.update(data),
-            State::Sha3_224(s) => s.update(data),
+            State::Sha3_224 { hash: s, .. } => s.update(data),
             State::Sha3_256 { hash: s, .. } => s.update(data),
             State::Sha3_384 { hash: s, .. } => s.update(data),
             State::Sha3_512 { hash: s, .. } => s.update(data),
+            State::Blake2b { hash: s, .. } => s.update(data),
+            State::Blake2s { hash: s, .. } => s.update(data),
         }
     }
 
@@ -398,10 +465,12 @@ impl Context {
             State::Sha1 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha256 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha512 { hash: s, .. } => copy(&mut value, &s.finish()),
-            State::Sha3_224(s) => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_224 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
             State::Sha3_256 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
             State::Sha3_384 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
             State::Sha3_512 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
+            State::Blake2b { hash: s, .. } => copy(&mut value, &s.finish()),
+            State::Blake2s { hash: s, .. } => copy(&mut value, &s.finish()),
         }
         self.algorithm.digest(value)
     }
@@ -424,7 +493,9 @@ impl Context {
             State::Sha1 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
             State::Sha256 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
             State::Sha512 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
-            State::Sha3_224(s) => with_data!(s).finish(sha3_suffix).squeeze(&mut value),
+            State::Sha3_224 { hash: s, .. } => {
+                with_data!(s).finish(sha3_suffix).squeeze(&mut value);
+            }
             State::Sha3_256 { hash: s, .. } => {
                 with_data!(s).finish(sha3_suffix).squeeze(&mut value);
             }
@@ -434,6 +505,8 @@ impl Context {
             State::Sha3_512 { hash: s, .. } => {
                 with_data!(s).finish(sha3_suffix).squeeze(&mut value);
             }
+            State::Blake2b { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::Blake2s { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
         }
         self.algorithm.digest(value)
     }

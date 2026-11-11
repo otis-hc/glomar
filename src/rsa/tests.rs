@@ -489,10 +489,10 @@ fn acvp_primitives() {
 #[test]
 fn raw_digest_matches_unprefixed_pkcs1() {
     use ::rsa::pkcs8::DecodePrivateKey as _;
-    use ::rsa::{Pkcs1v15Sign, RsaPrivateKey};
+    use ::rsa::{Pkcs1v15Sign, PrivateKey};
     let json = wycheproof(SIG_GEN[2]);
     let pkcs8 = field(&groups(&json)[0], "privateKeyPkcs8");
-    let theirs = RsaPrivateKey::from_pkcs8_der(&pkcs8).unwrap();
+    let theirs = PrivateKey::from_pkcs8_der(&pkcs8).unwrap();
     let ours = KeyPair::from_pkcs8(&pkcs8).unwrap();
     let public_key = ours.public_key().as_ref();
     for (raw, standard, encoding, digest) in [

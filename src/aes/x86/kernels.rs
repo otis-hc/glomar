@@ -33,7 +33,8 @@ use crate::platform::simd::arch::{
 use crate::platform::simd::{load128, load256, load512, store256, store512};
 use crate::platform::zeroize::overwrite;
 use crate::polyval::x86::{
-    fold256, fold512, from_vector, identity, reduce, reverse_mask, to_vector,
+    fold256, fold512, from_vector, identity, keys128, keys256, keys512, reduce, reverse_mask,
+    to_vector,
 };
 
 /// Lane `j` holds `j` in its low 32 bits.
@@ -73,7 +74,7 @@ macro_rules! kernels {
         andnot: $andnot:ident, add32: $add32:ident, add64: $add64:ident, slli: $slli:ident,
         srli: $srli:ident, bslli: $bslli:ident, bsrli: $bsrli:ident, shuffle: $shuffle:ident,
         enc: $enc:ident, enclast: $enclast:ident, dec: $dec:ident, declast: $declast:ident,
-        clmul: $clmul:ident $(,)?
+        clmul: $clmul:ident, keys: $keys:ident $(,)?
     ) => {
         cpu::kernel! { $aes_tier =>
             /// CTR over the whole registers of `blocks`, the first under
@@ -289,7 +290,7 @@ macro_rules! kernels {
                 if groups.is_empty() && singles.is_empty() {
                     return (0, acc);
                 }
-                let mut hash_keys = $ghash::keys(powers);
+                let mut hash_keys = $keys(powers);
                 let mut counter = *counter;
                 let mut acc_v = to_vector(acc);
                 if !groups.is_empty() {
@@ -319,25 +320,6 @@ macro_rules! kernels {
         /// times `H^(k - j)`, summed unreduced, then reduced once.
         mod $ghash {
             use super::*;
-
-            /// Block j of a group is multiplied by H^($group - j).
-            #[target_feature(enable = $gcm_features)]
-            pub(super) fn keys(powers: &[u128; $group]) -> [$vec; 8] {
-                let mut keys = [$zero(); 8];
-                let mut descending = powers.iter().rev();
-                for k in &mut keys {
-                    let mut lanes = [[0; 16]; $lanes];
-                    for (lane, p) in lanes.iter_mut().zip(descending.by_ref()) {
-                        *lane = p.to_le_bytes();
-                    }
-                    *k = $load(&lanes);
-                    // A single lane never leaves a register.
-                    if $lanes > 1 {
-                        overwrite(&mut lanes, [[0; 16]; $lanes]);
-                    }
-                }
-                keys
-            }
 
             /// Adds `(chunk ^ carry) key` to the unreduced `[lo, mid, hi]`.
             #[target_feature(enable = $gcm_features)]
@@ -550,7 +532,7 @@ kernels!(
     andnot: _mm_andnot_si128, add32: _mm_add_epi32, add64: _mm_add_epi64, slli: _mm_slli_epi64,
     srli: _mm_srli_epi64, bslli: _mm_slli_si128, bsrli: _mm_srli_si128, shuffle: _mm_shuffle_epi8,
     enc: _mm_aesenc_si128, enclast: _mm_aesenclast_si128, dec: _mm_aesdec_si128,
-    declast: _mm_aesdeclast_si128, clmul: _mm_clmulepi64_si128,
+    declast: _mm_aesdeclast_si128, clmul: _mm_clmulepi64_si128, keys: keys128,
 );
 kernels!(
     lanes: 1, group: 8, vec: __m128i,
@@ -561,7 +543,7 @@ kernels!(
     andnot: _mm_andnot_si128, add32: _mm_add_epi32, add64: _mm_add_epi64, slli: _mm_slli_epi64,
     srli: _mm_srli_epi64, bslli: _mm_slli_si128, bsrli: _mm_srli_si128, shuffle: _mm_shuffle_epi8,
     enc: _mm_aesenc_si128, enclast: _mm_aesenclast_si128, dec: _mm_aesdec_si128,
-    declast: _mm_aesdeclast_si128, clmul: _mm_clmulepi64_si128,
+    declast: _mm_aesdeclast_si128, clmul: _mm_clmulepi64_si128, keys: keys128,
 );
 kernels!(
     lanes: 2, group: 16, vec: __m256i,
@@ -573,7 +555,7 @@ kernels!(
     slli: _mm256_slli_epi64, srli: _mm256_srli_epi64, bslli: _mm256_bslli_epi128,
     bsrli: _mm256_bsrli_epi128, shuffle: _mm256_shuffle_epi8, enc: _mm256_aesenc_epi128,
     enclast: _mm256_aesenclast_epi128, dec: _mm256_aesdec_epi128,
-    declast: _mm256_aesdeclast_epi128, clmul: _mm256_clmulepi64_epi128,
+    declast: _mm256_aesdeclast_epi128, clmul: _mm256_clmulepi64_epi128, keys: keys256,
 );
 kernels!(
     lanes: 4, group: 32, vec: __m512i,
@@ -586,5 +568,5 @@ kernels!(
     slli: _mm512_slli_epi64, srli: _mm512_srli_epi64, bslli: _mm512_bslli_epi128,
     bsrli: _mm512_bsrli_epi128, shuffle: _mm512_shuffle_epi8, enc: _mm512_aesenc_epi128,
     enclast: _mm512_aesenclast_epi128, dec: _mm512_aesdec_epi128,
-    declast: _mm512_aesdeclast_epi128, clmul: _mm512_clmulepi64_epi128,
+    declast: _mm512_aesdeclast_epi128, clmul: _mm512_clmulepi64_epi128, keys: keys512,
 );

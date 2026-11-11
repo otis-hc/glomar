@@ -34,7 +34,7 @@ impl Modulus {
             }
         }
         let modulus = Self { m, v, bias: 0 };
-        let (_, bias) = modulus.divmod(1 << 31);
+        let (_, bias) = modulus.divmod_public(1 << 31);
         Self { bias, ..modulus }
     }
 
@@ -43,12 +43,28 @@ impl Modulus {
     }
 
     /// `floor(2^31 / m)`.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(super) const fn reciprocal(self) -> u32 {
         self.v
     }
 
     /// `(x / m, x mod m)`: `uint32_divmod_uint14`.
-    pub(super) const fn divmod(self, mut x: u32) -> (u32, u32) {
+    pub(super) fn divmod(self, x: u32) -> (u32, u32) {
+        let (quotient, x) = self.estimate(x);
+        let mask = sign_mask(x);
+        (quotient.wrapping_add(mask), x.wrapping_add(mask & self.m))
+    }
+
+    /// [`Self::divmod`] of a public `x`, in constants.
+    pub(super) const fn divmod_public(self, x: u32) -> (u32, u32) {
+        let (quotient, x) = self.estimate(x);
+        let mask = 0u32.wrapping_sub(x >> 31);
+        (quotient.wrapping_add(mask), x.wrapping_add(mask & self.m))
+    }
+
+    /// `x / m + 1` and `x mod m - m`, which `divmod` adds `m` back to if it
+    /// went negative.
+    const fn estimate(self, mut x: u32) -> (u32, u32) {
         let (m, v) = (self.m, self.v);
         // Two estimates, each within m of the remainder after the last.
         let mut quotient = high31(x, v);
@@ -56,18 +72,22 @@ impl Modulus {
         let part = high31(x, v);
         x = x.wrapping_sub(part.wrapping_mul(m));
         quotient = quotient.wrapping_add(part).wrapping_add(1);
-        // x <= m: subtract once more, and add back if that went negative.
-        x = x.wrapping_sub(m);
-        let mask = 0u32.wrapping_sub(x >> 31);
-        (quotient.wrapping_add(mask), x.wrapping_add(mask & m))
+        (quotient, x.wrapping_sub(m))
     }
 
     /// `x mod m`, in `[0, m)`: `int32_mod_uint14`.
-    pub(super) const fn rem_signed(self, x: i32) -> u32 {
+    pub(super) fn rem_signed(self, x: i32) -> u32 {
         let (_, r) = self.divmod(x.cast_unsigned().wrapping_add(1 << 31));
         let r = r.wrapping_sub(self.bias);
-        r.wrapping_add((0u32.wrapping_sub(r >> 31)) & self.m)
+        r.wrapping_add(sign_mask(r) & self.m)
     }
+}
+
+/// `-1` if `x`'s top bit is set, else `0`. Behind a barrier: from a plain
+/// `0 - (x >> 31)`, LLVM branches on the bit for `AArch64` (`tbnz`).
+fn sign_mask(x: u32) -> u32 {
+    let [b0, b1, b2, b3, ..] = opaque(u64::from(x >> 31)).wrapping_neg().to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
 }
 
 /// `x v / 2^31`.
@@ -92,7 +112,7 @@ pub(super) const fn low_i16(x: i32) -> i16 {
 }
 
 /// `x` mod 3, in `{-1, 0, 1}`: `F3_freeze`.
-pub(super) const fn f3_freeze(x: i32) -> i16 {
+pub(super) fn f3_freeze(x: i32) -> i16 {
     low_i16(THREE.rem_signed(x.wrapping_add(1)).cast_signed()).wrapping_sub(1)
 }
 

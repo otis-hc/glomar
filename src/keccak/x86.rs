@@ -61,29 +61,38 @@ cpu::kernel! { KeccakAvx512 =>
     }
 }
 
-/// Each group of four states of `lanes`.
-#[target_feature(enable = "avx2")]
-fn permute4<const N: usize>(lanes: &mut [[u64; N]; 25]) {
-    for group in 0..N >> 2 {
-        let mut v = [_mm256_setzero_si256(); 25];
-        for (v, row) in v.iter_mut().zip(lanes.iter()) {
-            *v = load_u64x4(row.as_chunks::<4>().0.get(group).unwrap_or(&[0; 4]));
-        }
-        keccak_rounds!(&mut v, xor256, andn256, rotl256, splat256);
-        for (v, row) in v.iter().zip(lanes.iter_mut()) {
-            if let Some(chunk) = row.as_chunks_mut::<4>().0.get_mut(group) {
-                *chunk = store_u64x4(*v);
+/// Each group of four states of `lanes`: in AVX2 encodings, and in
+/// AVX-512VL ones under the AVX-512 tier, where LLVM fuses each rotation
+/// into a VPROLQ and χ's and θ's logic into VPTERNLOGQ.
+macro_rules! permute4 {
+    ($name:ident, $features:literal) => {
+        #[target_feature(enable = $features)]
+        fn $name<const N: usize>(lanes: &mut [[u64; N]; 25]) {
+            for group in 0..N >> 2 {
+                let mut v = [_mm256_setzero_si256(); 25];
+                for (v, row) in v.iter_mut().zip(lanes.iter()) {
+                    *v = load_u64x4(row.as_chunks::<4>().0.get(group).unwrap_or(&[0; 4]));
+                }
+                keccak_rounds!(&mut v, xor256, andn256, rotl256, splat256);
+                for (v, row) in v.iter().zip(lanes.iter_mut()) {
+                    if let Some(chunk) = row.as_chunks_mut::<4>().0.get_mut(group) {
+                        *chunk = store_u64x4(*v);
+                    }
+                }
+                overwrite(&mut v, [_mm256_setzero_si256(); 25]);
             }
         }
-        overwrite(&mut v, [_mm256_setzero_si256(); 25]);
-    }
+    };
 }
+permute4!(permute4, "avx2");
+permute4!(permute4_vl, "avx512f,avx512vl");
 
-/// Each group of eight states of `lanes`; four states take the AVX2 path.
-#[target_feature(enable = "avx512f")]
+/// Each group of eight states of `lanes`; four states take 256-bit
+/// registers.
+#[target_feature(enable = "avx512f,avx512vl")]
 fn permute8<const N: usize>(lanes: &mut [[u64; N]; 25]) {
     if N & 7 != 0 {
-        permute4(lanes);
+        permute4_vl(lanes);
         return;
     }
     for group in 0..N >> 3 {

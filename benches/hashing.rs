@@ -1,5 +1,6 @@
-//! SHA-2 and SHA-3 one-shot digests against ring (no SHA-3), aws-lc-rs and
-//! `RustCrypto`'s `sha2` and `sha3`.
+//! SHA-2, SHA-3 and BLAKE2 one-shot digests against ring (no SHA-3),
+//! aws-lc-rs and `RustCrypto`'s `sha2`, `sha3` and `blake2`; and SHA-1 with
+//! collision detection against plain SHA-1.
 
 #![allow(
     clippy::unwrap_used,
@@ -38,6 +39,12 @@ fn bench(c: &mut Criterion) {
             digest!(group, "SHA-256/Glomar", glomar::SHA256, msg);
             digest!(group, "SHA-512/Glomar", glomar::SHA512, msg);
             digest!(group, "SHA3-256/Glomar", glomar::SHA3_256, msg);
+            digest!(group, "BLAKE2b-512/Glomar", glomar::BLAKE2B_512, msg);
+            digest!(group, "BLAKE2s-256/Glomar", glomar::BLAKE2S_256, msg);
+            digest!(group, "SHA-1/Glomar", glomar::SHA1_FOR_LEGACY_USE_ONLY, msg);
+            group.bench_function(BenchmarkId::new("SHA-1-checked/Glomar", size), |b| {
+                b.iter(|| glomar::digest::sha1_checked(black_box(&msg)));
+            });
         }
         if should_run("ring") {
             digest!(group, "SHA-256/Ring", ring::SHA256, msg);
@@ -53,6 +60,8 @@ fn bench(c: &mut Criterion) {
             rustcrypto::<sha2::Sha256>(&mut group, "SHA-256/RustCrypto", &msg);
             rustcrypto::<sha2::Sha512>(&mut group, "SHA-512/RustCrypto", &msg);
             rustcrypto::<sha3::Sha3_256>(&mut group, "SHA3-256/RustCrypto", &msg);
+            rustcrypto::<blake2::Blake2b512>(&mut group, "BLAKE2b-512/RustCrypto", &msg);
+            rustcrypto::<blake2::Blake2s256>(&mut group, "BLAKE2s-256/RustCrypto", &msg);
         }
     }
 

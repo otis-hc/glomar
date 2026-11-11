@@ -490,6 +490,16 @@ families!($
         _ => SoftSha512 "portable";
     }
 
+    /// `BLAKE2b`, `BLAKE2s`, and Argon2's compression `G`.
+    Blake2Tier blake2 "BLAKE2, Argon2" [x86] {
+        /// A `BLAKE2b` state, or two rows or columns of an Argon2 block, a
+        /// row per 256-bit register; a `BLAKE2s` state a row per 128-bit
+        /// one.
+        Blake2Avx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable rounds.
+        _ => SoftBlake2 "portable";
+    }
+
     /// Keccak-f\[1600\], one state at a time: SHA-3, SHAKE, cSHAKE and KMAC.
     KeccakScalarTier sha3 "SHA-3" [x86] {
         /// ANDN for χ's `!a & b`.
@@ -500,8 +510,9 @@ families!($
     /// Keccak-f\[1600\], several states at once: the batched hashing inside
     /// ML-KEM, ML-DSA and SLH-DSA, and the parallel XOFs.
     KeccakTier keccak_parallel "Keccak (parallel)" [x86, arm] {
-        /// Eight states in 512-bit registers.
-        KeccakAvx512: x86 ["avx512f", "avx512bw"] "AVX-512" Extension;
+        /// Eight states in 512-bit registers; four in 256-bit ones with
+        /// AVX-512VL's VPROLQ and VPTERNLOGQ.
+        KeccakAvx512: x86 ["avx512f", "avx512bw", "avx512vl"] "AVX-512" Extension;
         /// Four states in 256-bit registers.
         KeccakAvx2: x86 ["avx2"] "AVX2" Extension;
         /// Two states in 128-bit registers, with `FEAT_SHA3`'s EOR3, RAX1,

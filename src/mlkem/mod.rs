@@ -85,14 +85,23 @@ impl ParameterSet {
     }
 
     /// `ML-KEM.KeyGen_internal(d, z)` (Algorithm 16), writing `dk`, which
-    /// is `dk_len` bytes and contains `ek`; and `ek` expanded.
-    pub(crate) fn keygen(self, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8], _: &Guard) -> PublicKey {
-        dispatch!(self, keygen(d, z, dk))
+    /// is `dk_len` bytes and contains `ek`; and `ek` expanded into `pk`,
+    /// which is [`PublicKey::new`].
+    pub(crate) fn keygen(
+        self,
+        d: &[u8; 32],
+        z: &[u8; 32],
+        dk: &mut [u8],
+        pk: &mut PublicKey,
+        _: &Guard,
+    ) {
+        dispatch!(self, keygen(d, z, dk, pk));
     }
 
-    /// `ek`, which must have passed [`Self::check_ek`], expanded.
-    pub(crate) fn public_key(self, ek: &[u8]) -> PublicKey {
-        dispatch!(self, public_key(ek))
+    /// `ek`, which must have passed [`Self::check_ek`], expanded into `pk`,
+    /// which is [`PublicKey::new`].
+    pub(crate) fn public_key(self, ek: &[u8], pk: &mut PublicKey) {
+        dispatch!(self, public_key(ek, pk));
     }
 
     /// `ML-KEM.Encaps_internal(ek, m)` (Algorithm 17), writing `c`, which is
@@ -147,7 +156,7 @@ impl ParameterSet {
 
 /// What encryption needs from `ek`, decoded once, as `BoringSSL` keeps it:
 /// `Â^T` (row-major), `t̂` and `H(ek)`, sized for the largest rank `K`.
-/// All public.
+/// All public. About 10 KiB: built in place, as each move is a copy.
 #[derive(Clone)]
 pub(crate) struct PublicKey {
     a_t: [Poly; 16],
@@ -156,7 +165,7 @@ pub(crate) struct PublicKey {
 }
 
 impl PublicKey {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             a_t: [[0; N]; 16],
             t: [[0; N]; 4],
@@ -362,31 +371,38 @@ fn pke_decrypt<const K: usize>(p: &Params, dk_pke: &[u8], c: &[u8], m: &mut [u8;
     overwrite(&mut w, [0; N]);
 }
 
-fn keygen<const K: usize>(p: &Params, d: &[u8; 32], z: &[u8; 32], dk: &mut [u8]) -> PublicKey {
+// Not inlined, here and below: one function per rank keeps each rank's
+// frame apart, rather than all three side by side under `dispatch!`.
+#[inline(never)]
+fn keygen<const K: usize>(
+    p: &Params,
+    d: &[u8; 32],
+    z: &[u8; 32],
+    dk: &mut [u8],
+    pk: &mut PublicKey,
+) {
     let pke_len = K.wrapping_mul(POLY_BYTES);
     let (dk_pke, rest) = dk.split_at_mut(pke_len.min(dk.len()));
     let (ek, rest) = rest.split_at_mut(pke_len.wrapping_add(32).min(rest.len()));
-    let mut pk = PublicKey::new();
-    pke_keygen::<K>(p, d, ek, dk_pke, &mut pk);
+    pke_keygen::<K>(p, d, ek, dk_pke, pk);
     pk.h = sha3_256(&[ek]);
     rest.iter_mut()
         .zip(pk.h.iter().chain(z))
         .for_each(|(o, &b)| *o = b);
-    pk
 }
 
-fn public_key<const K: usize>(_: &Params, ek: &[u8]) -> PublicKey {
+#[inline(never)]
+fn public_key<const K: usize>(_: &Params, ek: &[u8], pk: &mut PublicKey) {
     let (t_bytes, rho) = ek.split_at(K.wrapping_mul(POLY_BYTES).min(ek.len()));
-    let mut pk = PublicKey::new();
     let (a_t, t) = pk.parts::<K>();
     matrix::<K>(rho, true, a_t);
     for (t, bytes) in t.iter_mut().zip(blocks(t_bytes, POLY_BYTES)) {
         *t = poly::decode12(bytes);
     }
     pk.h = sha3_256(&[ek]);
-    pk
 }
 
+#[inline(never)]
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
 fn encaps<const K: usize>(p: &Params, ek: &PublicKey, m: &[u8; 32], c: &mut [u8]) -> [u8; 32] {
     let mut g = sha3_512(&[m, &ek.h]);
@@ -397,6 +413,7 @@ fn encaps<const K: usize>(p: &Params, ek: &PublicKey, m: &[u8; 32], c: &mut [u8]
     shared
 }
 
+#[inline(never)]
 #[allow(clippy::many_single_char_names, reason = "FIPS 203's names")]
 fn decaps<const K: usize>(p: &Params, dk: &[u8], ek: &PublicKey, c: &[u8]) -> [u8; 32] {
     let pke_len = K.wrapping_mul(POLY_BYTES);

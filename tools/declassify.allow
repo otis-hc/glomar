@@ -12,10 +12,12 @@ src/constant_time.rs 1 verify_slices_are_equal: whether the slices matched
 src/gmac.rs 1 verify: whether the tag matched
 src/hmac.rs 1 verify: whether the tag matched
 src/kmac.rs 1 verify: whether the tag matched
+src/blake2.rs 1 verify: whether the tag matched
 src/poly1305/mod.rs 1 verify: whether the tag matched
 src/siphash.rs 1 verify: whether the tag matched
 src/curve25519/elligator2.rs 1 inverse: whether the key has a representative (`None`), which key generation retries on
 src/pbkdf2.rs 1 verify: whether the derived key matched
+src/argon2.rs 1 verify: whether the derived key matched
 src/key_wrap.rs 2 unwrap, unwrap_with_padding: whether the integrity check passed
 src/cipher/mod.rs 1 PKCS#7 and ISO 10126 unpadding: whether the padding was valid (padding oracle: the caller must authenticate first)
 src/cipher/streaming.rs 2 streaming PKCS#7 unpadding: as src/cipher/mod.rs, then the unpadded length, which the caller gets with the plaintext
@@ -26,6 +28,7 @@ src/field.rs 1 field and scalar decoding: whether the encoding was canonical
 src/weierstrass/mod.rs 5 private keys and ECDH: whether a scalar is zero or out of range, and whether a result is the identity (rejected, or unreachable for valid keys)
 src/rsa/crt.rs 3 CRT components check on import: only the verdict
 src/rsa/mod.rs 1 RSAVP1: whether the signature is below n; the signature is public
+src/rand/jitter.rs 1 jitter health tests: whether a raw sample failed the repetition count or adaptive proportion test, which fails the call (the counts and samples stay secret)
 
 # Rejection sampling: whether a random draw was discarded, independent of the one kept.
 src/weierstrass/ecdsa.rs 5 signing: whether a nonce or (r, s) is zero and is redrawn; verification, on public values only

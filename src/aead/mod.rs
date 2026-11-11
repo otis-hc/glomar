@@ -9,6 +9,7 @@
 //! | [`AES_128_CCM_13_16`], [`AES_128_CCM_13_8`], [`AES_128_CCM_13_4`] | SP 800-38C (Matter, IEEE 802.15.4, Bluetooth LE) | 16 | 13 | 16, 8, 4 |
 //! | [`AES_128_OCB`], [`AES_192_OCB`], [`AES_256_OCB`] and `_TAGLEN96`, `_TAGLEN64` | RFC 7253 | 16, 24, 32 | 1–15 (12 recommended) | 16, 12, 8 |
 //! | [`AES_SIV_CMAC_256`], [`AES_SIV_CMAC_384`], [`AES_SIV_CMAC_512`] | RFC 5297 | 32, 48, 64 | 1–128 | 16 |
+//! | [`AES_128_EAX`], [`AES_192_EAX`], [`AES_256_EAX`] | Bellare, Rogaway and Wagner (FSE 2004) | 16, 24, 32 | 1–128 (16 recommended) | 16 |
 //! | [`CHACHA20_POLY1305`] | RFC 8439 | 32 | 12 | 16 |
 //! | [`XCHACHA20_POLY1305`] | draft-irtf-cfrg-xchacha-03 | 32 | 24 | 16 |
 //!
@@ -44,14 +45,14 @@
 //! where an attacker's advantage could exceed `2^-57` (`2^-20` for 4-byte CCM
 //! tags, which cannot do better). Past the data limit every seal fails;
 //! GCM, for example, allows `2^36` blocks (1 TiB) of seals per key. Past
-//! the forgery limit every open fails and seals still work. CCM, OCB,
+//! the forgery limit every open fails and seals still work. CCM, OCB, EAX,
 //! GCM-SIV and SIV, whose integrity bounds count both, also fail every open
 //! once seals and failed opens together pass the data limit.
 //!
 //! Anyone who can inject messages can spend a key's opens, never its seals.
 //! A short tag's forgery limit is small: 64 failed opens for `AES_*_CCM_8`
 //! and `AES_*_OCB_TAGLEN64`, 2048 for 4-byte CCM tags; the data limit takes
-//! about 128 GiB of forgeries for OCB, 256 GiB for CCM, 512 GiB for GCM-SIV
+//! about 128 GiB of forgeries for OCB and EAX, 256 GiB for CCM, 512 GiB for GCM-SIV
 //! and SIV. A protocol that drops bad messages and keeps its key must count
 //! them and rekey before then, or a spoofer can end its incoming traffic for
 //! good; one that closes on the first bad message, as TLS over TCP does, is
@@ -74,7 +75,7 @@ use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, Block};
 use crate::error::Unspecified;
 use crate::hkdf;
-use crate::modes::{Aead, ccm, chacha20_poly1305, gcm, gcm_siv, ocb, siv};
+use crate::modes::{Aead, ccm, chacha20_poly1305, eax, gcm, gcm_siv, ocb, siv};
 use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
 use crate::platform::stack::{self, scrubbed};
@@ -195,6 +196,7 @@ modes! {
     Ccm => ccm::Key<Aes>,
     Ocb => ocb::Key<Aes>,
     Siv => siv::Key<Aes>,
+    Eax => eax::Key<Aes>,
     ChaCha20Poly1305 => chacha20_poly1305::Key<12>,
     XChaCha20Poly1305 => chacha20_poly1305::Key<24>,
 }
@@ -203,7 +205,9 @@ impl Id {
     /// [`scrubbed`] as deep as this mode's kernels go.
     fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
         match self {
-            Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv => scrubbed::<{ stack::AES_OP }, _>(f),
+            Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv | Self::Eax => {
+                scrubbed::<{ stack::AES_OP }, _>(f)
+            }
             Self::GcmSiv | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => {
                 scrubbed::<{ stack::LARGE_OP }, _>(f)
             }
@@ -217,7 +221,7 @@ impl Id {
             Self::GcmSiv => GCM_SIV_MAX,
             Self::Ccm => ccm_max(nonce_len),
             Self::Ocb => OCB_MAX,
-            Self::Siv => u64::MAX,
+            Self::Siv | Self::Eax => u64::MAX,
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => CHACHA_MAX,
         }
     }
@@ -228,7 +232,11 @@ impl Id {
             Self::Gcm => GCM_AAD_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
             Self::Ocb => OCB_MAX,
-            Self::Ccm | Self::Siv | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => u64::MAX,
+            Self::Ccm
+            | Self::Siv
+            | Self::Eax
+            | Self::ChaCha20Poly1305
+            | Self::XChaCha20Poly1305 => u64::MAX,
         }
     }
 
@@ -239,6 +247,7 @@ impl Id {
             Self::GcmSiv | Self::Siv => limits::misuse_resistant(tag_len),
             Self::Ccm => limits::ccm(tag_len),
             Self::Ocb => limits::ocb(tag_len),
+            Self::Eax => limits::eax(tag_len),
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => limits::chacha20_poly1305(tag_len),
         }
     }
@@ -394,6 +403,15 @@ algorithms! {
     AES_SIV_CMAC_384: Siv, key 48, nonce 12 in 1..=MAX_NONCE_LEN, tag 16;
     /// `AEAD_AES_SIV_CMAC_512` (RFC 5297 §6.3): AES-256, nonce-misuse resistant.
     AES_SIV_CMAC_512: Siv, key 64, nonce 12 in 1..=MAX_NONCE_LEN, tag 16;
+    /// AES-128 in EAX (Bellare, Rogaway and Wagner, FSE 2004), as in
+    /// `OpenPGP` (RFC 9580). A 16-byte nonce is safe to pick at random. Not
+    /// in `ring` or `aws-lc-rs`.
+    AES_128_EAX: Eax, key 16, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
+    /// AES-192 in EAX. Not in `ring` or `aws-lc-rs`.
+    AES_192_EAX: Eax, key 24, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
+    /// AES-256 in EAX, as in `OpenPGP` (RFC 9580). Not in `ring` or
+    /// `aws-lc-rs`.
+    AES_256_EAX: Eax, key 32, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
     /// `AEAD_CHACHA20_POLY1305` (RFC 8439 §2.8).
     CHACHA20_POLY1305: ChaCha20Poly1305, key 32, nonce 12, tag 16;
     /// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 §2), with 24-byte
@@ -618,10 +636,11 @@ impl UnboundKey {
         in_out: &mut [u8],
         extra: &mut [u8],
     ) -> Result<Tag, Unspecified> {
+        // Public, so borrowed in rather than moved: 136 bytes a copy.
+        let nonce = nonce.into_inner();
+        let nonce = nonce.as_ref();
         self.algorithm.id.scrubbed(|| {
             let _dit = crate::platform::dit::enable();
-            let nonce = nonce.into_inner();
-            let nonce = nonce.as_ref();
             let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
             self.check(nonce, aad, total)?;
             if !(extra.is_empty() || self.algorithm.id.splits())
@@ -731,10 +750,10 @@ impl UnboundKey {
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Choice {
+        let nonce = nonce.into_inner();
+        let nonce = nonce.as_ref();
         self.algorithm.id.scrubbed(|| {
             let _dit = crate::platform::dit::enable();
-            let nonce = nonce.into_inner();
-            let nonce = nonce.as_ref();
             let tag = tag.as_ref();
             let limits = &self.algorithm.limits;
             if self.check(nonce, aad, in_out.len()).is_err()

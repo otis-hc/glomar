@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Constant-time gate: tools/ct-audit per configuration, through
-# tools/asm-audit.py and Valgrind. A probe with planted leaks must fail both.
-# asm-audit checks against Intel's DOIT table, so it runs on x86-64 only.
+# tools/asm-audit and Valgrind. A probe with planted leaks must fail both.
+# asm-audit checks x86-64 against Intel's DOIT table and AArch64 against
+# Arm's DIT list.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
@@ -42,6 +43,8 @@ configs=(
 # AVX-512 targets let LLVM pick VNNI, VBMI, FP16, SSE4a and gathers anywhere.
 $x86 && configs+=("3 fat 1 x86-64-v3" "2 thin 16 x86-64-v2" "3 fat 1 x86-64-v4"
     "3 fat 1 sapphirerapids" "3 fat 1 znver5")
+# SVE targets let LLVM vectorise loops with SVE; Apple's, with FP16 and SHA-3.
+$x86 || configs+=("3 fat 1 neoverse-v2" "3 false 16 neoverse-v1" "3 fat 1 apple-m4")
 configs+=("0 false 16 $base debug")
 # Dispatch on a modern host never reaches the portable tier, so also audit a
 # build with detection compiled out. Baseline x86-64 has no AVX2 or AES-NI.
@@ -59,6 +62,26 @@ avx512() {
     rustc --print cfg -C target-cpu="$1" | rg -q '^target_feature="avx512f"$'
 }
 
+# Memcheck errors, as opposed to Valgrind's own messages.
+errors='== (Conditional jump or move|Use of uninitialised value|Syscall param|Invalid (read|write))'
+
+# Valgrind on the binary. A build for a CPU beyond the baseline may use
+# instructions this Valgrind cannot decode (SVE, SHA-512 and SHA-3 on older
+# releases), which stops it with SIGILL; with no memcheck error before that,
+# the build gets asm-audit only. On the baseline, dispatch must pick only
+# what Valgrind reports, so SIGILL fails there.
+memcheck() {
+    local cpu=$1 status=0 output
+    output="$("${valgrind[@]}" --error-exitcode=1 "$bin" 2>&1)" || status=$?
+    ((status == 0)) && return
+    if [[ $cpu != "$base" ]] && rg -q 'SIGILL' <<<"$output" && ! rg -q "$errors" <<<"$output"; then
+        echo "ct: Valgrind stopped at an instruction it cannot run: target-cpu=$cpu gets asm-audit only"
+        return
+    fi
+    printf '%s\n' "$output" >&2
+    exit 1
+}
+
 build() {
     local opt=$1 lto=$2 units=$3 cpu=$4
     shift 4
@@ -70,17 +93,15 @@ build() {
 
 echo "ct: probe"
 build 3 fat 1 "$base" --features probe
-if $x86; then
-    report="$(python3 -I tools/asm-audit.py "$bin" src/audit.rs tools/ct-audit/src/main.rs || true)"
-    for planted in "kernel_probe_branch:conditional branch" "op_probe_division:div " \
-        "op_probe_indirect:unresolved indirect (call|jmp)"; do
-        probe=${planted%%:*} reason=${planted#*:}
-        if ! rg -qU "^\s+$reason[^\n]*\n\s+in [^\n]*\b$probe\$" <<<"$report"; then
-            echo "ct: asm-audit missed $probe ($reason)" >&2
-            exit 1
-        fi
-    done
-fi
+report="$(python3 -I tools/asm-audit "$bin" src/audit.rs tools/ct-audit/src/main.rs || true)"
+for planted in "kernel_probe_branch:conditional branch" "op_probe_division:u?div " \
+    "op_probe_indirect:unresolved indirect (call|jmp|br|blr)"; do
+    probe=${planted%%:*} reason=${planted#*:}
+    if ! rg -qU "^\s+$reason[^\n]*\n\s+in [^\n]*\b$probe\$" <<<"$report"; then
+        echo "ct: asm-audit missed $probe ($reason)" >&2
+        exit 1
+    fi
+done
 # A distinct exit code: the binary's own failures exit with 1.
 status=0
 leaks="$("${valgrind[@]}" --error-exitcode=99 "$bin" 2>&1)" || status=$?
@@ -95,20 +116,20 @@ for config in "${configs[@]}"; do
     config="$opt $lto $units $cpu"
     echo "ct: opt-level=$opt lto=$lto codegen-units=$units target-cpu=$cpu ${variant:-}"
     build $config
-    if $x86 && [[ $opt != 0 ]]; then
+    if [[ $opt != 0 ]]; then
         # opt-levels 1 and z keep fixed-count loops.
         loops=()
         [[ $opt == 1 || $opt == z ]] && loops=(--loops)
-        if ! report="$(python3 -I tools/asm-audit.py "${loops[@]}" "$bin" src/audit.rs)"; then
+        if ! report="$(python3 -I tools/asm-audit "${loops[@]}" "$bin" src/audit.rs)"; then
             rg -v '^asm-audit: ok' <<<"$report" >&2
             exit 1
         fi
         rg '^asm-audit: reviewed' <<<"$report" || true
     fi
-    if avx512 "$cpu"; then
+    if $x86 && avx512 "$cpu"; then
         echo "ct: Valgrind skipped: target-cpu=$cpu enables AVX-512"
     else
-        "${valgrind[@]}" --error-exitcode=1 "$bin"
+        memcheck "$cpu"
     fi
 done
 

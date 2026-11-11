@@ -20,15 +20,22 @@ fn keygen_vec(set: ParameterSet, d: &[u8], z: &[u8]) -> Vec<u8> {
         d.try_into().unwrap(),
         z.try_into().unwrap(),
         &mut dk,
+        &mut PublicKey::new(),
         &dit::enable(),
     );
     dk
 }
 
+fn public_key(set: ParameterSet, ek: &[u8]) -> PublicKey {
+    let mut pk = PublicKey::new();
+    set.public_key(ek, &mut pk);
+    pk
+}
+
 fn encaps_vec(set: ParameterSet, ek: &[u8], m: &[u8]) -> (Vec<u8>, [u8; 32]) {
     let mut c = std::vec![0; set.ct_len()];
     let k = set.encaps(
-        &set.public_key(ek),
+        &public_key(set, ek),
         m.try_into().unwrap(),
         &mut c,
         &dit::enable(),
@@ -37,7 +44,7 @@ fn encaps_vec(set: ParameterSet, ek: &[u8], m: &[u8]) -> (Vec<u8>, [u8; 32]) {
 }
 
 fn decaps(set: ParameterSet, dk: &[u8], c: &[u8]) -> [u8; 32] {
-    let ek = set.public_key(set.ek_and_hash(dk).unwrap().0);
+    let ek = public_key(set, set.ek_and_hash(dk).unwrap().0);
     set.decaps(dk, &ek, c, &dit::enable()).unwrap()
 }
 
@@ -48,7 +55,7 @@ fn decaps_rejects_wrong_lengths() {
     let set = ParameterSet::MlKem768;
     let (d, z): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
     let dk = keygen_vec(set, &d, &z);
-    let ek = set.public_key(set.ek_and_hash(&dk).unwrap().0);
+    let ek = public_key(set, set.ek_and_hash(&dk).unwrap().0);
     let c = vec![0; set.ct_len()];
     let dit = dit::enable();
     assert!(set.decaps(&dk, &ek, &c, &dit).is_ok());

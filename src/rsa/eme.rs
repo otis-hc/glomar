@@ -177,6 +177,28 @@ pub(crate) fn pkcs1_decode_implicit(em: &mut [u8], kdk: &[u8; KDK_LEN]) -> usize
     start
 }
 
+/// Moves `block[by..]` to the start of `block` and zeroes the rest, in time
+/// independent of `by`: a barrel shifter on masks, one pass over the block
+/// per bit of the length.
+pub(crate) fn shift_out(block: &mut [u8], by: usize) {
+    let len = block.len();
+    for bit in 0..usize::BITS {
+        let step = 1usize.wrapping_shl(bit);
+        // `by` is at most `len`, which shifts out every byte.
+        if step > len {
+            break;
+        }
+        let [b, ..] = by.wrapping_shr(bit).to_le_bytes();
+        let shift = Choice::from_bit(b & 1).mask();
+        for i in 0..len {
+            let next = block.get(i.wrapping_add(step)).copied().unwrap_or(0);
+            if let Some(byte) = block.get_mut(i) {
+                *byte = (next & shift) | (*byte & !shift);
+            }
+        }
+    }
+}
+
 /// The length of an implicit-rejection key, a SHA-256 HMAC output.
 pub(crate) const KDK_LEN: usize = 32;
 

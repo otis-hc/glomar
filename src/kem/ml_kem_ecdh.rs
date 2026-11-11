@@ -88,25 +88,20 @@ impl MlKemEcdh {
         self,
         seed: &[u8],
         seed_full: &[u8],
+        key: &mut DecapsulationKey,
         dit: &Guard,
-    ) -> Result<DecapsulationKey, KeyRejected> {
+    ) -> Result<(), KeyRejected> {
         let (seed_pq, seed_t) = seed_full
             .split_at_checked(ml_kem::SEED_LEN)
             .ok_or_else(KeyRejected::too_small)?;
-        let mut key = DecapsulationKey {
-            kem: self,
-            seed: Zeroizing(*seed.first_chunk().ok_or_else(KeyRejected::too_small)?),
-            ml_kem: self.ml_kem().keygen(seed_pq, dit)?,
-            dk_t: Zeroizing([0; MAX_LEN]),
-            ek_t: [0; MAX_POINT_LEN],
-        };
+        key.seed = Zeroizing(*seed.first_chunk().ok_or_else(KeyRejected::too_small)?);
+        self.ml_kem().keygen(seed_pq, &mut key.ml_kem, dit)?;
         let scalar = self
             .random_scalar(seed_t, dit)
             .ok_or_else(KeyRejected::invalid_component)?;
         copy(&mut *key.dk_t, scalar);
         self.public_key(scalar, &mut key.ek_t, dit)
-            .map_err(|_| KeyRejected::invalid_component())?;
-        Ok(key)
+            .map_err(|_| KeyRejected::invalid_component())
     }
 
     /// `RandomScalar(seed)`: the first `Nscalar`-byte chunk of `seed` that
@@ -164,22 +159,42 @@ impl Kem for MlKemEcdh {
     type DecapsulationKey = DecapsulationKey;
     type EncapsulationKey = EncapsulationKey;
 
+    fn empty_key(self) -> DecapsulationKey {
+        DecapsulationKey {
+            kem: self,
+            seed: Zeroizing([0; SEED_LEN]),
+            ml_kem: self.ml_kem().empty_key(),
+            dk_t: Zeroizing([0; MAX_LEN]),
+            ek_t: [0; MAX_POINT_LEN],
+        }
+    }
+
     /// `expandDecapsKeyG(seed)`, keeping the expansion as X-Wing does.
-    fn keygen(self, seed: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn keygen(
+        self,
+        seed: &[u8],
+        key: &mut DecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected> {
         let mut expanded = [0; MAX_EXPANDED_LEN];
         let len = ml_kem::SEED_LEN.saturating_add(self.group_seed_len());
         let seed_full = expanded.get_mut(..len).ok_or_else(KeyRejected::too_large)?;
         shake256_into(&[seed], seed_full);
-        let key = self.expand(seed, seed_full, dit);
+        let filled = self.expand(seed, seed_full, key, dit);
         expanded.zeroize();
-        key
+        filled
     }
 
     /// The seed: every 32-byte string is a key (but for the `2^-128`
     /// chance that rejection sampling fails).
-    fn decapsulation_key(self, seed: &[u8], dit: &Guard) -> Result<DecapsulationKey, KeyRejected> {
+    fn decapsulation_key(
+        self,
+        seed: &[u8],
+        key: &mut DecapsulationKey,
+        dit: &Guard,
+    ) -> Result<(), KeyRejected> {
         KeyRejected::check_len(seed.len(), SEED_LEN)?;
-        self.keygen(seed, dit)
+        self.keygen(seed, key, dit)
     }
 
     /// `ek_PQ || ek_T`, with ML-KEM's checks on `ek_PQ` and full point

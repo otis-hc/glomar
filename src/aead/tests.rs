@@ -9,6 +9,7 @@ enum Mode {
     GcmSiv,
     Ccm,
     Siv,
+    Eax,
     ChaCha,
     XChaCha,
 }
@@ -19,6 +20,7 @@ enum Key {
     GcmSiv(gcm_siv::Key),
     Ccm(ccm::Key<Aes>),
     Siv(Box<siv::Key<Aes>>),
+    Eax(eax::Key<Aes>),
     ChaCha(chacha20_poly1305::Key<12>),
     XChaCha(chacha20_poly1305::Key<24>),
 }
@@ -32,6 +34,7 @@ impl Key {
                 (7..=13).contains(&nonce_len) && (4..=16).contains(&tag_len) && tag_len & 1 == 0
             }
             Mode::Siv => nonce_len >= 1 && tag_len == 16,
+            Mode::Eax => tag_len == 16,
             Mode::XChaCha => nonce_len == 24 && tag_len == 16,
         };
         if !ok {
@@ -42,6 +45,7 @@ impl Key {
             Mode::GcmSiv => Aead::new(key, tag_len).map(Self::GcmSiv),
             Mode::Ccm => Aead::new(key, tag_len).map(Self::Ccm),
             Mode::Siv => Aead::new(key, tag_len).map(|k| Self::Siv(Box::new(k))),
+            Mode::Eax => Aead::new(key, tag_len).map(Self::Eax),
             Mode::ChaCha => Aead::new(key, tag_len).map(Self::ChaCha),
             Mode::XChaCha => Aead::new(key, tag_len).map(Self::XChaCha),
         }
@@ -54,6 +58,7 @@ impl Key {
             Self::GcmSiv(k) => k.seal(nonce, aad, &mut ct),
             Self::Ccm(k) => k.seal(nonce, aad, &mut ct),
             Self::Siv(k) => k.seal(nonce, aad, &mut ct),
+            Self::Eax(k) => k.seal(nonce, aad, &mut ct),
             Self::ChaCha(k) => k.seal(nonce, aad, &mut ct),
             Self::XChaCha(k) => k.seal(nonce, aad, &mut ct),
         }
@@ -69,6 +74,7 @@ impl Key {
             Self::GcmSiv(k) => k.open(nonce, aad, &mut pt, tag),
             Self::Ccm(k) => k.open(nonce, aad, &mut pt, tag),
             Self::Siv(k) => k.open(nonce, aad, &mut pt, tag),
+            Self::Eax(k) => k.open(nonce, aad, &mut pt, tag),
             Self::ChaCha(k) => k.open(nonce, aad, &mut pt, tag),
             Self::XChaCha(k) => k.open(nonce, aad, &mut pt, tag),
         };
@@ -139,7 +145,7 @@ fn acvp() {
     }
 }
 
-/// Wycheproof GCM, GCM-SIV, CCM, SIV and (X)ChaCha20-Poly1305: valid cases seal and open, invalid
+/// Wycheproof GCM, GCM-SIV, CCM, SIV, EAX and (X)ChaCha20-Poly1305: valid cases seal and open, invalid
 /// ones fail to open. Parameter sets the modes do not support are skipped.
 #[test]
 fn wycheproof_aeads() {
@@ -148,6 +154,7 @@ fn wycheproof_aeads() {
         ("aes_gcm_siv_test", Mode::GcmSiv),
         ("aes_ccm_test", Mode::Ccm),
         ("aead_aes_siv_cmac_test", Mode::Siv),
+        ("aes_eax_test", Mode::Eax),
         ("chacha20_poly1305_test", Mode::ChaCha),
         ("xchacha20_poly1305_test", Mode::XChaCha),
     ] {
@@ -240,8 +247,16 @@ fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
 
 type Oracle = fn(&[u8], &[u8], &[u8], &[u8]) -> (Vec<u8>, Vec<u8>);
 
+/// EAX has no hyper-popular oracle, so its mode, which `wycheproof_aeads`
+/// checks, stands in: this covers the public API around it.
+fn eax_mode(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    Key::new(Mode::Eax, key, nonce.len(), 16)
+        .unwrap()
+        .seal(nonce, aad, msg, 16)
+}
+
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 26] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 29] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
     type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
@@ -276,6 +291,9 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 26] {
         (&AES_256_OCB_TAGLEN64, 12, rustcrypto::<Ocb<A256, U8>>),
         (&AES_SIV_CMAC_256, 16, rustcrypto::<Aes128SivAead>),
         (&AES_SIV_CMAC_512, 16, rustcrypto::<Aes256SivAead>),
+        (&AES_128_EAX, 16, eax_mode),
+        (&AES_192_EAX, 16, eax_mode),
+        (&AES_256_EAX, 16, eax_mode),
         (&CHACHA20_POLY1305, 12, rustcrypto::<ChaCha20Poly1305>),
         (&XCHACHA20_POLY1305, 24, rustcrypto::<XChaCha20Poly1305>),
     ]

@@ -73,8 +73,9 @@ integer division. Only the vendored fiat-crypto modules may use `as`.
 
 `tools/panic-audit` links the whole public API only if no panic path survives
 optimisation. It runs natively on x86-64 and AArch64, with 1 and 16 codegen
-units, software-only dispatch, opt-level `s`, and the `x86-64-v3` floor on
-x86-64, each with overflow checks off and on. Counters over public lengths are
+units, software-only dispatch, opt-level `s`, and fixed CPU targets
+(`x86-64-v3` and `x86-64-v4` on x86-64, `neoverse-v2` on AArch64), each with
+overflow checks off and on. Counters over public lengths are
 bounded ranges (`(0..len).zip(..)`, `0..=u32::MAX`) rather than `enumerate` or
 open ranges, whose increments keep an overflow check the optimiser can't remove.
 A probe with a deliberate panic must fail to link.
@@ -101,8 +102,8 @@ variable-latency instructions.
 | Table lookups scan every entry | All tables indexed by secrets |
 | Division forbidden (lint) | Everywhere |
 | Bitsliced, table-free | Software AES |
-| Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL |
-| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime and fused AES kernels |
+| Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |
+| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2 and fused AES kernels |
 | Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, EOR3, RAX1, XAR, BCAX |
 | Vector arithmetic, never branches | Fused kernels' counters and tweaks |
 
@@ -115,6 +116,13 @@ it doesn't compile.
 
 Verification is public. Ed25519, Ed448, ECDSA and RSA verification may be
 variable time, because every input (key, message, signature) is public.
+
+Two algorithms break the rule by design, and say so in their docs. Argon2d,
+and Argon2id after the first half of its first pass, pick the block they read
+from the password (RFC 9106 §3.4.1.1), so a spy sharing the cache can test
+guesses much faster; Argon2i reads only parameter-chosen blocks and is in
+`scripts/ct.sh`'s matrix. `digest::Sha1CheckedContext`'s collision detection
+branches on the message and is for public data, as in Git.
 
 #### Elliptic curves
 
@@ -140,7 +148,11 @@ by `n`), and the low bits of `d`, `dP`, `dQ` (1 in every valid key), as in
 
 OAEP and PKCS#1 v1.5 padding scan the whole block on masks and fold every
 failure into one verdict, so there's no Manger or Marvin timing oracle. PKCS#1
-v1.5 returns no verdict at all ([implicit rejection](#rsa-1)).
+v1.5 returns no verdict at all ([implicit rejection](#rsa-1)). The message
+reaches the output by a shift of the whole block on masks, as in OpenSSL, so
+the time doesn't show its length either: copying just the message would tell
+a valid one of a known length (TLS's 48 bytes) from implicit rejection's
+pseudo-random one.
 
 Key generation reveals only why discarded candidates were rejected (below the
 `√2` bound, too close to `p`, a small factor, `e | w - 1`, a Miller-Rabin
@@ -149,8 +161,8 @@ witness), and each is drawn independently. Miller-Rabin, GCD, LCM, division and
 
 #### Authentication verdicts
 
-AEAD tags, PKCS#7 padding, KW and KWP integrity checks, GMAC, KMAC, HMAC and CMAC
-tags stay `Choice`s until the final `Ok` or `Err`. On failure the output is
+AEAD tags, PKCS#7 padding, KW and KWP integrity checks, GMAC, KMAC, BLAKE2,
+HMAC and CMAC tags, and PBKDF2 and Argon2 hashes stay `Choice`s until the final `Ok` or `Err`. On failure the output is
 zeroed with a mask rather than a branch, and the expected tag is wiped. AEAD
 usage counters are charged from public lengths only, and a failed open is
 charged once its `Err` is returned.
@@ -188,22 +200,39 @@ Every call site is listed, per file, in `tools/declassify.allow`, and
 
 #### Machine-code verification
 
-`scripts/ct.sh` works on the machine code of `tools/ct-audit`, for eight
-configurations of opt-level, LTO, codegen units and target CPU, plus one with
-detection compiled out, one with overflow checks on, and a debug build
-(opt-level 0, overflow checks and debug assertions on). The debug build gets
-Valgrind only: unoptimised `core` keeps a `div` by a public constant and calls
-through vtables, which asm-audit rejects. Three AVX-512 targets (`x86-64-v4`,
-`sapphirerapids`, `znver5`) get asm-audit only, as Valgrind can't run AVX-512;
-so does `native` on a host that has it.
+`scripts/ct.sh` works on the machine code of `tools/ct-audit`, on x86-64 and
+AArch64 alike, for eight configurations of opt-level, LTO, codegen units and
+target CPU, plus one with detection compiled out, one with overflow checks on,
+and a debug build (opt-level 0, overflow checks and debug assertions on). The
+debug build gets Valgrind only: unoptimised `core` keeps a `div` by a public
+constant and calls through vtables, which asm-audit rejects. Fixed CPU targets
+add what `native` would on the machines glomar runs on: on x86-64, AVX2
+(`x86-64-v2`, `x86-64-v3`) and AVX-512 (`x86-64-v4`, `sapphirerapids`,
+`znver5`); on AArch64, SVE (`neoverse-v1`, `neoverse-v2`) and Apple's FP16
+and SHA-3 (`apple-m4`). Valgrind can't run AVX-512, so those targets get
+asm-audit only. A build beyond the baseline that stops Valgrind at an
+instruction it can't decode (Valgrind 3.22 lacks SVE, SHA-512 and SHA-3) gets
+asm-audit only too, and says so; on the baseline that fails the check.
 
-`tools/asm-audit.py` requires every function reachable from a secret-handling
-entry point to use only instructions in Intel's DOIT table, or a reviewed
-exception that the run prints (VEX forms of listed moves, `movbe`, `bzhi` for
-constant masks on BMI2; on AVX-512 targets, the byte permutes, dword compares,
-16-bit moves and field extracts whose listed counterparts it names). No
-gathers, which aren't listed and leak through Gather Data Sampling. Field,
-scalar, point and ladder kernels must be straight-line.
+`tools/asm-audit` requires every function reachable from a secret-handling
+entry point to use only data-independent-timing instructions: Intel's DOIT
+table on x86-64, Arm's `PSTATE.DIT` list (2026-09, SVE included) on AArch64.
+Anything else must be a reviewed exception, which every run prints:
+
+- x86-64: VEX forms of listed moves, `movbe`, `bzhi` for constant masks on
+  BMI2; on AVX-512 targets, the byte permutes, dword compares, 16-bit moves
+  and field extracts whose listed counterparts it names.
+- AArch64: `MOVI`, `ADR` and other instructions with no data operand; `FMOV`
+  between registers; reading and writing `PSTATE.DIT`; `MRS` and `MSR` of
+  `NZCV`, LLVM's spill of the carry flag in fiat-crypto's carry chains;
+  `FNEG` on 16-bit lanes, LLVM's XOR of each lane's top bit on FP16 targets;
+  and on SVE, the vector length, loop predicates and the `UDIV` of a loop's
+  length by the vector length, which the dataflow must prove is the divisor.
+  `getauxval` is the one call out of the binary besides `memcpy`, `memmove`
+  and `memset`; outlined atomics are callable only from the AEAD counters.
+
+No x86 gathers, which aren't listed and leak through Gather Data Sampling.
+Field, scalar, point and ladder kernels must be straight-line.
 
 It follows every call and jump, conditional ones included. An indirect one must
 resolve, by a dataflow over its function, to known functions or the function's
@@ -228,17 +257,13 @@ For RSA and ECC, the operations covered are the secret cores:
 
 These checks have limits:
 
-- They cover x86-64 only, with the toolchain they ran on, so rerun them after
-  every toolchain upgrade.
-- AArch64 machine code isn't checked against an instruction list: asm-audit
-  knows only Intel's DOIT table. `scripts/ct.sh` runs the Valgrind half there.
-  It uses the same constant-time constructions and runs for correctness on
-  `c8g` hardware and under Miri.
+- They cover x86-64 and AArch64 Linux, with the toolchain they ran on, so
+  rerun them after every toolchain upgrade.
 - Valgrind runs only the implementations the host CPU has (and Valgrind
   supports). The others (VAES, VPCLMULQDQ, AVX-512 and SHA-NI on the current
   machine) are linked into the runtime-dispatch builds, so asm-audit checks
   their instructions, and `scripts/miri.sh` checks them for correctness and
-  undefined behaviour. Valgrind never runs AVX-512 code.
+  undefined behaviour. Valgrind never runs AVX-512 or SVE code.
 - Intel's DOIT guarantees hold, on CPUs that enumerate DOITM
   (`IA32_ARCH_CAPABILITIES[12]`, Ice Lake and later), only while the OS sets
   `IA32_UARCH_MISC_CTL[DOITM]`. A library can't set it: Linux doesn't by
@@ -288,7 +313,18 @@ Everything hand-written on top of the proven arithmetic:
   implementation runs against RustCrypto and every Keccak tier against the
   portable code.
 - **HMAC, HKDF:** every hash against RustCrypto.
-- **AES and its modes:** RFC 7253 and 8452, ACVP, Wycheproof. Every AES, GHASH
+- **BLAKE2:** RFC 7693's examples and the BLAKE2 team's keyed and unkeyed
+  known answers for every message length to 255 bytes; RustCrypto, keyed and
+  not, at lengths from 1 to 64 bytes.
+- **Argon2:** RFC 9106 §5 for all three variants, with secret key and
+  associated data; RustCrypto on random parameters, inputs and tag lengths.
+- **SHA-1 collision detection:** both halves of `SHAttered` are caught (as
+  was `SHA-mbles`, checked once by hand: its vectors aren't licensed for
+  redistribution); random messages hash as `ring`'s SHA-1 and aren't. The
+  detector is generated from sha1collisiondetection's C by
+  `tools/sha1dc-gen.py`, one Rust line per C statement, and refuses any
+  construct outside the grammar it translates.
+- **AES and its modes:** RFC 7253 and 8452, ACVP, Wycheproof (EAX's included). Every AES, GHASH
   and POLYVAL implementation runs against RustCrypto, and every fused CTR, XEX
   and GCM kernel against the portable code.
 - **KWP, GMAC:** ACVP and Wycheproof, and RustCrypto for KWP.
@@ -372,16 +408,17 @@ offsets, for example, are defined below `2^32` blocks.
 Each AEAD key also counts sealed data and rejected forgeries, by length, and
 fails closed once an attacker's advantage could pass `2^-57`. The bounds come
 from draft-irtf-cfrg-aead-limits-13 (GCM, ChaCha20-Poly1305, CCM), RFC 8452 §9
-(GCM-SIV), and the OCB3 and SIV birthday bounds. A 4-byte CCM tag can't meet
+(GCM-SIV), the OCB3 and SIV birthday bounds, and EAX's (Bellare, Rogaway and
+Wagner, Corollary 6, counting each message's nonce). A 4-byte CCM tag can't meet
 that bound and gets `2^-20`, or 2048 failed opens. Seals are counted against
-the confidentiality bound alone. CCM, OCB, GCM-SIV and SIV's integrity bounds
+the confidentiality bound alone. CCM, OCB, EAX, GCM-SIV and SIV's integrity bounds
 also count failed opens' data, against a separate counter, so failed opens can
 only ever stop opens, and a key can still seal a rekey or a close. Counters
 live in the key, so a second key from the same bytes starts afresh.
 
 Those open limits can be used for denial of service: anyone who can inject
 messages can spend them, at 64 failed opens for 8-byte tags and 2048 for 4-byte
-ones, or about 128 GiB of forgeries for OCB (256 GiB for CCM, 512 GiB for
+ones, or about 128 GiB of forgeries for OCB and EAX (256 GiB for CCM, 512 GiB for
 GCM-SIV and SIV). Protocols that drop bad messages and keep the key must rekey
 before then.
 TLS over TCP closes on the first. `CCM_8` isn't in `glomar-rustls`'s default
@@ -391,7 +428,7 @@ suites and is never offered for QUIC.
 §8.3). Unauthenticated plaintext is never released.
 
 A repeated nonce reveals only message equality under GCM-SIV and SIV. For GCM,
-CCM and OCB it's catastrophic. Short tags (CCM's 4 and 8 bytes) weaken forgery
+CCM, OCB and EAX it's catastrophic. Short tags (CCM's 4 and 8 bytes) weaken forgery
 resistance, as their standards say.
 
 KMAC refuses tags under 32 bits (SP 800-185 §8.4.2). GMAC takes 96-bit nonces
@@ -403,28 +440,63 @@ authenticate first or risk a padding oracle. ECB reveals equal blocks.
 
 #### Randomness
 
-`rand::Drbg` is SP 800-90A `HMAC_DRBG` with SHA-512 at 256-bit strength, checked
-against NIST ACVP `hmacDRBG` vectors with and without prediction resistance.
+Every `Drbg`, and so `SystemRandom`, is a leaf of a DRBG tree after SP 800-90C
+§7, at a 256-bit security strength, and trusts neither the OS nor the CPU
+alone:
 
-Entropy is credited to the OS CSPRNG only: 512 bits plus a 256-bit nonce at
-instantiation (twice the minimum), and a 512-bit reseed before every request
-(prediction resistance), so a copied state (`fork`) doesn't repeat output.
+- **Root** (`src/rand/root.rs`): an RBG2(NP) construction (§5), SP 800-90A
+  `HMAC_DRBG` with SHA-512, instantiated once per process (with `std`) from 512
+  bits of the OS CSPRNG concatenated with 512 full-entropy bits of the jitter
+  source (§2.3, Method 2), a 256-bit OS nonce, and the cycle counter, ASLR
+  addresses and x86 CPUID identity as the personalization string. Each source
+  alone exceeds the 384 bits instantiation needs (3s/2, §5.2.1), so the root
+  stays secure while either does. Each request reseeds it from the OS first.
+- **Leaves** (`src/rand/drbg.rs`): AES-256 `CTR_DRBG` without a derivation
+  function, instantiated from 384 bits of root output (the caller's
+  personalization is that request's additional input), and reseeded with 384
+  OS bits before every request (prediction resistance), so a copied state
+  (`fork`) doesn't repeat output.
+- **Self-tests**: known-answer tests of both mechanisms through instantiate,
+  reseed and generate run before the root's first instantiation; both are also
+  checked against every NIST ACVP `hmacDRBG` and AES-256 `ctrDRBG` (no df)
+  vector, with and without prediction resistance.
 
-CPU-jitter samples, the cycle counter, ASLR addresses, the x86 CPUID identity
-and the caller's bytes form the personalization string, credited with **no**
-entropy. `scripts/jitter.sh` gathers the SP 800-90B data. On one quiet EC2
-instance of each type in November 2026, `ea_non_iid` and `ea_restart` passed on
-all four, with this min-entropy per 8-bit sample:
+The **jitter source** (`src/rand/jitter.rs`) times a random walk of 16384
+updates over 64 KiB with the cycle counter (x86 `RDTSC`, `AArch64`
+`CNTVCT_EL0`). Every raw sample passes SP 800-90B §4.4's repetition count
+(cutoff 121) and adaptive proportion (window 512, cutoff 477) tests at
+α = 2^-30, computed without branching on the samples. Each output restarts
+the tests and releases nothing until all its samples pass, so its first 1024
+are the start-up test and every output is an on-demand test (§4.3). SHA-512, a
+vetted conditioning function, compresses 2304 samples credited 1/4 bit each,
+576 bits, into 512 full-entropy bits (90C §2.6, item 11). A failure fails the
+call and the next call starts over; a counter that barely varies fails every
+time, and then the default source returns errors (`--cfg glomar_rng="os"`
+opts out). Targets without a counter seed the root from the OS alone.
 
-| Instance | Min-entropy | |
-|---|---|---|
-| `c8a.large` | 0.98 | EPYC 9R45, whose TSC moves in steps of 26 |
-| `c8i.large` | 4.22 | |
-| `c8g.large` | 4.32 | |
-| `c7i.large` | 4.78 | |
+`scripts/jitter.sh` measures the source: 1 000 000 samples for `ea_non_iid`,
+1000 restarts of 1000 samples for `ea_restart` at H_I = min(estimate, 1/4)
+(§3.1.3), and 1000 whole outputs, which must all pass. On one EC2 instance
+of each type, November 2026, min-entropy per 8-bit sample against the walk
+length (production: 16384):
 
-These figures describe those setups only, and a hypervisor can control the
-counter, so they justify no entropy credit.
+| Instance | CPU | 4096 | 8192 | 16384 | Restart test | Output, median | Health failures |
+|---|---|---|---|---|---|---|---|
+| `c8a.large` | EPYC 9R45 | 0.28 | 0.40 | 0.76 | pass | 38 ms¹ | 0 / 1000 |
+| `c7a.large` | EPYC 9R14 | 0.76 | 1.12 | 1.57 | pass | 48 ms¹ | 0 / 1000 |
+| `c8i.large` | Xeon 6975P-C | 3.09 | 3.71 | 4.51 | pass | 62 ms | 0 / 1000 |
+| `c7i.large` | Xeon 8488C | 3.26 | 3.34 | 4.33 | pass | 75 ms | 0 / 1000 |
+| `c8g.large` | Neoverse-V2 | 3.08 | 2.60 | 3.18 | pass | 43 ms | 0 / 1000 |
+
+¹ Measured at the earlier 1/3-bit credit (1728 samples); 2304 take a third
+longer.
+
+AMD is the hard case: EPYC 9R45's TSC moves in steps of 26, and shorter walks
+fall below the credit. Its restart rows also vary: in the worst of 1000
+process starts the most common symbol took 66% of samples (about 0.6 bits),
+which failed `ea_restart`'s sanity check at the estimator's 0.76 and is why
+the credit is 1/4, not 1/3. These figures describe those setups only, and a
+hypervisor controls the counter, so the OS source is kept alongside.
 
 ### Supply chain
 
@@ -434,7 +506,9 @@ the opt-in `wasm-js` feature on `wasm32-unknown-unknown`.
 fiat-crypto is vendored from a pinned commit, hash-checked by `scripts/check.sh`
 and reproducible with `tools/vendor.sh --check`. It's transformed twice:
 reason-less attribute lines are deleted, and its arithmetic is made wrapping
-(see [Proven](#proven)).
+(see [Proven](#proven)). sha1collisiondetection's disturbance vectors and
+unavoidable-condition check are generated into Rust from its pinned
+`lib/ubc_check.c` the same way.
 
 Oracle crates are dev- and fuzz-only and never ship.
 
@@ -495,10 +569,11 @@ is left anywhere in the stack under the caller or in the vector registers.
 | Operations | Wipe |
 |---|---|
 | A context's key setup and update, Poly1305, SipHash, key wrapping, QUIC header protection | 4 KiB |
-| AES-GCM, CCM, OCB and SIV, `cipher` but XTS, CMAC, GMAC | 7 KiB |
-| HMAC, KMAC, ChaCha20, XTS, Elligator 2 | 8 KiB |
+| Random bytes from a DRBG already instantiated | 6 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC | 7 KiB |
+| HMAC, KMAC, BLAKE2, ChaCha20, XTS, Elligator 2 | 8 KiB |
 | ChaCha20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
-| Key setup, loading, export and derivation, random bytes | 24 KiB |
+| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation | 24 KiB |
 | Classical private-key operations | 32 KiB |
 
 A short message pays most for this, as a wipe costs the same whatever the
@@ -531,10 +606,18 @@ M3 and later it does.
 Intel's DOIT list (2026-02-23) doesn't include `VSHA512RNDS2`, `VSHA512MSG1` or
 `VSHA512MSG2`. Nothing is known to leak, but Intel makes no promise either.
 
+Arm's DIT list (2026-09) doesn't include `MRS` and `MSR` of `NZCV`, `FMOV`
+between registers, `FNEG`, or SVE's `LASTB`, `LASTA` and `SPLICE`, all of
+which LLVM emits on secrets (flag spills in carry chains; 16-bit sign flips
+on FP16 targets; vectorised loops on SVE targets). They move or select bits
+and are fixed latency in Arm's Neoverse V1 and V2 Software Optimization
+Guides, but Arm makes no promise either.
+
 ### AArch64
 
-It uses the same constant-time constructions. Hardware tiers are tested by
-`scripts/check.sh` on `c8g` hardware, and under Miri.
+It uses the same constant-time constructions, and `scripts/ct.sh` checks its
+machine code as on x86-64. Hardware tiers are tested by `scripts/check.sh`
+and `scripts/ct.sh` on `c8g` hardware (Graviton4), and under Miri.
 `PSTATE.DIT` is set for every operation on secrets where the CPU has `FEAT_DIT` (Linux and Android:
 `HWCAP_DIT`; Apple: `hw.optional.arm.FEAT_DIT`, every Apple silicon Mac), and
 the caller's value is restored. It's not set on Windows or the BSDs.
@@ -542,7 +625,7 @@ the caller's value is restored. It's not set on Windows or the BSDs.
 ### Other targets
 
 Other inline-asm targets run the portable code (32-bit x86 shares the SIMD
-code). Constant time is checked only on x86-64.
+code). Constant time is checked only on x86-64 and AArch64.
 
 Targets without stable inline asm (WebAssembly, PowerPC, MIPS, SPARC, …) fall
 back to volatile accesses: a volatile read in place of the empty `asm!`, whose
@@ -560,5 +643,3 @@ Rust-side barrier reaches. **Treat constant time as absent there.**
 - Speculative execution
 - Frequency side channels (Hertzbleed)
 - A compromised OS or kernel CSPRNG
-- Quantum adversaries against the classical algorithms (ML-KEM, ML-DSA and
-  SLH-DSA are designed against them)

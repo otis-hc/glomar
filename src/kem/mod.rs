@@ -65,6 +65,17 @@ use ntru_prime::NtruPrime;
 use scheme::{AnyDecapsulationKey, AnyEncapsulationKey, Decapsulate, Encapsulate, Kem, Scheme};
 use x_wing::XWing;
 
+/// [`scrubbed`] as deep as `scheme`'s encapsulation and decapsulation go:
+/// NTRU Prime's reach further than ML-KEM's and its hybrids'.
+fn op_scrubbed<R>(scheme: Scheme, f: impl FnOnce() -> R) -> R {
+    match scheme {
+        Scheme::MlKem(_) | Scheme::XWing(_) | Scheme::MlKemEcdh(_) => {
+            scrubbed::<{ stack::ML_KEM_OP }, _>(f)
+        }
+        Scheme::NtruPrime(_) => scrubbed::<{ stack::PQ_OP }, _>(f),
+    }
+}
+
 /// The algorithms, one per line: each `pub const`, its [`AlgorithmId`]
 /// variant, and its place in [`ALL`], from which the API's buffers are
 /// sized.
@@ -267,10 +278,9 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// checks the length only).
     pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
         scrubbed::<{ stack::KEM_KEY }, _>(|| {
-            let dit = crate::platform::dit::enable();
-            Ok(Self {
-                algorithm: alg,
-                key: alg.scheme.decapsulation_key(bytes, &dit)?,
+            Self::build(alg, |key| {
+                let dit = crate::platform::dit::enable();
+                alg.scheme.decapsulation_key(bytes, &mut key.key, &dit)
             })
         })
     }
@@ -283,11 +293,13 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(alg: &'static Algorithm<Id>) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEM_KEY }, _>(|| {
-            let mut buffer = [0; MAX_SEED_LEN];
-            let seed = buffer.get_mut(..alg.seed_len()).ok_or(Unspecified)?;
-            let key = crate::rand::fill(seed).and_then(|()| Ok(Self::expand(alg, seed)?));
-            buffer.zeroize();
-            key
+            Self::build(alg, |key| {
+                let mut buffer = [0; MAX_SEED_LEN];
+                let seed = buffer.get_mut(..alg.seed_len()).ok_or(Unspecified)?;
+                let filled = crate::rand::fill(seed).and_then(|()| Ok(key.fill(seed)?));
+                buffer.zeroize();
+                filled
+            })
         })
     }
 
@@ -327,11 +339,32 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
 
     /// Key generation from a seed of the right length.
     pub(crate) fn expand(alg: &'static Algorithm<Id>, seed: &[u8]) -> Result<Self, KeyRejected> {
-        let dit = crate::platform::dit::enable();
-        Ok(Self {
+        Self::build(alg, |key| key.fill(seed))
+    }
+
+    /// A zeroed key of `alg` filled in by `fill`, built in the result it is
+    /// returned in: each move of a key copies kilobytes, left on the stack.
+    /// A failed key is dropped, so wiped.
+    fn build<E>(
+        alg: &'static Algorithm<Id>,
+        fill: impl FnOnce(&mut Self) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut built = Ok(Self {
             algorithm: alg,
-            key: alg.scheme.keygen(seed, &dit)?,
-        })
+            key: alg.scheme.empty_key(),
+        });
+        if let Ok(key) = &mut built
+            && let Err(err) = fill(key)
+        {
+            built = Err(err);
+        }
+        built
+    }
+
+    /// Key generation from `seed` into a key from [`Self::build`].
+    fn fill(&mut self, seed: &[u8]) -> Result<(), KeyRejected> {
+        let dit = crate::platform::dit::enable();
+        self.algorithm.scheme.keygen(seed, &mut self.key, &dit)
     }
 
     /// The algorithm of this key.
@@ -391,7 +424,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         if ct.len() != self.algorithm.scheme.lengths().ct {
             return Err(Unspecified);
         }
-        scrubbed::<{ stack::PQ_OP }, _>(|| {
+        op_scrubbed(self.algorithm.scheme, || {
             let dit = crate::platform::dit::enable();
             self.key
                 .decapsulate(ct, &dit)
@@ -455,7 +488,7 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     /// probability below `2^-128`) a NIST-curve hybrid rejects every
     /// scalar candidate.
     pub fn encapsulate(&self) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
-        scrubbed::<{ stack::PQ_OP }, _>(|| {
+        op_scrubbed(self.algorithm.scheme, || {
             let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
             let len = self.algorithm.scheme.lengths().encapsulation_seed;
             let seed = buffer.get_mut(..len).ok_or(Unspecified)?;

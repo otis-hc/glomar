@@ -17,7 +17,7 @@ pub(crate) fn hex_array<const N: usize>(s: &str) -> [u8; N] {
     hex(s).try_into().unwrap()
 }
 
-fn load(path: &str) -> Value {
+pub(crate) fn load(path: &str) -> Value {
     let full = String::from(env!("CARGO_MANIFEST_DIR")) + "/vectors/" + path;
     let text = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"));
     serde_json::from_str(&text).unwrap()

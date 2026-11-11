@@ -5,11 +5,13 @@
 //! With the `zlib` feature, every other suite is compressed with
 //! `zlib@openssh.com`, the one OpenSSH still offers.
 //!
-//! Skipped when the binaries are missing. `sshd` is found under
-//! `$GLOMAR_SSHD_ROOT` (default `/`), as `usr/sbin/sshd` beside
-//! `usr/lib/openssh/sshd-session` and `sshd-auth`, and its libraries
-//! under `usr/lib/x86_64-linux-gnu`, so an extracted package works without
-//! installing it.
+//! Skipped when the binaries are missing, and suites the local OpenSSH
+//! lacks (`ssh -Q`; 9.6 has no ML-KEM) are skipped too. `sshd` is found
+//! under `$GLOMAR_SSHD_ROOT` (default `/`), as `usr/sbin/sshd` beside
+//! `usr/lib/openssh/sshd-session` and `sshd-auth`, and its libraries under
+//! `usr/lib/<arch>-linux-gnu`, so an extracted package works without
+//! installing it. `ssh -Q` is asked of `usr/bin/ssh` there, else of
+//! `/usr/bin/ssh`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -114,6 +116,32 @@ impl Drop for TempDir {
 
 fn binary(path: &Path) -> Option<PathBuf> {
     path.is_file().then(|| path.to_path_buf())
+}
+
+/// Whether `ssh`'s release implements every algorithm of `suite`.
+fn supported(ssh: &Path, &(kex, cipher, mac, host_key): &(&str, &str, &str, &str)) -> bool {
+    let query = |what: &str| {
+        let output = std::process::Command::new(ssh)
+            .args(["-Q", what])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    [
+        ("kex", kex),
+        ("cipher", cipher),
+        ("mac", mac),
+        ("key-sig", host_key),
+    ]
+    .iter()
+    .all(|&(what, name)| query(what).lines().any(|line| line == name))
+}
+
+/// A hung peer fails the test instead of stalling it.
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(120), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: no progress in 120 s"))
 }
 
 fn write_private(path: &Path, key: &PrivateKey) {
@@ -287,6 +315,14 @@ fn pkcs8_with_openssl() {
         );
         std::fs::set_permissions(&plain, std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .unwrap();
+        // OpenSSH before 10.0 reads no PKCS#8 Ed25519 key.
+        let readable = std::process::Command::new(&keygen)
+            .args(["-y", "-P", "", "-f", plain_path])
+            .output()
+            .unwrap();
+        if !readable.status.success() {
+            continue;
+        }
         let expected = derive(&plain, "");
         let pass_arg = format!("pass:{password}");
         let encrypted = run(
@@ -445,7 +481,11 @@ fn openssh_client_against_glomar_server() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
 
-        for (i, &(kex, cipher, mac, host_key)) in SUITES.iter().enumerate() {
+        for (i, suite) in SUITES.iter().enumerate() {
+            if !supported(&ssh, suite) {
+                continue;
+            }
+            let &(kex, cipher, mac, host_key) = suite;
             let compressed = compressed(i);
             let payload = random_bytes(rand::random_range(1..300_000));
             let options = [
@@ -482,7 +522,7 @@ fn openssh_client_against_glomar_server() {
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let (stream, _) = listener.accept().await.unwrap();
+            let (stream, _) = within(kex, listener.accept()).await.unwrap();
             let echo = Echo {
                 user_key: user.public_key().clone(),
                 received: 0,
@@ -495,7 +535,7 @@ fn openssh_client_against_glomar_server() {
             let feeder = tokio::spawn(async move {
                 stdin.write_all(&sent).await.unwrap();
             });
-            let output = child.wait_with_output().await.unwrap();
+            let output = within(kex, child.wait_with_output()).await.unwrap();
             feeder.await.unwrap();
             let suite = format!(
                 "{kex} {cipher} {mac} {host_key} compressed={compressed}: {}",
@@ -560,19 +600,17 @@ fn write_sshd_config(
     let authorized = dir.join("authorized_keys");
     std::fs::write(&authorized, user.to_openssh().unwrap() + "\n").unwrap();
     writeln!(config, "AuthorizedKeysFile {}", authorized.display()).unwrap();
+    // OpenSSH 9.8 split off `sshd-session`, and 10.0 `sshd-auth`; older
+    // releases reject the options.
     let libexec = root.join("usr/lib/openssh");
-    writeln!(
-        config,
-        "SshdSessionPath {}",
-        libexec.join("sshd-session").display()
-    )
-    .unwrap();
-    writeln!(
-        config,
-        "SshdAuthPath {}",
-        libexec.join("sshd-auth").display()
-    )
-    .unwrap();
+    for (option, file) in [
+        ("SshdSessionPath", "sshd-session"),
+        ("SshdAuthPath", "sshd-auth"),
+    ] {
+        if libexec.join(file).is_file() {
+            writeln!(config, "{option} {}", libexec.join(file).display()).unwrap();
+        }
+    }
     config += "StrictModes no\nPidFile none\nUsePAM no\nLogLevel ERROR\nKexAlgorithms +ecdh-sha2-nistp521\n";
     let path = dir.join("sshd_config");
     std::fs::write(&path, config).unwrap();
@@ -614,6 +652,12 @@ fn glomar_client_against_openssh_sshd() {
         };
         let root = std::fs::canonicalize(root).unwrap();
         let sshd = std::fs::canonicalize(sshd).unwrap();
+        let Some(ssh) =
+            binary(&root.join("usr/bin/ssh")).or_else(|| binary(Path::new("/usr/bin/ssh")))
+        else {
+            return;
+        };
+        let libraries = root.join(format!("usr/lib/{}-linux-gnu", std::env::consts::ARCH));
         let user_name = std::env::var("USER").unwrap();
 
         // `sshd` reads our Ed25519 and RSA host keys and ssh-keygen's ECDSA.
@@ -628,7 +672,11 @@ fn glomar_client_against_openssh_sshd() {
         let user = Arc::new(PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap());
         let config_path = write_sshd_config(&dir.0, &root, &host_keys, user.public_key());
 
-        for (i, &(kex_name, cipher_name, mac_name, host_key)) in SUITES.iter().enumerate() {
+        for (i, suite) in SUITES.iter().enumerate() {
+            if !supported(&ssh, suite) {
+                continue;
+            }
+            let &(kex_name, cipher_name, mac_name, host_key) = suite;
             let compressed = compressed(i);
             let host_alg = Algorithm::new(host_key).unwrap();
             let expected_host = host_keys
@@ -643,27 +691,13 @@ fn glomar_client_against_openssh_sshd() {
                 .arg("-E")
                 .arg(dir.0.join("sshd.log"))
                 // For an extracted package's libraries.
-                .env("LD_LIBRARY_PATH", root.join("usr/lib/x86_64-linux-gnu"))
+                .env("LD_LIBRARY_PATH", &libraries)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
             let stream = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
-            let config = Arc::new(client::Config {
-                preferred: Preferred {
-                    kex: vec![kex::Name::try_from(kex_name).unwrap()].into(),
-                    key: vec![host_alg].into(),
-                    cipher: vec![cipher::Name::try_from(cipher_name).unwrap()].into(),
-                    mac: vec![mac::Name::try_from(mac_name).unwrap()].into(),
-                    compression: if compressed {
-                        Preferred::COMPRESSED.compression
-                    } else {
-                        Preferred::DEFAULT.compression
-                    },
-                    ..Preferred::default()
-                },
-                ..Default::default()
-            });
+            let config = client_config(suite, host_alg, compressed);
             let suite = format!("{kex_name} {cipher_name} {mac_name} {host_key} {compressed}");
             let handler = Trusting {
                 host_key: expected_host,
@@ -673,13 +707,14 @@ fn glomar_client_against_openssh_sshd() {
                     Compression::None
                 },
             };
-            let mut session = match client::connect_stream(config, stream, handler).await {
-                Ok(session) => session,
-                Err(e) => panic!(
-                    "{suite}: {e}\n{}",
-                    std::fs::read_to_string(dir.0.join("sshd.log")).unwrap_or_default()
-                ),
-            };
+            let mut session =
+                match within(&suite, client::connect_stream(config, stream, handler)).await {
+                    Ok(session) => session,
+                    Err(e) => panic!(
+                        "{suite}: {e}\n{}",
+                        std::fs::read_to_string(dir.0.join("sshd.log")).unwrap_or_default()
+                    ),
+                };
             let hash = session.best_supported_rsa_hash().await.unwrap();
             assert_eq!(hash, Some(Some(HashAlg::Sha512)), "{suite}");
             let auth = session
@@ -691,7 +726,7 @@ fn glomar_client_against_openssh_sshd() {
             let channel = session.channel_open_session().await.unwrap();
             channel.exec(true, "cat; exit 7").await.unwrap();
             let payload = random_bytes(rand::random_range(1..300_000));
-            let (echoed, exit) = round_trip(channel, payload.clone()).await;
+            let (echoed, exit) = within(&suite, round_trip(channel, payload.clone())).await;
             assert!(echoed == payload, "{suite}");
             assert_eq!(exit, Some(7), "{suite}");
             session
@@ -702,6 +737,30 @@ fn glomar_client_against_openssh_sshd() {
             child.wait().await.unwrap();
         }
     });
+}
+
+/// A client offering only `suite`'s algorithms, with `host_alg` its
+/// host key's.
+fn client_config(
+    &(kex_name, cipher_name, mac_name, _): &(&str, &str, &str, &str),
+    host_alg: Algorithm,
+    compressed: bool,
+) -> Arc<client::Config> {
+    Arc::new(client::Config {
+        preferred: Preferred {
+            kex: vec![kex::Name::try_from(kex_name).unwrap()].into(),
+            key: vec![host_alg].into(),
+            cipher: vec![cipher::Name::try_from(cipher_name).unwrap()].into(),
+            mac: vec![mac::Name::try_from(mac_name).unwrap()].into(),
+            compression: if compressed {
+                Preferred::COMPRESSED.compression
+            } else {
+                Preferred::DEFAULT.compression
+            },
+            ..Preferred::default()
+        },
+        ..Default::default()
+    })
 }
 
 fn runtime() -> tokio::runtime::Runtime {

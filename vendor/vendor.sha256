@@ -16,3 +16,5 @@ d432ad50238842cd952a8b9e2e3c57355ac6b0488889b8fba48e607b6f19bd6f  ./fiat-crypto/
 02e12ae36fb28becc3599811194d692887e538ce47af8a05df8377f2f6b0bac5  ./fiat-crypto/poly1305_64.rs
 34841a6e3b164de138229f30c5eb2726e73d76f0d064c9dbc59c15543fd4dfb2  ./fiat-crypto/secp256k1_montgomery_64.rs
 2545c653b3e79d950caf588d279ee879eba5cf26d368cc795a8ab05998feac31  ./fiat-crypto/secp256k1_montgomery_scalar_64.rs
+9daac99c665ddc38fde6d7c91b9173c112d5e6c6e7e5f7d8bb8747c630efc83d  ./sha1dc/LICENSE.txt
+8821aaebe09000fdc742e735d90c25609e7ff0263ff2b56c31e4a6ed263ef879  ./sha1dc/ubc_check.rs

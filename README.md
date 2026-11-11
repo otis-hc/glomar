@@ -66,8 +66,7 @@ Even with no hand-written assembly, performance stays close to `aws-lc-rs`.
 
 Compared with RustCrypto, you get one crate instead of one per algorithm, it's
 faster in most cases, and constant time is checked rather than left to each
-crate. RustCrypto's `rsa`, for one, has had the Marvin timing attack open since
-2023 ([RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)).
+crate.
 
 [SECURITY.md](https://docs.rs/crate/glomar/latest/source/SECURITY.md) says
 exactly what is guaranteed, what is best effort and what is out of scope. Read
@@ -77,11 +76,11 @@ it before depending on this crate.
 
 | Module | What's in it |
 |---|---|
-| [`aead`](https://docs.rs/glomar/latest/glomar/aead/) | AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, ChaCha20-Poly1305, XChaCha20-Poly1305, QUIC header protection, OpenSSH's ChaCha20-Poly1305 |
+| [`aead`](https://docs.rs/glomar/latest/glomar/aead/) | AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, AES-EAX, ChaCha20-Poly1305, XChaCha20-Poly1305, QUIC header protection, OpenSSH's ChaCha20-Poly1305 |
 | [`cipher`](https://docs.rs/glomar/latest/glomar/cipher/), [`chacha`](https://docs.rs/glomar/latest/glomar/chacha/) | AES in CTR, CFB, CBC, ECB and XTS; raw ChaCha20 and XChaCha20 |
-| [`digest`](https://docs.rs/glomar/latest/glomar/digest/) | SHA-1, SHA-2, SHA-3, SHAKE, cSHAKE, TurboSHAKE |
+| [`digest`](https://docs.rs/glomar/latest/glomar/digest/), [`blake2`](https://docs.rs/glomar/latest/glomar/blake2/) | SHA-1 (also with Git's collision detection), SHA-2, SHA-3, SHAKE, cSHAKE, TurboSHAKE, BLAKE2b and BLAKE2s (keyed too) |
 | [`hmac`](https://docs.rs/glomar/latest/glomar/hmac/), [`cmac`](https://docs.rs/glomar/latest/glomar/cmac/), [`gmac`](https://docs.rs/glomar/latest/glomar/gmac/), [`kmac`](https://docs.rs/glomar/latest/glomar/kmac/), [`poly1305`](https://docs.rs/glomar/latest/glomar/poly1305/), [`siphash`](https://docs.rs/glomar/latest/glomar/siphash/) | The MACs and PRF they're named after |
-| [`hkdf`](https://docs.rs/glomar/latest/glomar/hkdf/), [`pbkdf2`](https://docs.rs/glomar/latest/glomar/pbkdf2/), [`kdf`](https://docs.rs/glomar/latest/glomar/kdf/), [`tls_prf`](https://docs.rs/glomar/latest/glomar/tls_prf/) | HKDF, PBKDF2, SP 800-108 and SP 800-56C KDFs, the TLS 1.2 PRF |
+| [`hkdf`](https://docs.rs/glomar/latest/glomar/hkdf/), [`pbkdf2`](https://docs.rs/glomar/latest/glomar/pbkdf2/), [`argon2`](https://docs.rs/glomar/latest/glomar/argon2/), [`kdf`](https://docs.rs/glomar/latest/glomar/kdf/), [`tls_prf`](https://docs.rs/glomar/latest/glomar/tls_prf/) | HKDF, PBKDF2, Argon2d/i/id, SP 800-108 and SP 800-56C KDFs, the TLS 1.2 PRF |
 | [`key_wrap`](https://docs.rs/glomar/latest/glomar/key_wrap/) | AES-KW, AES-KWP |
 | [`agreement`](https://docs.rs/glomar/latest/glomar/agreement/) | X25519, X448, ECDH on P-256, P-384, P-521 and secp256k1 |
 | [`elligator2`](https://docs.rs/glomar/latest/glomar/elligator2/) | Elligator 2 map and inverse for X25519 public keys |

@@ -7,17 +7,22 @@
 //! | Build | Default | Override, in the final binary only |
 //! |---|---|---|
 //! | `std` | Per-thread [`Drbg`], reseeded from the OS before every request | `--cfg glomar_rng="os"`: the OS CSPRNG directly |
-//! | `no_std` | The OS CSPRNG directly | `--cfg glomar_rng="drbg"`: a fresh [`Drbg`] per call, slower since each collects about 5-8 ms of CPU jitter |
+//! | `no_std` | The OS CSPRNG directly | `--cfg glomar_rng="drbg"`: a fresh [`Drbg`] per call, far slower since each collects tens of milliseconds of CPU jitter |
 //!
-//! [`Drbg`] is SP 800-90A `HMAC_DRBG` with SHA-512 and prediction
-//! resistance, over-seeded from the OS and personalized with zero-credit
-//! CPU jitter, machine identifiers and the caller's bytes
-//! ([`Drbg::with_personalization`]).
+//! [`Drbg`] is a DRBG tree after SP 800-90C §7. Its root is an RBG2(NP)
+//! construction: SP 800-90A `HMAC_DRBG` with SHA-512, seeded from the OS
+//! CSPRNG and from a CPU-jitter entropy source with SP 800-90B health tests
+//! and SHA-512 conditioning, each alone enough for the 256-bit strength.
+//! Each [`Drbg`] is an AES-256 `CTR_DRBG` seeded from the root, so the
+//! jitter is collected once per process. Known-answer tests of both
+//! mechanisms run before first use.
 //!
 //! The OS CSPRNG is `getrandom`'s. Where there is none
 //! (`wasm32-unknown-unknown`, bare metal), enable the `wasm-js` feature for
 //! Web Crypto or register a
 //! [custom backend](https://docs.rs/getrandom/latest/getrandom/#custom-backend).
+//! The jitter source needs a cycle counter (x86, x86-64, `AArch64`);
+//! elsewhere the root is seeded from the OS alone.
 //!
 //! # Example
 //!
@@ -36,9 +41,12 @@ use crate::error::Unspecified;
 use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 
+pub(crate) mod ctr_drbg;
 mod drbg;
 pub(crate) mod hmac_drbg;
 pub(crate) mod jitter;
+mod root;
+mod self_test;
 
 pub use drbg::Drbg;
 
@@ -55,10 +63,11 @@ pub trait SecureRandom: sealed::SecureRandom {
     fn fill(&self, dest: &mut [u8]) -> Result<(), Unspecified>;
 }
 
-/// Scrubbed: the output is usually a key.
+/// Scrubbed: the output is usually a key. Instantiating a [`Drbg`] on first
+/// use scrubs deeper on its own.
 impl<T: sealed::SecureRandom> SecureRandom for T {
     fn fill(&self, dest: &mut [u8]) -> Result<(), Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| self.fill_impl(dest))
+        scrubbed::<{ stack::RANDOM }, _>(|| self.fill_impl(dest))
     }
 }
 

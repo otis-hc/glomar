@@ -21,6 +21,7 @@ pub(super) mod bits {
     pub(in crate::platform::cpu) const SHA512: u32 = 1 << 11;
     pub(in crate::platform::cpu) const BMI1: u32 = 1 << 12;
     pub(in crate::platform::cpu) const BMI2: u32 = 1 << 13;
+    pub(in crate::platform::cpu) const AVX512VL: u32 = 1 << 14;
 }
 
 /// `AT_HWCAP` bits (Linux `arch/arm64/include/uapi/asm/hwcap.h`), grouped
@@ -48,6 +49,7 @@ macro_rules! feature_bit {
     (x86 "avx2") => { $crate::platform::cpu::detect::bits::AVX2 };
     (x86 "avx512f") => { $crate::platform::cpu::detect::bits::AVX512F };
     (x86 "avx512bw") => { $crate::platform::cpu::detect::bits::AVX512BW };
+    (x86 "avx512vl") => { $crate::platform::cpu::detect::bits::AVX512VL };
     (x86 "vaes") => { $crate::platform::cpu::detect::bits::VAES };
     (x86 "vpclmulqdq") => { $crate::platform::cpu::detect::bits::VPCLMULQDQ };
     (x86 "sha") => { $crate::platform::cpu::detect::bits::SHA };
@@ -119,8 +121,8 @@ pub(super) fn detected(bits: u32) -> bool {
 ))]
 mod runtime {
     use super::bits::{
-        AES, AVX, AVX2, AVX512BW, AVX512F, BMI1, BMI2, PCLMULQDQ, SHA, SHA512, SSE41, SSSE3, VAES,
-        VPCLMULQDQ,
+        AES, AVX, AVX2, AVX512BW, AVX512F, AVX512VL, BMI1, BMI2, PCLMULQDQ, SHA, SHA512, SSE41,
+        SSSE3, VAES, VPCLMULQDQ,
     };
 
     const DETECTED: u32 = 1 << 31;
@@ -197,6 +199,7 @@ mod runtime {
             (avx2, AVX2),
             (avx512f, AVX512F),
             (avx512f && bit(leaf7.ebx, 30), AVX512BW),
+            (avx512f && bit(leaf7.ebx, 31), AVX512VL),
             (avx2 && aes && bit(leaf7.ecx, 9), VAES),
             (avx && pclmulqdq && bit(leaf7.ecx, 10), VPCLMULQDQ),
             (sse2 && bit(leaf7.ebx, 29), SHA),

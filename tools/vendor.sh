@@ -34,6 +34,12 @@ TURBOSHAKE=rfc9861
 TURBOSHAKE_SHA256=ce6d2bc42c4f69e435fec1c3f237e100181c35c188fc672736c92d764e65899d
 # Elligator 2 map and inverse vectors, from Monocypher's test suite.
 MONOCYPHER_COMMIT=ee7f34bee15e8fd29846f81d46debfaf7899827e
+# The BLAKE2 team's known answers; only BLAKE2b's and BLAKE2s's are kept.
+BLAKE2_COMMIT=ed1974ea83433eba7b2d95c5dcd9ac33cb847913
+# SHA-1 collision detection: tools/sha1dc-gen.py turns lib/ubc_check.c into
+# Rust, and the first 320 bytes of SHAttered's PDFs (its colliding blocks)
+# are the test vectors.
+SHA1DC_COMMIT=a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988
 
 FIAT_FILES=(
     curve25519_64 curve25519_scalar_64 p448_solinas_64
@@ -64,7 +70,7 @@ WYCHEPROOF_FILES=(
     hmac_sha1_test hmac_sha224_test hmac_sha256_test hmac_sha384_test hmac_sha512_test
     hmac_sha3_224_test hmac_sha3_256_test hmac_sha3_384_test hmac_sha3_512_test
     hkdf_sha1_test hkdf_sha256_test hkdf_sha384_test hkdf_sha512_test
-    aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_cmac_test
+    aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_eax_test aes_cmac_test
     aes_cbc_pkcs5_test aes_xts_test aes_wrap_test aes_kwp_test aes_gmac_test
     kmac128_no_customization_test kmac256_no_customization_test
     chacha20_poly1305_test xchacha20_poly1305_test
@@ -92,7 +98,7 @@ ACVP_DIRS=(
     RSA-DecryptionPrimitive-Sp800-56Br2
     HMAC-SHA-1-2.0 HMAC-SHA2-224-2.0 HMAC-SHA2-256-2.0 HMAC-SHA2-384-2.0 HMAC-SHA2-512-2.0
     HMAC-SHA3-224-2.0 HMAC-SHA3-256-2.0 HMAC-SHA3-384-2.0 HMAC-SHA3-512-2.0
-    KDA-HKDF-Sp800-56Cr2 hmacDRBG-1.0
+    KDA-HKDF-Sp800-56Cr2 hmacDRBG-1.0 ctrDRBG-1.0
     ECDSA-KeyGen-FIPS186-5 ECDSA-KeyVer-FIPS186-5 ECDSA-SigGen-FIPS186-5 ECDSA-SigVer-FIPS186-5
     ML-KEM-keyGen-FIPS203 ML-KEM-encapDecap-FIPS203
     ML-DSA-keyGen-FIPS204 ML-DSA-sigGen-FIPS204 ML-DSA-sigVer-FIPS204
@@ -114,7 +120,7 @@ fetch() {
 }
 
 out="$work/out"
-mkdir -p "$out"/vendor/fiat-crypto "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq}
+mkdir -p "$out"/vendor/{fiat-crypto,sha1dc} "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq,blake2,sha1dc}
 
 : "${FIAT_GENERATOR:?set it to standalone-sid.zip from https://github.com/mit-plv/fiat-crypto/actions/runs/$FIAT_RUN}"
 echo "$FIAT_GENERATOR_SHA256  $FIAT_GENERATOR" | sha256sum --quiet -c
@@ -162,6 +168,16 @@ done
 for f in "${FIAT_LICENSES[@]}"; do
     cp "$work/src/fiat/$f" "$out/vendor/fiat-crypto/"
 done
+
+fetch cr-marcstevens/sha1collisiondetection "$SHA1DC_COMMIT" sha1dc \
+    /lib/ubc_check.c /LICENSE.txt /test/shattered-1.pdf /test/shattered-2.pdf
+(cd "$work/src" && sha256sum sha1dc/lib/ubc_check.c) >>"$out/vendor/UPSTREAM.sha256"
+python3 -I tools/sha1dc-gen.py "$work/src/sha1dc/lib/ubc_check.c" "$out/vendor/sha1dc/ubc_check.rs"
+cp "$work/src/sha1dc/LICENSE.txt" "$out/vendor/sha1dc/"
+for i in 1 2; do
+    head -c 320 "$work/src/sha1dc/test/shattered-$i.pdf" >"$out/vectors/sha1dc/shattered-$i.prefix"
+done
+cp "$work/src/sha1dc/LICENSE.txt" "$out/vectors/sha1dc/"
 
 fetch C2SP/wycheproof "$WYCHEPROOF_COMMIT" wycheproof \
     $(printf "/testvectors_v1/%s.json " "${WYCHEPROOF_FILES[@]}") '/LICENSE'
@@ -236,6 +252,15 @@ fetch LoupVaillant/Monocypher "$MONOCYPHER_COMMIT" monocypher \
 mkdir -p "$out/vectors/monocypher"
 cp "$work/src/monocypher"/{tests/gen/vectors/elligator_dir,tests/gen/vectors/elligator_inv,LICENCE.md} \
     "$out/vectors/monocypher/"
+
+fetch BLAKE2/BLAKE2 "$BLAKE2_COMMIT" blake2 /testvectors/blake2-kat.json /COPYING
+python3 -I -c '
+import json, sys
+kats = json.load(open(sys.argv[1]))
+with open(sys.argv[2], "w") as f:
+    json.dump([k for k in kats if k["hash"] in ("blake2b", "blake2s")], f, indent=1)
+    f.write("\n")' "$work/src/blake2/testvectors/blake2-kat.json" "$out/vectors/blake2/blake2-kat.json"
+cp "$work/src/blake2/COPYING" "$out/vectors/blake2/"
 
 # The NIST software notice asks to be kept intact with every copy.
 sed -n '/^## License/,/^## Contributions/p' "$work/src/acvp/README.md" | sed '$d' \

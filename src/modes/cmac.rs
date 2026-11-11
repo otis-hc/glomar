@@ -18,6 +18,11 @@ impl<C: BlockCipher> CmacKey<C> {
         let k2 = dbl(k1);
         Self { cipher, k1, k2 }
     }
+
+    /// The cipher, for modes that also run CTR under the same key (EAX).
+    pub(crate) const fn cipher(&self) -> &C {
+        &self.cipher
+    }
 }
 
 impl<C> Drop for CmacKey<C> {

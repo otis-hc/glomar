@@ -61,6 +61,7 @@ extern "C" fn main() -> i32 {
     symmetric::exercise_hmac_hkdf();
     symmetric::exercise_pbkdf2_openssh_quic();
     symmetric::exercise_parallel_xof();
+    symmetric::exercise_blake2_argon2_sha1_checked();
     aead_keys::exercise_bound_keys();
     exercise_accessors();
     asymmetric::exercise_kem();
@@ -267,5 +268,10 @@ fn exercise_cpu() {
         cpu::keccak_parallel(),
         cpu::ml_kem(),
     ));
-    black_box((cpu::ml_dsa(), cpu::poly1305(), cpu::ntru_prime()));
+    black_box((
+        cpu::ml_dsa(),
+        cpu::poly1305(),
+        cpu::ntru_prime(),
+        cpu::blake2(),
+    ));
 }
