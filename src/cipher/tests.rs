@@ -161,18 +161,15 @@ fn sp800_38a_feedback_modes() {
     }
 }
 
-/// Wycheproof CBC with PKCS#7 (bad padding must be rejected) and XTS-AES-128
-/// and -256, whose short IVs are the tweak's leading bytes.
-#[test]
-fn wycheproof_modes() {
+/// Wycheproof's CBC with PKCS#7 cases in `file`, `algorithm` picking the
+/// cipher by key length: bad padding must be rejected. Returns the number
+/// of cases.
+fn wycheproof_cbc_pkcs7(file: &str, algorithm: fn(usize) -> &'static Algorithm) -> usize {
     let mut checked = 0;
-    for group in wycheproof("aes_cbc_pkcs5_test")["testGroups"]
-        .as_array()
-        .unwrap()
-    {
+    for group in wycheproof(file)["testGroups"].as_array().unwrap() {
         for t in group["tests"].as_array().unwrap() {
             let field = |name: &str| hex(t[name].as_str().unwrap());
-            let a = aes(field("key").len());
+            let a = algorithm(field("key").len());
             let mut ct = field("ct");
             let decrypting = PaddedBlockDecryptingKey::cbc_pkcs7(key(a, &field("key"))).unwrap();
             let pt = decrypting
@@ -199,6 +196,20 @@ fn wycheproof_modes() {
             checked += 1;
         }
     }
+    checked
+}
+
+/// Wycheproof CBC with PKCS#7 for AES and Camellia, and XTS-AES-128 and
+/// -256, whose short IVs are the tweak's leading bytes.
+#[test]
+fn wycheproof_modes() {
+    let camellia = |len| match len {
+        16 => &CAMELLIA_128,
+        24 => &CAMELLIA_192,
+        _ => &CAMELLIA_256,
+    };
+    assert!(wycheproof_cbc_pkcs7("camellia_cbc_pkcs5_test", camellia) > 200);
+    let mut checked = wycheproof_cbc_pkcs7("aes_cbc_pkcs5_test", aes);
     for group in wycheproof("aes_xts_test")["testGroups"].as_array().unwrap() {
         let algorithm = match group["keySize"].as_u64() {
             Some(256) => &AES_128_XTS,
@@ -411,7 +422,10 @@ fn hkdf_keys_match_their_bytes() {
             .fill(&mut bytes)
             .unwrap();
         let derived = UnboundCipherKey::from(prk.expand(&[&info], algorithm).unwrap());
-        let (derived, built) = if algorithm.is_xts() {
+        let (derived, built) = if matches!(
+            algorithm.id(),
+            AlgorithmId::Aes128Xts | AlgorithmId::Aes256Xts
+        ) {
             (
                 EncryptingKey::xts(derived),
                 EncryptingKey::xts(key(algorithm, &bytes)),
@@ -621,5 +635,51 @@ fn streaming_matches_aws_lc_rs() {
         if matches!(mode, OperatingMode::CBC | OperatingMode::ECB) {
             assert!(decrypt(&ciphertext[1..], context).is_err());
         }
+    }
+}
+
+/// Camellia and Twofish stream in random pieces as one-shot encryption
+/// writes, and decrypt back, in CFB128 (OpenPGP's mode) and CBC; neither
+/// binds to XTS.
+#[test]
+fn legacy_ciphers_stream() {
+    for algorithm in [&CAMELLIA_128, &CAMELLIA_256, &TWOFISH_128, &TWOFISH_256] {
+        let raw: Vec<u8> = (0..algorithm.key_len()).map(|_| rand::random()).collect();
+        let iv_bytes: [u8; 16] = rand::random();
+        let msg: Vec<u8> = (0..rand::random_range(1..200))
+            .map(|_| rand::random())
+            .collect();
+        assert!(EncryptingKey::xts(key(algorithm, &raw)).is_err());
+
+        let mut one_shot = msg.clone();
+        let encrypting = EncryptingKey::cfb128(key(algorithm, &raw)).unwrap();
+        encrypting
+            .less_safe_encrypt(&mut one_shot, iv(&iv_bytes))
+            .unwrap();
+        assert_ne!(one_shot, msg);
+
+        let mut streaming =
+            StreamingEncryptingKey::less_safe_cfb128(key(algorithm, &raw), iv(&iv_bytes)).unwrap();
+        let mut ciphertext = Vec::new();
+        let mut rest = msg.as_slice();
+        while !rest.is_empty() {
+            let (piece, tail) = rest.split_at(rand::random_range(0..=rest.len().min(40)));
+            let mut out = std::vec![0; piece.len() + 15];
+            ciphertext.extend(streaming.update(piece, &mut out).unwrap().written());
+            rest = tail;
+        }
+        let mut out = [0; 16];
+        let (context, last) = streaming.finish(&mut out).unwrap();
+        ciphertext.extend(last.written());
+        assert_eq!(ciphertext, one_shot, "{algorithm:?}");
+
+        let decrypting = DecryptingKey::cfb128(key(algorithm, &raw)).unwrap();
+        assert_eq!(decrypting.decrypt(&mut ciphertext, context).unwrap(), msg);
+
+        let mut padded = msg.clone();
+        let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(key(algorithm, &raw)).unwrap();
+        let context = encrypting.encrypt(&mut padded).unwrap();
+        let decrypting = PaddedBlockDecryptingKey::cbc_pkcs7(key(algorithm, &raw)).unwrap();
+        assert_eq!(decrypting.decrypt(&mut padded, context).unwrap(), msg);
     }
 }

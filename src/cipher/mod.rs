@@ -2,7 +2,9 @@
 //!
 //! AES-128/192/256 in CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB (SP
 //! 800-38A), CBC and ECB with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619,
-//! SP 800-38E).
+//! SP 800-38E). Camellia (RFC 3713) and Twofish run in the same modes, but
+//! XTS, for legacy protocols only: see the warnings on [`CAMELLIA_128`] and
+//! [`TWOFISH_256`].
 //!
 //! CFB8 and CFB1 run the cipher once per byte and once per bit: they exist
 //! for interoperability, and are 16 and 128 times slower than CFB128.
@@ -27,6 +29,7 @@
 
 use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, BlockCipher, Direction};
+use crate::camellia::Camellia;
 use crate::error::Unspecified;
 use crate::hkdf;
 use crate::iv::{FixedLength, IV_LEN_128_BIT};
@@ -35,6 +38,7 @@ use crate::modes::{pkcs7, xts};
 use crate::platform::array::copy;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
+use crate::twofish::Twofish;
 use core::fmt;
 
 mod streaming;
@@ -147,6 +151,18 @@ pub enum AlgorithmId {
     Aes128Xts,
     /// XTS-AES-256: two AES-256 keys.
     Aes256Xts,
+    /// Camellia-128.
+    Camellia128,
+    /// Camellia-192.
+    Camellia192,
+    /// Camellia-256.
+    Camellia256,
+    /// Twofish with a 128-bit key.
+    Twofish128,
+    /// Twofish with a 192-bit key.
+    Twofish192,
+    /// Twofish with a 256-bit key.
+    Twofish256,
 }
 
 /// A cipher algorithm.
@@ -174,11 +190,65 @@ impl Algorithm {
     pub const fn block_len(&self) -> usize {
         BLOCK_LEN
     }
-
-    const fn is_xts(&self) -> bool {
-        matches!(self.id, AlgorithmId::Aes128Xts | AlgorithmId::Aes256Xts)
-    }
 }
+
+/// The warning shared by the legacy ciphers' docs.
+macro_rules! legacy_cipher {
+    ($(#[$doc:meta])* $name:ident, $id:ident, $len:expr) => {
+        $(#[$doc])*
+        ///
+        /// # Security
+        ///
+        /// **Legacy.** Not broken, but for reading and writing what older
+        /// protocols (OpenPGP, TLS 1.2 suites) require only. It has had far
+        /// less analysis than AES and no hardware support, so glomar computes
+        /// its S-boxes in constant time rather than looking them up, several
+        /// times slower than AES. Prefer [`AES_256`], and prefer
+        /// [`crate::aead`] to any unauthenticated mode. Not in `ring` or
+        /// `aws-lc-rs`.
+        pub const $name: Algorithm = Algorithm {
+            id: AlgorithmId::$id,
+            key_len: $len,
+        };
+    };
+}
+
+legacy_cipher!(
+    /// Camellia-128 (RFC 3713).
+    CAMELLIA_128,
+    Camellia128,
+    16
+);
+legacy_cipher!(
+    /// Camellia-192 (RFC 3713).
+    CAMELLIA_192,
+    Camellia192,
+    24
+);
+legacy_cipher!(
+    /// Camellia-256 (RFC 3713).
+    CAMELLIA_256,
+    Camellia256,
+    32
+);
+legacy_cipher!(
+    /// Twofish with a 128-bit key (Schneier et al., 1998).
+    TWOFISH_128,
+    Twofish128,
+    16
+);
+legacy_cipher!(
+    /// Twofish with a 192-bit key.
+    TWOFISH_192,
+    Twofish192,
+    24
+);
+legacy_cipher!(
+    /// Twofish with a 256-bit key, OpenPGP's (RFC 9580 §9.3).
+    TWOFISH_256,
+    Twofish256,
+    32
+);
 
 /// AES-128.
 pub const AES_128: Algorithm = Algorithm {
@@ -218,6 +288,8 @@ pub const AES_256_XTS: Algorithm = Algorithm {
 )]
 enum Key {
     Aes(Aes),
+    Camellia(Camellia),
+    Twofish(Twofish),
     Xts(xts::Key<Aes>),
     /// Binds to no mode. Only for the infallible HKDF conversion, which
     /// builds it from an XTS key with equal halves.
@@ -255,10 +327,19 @@ impl UnboundCipherKey {
     }
 
     fn key(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Option<Key> {
-        if algorithm.is_xts() {
-            xts::Key::new(key_bytes).map(Key::Xts)
-        } else {
-            Aes::new(key_bytes).map(Key::Aes)
+        match algorithm.id {
+            AlgorithmId::Aes128Xts | AlgorithmId::Aes256Xts => {
+                xts::Key::new(key_bytes).map(Key::Xts)
+            }
+            AlgorithmId::Aes128 | AlgorithmId::Aes192 | AlgorithmId::Aes256 => {
+                Aes::new(key_bytes).map(Key::Aes)
+            }
+            AlgorithmId::Camellia128 | AlgorithmId::Camellia192 | AlgorithmId::Camellia256 => {
+                Camellia::new(key_bytes).map(Key::Camellia)
+            }
+            AlgorithmId::Twofish128 | AlgorithmId::Twofish192 | AlgorithmId::Twofish256 => {
+                Twofish::new(key_bytes).map(Key::Twofish)
+            }
         }
     }
 
@@ -267,7 +348,7 @@ impl UnboundCipherKey {
         match (&self.key, mode) {
             (Key::Xts(_), OperatingMode::XTS)
             | (
-                Key::Aes(_),
+                Key::Aes(_) | Key::Camellia(_) | Key::Twofish(_),
                 OperatingMode::CBC
                 | OperatingMode::CTR
                 | OperatingMode::CFB128
@@ -317,12 +398,12 @@ struct Bound {
 }
 
 impl Bound {
-    /// [`scrubbed`] as deep as the mode's kernels go: XTS's go deeper.
+    /// [`scrubbed`] as deep as the mode's kernels go: AES's are shallower.
     fn scrubbed<R>(&self, f: impl FnOnce() -> R) -> R {
-        if matches!(self.key.key, Key::Xts(_)) {
-            scrubbed::<{ stack::OP }, _>(f)
-        } else {
+        if matches!(self.key.key, Key::Aes(_)) {
             scrubbed::<{ stack::AES_OP }, _>(f)
+        } else {
+            scrubbed::<{ stack::OP }, _>(f)
         }
     }
 
@@ -349,27 +430,7 @@ impl Bound {
         self.scrubbed(|| {
             let _dit = crate::platform::dit::enable();
             let iv = self.iv(&context)?;
-            match (&self.key.key, self.mode, iv) {
-                (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_encrypt(aes, in_out)?,
-                (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => {
-                    modes::cbc_encrypt(aes, iv, in_out)?;
-                }
-                (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
-                (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => {
-                    modes::cfb_encrypt(aes, iv, in_out);
-                }
-                (Key::Aes(aes), OperatingMode::CFB8, Some(mut iv)) => {
-                    modes::cfb8(aes, &mut iv, in_out, Direction::Encrypt);
-                }
-                (Key::Aes(aes), OperatingMode::CFB1, Some(mut iv)) => {
-                    modes::cfb1(aes, &mut iv, in_out, Direction::Encrypt);
-                }
-                (Key::Aes(aes), OperatingMode::OFB, Some(mut iv)) => {
-                    modes::ofb(aes, &mut iv, in_out);
-                }
-                (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.encrypt(&tweak, in_out)?,
-                _ => return Err(Unspecified),
-            }
+            self.run(Direction::Encrypt, iv, in_out)?;
             Ok(context.into())
         })
     }
@@ -382,30 +443,58 @@ impl Bound {
         self.scrubbed(|| {
             let _dit = crate::platform::dit::enable();
             let iv = self.iv(&context.into())?;
-            match (&self.key.key, self.mode, iv) {
-                (Key::Aes(aes), OperatingMode::ECB, None) => modes::ecb_decrypt(aes, in_out)?,
-                (Key::Aes(aes), OperatingMode::CBC, Some(iv)) => {
-                    modes::cbc_decrypt(aes, iv, in_out)?;
-                }
-                (Key::Aes(aes), OperatingMode::CTR, Some(iv)) => modes::ctr(aes, iv, in_out),
-                (Key::Aes(aes), OperatingMode::CFB128, Some(iv)) => {
-                    modes::cfb_decrypt(aes, iv, in_out);
-                }
-                (Key::Aes(aes), OperatingMode::CFB8, Some(mut iv)) => {
-                    modes::cfb8(aes, &mut iv, in_out, Direction::Decrypt);
-                }
-                (Key::Aes(aes), OperatingMode::CFB1, Some(mut iv)) => {
-                    modes::cfb1(aes, &mut iv, in_out, Direction::Decrypt);
-                }
-                (Key::Aes(aes), OperatingMode::OFB, Some(mut iv)) => {
-                    modes::ofb(aes, &mut iv, in_out);
-                }
-                (Key::Xts(key), OperatingMode::XTS, Some(tweak)) => key.decrypt(&tweak, in_out)?,
-                _ => return Err(Unspecified),
-            }
+            self.run(Direction::Decrypt, iv, in_out)?;
             Ok(in_out)
         })
     }
+
+    fn run(
+        &self,
+        direction: Direction,
+        iv: Option<[u8; 16]>,
+        in_out: &mut [u8],
+    ) -> Result<(), Unspecified> {
+        match &self.key.key {
+            Key::Aes(aes) => run_mode(aes, self.mode, direction, iv, in_out),
+            Key::Camellia(camellia) => run_mode(camellia, self.mode, direction, iv, in_out),
+            Key::Twofish(twofish) => run_mode(twofish, self.mode, direction, iv, in_out),
+            Key::Xts(key) => match (self.mode, iv, direction) {
+                (OperatingMode::XTS, Some(tweak), Direction::Encrypt) => {
+                    key.encrypt(&tweak, in_out)
+                }
+                (OperatingMode::XTS, Some(tweak), Direction::Decrypt) => {
+                    key.decrypt(&tweak, in_out)
+                }
+                _ => Err(Unspecified),
+            },
+            Key::Unusable => Err(Unspecified),
+        }
+    }
+}
+
+/// One of SP 800-38A's modes with `cipher`. `iv` is `None` for ECB only.
+fn run_mode<C: BlockCipher>(
+    cipher: &C,
+    mode: OperatingMode,
+    direction: Direction,
+    iv: Option<[u8; 16]>,
+    in_out: &mut [u8],
+) -> Result<(), Unspecified> {
+    let encrypt = direction == Direction::Encrypt;
+    match (mode, iv) {
+        (OperatingMode::ECB, None) if encrypt => modes::ecb_encrypt(cipher, in_out)?,
+        (OperatingMode::ECB, None) => modes::ecb_decrypt(cipher, in_out)?,
+        (OperatingMode::CBC, Some(iv)) if encrypt => modes::cbc_encrypt(cipher, iv, in_out)?,
+        (OperatingMode::CBC, Some(iv)) => modes::cbc_decrypt(cipher, iv, in_out)?,
+        (OperatingMode::CTR, Some(iv)) => modes::ctr(cipher, iv, in_out),
+        (OperatingMode::CFB128, Some(iv)) if encrypt => modes::cfb_encrypt(cipher, iv, in_out),
+        (OperatingMode::CFB128, Some(iv)) => modes::cfb_decrypt(cipher, iv, in_out),
+        (OperatingMode::CFB8, Some(mut iv)) => modes::cfb8(cipher, &mut iv, in_out, direction),
+        (OperatingMode::CFB1, Some(mut iv)) => modes::cfb1(cipher, &mut iv, in_out, direction),
+        (OperatingMode::OFB, Some(mut iv)) => modes::ofb(cipher, &mut iv, in_out),
+        _ => return Err(Unspecified),
+    }
+    Ok(())
 }
 
 macro_rules! constructors {

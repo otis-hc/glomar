@@ -19,3 +19,16 @@ pub(crate) mod stack;
 #[cfg(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) mod valgrind;
 pub(crate) mod zeroize;
+
+/// Runs `$body` once per literal with `$i` bound to it: a loop whose index
+/// is a constant in each copy, so that table reads and `match`es on it fold
+/// away (and leave no jump table for asm-audit to follow).
+macro_rules! unroll {
+    ($i:ident in [$($n:literal),+] $body:block) => {
+        $({
+            let $i: usize = $n;
+            $body
+        })+
+    };
+}
+pub(crate) use unroll;

@@ -1,0 +1,409 @@
+//! ECDH (RFC 9580 §11.5, RFC 6637) on Curve25519, the NIST curves and
+//! Brainpool's: One-Pass Diffie-Hellman, the OpenPGP KDF and AES key wrap.
+
+use std::io::Write;
+
+use bytes::{Bytes, BytesMut};
+use zeroize::Zeroizing;
+
+use crate::crypto::Decryptor;
+use crate::crypto::aes_kw;
+use crate::crypto::ec::{Montgomery, Prime};
+use crate::crypto::ecc_curve::ECCCurve;
+use crate::crypto::hash::HashAlgorithm;
+use crate::crypto::public_key::PublicKeyAlgorithm;
+use crate::crypto::sym::SymmetricKeyAlgorithm;
+use crate::errors::Result;
+use crate::ser::Serialize;
+use crate::types::{EcdhKdfType, EcdhPublicParams, Mpi, PkeskBytes};
+
+/// The 20 octets of "Anonymous Sender" padded with spaces.
+const ANONYMOUS_SENDER: &[u8; 20] = b"Anonymous Sender    ";
+
+/// A Curve25519 secret in the legacy ECDH encoding.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Curve25519Legacy(Zeroizing<[u8; 32]>);
+
+impl std::fmt::Debug for Curve25519Legacy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Curve25519Legacy(***)")
+    }
+}
+
+impl Curve25519Legacy {
+    /// A fresh secret from `rng`.
+    pub fn generate<R: rand_core::CryptoRng + rand_core::RngCore>(mut rng: R) -> Self {
+        let mut secret = Zeroizing::new([0; 32]);
+        rng.fill_bytes(secret.as_mut());
+        Self(secret)
+    }
+
+    /// The native (little-endian) X25519 secret.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// The secret as OpenPGP stores it: big-endian, so reversed.
+    #[must_use]
+    pub fn to_bytes_rev(&self) -> [u8; 32] {
+        let mut out = *self.0;
+        out.reverse();
+        out
+    }
+
+    /// The secret from OpenPGP's big-endian MPI contents.
+    ///
+    /// # Errors
+    ///
+    /// If longer than 32 octets.
+    pub fn try_from_bytes_rev(bytes: &[u8]) -> Result<Self> {
+        let padded = crate::util::left_pad(bytes, 32)
+            .ok_or_else(|| format_err!("Curve25519 secret too long"))?;
+        let mut secret = Zeroizing::new([0; 32]);
+        secret.copy_from_slice(&padded);
+        secret.reverse();
+        Ok(Self(secret))
+    }
+}
+
+/// An ECDH secret key.
+#[derive(Clone, PartialEq, Eq)]
+#[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
+pub enum SecretKey {
+    Curve25519Legacy(Curve25519Legacy),
+    P256 { secret: Zeroizing<Vec<u8>> },
+    P384 { secret: Zeroizing<Vec<u8>> },
+    P521 { secret: Zeroizing<Vec<u8>> },
+    Brainpool256 { secret: Zeroizing<Vec<u8>> },
+    Brainpool384 { secret: Zeroizing<Vec<u8>> },
+    Brainpool512 { secret: Zeroizing<Vec<u8>> },
+    Unsupported { curve: ECCCurve, mpi_data: BytesMut },
+}
+
+impl std::fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ecdh::SecretKey({})", self.curve())
+    }
+}
+
+/// The curves of OpenPGP's ECDH with SEC1 points: secp256k1 is ECDSA's only.
+fn prime(curve: &ECCCurve) -> Option<Prime> {
+    Prime::from_curve(curve).filter(|p| *p != Prime::K256)
+}
+
+impl SecretKey {
+    /// A fresh key on `curve` from `rng`.
+    ///
+    /// # Errors
+    ///
+    /// For an unsupported curve.
+    pub fn generate<R: rand_core::CryptoRng + rand_core::RngCore>(
+        mut rng: R,
+        curve: &ECCCurve,
+    ) -> Result<Self> {
+        if *curve == ECCCurve::Curve25519Legacy {
+            return Ok(Self::Curve25519Legacy(Curve25519Legacy::generate(rng)));
+        }
+        let prime = prime(curve).ok_or_else(|| unsupported_err!("ECDH on {curve}"))?;
+        Self::from_scalar(prime, prime.generate(&mut rng)?)
+    }
+
+    fn from_scalar(prime: Prime, secret: Zeroizing<Vec<u8>>) -> Result<Self> {
+        Ok(match prime {
+            Prime::P256 => Self::P256 { secret },
+            Prime::P384 => Self::P384 { secret },
+            Prime::P521 => Self::P521 { secret },
+            Prime::Bp256 => Self::Brainpool256 { secret },
+            Prime::Bp384 => Self::Brainpool384 { secret },
+            Prime::Bp512 => Self::Brainpool512 { secret },
+            Prime::K256 => return Err(unsupported_err!("ECDH on secp256k1")),
+        })
+    }
+
+    fn scalar(&self) -> Option<(Prime, &[u8])> {
+        Some(match self {
+            Self::P256 { secret } => (Prime::P256, secret.as_slice()),
+            Self::P384 { secret } => (Prime::P384, secret.as_slice()),
+            Self::P521 { secret } => (Prime::P521, secret.as_slice()),
+            Self::Brainpool256 { secret } => (Prime::Bp256, secret.as_slice()),
+            Self::Brainpool384 { secret } => (Prime::Bp384, secret.as_slice()),
+            Self::Brainpool512 { secret } => (Prime::Bp512, secret.as_slice()),
+            Self::Curve25519Legacy(_) | Self::Unsupported { .. } => return None,
+        })
+    }
+
+    /// The curve.
+    #[must_use]
+    pub fn curve(&self) -> ECCCurve {
+        match (self, self.scalar()) {
+            (Self::Curve25519Legacy(_), _) => ECCCurve::Curve25519Legacy,
+            (Self::Unsupported { curve, .. }, _) => curve.clone(),
+            (_, Some((prime, _))) => prime.curve(),
+            (_, None) => ECCCurve::Unknown(Vec::new()),
+        }
+    }
+
+    /// The secret as OpenPGP stores it, big-endian.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match (self, self.scalar()) {
+            (Self::Curve25519Legacy(k), _) => k.to_bytes_rev().to_vec(),
+            (Self::Unsupported { mpi_data, .. }, _) => mpi_data.to_vec(),
+            (_, Some((_, secret))) => secret.to_vec(),
+            (_, None) => Vec::new(),
+        }
+    }
+
+    /// The key from the MPI contents of `public`'s curve.
+    pub(crate) fn from_mpi(public: &EcdhPublicParams, mpi: &[u8]) -> Result<Self> {
+        let curve = public.curve();
+        if let EcdhPublicParams::Curve25519Legacy { .. } = public {
+            return Ok(Self::Curve25519Legacy(
+                Curve25519Legacy::try_from_bytes_rev(mpi)?,
+            ));
+        }
+        let Some(prime) = prime(&curve) else {
+            return Ok(Self::Unsupported {
+                curve,
+                mpi_data: BytesMut::from(mpi),
+            });
+        };
+        let secret = crate::util::left_pad(mpi, prime.field_len())
+            .map(Zeroizing::new)
+            .ok_or_else(|| format_err!("ECDH secret too long"))?;
+        Self::from_scalar(prime, secret)
+    }
+
+    /// The public key, with the curve's default KDF parameters.
+    pub(crate) fn public_params(&self) -> Result<EcdhPublicParams> {
+        let curve = self.curve();
+        let (hash, alg_sym) = (curve.hash_algo()?, curve.sym_algo()?);
+        if let Self::Curve25519Legacy(k) = self {
+            let public = Montgomery::X25519.public(k.as_bytes())?;
+            return Ok(EcdhPublicParams::Curve25519Legacy {
+                p: public
+                    .try_into()
+                    .map_err(|_| format_err!("X25519 public key"))?,
+                hash,
+                alg_sym,
+                ecdh_kdf_type: EcdhKdfType::Native,
+            });
+        }
+        let (prime, secret) = self
+            .scalar()
+            .ok_or_else(|| unsupported_err!("ECDH on {curve}"))?;
+        let p = Mpi::from_slice(&prime.public_point(secret)?);
+        EcdhPublicParams::from_point(prime, p, hash, alg_sym)
+    }
+
+    /// The shared secret with the ephemeral point `point`.
+    fn agree(&self, point: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        if let Self::Curve25519Legacy(k) = self {
+            let Some((0x40, native)) = point.split_first() else {
+                bail!("invalid Curve25519 ephemeral point");
+            };
+            return Montgomery::X25519.agree(k.as_bytes(), native);
+        }
+        let (prime, secret) = self
+            .scalar()
+            .ok_or_else(|| unsupported_err!("ECDH on {}", self.curve()))?;
+        prime.agree(secret, point)
+    }
+}
+
+impl TryFrom<&SecretKey> for EcdhPublicParams {
+    type Error = crate::errors::Error;
+
+    fn try_from(key: &SecretKey) -> Result<Self> {
+        key.public_params()
+    }
+}
+
+impl Serialize for SecretKey {
+    fn to_writer<W: Write>(&self, w: &mut W) -> Result<()> {
+        Mpi::from_slice(&self.to_bytes()).to_writer(w)
+    }
+
+    fn write_len(&self) -> usize {
+        Mpi::from_slice(&self.to_bytes()).write_len()
+    }
+}
+
+/// The PKESK fields of an ECDH encryption.
+#[derive(Debug)]
+pub struct EncryptionFields<'a> {
+    /// The ephemeral point.
+    pub public_point: &'a Mpi,
+    /// The wrapped session key.
+    pub encrypted_session_key: &'a [u8],
+    /// The KDF hash.
+    pub hash: HashAlgorithm,
+    /// The key wrap cipher.
+    pub alg_sym: SymmetricKeyAlgorithm,
+    /// The curve.
+    pub curve: ECCCurve,
+    /// The fingerprint the KDF names (the recipient's, or its replacement).
+    pub fingerprint: &'a [u8],
+}
+
+impl Decryptor for SecretKey {
+    type EncryptionFields<'a> = EncryptionFields<'a>;
+
+    fn decrypt(&self, data: EncryptionFields<'_>) -> Result<Zeroizing<Vec<u8>>> {
+        let shared = self.agree(data.public_point.as_bytes())?;
+        derive_session_key(
+            &shared,
+            data.encrypted_session_key,
+            data.alg_sym.key_size(),
+            data.curve,
+            data.hash,
+            data.alg_sym,
+            data.fingerprint,
+        )
+    }
+}
+
+/// The KDF parameters of RFC 9580 §11.5, without the curve's KDF type.
+#[must_use]
+pub fn build_ecdh_param(
+    oid: &[u8],
+    alg_sym: SymmetricKeyAlgorithm,
+    hash: HashAlgorithm,
+    fingerprint: &[u8],
+) -> Vec<u8> {
+    let mut param = Vec::with_capacity(
+        oid.len()
+            .saturating_add(fingerprint.len())
+            .saturating_add(26),
+    );
+    param.push(u8::try_from(oid.len()).unwrap_or(u8::MAX));
+    param.extend_from_slice(oid);
+    param.push(PublicKeyAlgorithm::ECDH.into());
+    param.extend_from_slice(&[3, 1, hash.into(), alg_sym.into()]);
+    param.extend_from_slice(ANONYMOUS_SENDER);
+    param.extend_from_slice(fingerprint);
+    param
+}
+
+/// The KDF of RFC 9580 §11.4: `Hash(00 00 00 01 || X || param)`, cut to
+/// `length` octets.
+///
+/// # Errors
+///
+/// For an unsupported or legacy hash (RFC 9580 §11.5), or one shorter than
+/// `length`.
+pub fn kdf(hash: HashAlgorithm, x: &[u8], length: usize, param: &[u8]) -> Result<Vec<u8>> {
+    ensure!(!hash.is_legacy(), "ECDH KDF with {hash}");
+    let mut hasher = hash.new_hasher()?;
+    hasher.update(&[0, 0, 0, 1]);
+    hasher.update(x);
+    hasher.update(param);
+    let mut digest = hasher.finish()?;
+    ensure!(
+        digest.len() >= length,
+        "{hash} too short for a {length}-octet KEK"
+    );
+    digest.truncate(length);
+    Ok(digest)
+}
+
+/// Unwraps the session key encoding from the shared secret `shared`.
+///
+/// # Errors
+///
+/// If the KEK does not unwrap the key or its padding is invalid.
+#[allow(clippy::needless_pass_by_value, reason = "rPGP's signature")]
+pub fn derive_session_key(
+    shared: &[u8],
+    encrypted_session_key: &[u8],
+    key_len: usize,
+    curve: ECCCurve,
+    hash: HashAlgorithm,
+    alg_sym: SymmetricKeyAlgorithm,
+    fingerprint: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let param = build_ecdh_param(&curve.oid(), alg_sym, hash, fingerprint);
+    let kek = Zeroizing::new(kdf(hash, shared, key_len, &param)?);
+    let padded = aes_kw::unwrap(&kek, encrypted_session_key)?;
+    unpad_pkcs5(&padded)
+}
+
+/// Encrypts the session key encoding `plaintext` to `params`, for the
+/// recipient `fingerprint`.
+///
+/// # Errors
+///
+/// For an unsupported curve or KDF parameters.
+pub fn encrypt<R: rand_core::CryptoRng + rand_core::RngCore>(
+    _rng: R,
+    params: &EcdhPublicParams,
+    fingerprint: &[u8],
+    plaintext: &[u8],
+) -> Result<PkeskBytes> {
+    let (hash, alg_sym) = params.kdf();
+    ensure!(
+        matches!(
+            alg_sym,
+            SymmetricKeyAlgorithm::AES128
+                | SymmetricKeyAlgorithm::AES192
+                | SymmetricKeyAlgorithm::AES256
+        ),
+        "ECDH key wrap with {alg_sym:?}"
+    );
+    let fingerprint = match params {
+        EcdhPublicParams::Curve25519Legacy {
+            ecdh_kdf_type: EcdhKdfType::Replaced { .. },
+            ..
+        } => bail!("refusing to encrypt to a forwarding key"),
+        _ => fingerprint,
+    };
+    let (ephemeral, shared) = match params {
+        EcdhPublicParams::Curve25519Legacy { p, .. } => {
+            let (eph, shared) = Montgomery::X25519.encapsulate(p)?;
+            ([&[0x40], eph.as_slice()].concat(), shared)
+        }
+        other => prime(&other.curve())
+            .ok_or_else(|| unsupported_err!("ECDH on {}", other.curve()))?
+            .encapsulate(other.point().as_bytes())?,
+    };
+    let param = build_ecdh_param(&params.curve().oid(), alg_sym, hash, fingerprint);
+    let kek = Zeroizing::new(kdf(hash, &shared, alg_sym.key_size(), &param)?);
+    let wrapped = aes_kw::wrap(&kek, &pad_pkcs5(plaintext))?;
+    Ok(PkeskBytes::Ecdh {
+        public_point: Mpi::from_slice(&ephemeral),
+        encrypted_session_key: Bytes::from(wrapped),
+    })
+}
+
+/// PKCS#5 padding to a multiple of 8 octets (RFC 8018 §6.1.1).
+fn pad_pkcs5(data: &[u8]) -> Zeroizing<Vec<u8>> {
+    let pad = data
+        .len()
+        .saturating_add(1)
+        .next_multiple_of(8)
+        .saturating_sub(data.len());
+    let mut out = Zeroizing::new(data.to_vec());
+    out.extend(std::iter::repeat_n(u8::try_from(pad).unwrap_or(8), pad));
+    out
+}
+
+/// Removes PKCS#5 padding, which RFC 9580 §11.5 lets run past 8 octets to
+/// hide the key size: 21, 13 and 5 octets pad every AES key to 40.
+fn unpad_pkcs5(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let pad = usize::from(
+        *data
+            .last()
+            .ok_or_else(|| format_err!("empty ECDH session key"))?,
+    );
+    ensure!(
+        pad > 0 && pad < data.len() && data.len().is_multiple_of(8),
+        "invalid ECDH session key padding"
+    );
+    let (body, padding) = data.split_at(data.len().saturating_sub(pad));
+    ensure!(
+        padding.iter().all(|&b| usize::from(b) == pad),
+        "invalid ECDH session key padding"
+    );
+    Ok(Zeroizing::new(body.to_vec()))
+}

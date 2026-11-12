@@ -98,6 +98,7 @@ REVIEWED = {
     "vsha512msg2": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
     # AVX-512 targets (x86-64-v4, sapphirerapids, znver5).
     "vmovw": "AVX512-FP16's 16-bit move between XMM and a GPR or memory, as VPINSRW, VPEXTRW and MOVD (Table 1)",
+    "vmovsh": "AVX512-FP16's scalar 16-bit move or merge, no arithmetic, as VMOVSS and VMOVSD (Table 1)",
     "vpermb": "VBMI byte permute: VPERMW (Table 1) at byte granularity",
     "vpermi2b": "VBMI byte permute: VPERMI2W (Table 1) at byte granularity",
     "vpermt2b": "VBMI byte permute: VPERMT2W (Table 1) at byte granularity",

@@ -28,6 +28,7 @@ use crate::rand::ctr_drbg::CtrDrbg;
 use crate::rand::hmac_drbg::HmacDrbg;
 use crate::rand::jitter;
 use crate::rsa::crt::{Crt, N_LIMBS, PRIME_LIMBS};
+use crate::weierstrass::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
 use crate::weierstrass::ecdsa::{candidate, sign_with_nonce};
 use crate::weierstrass::p256::{self, P256};
 use crate::weierstrass::p384::P384;
@@ -47,7 +48,7 @@ pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
 /// non-secret operands, and returns outputs that are meant to be revealed.
 /// `scratch` holds at least [`SCRATCH_LEN`] bytes.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 51] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 53] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -105,6 +106,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_chacha_poly1305(secret, public),
         op_cipher(secret, public),
         op_cipher_streaming(secret, public),
+        op_threefish(secret, public),
         op_cmac(secret),
         op_key_wrap(secret),
         op_kwp(secret),
@@ -138,6 +140,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_argon2i(secret, public),
         op_rsa(secret, public),
         op_rsa_padding(secret),
+        op_ffc(secret, public),
         op_ml_kem(secret, public),
         op_ntru_prime(secret, public),
         op_ml_dsa(secret, public),
@@ -377,6 +380,34 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             let _ = d.decrypt(data.get_mut(..len).unwrap_or_default(), context().into());
         }
     }
+    // The legacy ciphers, every key size, in a block mode and a stream mode.
+    for algorithm in [
+        &cipher::CAMELLIA_128,
+        &cipher::CAMELLIA_192,
+        &cipher::CAMELLIA_256,
+        &cipher::TWOFISH_128,
+        &cipher::TWOFISH_192,
+        &cipher::TWOFISH_256,
+    ] {
+        let raw = secret.get(..algorithm.key_len()).unwrap_or_default();
+        let key = || UnboundCipherKey::new(algorithm, raw);
+        for cbc in [true, false] {
+            let (Ok(k1), Ok(k2)) = (key(), key()) else {
+                continue;
+            };
+            let (Ok(e), Ok(d)) = (if cbc {
+                (EncryptingKey::cbc(k1), DecryptingKey::cbc(k2))
+            } else {
+                (EncryptingKey::cfb128(k1), DecryptingKey::cfb128(k2))
+            }) else {
+                continue;
+            };
+            let blocks = data.get_mut(..48).unwrap_or_default();
+            let _ = e.less_safe_encrypt(blocks, iv());
+            fold(&mut out, blocks);
+            let _ = d.decrypt(blocks, iv().into());
+        }
+    }
     let tweak = public.first_chunk::<16>().unwrap_or(&[0; 16]);
     let (valid, len) = cipher::audit_xts_and_unpad(&secret[..32], tweak, &mut data[..581]);
     fold(&mut out, &data);
@@ -457,6 +488,33 @@ fn in_two_pieces(
         len = len.saturating_add(written.unwrap_or(0));
     }
     len
+}
+
+/// Threefish at every width, both ways, keyed and tweaked by `secret`.
+#[inline(never)]
+fn op_threefish(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use crate::threefish::{Threefish256, Threefish512, Threefish1024};
+    let mut out = [0; 32];
+    let tweak = secret.first_chunk::<16>().unwrap_or(&[0; 16]);
+    let mut wide = [0u8; 128];
+    wide.iter_mut()
+        .zip(secret.iter().chain(public).cycle())
+        .for_each(|(w, s)| *w = *s);
+    let key = Threefish1024::new(&wide);
+    key.encrypt_block(tweak, &mut wide);
+    fold(&mut out, &wide);
+    key.decrypt_block(tweak, &mut wide);
+    let key = Threefish512::new(secret);
+    let mut block = *secret;
+    key.encrypt_block(tweak, &mut block);
+    key.decrypt_block(tweak, &mut block);
+    fold(&mut out, &block);
+    let key = Threefish256::new(secret.first_chunk().unwrap_or(&[0; 32]));
+    let mut block = *public;
+    key.encrypt_block(tweak, &mut block);
+    key.decrypt_block(tweak, &mut block);
+    fold(&mut out, &block);
+    out
 }
 
 #[inline(never)]
@@ -630,6 +688,8 @@ fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
 fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
     let mut out = [0; 32];
     for algorithm in [
+        &digest::MD5_FOR_LEGACY_USE_ONLY,
+        &digest::RIPEMD160,
         &digest::SHA1_FOR_LEGACY_USE_ONLY,
         &SHA256,
         &SHA512,
@@ -759,6 +819,9 @@ fn op_ecdh(secret: &[u8; 64]) -> [u8; 32] {
     on::<P384>(secret, &mut out);
     on::<P521>(secret, &mut out);
     on::<Secp256k1>(secret, &mut out);
+    on::<BrainpoolP256R1>(secret, &mut out);
+    on::<BrainpoolP384R1>(secret, &mut out);
+    on::<BrainpoolP512R1>(secret, &mut out);
     out
 }
 
@@ -783,6 +846,9 @@ fn op_ecdsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     on::<P384>(secret, public, &mut out);
     on::<P521>(secret, public, &mut out);
     on::<Secp256k1>(secret, public, &mut out);
+    on::<BrainpoolP256R1>(secret, public, &mut out);
+    on::<BrainpoolP384R1>(secret, public, &mut out);
+    on::<BrainpoolP512R1>(secret, public, &mut out);
     out
 }
 
@@ -900,6 +966,53 @@ fn be_words(x: &[u64]) -> [u8; 32] {
     for word in x {
         fold(&mut out, &word.to_be_bytes());
     }
+    out
+}
+
+/// RFC 6979 §A.2.2's 2048-bit DSA parameters, an ElGamal group too.
+const FFC_P: [u8; 256] = crate::field::hex(concat!(
+    "9db6fb5951b66bb6fe1e140f1d2ce5502374161fd6538df1648218642f0b5c48",
+    "c8f7a41aadfa187324b87674fa1822b00f1ecf8136943d7c55757264e5a1a44f",
+    "fe012e9936e00c1d3e9310b01c7d179805d3058b2a9f4bb6f9716bfe6117c6b5",
+    "b3cc4d9be341104ad4a80ad6c94e005f4b993e14f091eb51743bf33050c38de2",
+    "35567e1b34c3d6a5c0ceaa1a0f368213c3d19843d0b4b09dcb9fc72d39c8de41",
+    "f1bf14d4bb4563ca28371621cad3324b6a2d392145bebfac748805236f5ca2fe",
+    "92b871cd8f9c36d3292b5509ca8caa77a2adfc7bfd77dda6f71125a7456fea15",
+    "3e433256a2261c6a06ed3693797e7995fad5aabbcfbe3eda2741e375404ae25b",
+));
+const FFC_Q: [u8; 32] =
+    crate::field::hex("f2c3119374ce76c9356990b465374a17f23f9ed35089bd969f61c6dde9998c1f");
+const FFC_G: [u8; 256] = crate::field::hex(concat!(
+    "5c7ff6b06f8f143fe8288433493e4769c4d988ace5be25a0e24809670716c613",
+    "d7b0cee6932f8faa7c44d2cb24523da53fbe4f6ec3595892d1aa58c4328a06c4",
+    "6a15662e7eaa703a1decf8bbb2d05dbe2eb956c142a338661d10461c0d135472",
+    "085057f3494309ffa73c611f78b32adbb5740c361c9f35be90997db2014e2ef5",
+    "aa61782f52abeb8bd6432c4dd097bc5423b285dafb60dc364e8161f4a2a35aca",
+    "3a10b1c4d203cc76a470a33afdcbdd92959859abd8b56e1725252d78eac66e71",
+    "ba9ae3f1dd2487199874393cd4d832186800654760e1e34c09e4d155179f9ec0",
+    "dc4473f996bdce6eed1cabed8b6f116f7ad9cf505df0f998e34ab27514b0ffe7",
+));
+
+/// DSA signing (the hedged RFC 6979 nonce, `g^k`, `k^-1` and `s`) with a
+/// secret key and noise, and ElGamal decryption (`c1^(p - 1 - x)`, the
+/// implicit-rejection key and the padding) with a secret key. Parameters,
+/// hash and ciphertext are public.
+#[inline(never)]
+fn op_ffc(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let [x, z] = halves(secret);
+    if let Ok(params) = crate::signature::DsaParameters::new(&FFC_P, &FFC_Q, &FFC_G) {
+        let mut rs = [0; 64];
+        let hash = digest::digest(&SHA256, public);
+        crate::signature::dsa::audit_sign(params, &x, &hash, &z, &mut rs);
+        fold(&mut out, &rs);
+    }
+    // Below `p`, whose top byte is nonzero.
+    let x = cycled::<255>(secret);
+    let (c1, c2) = (cycled::<255>(public), cycled::<200>(public));
+    let mut plaintext = [0; 256];
+    crate::elgamal::audit_decrypt(&FFC_P, &FFC_G, &x, [&c1[..], &c2[..]], &mut plaintext);
+    fold(&mut out, &plaintext);
     out
 }
 

@@ -10,7 +10,7 @@
 
 #![no_main]
 
-use glomar::encoding::AsRawBytes as _;
+use glomar::encoding::{AsRawBytes as _, PqdsaPrivateKeyRaw};
 use glomar::fuzzing;
 use glomar::signature::{self as ours, KeyPair as _};
 use libfuzzer_sys::fuzz_target;
@@ -42,7 +42,7 @@ fuzz_target!(|input: (u8, [u8; 96], [u8; 32], Vec<u8>, Vec<u8>)| {
     let (alg, verify) = SETS[usize::from(set) % SETS.len()];
     let key = ours::PqdsaKeyPair::from_seed(alg, &seed[..alg.seed_len()]).unwrap();
     let public_key = key.public_key().as_ref();
-    let raw = key.private_key().as_raw_bytes().unwrap();
+    let raw: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
     let restored = ours::PqdsaKeyPair::from_raw_private_key(alg, raw.as_ref()).unwrap();
     assert_eq!(restored.public_key().as_ref(), public_key);
     let restored = ours::PqdsaKeyPair::from_pkcs8(alg, key.to_pkcs8v1().unwrap().as_ref()).unwrap();

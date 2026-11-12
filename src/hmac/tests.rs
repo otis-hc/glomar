@@ -41,6 +41,65 @@ fn wycheproof_vectors() {
     }
 }
 
+/// RFC 2202 §2 (HMAC-MD5) and RFC 2286 §2 (HMAC-RIPEMD-160): the same
+/// seven cases, but for the length of the short keys.
+#[test]
+fn rfc2202_and_rfc2286() {
+    let cases = |short: usize| {
+        let long = std::vec![0xaa; 80];
+        [
+            (std::vec![0x0b; short], b"Hi There".to_vec()),
+            (b"Jefe".to_vec(), b"what do ya want for nothing?".to_vec()),
+            (std::vec![0xaa; short], std::vec![0xdd; 50]),
+            ((1..=25).collect(), std::vec![0xcd; 50]),
+            (std::vec![0x0c; short], b"Test With Truncation".to_vec()),
+            (
+                long.clone(),
+                b"Test Using Larger Than Block-Size Key - Hash Key First".to_vec(),
+            ),
+            (
+                long,
+                b"Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data"
+                    .to_vec(),
+            ),
+        ]
+    };
+    for (algorithm, short, tags) in [
+        (
+            HMAC_MD5_FOR_LEGACY_USE_ONLY,
+            16,
+            [
+                "9294727a3638bb1c13f48ef8158bfc9d",
+                "750c783e6ab0b503eaa86e310a5db738",
+                "56be34521d144c88dbb8c733f0e8b3f6",
+                "697eaf0aca3a3aea3a75164746ffaa79",
+                "56461ef2342edc00f9bab995690efd4c",
+                "6b1ab7fe4bd7bf8f0b62e6ce61b9d0cd",
+                "6f630fad67cda0ee1fb1f562db3aa53e",
+            ],
+        ),
+        (
+            HMAC_RIPEMD160,
+            20,
+            [
+                "24cb4bd67d20fc1a5d2ed7732dcc39377f0a5668",
+                "dda6c0213a485a9e24f4742064a7f033b43c4069",
+                "b0b105360de759960ab4f35298e116e295d8e7c1",
+                "d5ca862f4d21d5e610e18b4cf1beb97a4365ecf4",
+                "7619693978f91d90539ae786500ff3d8e0518e39",
+                "6466ca07ac5eac29e1bd523e5ada7605b791fd8b",
+                "69ea60798d71616cce5fd0871e23754cd75d5a0a",
+            ],
+        ),
+    ] {
+        for ((key, msg), tag) in cases(short).iter().zip(tags) {
+            let key = Key::new(algorithm, key);
+            assert_eq!(sign(&key, msg).as_ref(), hex(tag), "{algorithm:?}");
+            assert!(verify(&key, msg, &hex(tag)).is_ok());
+        }
+    }
+}
+
 /// NIST ACVP HMAC (revision 2.0) for every hash: each MAC, truncated to
 /// `macLen`, is a prefix of ours. Keys and messages are whole bytes.
 #[test]

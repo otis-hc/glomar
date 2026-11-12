@@ -55,8 +55,9 @@ pub use encryption::{
 pub use keygen::KeySize;
 pub use keypair::{KeyPair, KeyPairComponents};
 pub use padding::{
-    RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384,
-    RSA_PSS_SHA512, RsaEncoding, RsaPssSaltLength, RsaSignatureEncoding,
+    RSA_PKCS1_SHA3_256, RSA_PKCS1_SHA3_512, RSA_PKCS1_SHA224, RSA_PKCS1_SHA256, RSA_PKCS1_SHA384,
+    RSA_PKCS1_SHA512, RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512, RsaEncoding,
+    RsaPssSaltLength, RsaSignatureEncoding,
 };
 
 use crate::bignum::{MAX_LIMBS, Modulus};
@@ -113,6 +114,18 @@ parameters! {
     RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA1;
     /// PKCS#1 v1.5 with SHA-1, moduli of 2048 to 8192 bits.
     RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY: 2048, RSA_PKCS1_SHA1;
+    /// PKCS#1 v1.5 with MD5, moduli of 2048 to 8192 bits. Verification of
+    /// old OpenPGP signatures only; not in `ring` or `aws-lc-rs`.
+    ///
+    /// # Security
+    ///
+    /// **Legacy.** MD5 collisions take seconds, so a signature over MD5
+    /// proves little about which message was signed (RFC 9580 §9.5).
+    RSA_PKCS1_2048_8192_MD5_FOR_LEGACY_USE_ONLY: 2048, RSA_PKCS1_MD5;
+    /// PKCS#1 v1.5 with RIPEMD-160, moduli of 2048 to 8192 bits.
+    /// Verification of old OpenPGP signatures only; not in `ring` or
+    /// `aws-lc-rs`.
+    RSA_PKCS1_2048_8192_RIPEMD160_FOR_LEGACY_USE_ONLY: 2048, RSA_PKCS1_RIPEMD160;
     /// PKCS#1 v1.5 with SHA-256, moduli of 1024 to 8192 bits.
     RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA256;
     /// PKCS#1 v1.5 with SHA-512, moduli of 1024 to 8192 bits.
@@ -123,6 +136,15 @@ parameters! {
     RSA_PKCS1_2048_8192_SHA384: 2048, RSA_PKCS1_SHA384;
     /// PKCS#1 v1.5 with SHA-512, moduli of 2048 to 8192 bits.
     RSA_PKCS1_2048_8192_SHA512: 2048, RSA_PKCS1_SHA512;
+    /// PKCS#1 v1.5 with SHA-224, moduli of 2048 to 8192 bits. Not in `ring`
+    /// or `aws-lc-rs`.
+    RSA_PKCS1_2048_8192_SHA224: 2048, RSA_PKCS1_SHA224;
+    /// PKCS#1 v1.5 with SHA3-256, moduli of 2048 to 8192 bits. Not in `ring`
+    /// or `aws-lc-rs`.
+    RSA_PKCS1_2048_8192_SHA3_256: 2048, RSA_PKCS1_SHA3_256;
+    /// PKCS#1 v1.5 with SHA3-512, moduli of 2048 to 8192 bits. Not in `ring`
+    /// or `aws-lc-rs`.
+    RSA_PKCS1_2048_8192_SHA3_512: 2048, RSA_PKCS1_SHA3_512;
     /// PKCS#1 v1.5 with SHA-384, moduli of 3072 to 8192 bits.
     RSA_PKCS1_3072_8192_SHA384: 3072, RSA_PKCS1_SHA384;
     /// PKCS#1 v1.5 over the bare SHA-256 digest, moduli of 2048 to 8192 bits:

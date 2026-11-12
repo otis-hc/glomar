@@ -49,17 +49,37 @@
 //! | Hide X25519 keys as random bytes | [`elligator2`] |
 //! | Sign and verify | [`signature`], [`rsa`] |
 //! | Encrypt with RSA | [`rsa`] |
+//! | Read and write legacy OpenPGP data | [`elgamal`], and see [Legacy algorithms](#legacy-algorithms) |
 //! | Get random bytes | [`rand`] |
 //! | See which CPU paths are in use | [`cpu`] |
 //!
 //! Most of this follows both crates. Some modules have only one model:
 //! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
 //! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`chacha`],
-//! [`elligator2`], [`gmac`], [`hpke`], [`kmac`], [`poly1305`] or [`siphash`].
-//! Inside the shared modules, the additions are AES-EAX, XChaCha20-Poly1305,
-//! BLAKE2, cSHAKE, `TurboSHAKE`, parallel SHAKE, SHA-1 with collision
-//! detection, X448, ECDH on secp256k1, Ed448, Red25519, SLH-DSA, the hybrid
-//! KEMs and NTRU Prime.
+//! [`elgamal`], [`elligator2`], [`gmac`], [`hpke`], [`kmac`], [`poly1305`],
+//! [`siphash`] or [`threefish`]. Inside the shared modules, the additions
+//! are AES-EAX, XChaCha20-Poly1305, BLAKE2, cSHAKE, `TurboSHAKE`, parallel
+//! SHAKE, SHA-1 with collision detection, X448, ECDH on secp256k1, ECDSA and
+//! ECDH on the Brainpool curves, Ed448, Red25519, SLH-DSA, the hybrid KEMs,
+//! NTRU Prime, and the legacy algorithms below.
+//!
+//! # Legacy algorithms
+//!
+//! For reading and writing what older protocols require (OpenPGP's RFC 4880
+//! and LibrePGP keys and messages, X.509, TLS 1.2 suites), never for new
+//! designs. Each carries a `# Security` warning that says how weak it is:
+//!
+//! | Algorithm | Where | Status |
+//! |---|---|---|
+//! | MD5 | [`digest::MD5_FOR_LEGACY_USE_ONLY`], [`hmac::HMAC_MD5_FOR_LEGACY_USE_ONLY`] | Collisions broken |
+//! | RIPEMD-160 | [`digest::RIPEMD160`], [`hmac::HMAC_RIPEMD160`] | 80-bit collision resistance |
+//! | DSA | [`signature::DsaKeyPair`], [`signature::DsaPublicKey`] | Withdrawn by FIPS 186-5 |
+//! | ElGamal | [`elgamal`] | Deprecated by RFC 9580 |
+//! | Camellia, Twofish | [`cipher::CAMELLIA_128`], [`cipher::TWOFISH_256`], ... | Sound, but little analysed and slow here |
+//!
+//! Brainpool (RFC 5639, [`signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1`],
+//! [`agreement::ECDH_BRAINPOOLP256R1`], ...) is not legacy: use it where a
+//! protocol or regulation (BSI TR-02102) asks for it.
 //!
 //! # Hashes in each MAC and KDF
 //!
@@ -186,6 +206,7 @@ pub mod cmac;
 pub mod constant_time;
 pub mod cpu;
 pub mod digest;
+pub mod elgamal;
 pub mod elligator2;
 pub mod encoding;
 pub mod error;
@@ -206,6 +227,7 @@ pub mod rand;
 pub mod rsa;
 pub mod signature;
 pub mod siphash;
+pub mod threefish;
 pub mod tls_prf;
 
 // The primitives behind them.
@@ -213,12 +235,15 @@ mod aes;
 mod bignum;
 mod bits;
 mod block;
+mod camellia;
 mod curve25519;
 mod curve448;
 mod der;
+mod ffc;
 mod fiat;
 mod field;
 mod keccak;
+mod md5;
 mod mldsa;
 mod mlkem;
 mod modes;
@@ -226,9 +251,11 @@ mod montgomery;
 mod ntruprime;
 mod platform;
 mod polyval;
+mod ripemd160;
 mod sha1;
 mod sha2;
 mod slhdsa;
+mod twofish;
 mod weierstrass;
 
 /// Does nothing: glomar needs no initialization. As in `aws-lc-rs`.

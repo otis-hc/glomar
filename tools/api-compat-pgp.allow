@@ -1,0 +1,142 @@
+# Deliberate differences of glomar-pgp from rPGP (pgp 0.21.1), read by
+# tools/api-compat.py:
+#   pgp <public path> <reason>
+# The crate docs list the same under "Differences from rPGP".
+
+# Legacy algorithms. DSA keys sign and verify, but glomar does not generate
+# DSA domain parameters; CAST5, IDEA, 3DES and Blowfish are dropped (their
+# keys still parse).
+pgp crypto::dsa::SecretKey::generate no DSA domain parameter generation
+pgp composed::DsaKeySize::* no DSA domain parameter generation
+pgp composed::KeyType::Dsa no DSA domain parameter generation
+pgp crypto::dsa::verify takes the hash and the MPIs, not num-bigint's r and s
+pgp types::DsaPublicParams::key p, q, g and y are Mpi, not RustCrypto's VerifyingKey
+pgp crypto::sym::StreamEncryptor::* legacy ciphers; RustCrypto cipher states
+pgp crypto::sym::StreamDecryptor::* legacy ciphers; RustCrypto cipher states
+pgp packet::Decompressor::Bzip2 BZip2 is refused
+pgp packet::Decompressor::Zip miniz_oxide, not flate2
+pgp packet::Decompressor::Zlib miniz_oxide, not flate2
+
+# RustCrypto, dalek and num-bigint types in rPGP's API: glomar has none, so
+# keys are raw encodings or Mpi and signers are glomar's.
+pgp adapter::* RustCrypto signer adapters
+pgp crypto::hash::KnownDigest::* RustCrypto digests
+pgp crypto::hash::HashAlgorithm::new_hasher RustCrypto DynDigest
+pgp packet::SignatureConfig::hash_data_to_sign RustCrypto DynDigest
+pgp packet::SignatureConfig::hash_signature_data RustCrypto DynDigest
+pgp types::Imprint::imprint RustCrypto digests
+pgp crypto::aead::Aes192Gcm RustCrypto type alias
+pgp crypto::ecc_curve::ECCCurve::Unknown OID bytes, not const-oid
+pgp crypto::ecdh::Curve25519Legacy From<StaticSecret>
+pgp crypto::ecdh::SecretKey::P256 raw scalar
+pgp crypto::ecdh::SecretKey::P384 raw scalar
+pgp crypto::ecdh::SecretKey::P521 raw scalar
+pgp crypto::ecdsa::SecretKey::P256 raw scalar
+pgp crypto::ecdsa::SecretKey::P384 raw scalar
+pgp crypto::ecdsa::SecretKey::P521 raw scalar
+pgp crypto::ecdsa::SecretKey::Secp256k1 raw scalar
+pgp crypto::ed25519::SecretKey Deref to dalek's SigningKey
+pgp crypto::ed25519::verify raw public key
+pgp crypto::ed448::verify raw public key
+pgp crypto::rsa::SecretKey From<RsaPrivateKey>
+pgp crypto::rsa::encrypt public params, not RsaPublicKey
+pgp crypto::rsa::verify public params, not RsaPublicKey
+pgp crypto::x25519::encrypt raw public key
+pgp crypto::x448::EncryptionFields::recipient_public raw public key
+pgp crypto::ml_kem768_x25519::encrypt public params
+pgp crypto::ml_kem1024_x448::encrypt public params
+pgp crypto::ml_kem768_x25519::EncryptionFields::ecdh_pub_key the secret key holds the public keys
+pgp crypto::ml_kem768_x25519::EncryptionFields::ml_kem_pub_key the secret key holds the public keys
+pgp crypto::ml_kem1024_x448::EncryptionFields::ecdh_pub_key the secret key holds the public keys
+pgp crypto::ml_kem1024_x448::EncryptionFields::ml_kem_pub_key the secret key holds the public keys
+pgp crypto::ml_kem1024_x448::EncryptionFields::ecdh_ciphertext raw public key
+pgp crypto::ml_dsa65_ed25519::verify public params
+pgp crypto::ml_dsa87_ed448::verify public params
+pgp crypto::slh_dsa_shake128s::verify public params
+pgp crypto::slh_dsa_shake128f::verify public params
+pgp crypto::slh_dsa_shake256s::verify public params
+pgp types::Mpi From<BigUint>
+pgp types::RsaPublicParams From<RsaPublicKey>
+pgp types::RsaPublicParams::key n and e
+pgp types::EcdhPublicParams::* raw public key
+pgp types::EcdsaPublicParams::* raw public key
+pgp types::EddsaLegacyPublicParams::Ed25519 raw public key
+pgp types::Ed25519PublicParams::key raw public key
+pgp types::Ed448PublicParams::key raw public key
+pgp types::X25519PublicParams::key raw public key
+pgp types::X448PublicParams::key raw public key
+pgp types::MlKem768X25519PublicParams::* raw public keys
+pgp types::MlKem1024X448PublicParams::* raw public keys
+pgp types::MlDsa65Ed25519PublicParams::* raw public keys
+pgp types::MlDsa87Ed448PublicParams::* raw public keys
+pgp types::SlhDsaShake128sPublicParams::key raw public key
+pgp types::SlhDsaShake128fPublicParams::key raw public key
+pgp types::SlhDsaShake256sPublicParams::key raw public key
+pgp types::PkeskBytes::MlKem1024X448 raw public key
+pgp base64::Base64Decoder::into_inner_with_buffer Vec, not buffer-redux
+pgp line_writer::LineWriter const generic, not typenum
+pgp errors::Error::* sources are glomar's errors; no From for RustCrypto, derive_builder or nom errors
+pgp errors::ParsingError snafu's ErrorCompat
+pgp errors::RemainingError snafu's ErrorCompat
+
+# glomar's key generation is fallible.
+pgp crypto::ml_kem768_x25519::SecretKey::generate returns Result
+pgp crypto::ml_kem1024_x448::SecretKey::generate returns Result
+pgp crypto::ml_dsa65_ed25519::SecretKey::generate returns Result
+pgp crypto::ml_dsa87_ed448::SecretKey::generate returns Result
+pgp crypto::slh_dsa_shake128s::SecretKey::generate returns Result
+pgp crypto::slh_dsa_shake128f::SecretKey::generate returns Result
+pgp crypto::slh_dsa_shake256s::SecretKey::generate returns Result
+
+# SmallVec parameters are Vec or IntoIterator.
+pgp composed::KeyDetails::new IntoIterator, not SmallVec
+pgp composed::SecretKeyParamsBuilder::* Vec, not SmallVec; no derive_builder
+pgp composed::SecretKeyParamsBuilderError derive_builder's UninitializedFieldError
+pgp composed::SubkeyParamsBuilderError derive_builder's UninitializedFieldError
+pgp packet::SubpacketData::* Vec, not SmallVec
+pgp types::RevocationKey::fingerprint Vec, not SmallVec
+
+# Reader states are private: the readers are structs.
+pgp composed::CompressedDataReader::* private state
+pgp composed::LiteralDataReader::* private state
+pgp composed::SignatureManyReader::* private state
+pgp composed::SymEncryptedDataReader::* private state
+pgp composed::MessageReader::Compressed the same type, as Self
+pgp armor::header_parser nom parser
+pgp armor::alphanumeric1_or_dash nom parser
+
+# The deprecated conversions return a Result: they cannot panic here.
+pgp composed::PublicOrSecret::into_public deprecated; Result, not a panic
+pgp composed::PublicOrSecret::into_secret deprecated; Result, not a panic
+
+# num-traits' FromPrimitive, snafu's ErrorCompat and other foreign traits.
+pgp composed::TryFromPublicOrSecretError snafu's ErrorCompat
+pgp crypto::aead::AeadAlgorithm FromPrimitive
+pgp crypto::aead::ChunkSize FromPrimitive
+pgp crypto::aead::Error snafu's ErrorCompat
+pgp crypto::aes_kw::Error snafu's ErrorCompat
+pgp crypto::aes_kw::Error::* sources are glomar's errors
+pgp crypto::checksum::ChecksumMismatch snafu's ErrorCompat
+pgp crypto::checksum::Sha1HashCollision snafu's ErrorCompat
+pgp crypto::hash::Error snafu's ErrorCompat
+pgp crypto::hash::HashAlgorithm FromPrimitive
+pgp crypto::public_key::PublicKeyAlgorithm FromPrimitive
+pgp crypto::sym::SymmetricKeyAlgorithm FromPrimitive
+pgp packet::DataMode FromPrimitive
+pgp packet::RevocationCode FromPrimitive
+pgp packet::SignatureType FromPrimitive
+pgp packet::SignatureVersion FromPrimitive
+pgp packet::UserAttributeType FromPrimitive
+pgp types::CompressionAlgorithm FromPrimitive
+pgp types::DurationError snafu's ErrorCompat
+pgp types::KeyVersion FromPrimitive
+pgp types::PacketHeaderVersion FromPrimitive
+pgp types::PkeskVersion FromPrimitive
+pgp types::RevocationKeyClass FromPrimitive
+pgp types::SkeskVersion FromPrimitive
+pgp types::TimestampError snafu's ErrorCompat
+pgp types::EncryptedSecretParams ZeroizeOnDrop: ciphertext in shared Bytes
+pgp ser::Serialize &[T] is Serialize through &T with T: ?Sized
+pgp types::KeyDetails RustCrypto signer adapters
+pgp types::SigningKey RustCrypto signer adapters
+pgp types::VerifyingKey RustCrypto signer adapters

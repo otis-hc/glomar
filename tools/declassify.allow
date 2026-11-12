@@ -34,6 +34,9 @@ src/rand/jitter.rs 1 jitter health tests: whether a raw sample failed the repeti
 src/weierstrass/ecdsa.rs 5 signing: whether a nonce or (r, s) is zero and is redrawn; verification, on public values only
 src/rsa/keygen.rs 6 prime and d generation: whether a candidate was discarded (size, distance, Miller-Rabin)
 src/rsa/keypair.rs 6 blinding draws and the components check; the result check on the private operation (fault attacks)
+src/ffc.rs 1 DSA and ElGamal decoding: whether a value is below p, which is rejected (or, for a random exponent, redrawn)
+src/signature/dsa.rs 6 parameters: whether q divides p - 1 (public); private keys and signing: whether x or a nonce is in [1, q - 1] and whether (r, s) is zero, redrawn; verification, on public values only
+src/elgamal.rs 4 key import: whether x is in [1, p - 2] and gives y (rejected); encryption: whether a random exponent is 0 or p - 1, redrawn; decryption: the message's length, which the caller gets with it
 src/mldsa/mod.rs 5 rho and pk (public); whether a signing attempt was rejected; the hint h (in the signature); the key consistency verdict
 src/mldsa/poly.rs 2 RejBoundedPoly and SampleInBall: which SHAKE bytes were rejected
 src/ntruprime/mod.rs 1 Streamlined NTRU Prime key generation: whether g was invertible mod 3, which is redrawn

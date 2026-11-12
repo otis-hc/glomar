@@ -17,8 +17,8 @@
 
 use super::registers;
 
-/// One step of a context (key setup, update), Poly1305, `SipHash`, key
-/// wrapping, QUIC header protection.
+/// One step of a context (key setup, update), Poly1305, `SipHash`, a
+/// Threefish block, key wrapping, QUIC header protection.
 pub(crate) const SMALL_OP: usize = 4 << 10;
 /// Random bytes from a [`Drbg`](crate::rand::Drbg) already instantiated.
 pub(crate) const RANDOM: usize = 6 << 10;

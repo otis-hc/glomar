@@ -8,7 +8,6 @@
 //! [`StreamingDecryptingKey::finish`], which removes the padding.
 
 use super::{Bound, DecryptionContext, EncryptionContext, Key, OperatingMode, UnboundCipherKey};
-use crate::aes::Aes;
 use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction};
 use crate::error::Unspecified;
 use crate::modes::{pkcs7, sp800_38a as modes};
@@ -58,6 +57,20 @@ impl fmt::Debug for BufferUpdate<'_> {
             .field("remainder", &self.remainder.len())
             .finish()
     }
+}
+
+/// Runs `$body` with `$cipher` bound to the key's block cipher, whichever
+/// it is: a `match`, not a trait object, as asm-audit cannot follow
+/// indirect calls. Streaming takes no XTS keys.
+macro_rules! with_cipher {
+    ($inner:expr, |$cipher:ident| $body:block) => {
+        match &$inner.key.key {
+            Key::Aes($cipher) => $body,
+            Key::Camellia($cipher) => $body,
+            Key::Twofish($cipher) => $body,
+            Key::Xts(_) | Key::Unusable => Err(Unspecified),
+        }
+    };
 }
 
 /// The state both directions share.
@@ -176,33 +189,39 @@ impl Stream {
 
     /// Whole blocks through CBC or ECB in place, carrying CBC's chain.
     fn blocks(&mut self, data: &mut [u8]) -> Result<(), Unspecified> {
-        let aes = aes(&self.inner)?;
         let last = |data: &[u8]| data.last_chunk::<BLOCK_LEN>().copied().ok_or(Unspecified);
-        match (self.inner.mode, self.direction) {
-            (OperatingMode::ECB, Direction::Encrypt) => modes::ecb_encrypt(aes, data)?,
-            (OperatingMode::ECB, Direction::Decrypt) => modes::ecb_decrypt(aes, data)?,
-            (_, Direction::Encrypt) => {
-                modes::cbc_encrypt(aes, self.chain, data)?;
-                self.chain = last(data)?;
+        with_cipher!(self.inner, |cipher| {
+            match (self.inner.mode, self.direction) {
+                (OperatingMode::ECB, Direction::Encrypt) => modes::ecb_encrypt(cipher, data)?,
+                (OperatingMode::ECB, Direction::Decrypt) => modes::ecb_decrypt(cipher, data)?,
+                (_, Direction::Encrypt) => {
+                    modes::cbc_encrypt(cipher, self.chain, data)?;
+                    self.chain = last(data)?;
+                }
+                (_, Direction::Decrypt) => {
+                    let next = last(data)?;
+                    modes::cbc_decrypt(cipher, self.chain, data)?;
+                    self.chain = next;
+                }
             }
-            (_, Direction::Decrypt) => {
-                let next = last(data)?;
-                modes::cbc_decrypt(aes, self.chain, data)?;
-                self.chain = next;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The stream modes in place: CFB8 and CFB1 carry only their register.
     fn update_keystream(&mut self, data: &mut [u8]) -> Result<(), Unspecified> {
-        let narrow_cfb = match self.inner.mode {
-            OperatingMode::CFB8 => modes::cfb8::<Aes>,
-            OperatingMode::CFB1 => modes::cfb1::<Aes>,
-            _ => return self.update_block_keystream(data),
-        };
-        narrow_cfb(aes(&self.inner)?, &mut self.chain, data, self.direction);
-        Ok(())
+        let (mode, direction) = (self.inner.mode, self.direction);
+        if !matches!(mode, OperatingMode::CFB8 | OperatingMode::CFB1) {
+            return self.update_block_keystream(data);
+        }
+        with_cipher!(self.inner, |cipher| {
+            if mode == OperatingMode::CFB8 {
+                modes::cfb8(cipher, &mut self.chain, data, direction);
+            } else {
+                modes::cfb1(cipher, &mut self.chain, data, direction);
+            }
+            Ok(())
+        })
     }
 
     /// CTR, CFB128 or OFB: the leftover keystream first, then whole blocks,
@@ -213,26 +232,30 @@ impl Stream {
         let leftover = BLOCK_LEN.saturating_sub(self.pos).min(data.len());
         let (head, rest) = data.split_at_mut(leftover);
         self.xor_keystream(head, cfb);
-        let aes = aes(&self.inner)?;
         let (whole, tail) = rest.as_chunks_mut::<BLOCK_LEN>();
         let whole = whole.as_flattened_mut();
-        if !whole.is_empty() {
-            match (mode, self.direction) {
-                (OperatingMode::OFB, _) => modes::ofb(aes, &mut self.chain, whole),
-                (OperatingMode::CFB128, Direction::Encrypt) => {
-                    modes::cfb_encrypt(aes, self.chain, whole);
-                    self.chain = whole.last_chunk().copied().ok_or(Unspecified)?;
+        with_cipher!(self.inner, |cipher| {
+            if !whole.is_empty() {
+                match (mode, self.direction) {
+                    (OperatingMode::OFB, _) => modes::ofb(cipher, &mut self.chain, whole),
+                    (OperatingMode::CFB128, Direction::Encrypt) => {
+                        modes::cfb_encrypt(cipher, self.chain, whole);
+                        self.chain = whole.last_chunk().copied().ok_or(Unspecified)?;
+                    }
+                    (OperatingMode::CFB128, Direction::Decrypt) => {
+                        let next = whole.last_chunk().copied().ok_or(Unspecified)?;
+                        modes::cfb_decrypt(cipher, self.chain, whole);
+                        self.chain = next;
+                    }
+                    _ => cipher.ctr(&mut self.chain, Counter::Be128, whole),
                 }
-                (OperatingMode::CFB128, Direction::Decrypt) => {
-                    let next = whole.last_chunk().copied().ok_or(Unspecified)?;
-                    modes::cfb_decrypt(aes, self.chain, whole);
-                    self.chain = next;
-                }
-                _ => aes.ctr(&mut self.chain, Counter::Be128, whole),
             }
-        }
+            if !tail.is_empty() {
+                self.buffer = cipher.encrypt_block(self.chain);
+            }
+            Ok::<(), Unspecified>(())
+        })?;
         if !tail.is_empty() {
-            self.buffer = aes.encrypt_block(self.chain);
             match mode {
                 OperatingMode::OFB => self.chain = self.buffer,
                 OperatingMode::CTR => Counter::Be128.advance(&mut self.chain, 1),
@@ -316,14 +339,6 @@ impl Drop for Stream {
 impl Bound {
     const fn is_block_mode(&self) -> bool {
         matches!(self.mode, OperatingMode::CBC | OperatingMode::ECB)
-    }
-}
-
-/// Streaming binds AES keys only.
-const fn aes(inner: &Bound) -> Result<&Aes, Unspecified> {
-    match &inner.key.key {
-        Key::Aes(aes) => Ok(aes),
-        Key::Xts(_) | Key::Unusable => Err(Unspecified),
     }
 }
 

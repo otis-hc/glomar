@@ -4,12 +4,13 @@ members = [
     ".",
     "glomar-rustls",
     "glomar-ssh",
+    "glomar-pgp",
     "tools/ct-audit",
     "tools/jitter-dump",
     "tools/marvin-time",
     "tools/panic-audit",
 ]
-default-members = [".", "glomar-rustls", "glomar-ssh"]
+default-members = [".", "glomar-rustls", "glomar-ssh", "glomar-pgp"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -177,17 +178,27 @@ x25519-dalek = "3"
 # Benches
 criterion = "0.8"
 k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+md-5 = "0.11"
+ripemd = "0.2"
 p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 # Benches, unaudited
+bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "getrandom", "sha256"] }
+bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "getrandom", "sha384"] }
+camellia = "0.2"
+dsa = { version = "0.7", features = ["hazmat"] }
+ecdsa = { version = "0.17", features = ["algorithm", "getrandom"] }
 ed448-goldilocks = "=0.14.0-pre.15"
+elliptic-curve = { version = "0.14", features = ["ecdh"] }
 ml-dsa = "0.1"
 ml-kem = { version = "0.3", features = ["getrandom"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 slh-dsa = "=0.2.0-rc.5"
 # Also NTRU Prime's oracle in its tests.
 sntrup-kem = "=0.1.0-rc.0"
+threefish = { version = "0.6", default-features = false }
+twofish = "0.8"
 x448 = "=0.14.0-pre.12"
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
@@ -263,4 +274,16 @@ harness = false
 
 [[bench]]
 name = "slhdsa"
+harness = false
+
+[[bench]]
+name = "brainpool"
+harness = false
+
+[[bench]]
+name = "legacy"
+harness = false
+
+[[bench]]
+name = "threefish"
 harness = false

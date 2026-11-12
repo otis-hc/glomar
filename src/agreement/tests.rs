@@ -3,13 +3,16 @@ use crate::rand::SystemRandom;
 use crate::test_vectors::wycheproof;
 use crate::weierstrass::tests::fixed;
 
-const ALL: [&Algorithm; 6] = [
+const ALL: [&Algorithm; 9] = [
     &X25519,
     &X448,
     &ECDH_P256,
     &ECDH_P384,
     &ECDH_P521,
     &ECDH_P256K1,
+    &ECDH_BRAINPOOLP256R1,
+    &ECDH_BRAINPOOLP384R1,
+    &ECDH_BRAINPOOLP512R1,
 ];
 
 fn key_from(scalar: &[u8], algorithm: &'static Algorithm) -> EphemeralPrivateKey {
@@ -184,7 +187,7 @@ fn reusable_keys_and_encodings() {
 }
 
 /// Wycheproof's ECDH cases through [`agree`]: P-256, P-384 and P-521 peer
-/// keys are bare SEC 1 points, secp256k1's are SPKIs. Compressed points,
+/// keys are bare SEC 1 points, secp256k1's and Brainpool's are SPKIs. Compressed points,
 /// which `ring`'s API rejects, must be accepted here.
 #[test]
 fn wycheproof_agree() {
@@ -193,6 +196,9 @@ fn wycheproof_agree() {
         ("ecdh_secp384r1_ecpoint_test", &ECDH_P384),
         ("ecdh_secp521r1_ecpoint_test", &ECDH_P521),
         ("ecdh_secp256k1_test", &ECDH_P256K1),
+        ("ecdh_brainpoolP256r1_test", &ECDH_BRAINPOOLP256R1),
+        ("ecdh_brainpoolP384r1_test", &ECDH_BRAINPOOLP384R1),
+        ("ecdh_brainpoolP512r1_test", &ECDH_BRAINPOOLP512R1),
     ] {
         for t in wycheproof(file)["testGroups"][0]["tests"]
             .as_array()

@@ -1,0 +1,781 @@
+//! AEAD modes (RFC 9580 §9.6) and the chunked encryption of SEIPDv2
+//! (§5.13.2) and LibrePGP's OCB Encrypted Data packet.
+
+use std::fmt;
+use std::io::{self, BufRead, Read};
+
+use bytes::BytesMut;
+use glomar::aead::{self as gaead, Aad, LessSafeKey, Nonce, UnboundKey};
+use zeroize::Zeroizing;
+
+use crate::crypto::sym::SymmetricKeyAlgorithm;
+use crate::util::code_enum;
+
+code_enum! {
+    /// An AEAD mode.
+    #[non_exhaustive]
+    pub enum AeadAlgorithm {
+        /// None: 0.
+        None = 0,
+        /// EAX.
+        Eax = 1,
+        /// OCB (RFC 7253).
+        Ocb = 2,
+        /// GCM (SP 800-38D).
+        Gcm = 3,
+        /// Private code point 100.
+        Private100 = 100,
+        /// Private code point 101.
+        Private101 = 101,
+        /// Private code point 102.
+        Private102 = 102,
+        /// Private code point 103.
+        Private103 = 103,
+        /// Private code point 104.
+        Private104 = 104,
+        /// Private code point 105.
+        Private105 = 105,
+        /// Private code point 106.
+        Private106 = 106,
+        /// Private code point 107.
+        Private107 = 107,
+        /// Private code point 108.
+        Private108 = 108,
+        /// Private code point 109.
+        Private109 = 109,
+        /// Private code point 110.
+        Private110 = 110,
+        ;
+        /// Any other mode.
+        Other(u8),
+    }
+}
+
+/// Why an AEAD operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Decryption failed: the ciphertext was not authentic.
+    #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
+    Decrypt { alg: AeadAlgorithm },
+    /// Encryption failed.
+    #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
+    Encrypt { alg: AeadAlgorithm },
+    /// A session key of the wrong length.
+    #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
+    InvalidSessionKey {
+        alg: SymmetricKeyAlgorithm,
+        session_key_size: usize,
+    },
+    /// The mode or cipher is not supported.
+    #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
+    UnsupporedAlgorithm { alg: AeadAlgorithm },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decrypt { alg } => write!(f, "{alg:?} decryption failed"),
+            Self::Encrypt { alg } => write!(f, "{alg:?} encryption failed"),
+            Self::InvalidSessionKey {
+                alg,
+                session_key_size,
+            } => {
+                write!(f, "a {session_key_size}-byte session key for {alg:?}")
+            }
+            Self::UnsupporedAlgorithm { alg } => write!(f, "unsupported AEAD algorithm {alg:?}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl AeadAlgorithm {
+    /// The nonce length.
+    #[must_use]
+    pub const fn nonce_size(&self) -> usize {
+        match self {
+            Self::Eax => 16,
+            Self::Ocb => 15,
+            Self::Gcm => 12,
+            _ => 0,
+        }
+    }
+
+    /// The IV length: the nonce length.
+    #[must_use]
+    pub const fn iv_size(&self) -> usize {
+        self.nonce_size()
+    }
+
+    /// The tag length.
+    #[must_use]
+    pub const fn tag_size(&self) -> Option<usize> {
+        match self {
+            Self::Eax | Self::Ocb | Self::Gcm => Some(16),
+            _ => None,
+        }
+    }
+
+    fn glomar(self, sym: SymmetricKeyAlgorithm) -> Result<&'static gaead::Algorithm, Error> {
+        use SymmetricKeyAlgorithm::{AES128, AES192, AES256};
+        Ok(match (self, sym) {
+            (Self::Ocb, AES128) => &gaead::AES_128_OCB,
+            (Self::Ocb, AES192) => &gaead::AES_192_OCB,
+            (Self::Ocb, AES256) => &gaead::AES_256_OCB,
+            (Self::Eax, AES128) => &gaead::AES_128_EAX,
+            (Self::Eax, AES192) => &gaead::AES_192_EAX,
+            (Self::Eax, AES256) => &gaead::AES_256_EAX,
+            (Self::Gcm, AES128) => &gaead::AES_128_GCM,
+            (Self::Gcm, AES192) => &gaead::AES_192_GCM,
+            (Self::Gcm, AES256) => &gaead::AES_256_GCM,
+            _ => return Err(Error::UnsupporedAlgorithm { alg: self }),
+        })
+    }
+
+    pub(crate) fn key(self, sym: SymmetricKeyAlgorithm, key: &[u8]) -> Result<LessSafeKey, Error> {
+        let alg = self.glomar(sym)?;
+        if key.len() != sym.key_size() {
+            return Err(Error::InvalidSessionKey {
+                alg: sym,
+                session_key_size: key.len(),
+            });
+        }
+        UnboundKey::new(alg, key)
+            .map(LessSafeKey::new)
+            .map_err(|_| Error::InvalidSessionKey {
+                alg: sym,
+                session_key_size: key.len(),
+            })
+    }
+
+    /// Encrypts `buffer` in place and appends the tag.
+    ///
+    /// # Errors
+    ///
+    /// For an unsupported mode, a key or nonce of the wrong length.
+    pub fn encrypt_in_place(
+        &self,
+        sym: &SymmetricKeyAlgorithm,
+        key: &[u8],
+        nonce: &[u8],
+        associated_data: &[u8],
+        buffer: &mut BytesMut,
+    ) -> Result<(), Error> {
+        let key = self.key(*sym, key)?;
+        let nonce =
+            Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::Encrypt { alg: *self })?;
+        let mut data = Zeroizing::new(buffer.to_vec());
+        key.seal_in_place_append_tag(nonce, Aad::from(associated_data), &mut *data)
+            .map_err(|_| Error::Encrypt { alg: *self })?;
+        buffer.clear();
+        buffer.extend_from_slice(&data);
+        Ok(())
+    }
+
+    /// Decrypts `buffer`, ciphertext and tag, in place.
+    ///
+    /// # Errors
+    ///
+    /// For an unsupported mode, a key or nonce of the wrong length, or a
+    /// ciphertext that is not authentic.
+    pub fn decrypt_in_place(
+        &self,
+        sym: &SymmetricKeyAlgorithm,
+        key: &[u8],
+        nonce: &[u8],
+        associated_data: &[u8],
+        buffer: &mut BytesMut,
+    ) -> Result<(), Error> {
+        let key = self.key(*sym, key)?;
+        let nonce =
+            Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::Decrypt { alg: *self })?;
+        let len = key
+            .open_in_place(nonce, Aad::from(associated_data), buffer)
+            .map_err(|_| Error::Decrypt { alg: *self })?
+            .len();
+        buffer.truncate(len);
+        Ok(())
+    }
+}
+
+/// The chunk size of chunked AEAD: `1 << (c + 6)` octets for the octet
+/// `c`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
+pub enum ChunkSize {
+    C64B,
+    C128B,
+    C256B,
+    C512B,
+    C1KiB,
+    C2KiB,
+    #[default]
+    C4KiB,
+    C8KiB,
+    C16KiB,
+    C32KiB,
+    C64KiB,
+    C128KiB,
+    C256KiB,
+    C512KiB,
+    C1MiB,
+    C2MiB,
+    C4MiB,
+}
+
+const CHUNK_SIZES: [ChunkSize; 17] = [
+    ChunkSize::C64B,
+    ChunkSize::C128B,
+    ChunkSize::C256B,
+    ChunkSize::C512B,
+    ChunkSize::C1KiB,
+    ChunkSize::C2KiB,
+    ChunkSize::C4KiB,
+    ChunkSize::C8KiB,
+    ChunkSize::C16KiB,
+    ChunkSize::C32KiB,
+    ChunkSize::C64KiB,
+    ChunkSize::C128KiB,
+    ChunkSize::C256KiB,
+    ChunkSize::C512KiB,
+    ChunkSize::C1MiB,
+    ChunkSize::C2MiB,
+    ChunkSize::C4MiB,
+];
+
+impl TryFrom<u8> for ChunkSize {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, u8> {
+        CHUNK_SIZES.get(usize::from(value)).copied().ok_or(value)
+    }
+}
+
+impl From<ChunkSize> for u8 {
+    fn from(c: ChunkSize) -> Self {
+        let index = CHUNK_SIZES.iter().position(|&x| x == c).unwrap_or(0);
+        Self::try_from(index).unwrap_or(0)
+    }
+}
+
+impl ChunkSize {
+    /// The chunk size in octets.
+    #[must_use]
+    pub const fn as_byte_size(self) -> u32 {
+        let exponent = match self {
+            Self::C64B => 6,
+            Self::C128B => 7,
+            Self::C256B => 8,
+            Self::C512B => 9,
+            Self::C1KiB => 10,
+            Self::C2KiB => 11,
+            Self::C4KiB => 12,
+            Self::C8KiB => 13,
+            Self::C16KiB => 14,
+            Self::C32KiB => 15,
+            Self::C64KiB => 16,
+            Self::C128KiB => 17,
+            Self::C256KiB => 18,
+            Self::C512KiB => 19,
+            Self::C1MiB => 20,
+            Self::C2MiB => 21,
+            Self::C4MiB => 22,
+        };
+        1u32.wrapping_shl(exponent)
+    }
+}
+
+/// The two chunked-AEAD constructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flavor {
+    /// RFC 9580's SEIPDv2: an HKDF-derived key, `IV || index` nonces.
+    Rfc9580,
+    /// LibrePGP's OCB Encrypted Data: the session key, `IV ^ index` nonces
+    /// and the index in the associated data.
+    Gnupg,
+}
+
+/// The state of a chunked AEAD encryption or decryption.
+struct Chunks {
+    key: LessSafeKey,
+    alg: AeadAlgorithm,
+    flavor: Flavor,
+    iv: Vec<u8>,
+    header: [u8; 5],
+    chunk_size: usize,
+    index: u64,
+    total: u64,
+}
+
+impl Chunks {
+    fn new_rfc9580(
+        sym: SymmetricKeyAlgorithm,
+        alg: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        salt: &[u8; 32],
+        session_key: &[u8],
+    ) -> Result<Self, Error> {
+        let header = [0xd2, 2, sym.into(), alg.into(), chunk_size.into()];
+        let mut okm = Zeroizing::new(vec![
+            0;
+            sym.key_size()
+                .saturating_add(alg.nonce_size())
+                .saturating_sub(8)
+        ]);
+        hkdf_sha256(session_key, salt, &header, &mut okm).map_err(|_| {
+            Error::InvalidSessionKey {
+                alg: sym,
+                session_key_size: session_key.len(),
+            }
+        })?;
+        let (key, iv) = okm.split_at(sym.key_size());
+        Ok(Self {
+            key: alg.key(sym, key)?,
+            alg,
+            flavor: Flavor::Rfc9580,
+            iv: iv.to_vec(),
+            header,
+            chunk_size: usize::try_from(chunk_size.as_byte_size()).unwrap_or(usize::MAX),
+            index: 0,
+            total: 0,
+        })
+    }
+
+    fn new_gnupg(
+        sym: SymmetricKeyAlgorithm,
+        alg: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        iv: &[u8],
+        session_key: &[u8],
+    ) -> Result<Self, Error> {
+        if iv.len() != alg.nonce_size() {
+            return Err(Error::Decrypt { alg });
+        }
+        Ok(Self {
+            key: alg.key(sym, session_key)?,
+            alg,
+            flavor: Flavor::Gnupg,
+            iv: iv.to_vec(),
+            header: [0xd4, 1, sym.into(), alg.into(), chunk_size.into()],
+            chunk_size: usize::try_from(chunk_size.as_byte_size()).unwrap_or(usize::MAX),
+            index: 0,
+            total: 0,
+        })
+    }
+
+    fn tag_len(&self) -> usize {
+        self.alg.tag_size().unwrap_or(16)
+    }
+
+    fn nonce(&self) -> Result<Nonce, Error> {
+        let index = self.index.to_be_bytes();
+        let nonce = match self.flavor {
+            Flavor::Rfc9580 => [self.iv.as_slice(), &index].concat(),
+            Flavor::Gnupg => {
+                let mut nonce = self.iv.clone();
+                let start = nonce.len().saturating_sub(8);
+                if let Some(tail) = nonce.get_mut(start..) {
+                    tail.iter_mut().zip(index).for_each(|(n, i)| *n ^= i);
+                }
+                nonce
+            }
+        };
+        Nonce::try_assume_unique_for_key(&nonce).map_err(|_| Error::Decrypt { alg: self.alg })
+    }
+
+    fn aad(&self, final_total: Option<u64>) -> Vec<u8> {
+        let mut aad = self.header.to_vec();
+        if self.flavor == Flavor::Gnupg {
+            aad.extend_from_slice(&self.index.to_be_bytes());
+        }
+        if let Some(total) = final_total {
+            aad.extend_from_slice(&total.to_be_bytes());
+        }
+        aad
+    }
+
+    fn seal_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut data = plaintext.to_vec();
+        let alg = self.alg;
+        self.key
+            .seal_in_place_append_tag(self.nonce()?, Aad::from(self.aad(None)), &mut data)
+            .map_err(|_| Error::Encrypt { alg })?;
+        self.index = self.index.checked_add(1).ok_or(Error::Encrypt { alg })?;
+        self.total = self
+            .total
+            .saturating_add(u64::try_from(plaintext.len()).unwrap_or(u64::MAX));
+        Ok(data)
+    }
+
+    fn seal_final(&self) -> Result<Vec<u8>, Error> {
+        let mut tag = Vec::new();
+        self.key
+            .seal_in_place_append_tag(
+                self.nonce()?,
+                Aad::from(self.aad(Some(self.total))),
+                &mut tag,
+            )
+            .map_err(|_| Error::Encrypt { alg: self.alg })?;
+        Ok(tag)
+    }
+
+    fn open_chunk(&mut self, chunk: &mut Vec<u8>) -> Result<(), Error> {
+        let alg = self.alg;
+        let len = self
+            .key
+            .open_in_place(self.nonce()?, Aad::from(self.aad(None)), chunk)
+            .map_err(|_| Error::Decrypt { alg })?
+            .len();
+        chunk.truncate(len);
+        self.index = self.index.checked_add(1).ok_or(Error::Decrypt { alg })?;
+        self.total = self
+            .total
+            .saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
+    fn open_final(&self, tag: &[u8]) -> Result<(), Error> {
+        let mut tag = tag.to_vec();
+        self.key
+            .open_in_place(
+                self.nonce()?,
+                Aad::from(self.aad(Some(self.total))),
+                &mut tag,
+            )
+            .map(|_| ())
+            .map_err(|_| Error::Decrypt { alg: self.alg })
+    }
+}
+
+pub(crate) fn hkdf_sha256(
+    ikm: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    out: &mut [u8],
+) -> Result<(), glomar::error::Unspecified> {
+    struct Len(usize);
+    impl glomar::hkdf::KeyType for Len {
+        fn len(&self) -> usize {
+            self.0
+        }
+    }
+    let prk = glomar::hkdf::Salt::new(glomar::hkdf::HKDF_SHA256, salt).extract(ikm);
+    prk.expand(&[info], Len(out.len()))?.fill(out)
+}
+
+/// The state of a chunked AEAD decryption, apart from its source.
+pub(crate) struct AeadDecryption {
+    chunks: Chunks,
+    buffer: Vec<u8>,
+    plaintext: Zeroizing<Vec<u8>>,
+    pos: usize,
+    done: bool,
+}
+
+impl AeadDecryption {
+    pub(crate) fn rfc9580(
+        sym: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        salt: &[u8; 32],
+        session_key: &[u8],
+    ) -> Result<Self, Error> {
+        Ok(Self::with(Chunks::new_rfc9580(
+            sym,
+            aead,
+            chunk_size,
+            salt,
+            session_key,
+        )?))
+    }
+
+    pub(crate) fn gnupg(
+        sym: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        iv: &[u8],
+        session_key: &[u8],
+    ) -> Result<Self, Error> {
+        Ok(Self::with(Chunks::new_gnupg(
+            sym,
+            aead,
+            chunk_size,
+            iv,
+            session_key,
+        )?))
+    }
+
+    fn with(chunks: Chunks) -> Self {
+        Self {
+            chunks,
+            buffer: Vec::new(),
+            plaintext: Zeroizing::new(Vec::new()),
+            pos: 0,
+            done: false,
+        }
+    }
+
+    pub(crate) fn decrypt_last(&mut self, source: &mut impl BufRead) -> io::Result<()> {
+        while !self.done {
+            self.next_chunk(source)?;
+        }
+        Ok(())
+    }
+
+    /// Decrypts the next chunk, or the final tag at the end of input.
+    fn next_chunk(&mut self, source: &mut impl BufRead) -> io::Result<()> {
+        let tag = self.chunks.tag_len();
+        let full = self.chunks.chunk_size.saturating_add(tag);
+        // A full chunk is safe to open once one more tag's worth follows it:
+        // the final tag, or the start of the next chunk.
+        let want = full.saturating_add(tag);
+        let mut eof = false;
+        while self.buffer.len() < want {
+            let buf = source.fill_buf()?;
+            if buf.is_empty() {
+                eof = true;
+                break;
+            }
+            let n = buf.len().min(want.saturating_sub(self.buffer.len()));
+            self.buffer
+                .extend_from_slice(buf.get(..n).unwrap_or_default());
+            source.consume(n);
+        }
+        if !eof {
+            let mut chunk: Vec<u8> = self.buffer.drain(..full).collect();
+            self.chunks
+                .open_chunk(&mut chunk)
+                .map_err(io::Error::other)?;
+            self.plaintext.extend_from_slice(&chunk);
+            return Ok(());
+        }
+        let rest = std::mem::take(&mut self.buffer);
+        let split = rest.len().checked_sub(tag).ok_or_else(|| {
+            io::Error::other(Error::Decrypt {
+                alg: self.chunks.alg,
+            })
+        })?;
+        let (last, final_tag) = rest.split_at(split);
+        if !last.is_empty() {
+            if last.len() < tag || last.len() > full {
+                return Err(io::Error::other(Error::Decrypt {
+                    alg: self.chunks.alg,
+                }));
+            }
+            let mut chunk = last.to_vec();
+            self.chunks
+                .open_chunk(&mut chunk)
+                .map_err(io::Error::other)?;
+            self.plaintext.extend_from_slice(&chunk);
+        }
+        self.chunks
+            .open_final(final_tag)
+            .map_err(io::Error::other)?;
+        self.done = true;
+        Ok(())
+    }
+
+    pub(crate) fn fill_buf<'a>(&'a mut self, source: &mut impl BufRead) -> io::Result<&'a [u8]> {
+        while self.pos >= self.plaintext.len() && !self.done {
+            self.plaintext.clear();
+            self.pos = 0;
+            self.next_chunk(source)?;
+        }
+        Ok(self.plaintext.get(self.pos..).unwrap_or_default())
+    }
+
+    pub(crate) fn consume(&mut self, amt: usize) {
+        self.pos = self.pos.saturating_add(amt).min(self.plaintext.len());
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done && self.pos >= self.plaintext.len()
+    }
+}
+
+/// A reader of the plaintext of a chunked AEAD body.
+pub struct StreamDecryptor<R: BufRead> {
+    source: R,
+    state: AeadDecryption,
+}
+
+impl<R: BufRead> fmt::Debug for StreamDecryptor<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamDecryptor")
+            .field("chunk", &self.state.chunks.index)
+            .field("done", &self.state.done)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<R: BufRead> StreamDecryptor<R> {
+    /// Decrypts a SEIPDv2 body.
+    ///
+    /// # Errors
+    ///
+    /// For an unsupported mode or a session key of the wrong length.
+    pub fn new_rfc9580(
+        sym: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        salt: &[u8; 32],
+        session_key: &[u8],
+        source: R,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            source,
+            state: AeadDecryption::rfc9580(sym, aead, chunk_size, salt, session_key)?,
+        })
+    }
+
+    /// Decrypts the body of LibrePGP's OCB Encrypted Data packet.
+    ///
+    /// # Errors
+    ///
+    /// For an unsupported mode, an IV or session key of the wrong length.
+    pub fn new_gnupg(
+        sym: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        iv: &[u8],
+        session_key: &[u8],
+        source: R,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            source,
+            state: AeadDecryption::gnupg(sym, aead, chunk_size, iv, session_key)?,
+        })
+    }
+
+    /// The ciphertext source.
+    pub const fn get_ref(&self) -> &R {
+        &self.source
+    }
+
+    /// The ciphertext source.
+    pub const fn get_mut(&mut self) -> &mut R {
+        &mut self.source
+    }
+
+    /// The ciphertext source.
+    pub fn into_inner(self) -> R {
+        self.source
+    }
+
+    /// Decrypts the rest of the input, checking the final tag; the
+    /// plaintext stays readable.
+    ///
+    /// # Errors
+    ///
+    /// If a chunk or the final tag is not authentic.
+    pub fn decrypt_last(&mut self) -> io::Result<()> {
+        self.state.decrypt_last(&mut self.source)
+    }
+}
+
+impl<R: BufRead> Read for StreamDecryptor<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let available = self.state.fill_buf(&mut self.source)?;
+        let n = available.len().min(buf.len());
+        buf.get_mut(..n)
+            .unwrap_or_default()
+            .copy_from_slice(available.get(..n).unwrap_or_default());
+        self.state.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> BufRead for StreamDecryptor<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.state.fill_buf(&mut self.source)
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.state.consume(amt);
+    }
+}
+
+/// A reader of the SEIPDv2 body (after its header) for a plaintext source.
+pub struct StreamEncryptor<R> {
+    source: R,
+    chunks: Chunks,
+    out: Vec<u8>,
+    pos: usize,
+    done: bool,
+}
+
+impl<R> fmt::Debug for StreamEncryptor<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamEncryptor")
+            .field("chunk", &self.chunks.index)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<R: Read> StreamEncryptor<R> {
+    pub(crate) fn new(
+        sym: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: ChunkSize,
+        session_key: &[u8],
+        salt: [u8; 32],
+        source: R,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            source,
+            chunks: Chunks::new_rfc9580(sym, aead, chunk_size, &salt, session_key)?,
+            out: Vec::new(),
+            pos: 0,
+            done: false,
+        })
+    }
+
+    fn refill(&mut self) -> io::Result<()> {
+        let mut chunk = Zeroizing::new(vec![0; self.chunks.chunk_size]);
+        let mut filled = 0;
+        while filled < chunk.len() {
+            let n = self
+                .source
+                .read(chunk.get_mut(filled..).unwrap_or_default())?;
+            if n == 0 {
+                break;
+            }
+            filled = filled.saturating_add(n);
+        }
+        self.out.clear();
+        self.pos = 0;
+        let eof = filled < chunk.len();
+        if filled > 0 || self.chunks.index == 0 {
+            let sealed = self
+                .chunks
+                .seal_chunk(chunk.get(..filled).unwrap_or_default())
+                .map_err(io::Error::other)?;
+            self.out.extend_from_slice(&sealed);
+        }
+        if eof {
+            let tag = self.chunks.seal_final().map_err(io::Error::other)?;
+            self.out.extend_from_slice(&tag);
+            self.done = true;
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for StreamEncryptor<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.pos >= self.out.len() {
+            if self.done {
+                return Ok(0);
+            }
+            self.refill()?;
+        }
+        let available = self.out.get(self.pos..).unwrap_or_default();
+        let n = available.len().min(buf.len());
+        buf.get_mut(..n)
+            .unwrap_or_default()
+            .copy_from_slice(available.get(..n).unwrap_or_default());
+        self.pos = self.pos.saturating_add(n);
+        Ok(n)
+    }
+}

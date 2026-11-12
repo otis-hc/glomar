@@ -45,6 +45,12 @@ pub enum Curve {
     P521,
     /// secp256k1.
     Secp256k1,
+    /// brainpoolP256r1.
+    BrainpoolP256R1,
+    /// brainpoolP384r1.
+    BrainpoolP384R1,
+    /// brainpoolP512r1.
+    BrainpoolP512R1,
 }
 
 macro_rules! on_curve {
@@ -54,6 +60,9 @@ macro_rules! on_curve {
             Curve::P384 => $f::<crate::weierstrass::p384::P384>($($arg),*),
             Curve::P521 => $f::<crate::weierstrass::p521::P521>($($arg),*),
             Curve::Secp256k1 => $f::<crate::weierstrass::secp256k1::Secp256k1>($($arg),*),
+            Curve::BrainpoolP256R1 => $f::<crate::weierstrass::brainpool::BrainpoolP256R1>($($arg),*),
+            Curve::BrainpoolP384R1 => $f::<crate::weierstrass::brainpool::BrainpoolP384R1>($($arg),*),
+            Curve::BrainpoolP512R1 => $f::<crate::weierstrass::brainpool::BrainpoolP512R1>($($arg),*),
         }
     };
 }
@@ -69,9 +78,11 @@ pub fn ecdh(curve: Curve, d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
     on_curve!(curve, on(d, peer, out))
 }
 
-/// Deterministic RFC 6979 ECDSA with the curve's usual hash (SHA-256,
-/// SHA-384, SHA-512, SHA-256), which the public API hedges; `r` and `s`
-/// into the two buffers. `false` unless `d` is in `[1, n - 1]`.
+/// Deterministic RFC 6979 ECDSA, which the public API hedges.
+///
+/// The curve's usual hash: SHA-256 for 256-bit curves, SHA-384, and SHA-512
+/// for P-521 and brainpoolP512r1. `r` and `s` into the two buffers. `false`
+/// unless `d` is in `[1, n - 1]`.
 #[must_use]
 pub fn ecdsa_sign_deterministic(
     curve: Curve,
@@ -101,11 +112,23 @@ pub fn ecdsa_sign_deterministic(
             .is_some()
     }
     let digest = match curve {
-        Curve::P256 | Curve::Secp256k1 => &crate::digest::SHA256,
-        Curve::P384 => &crate::digest::SHA384,
-        Curve::P521 => &crate::digest::SHA512,
+        Curve::P256 | Curve::Secp256k1 | Curve::BrainpoolP256R1 => &crate::digest::SHA256,
+        Curve::P384 | Curve::BrainpoolP384R1 => &crate::digest::SHA384,
+        Curve::P521 | Curve::BrainpoolP512R1 => &crate::digest::SHA512,
     };
     on_curve!(curve, on(digest, d, msg, r, s))
+}
+
+/// Deterministic RFC 6979 DSA, which the public API hedges; `r` and `s`,
+/// each as long as `q`, into the two buffers.
+#[must_use]
+pub fn dsa_sign_deterministic(
+    key_pair: &crate::signature::DsaKeyPair,
+    digest: &crate::digest::Digest,
+    r: &mut [u8],
+    s: &mut [u8],
+) -> bool {
+    key_pair.sign_rs(digest, None, r, s).is_some()
 }
 
 /// Raw X448, without the all-zero check.

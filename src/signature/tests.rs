@@ -29,6 +29,30 @@ fn wycheproof_ecdsa() {
             "ecdsa_secp256k1_sha256_p1363_test",
             &ECDSA_P256K1_SHA256_FIXED,
         ),
+        (
+            "ecdsa_brainpoolP256r1_sha256_test",
+            &ECDSA_BRAINPOOLP256R1_SHA256_ASN1,
+        ),
+        (
+            "ecdsa_brainpoolP256r1_sha256_p1363_test",
+            &ECDSA_BRAINPOOLP256R1_SHA256_FIXED,
+        ),
+        (
+            "ecdsa_brainpoolP384r1_sha384_test",
+            &ECDSA_BRAINPOOLP384R1_SHA384_ASN1,
+        ),
+        (
+            "ecdsa_brainpoolP384r1_sha384_p1363_test",
+            &ECDSA_BRAINPOOLP384R1_SHA384_FIXED,
+        ),
+        (
+            "ecdsa_brainpoolP512r1_sha512_test",
+            &ECDSA_BRAINPOOLP512R1_SHA512_ASN1,
+        ),
+        (
+            "ecdsa_brainpoolP512r1_sha512_p1363_test",
+            &ECDSA_BRAINPOOLP512R1_SHA512_FIXED,
+        ),
     ] {
         let json = wycheproof(file);
         let mut valid = 0;
@@ -46,6 +70,46 @@ fn wycheproof_ecdsa() {
                     .as_ref()
                     .is_some_and(|k| k.verify_sig(&msg, &sig).is_ok());
                 assert_eq!(ok, parsed_ok, "{file} tcId {}", t["tcId"]);
+                match t["result"].as_str().unwrap() {
+                    "valid" => {
+                        assert!(ok, "{file} tcId {}", t["tcId"]);
+                        valid += 1;
+                    }
+                    "invalid" => assert!(!ok, "{file} tcId {}", t["tcId"]),
+                    _ => {}
+                }
+            }
+        }
+        assert!(valid > 50, "{file}: {valid} valid cases");
+    }
+}
+
+/// Wycheproof's Brainpool ECDSA with SHA-3, which glomar pairs only with
+/// fixed-length signatures (OpenPGP's): a DER signature that does not parse
+/// strictly fails, one that does verifies as `r || s`.
+#[test]
+fn wycheproof_brainpool_sha3() {
+    for (file, algorithm) in [
+        (
+            "ecdsa_brainpoolP256r1_sha3_256_test",
+            &ECDSA_BRAINPOOLP256R1_SHA3_256_FIXED,
+        ),
+        (
+            "ecdsa_brainpoolP512r1_sha3_512_test",
+            &ECDSA_BRAINPOOLP512R1_SHA3_512_FIXED,
+        ),
+    ] {
+        let mut valid = 0;
+        for group in wycheproof(file)["testGroups"].as_array().unwrap() {
+            let key = hex(group["publicKey"]["uncompressed"].as_str().unwrap());
+            let len = (key.len() - 1) >> 1;
+            let key = UnparsedPublicKey::new(algorithm, &key);
+            for t in group["tests"].as_array().unwrap() {
+                let msg = hex(t["msg"].as_str().unwrap());
+                let mut fixed = std::vec![0; 2 * len];
+                let (r, s) = fixed.split_at_mut(len);
+                let ok = ecdsa::parse_asn1(&hex(t["sig"].as_str().unwrap()), r, s).is_some()
+                    && key.verify(&msg, &fixed).is_ok();
                 match t["result"].as_str().unwrap() {
                     "valid" => {
                         assert!(ok, "{file} tcId {}", t["tcId"]);
@@ -254,6 +318,136 @@ fn ecdsa_digest_matches_aws_lc_rs() {
     assert!(peer.verify_digest(&sha256, aws_sig.as_ref()).is_err());
 }
 
+/// The OpenPGP-only pairings sign the leftmost field-size bytes of their
+/// digest, as `aws-lc-rs` verifies them under the curve's native hash; a
+/// digest of another hash is refused.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn ecdsa_openpgp_pairings_truncate_like_aws_lc_rs() {
+    use crate::digest as d;
+    use aws_lc_rs::{digest as ad, signature as theirs};
+    let rng = SystemRandom::new();
+    let msg: Vec<u8> = (0..rand::random_range(0..200))
+        .map(|_| rand::random())
+        .collect();
+    let p256 = (&theirs::ECDSA_P256_SHA256_FIXED, &ad::SHA256);
+    let p384 = (&theirs::ECDSA_P384_SHA384_FIXED, &ad::SHA384);
+    let k256 = (&theirs::ECDSA_P256K1_SHA256_FIXED, &ad::SHA256);
+    for (ours, hash, (aws, aws_hash)) in [
+        (&ECDSA_P256_SHA384_FIXED_SIGNING, &d::SHA384, p256),
+        (&ECDSA_P256_SHA512_FIXED_SIGNING, &d::SHA512, p256),
+        (&ECDSA_P256_SHA3_256_FIXED_SIGNING, &d::SHA3_256, p256),
+        (&ECDSA_P256_SHA3_512_FIXED_SIGNING, &d::SHA3_512, p256),
+        (&ECDSA_P384_SHA512_FIXED_SIGNING, &d::SHA512, p384),
+        (&ECDSA_P384_SHA3_512_FIXED_SIGNING, &d::SHA3_512, p384),
+        (&ECDSA_P256K1_SHA384_FIXED_SIGNING, &d::SHA384, k256),
+        (&ECDSA_P256K1_SHA512_FIXED_SIGNING, &d::SHA512, k256),
+        (&ECDSA_P256K1_SHA3_512_FIXED_SIGNING, &d::SHA3_512, k256),
+    ] {
+        let key = EcdsaKeyPair::generate(ours).unwrap();
+        let sig = key.sign(&rng, &msg).unwrap();
+        let digest = d::digest(hash, &msg);
+        let peer = UnparsedPublicKey::new(ours.0, key.public_key().as_ref());
+        peer.verify(&msg, sig.as_ref()).unwrap();
+        peer.verify_digest(&digest, sig.as_ref()).unwrap();
+        assert!(peer.verify(b"other", sig.as_ref()).is_err());
+        assert!(key.sign_digest(&d::digest(&d::SHA224, &msg)).is_err());
+
+        let truncated = &digest.as_ref()[..aws_hash.output_len()];
+        let aws_digest = ad::Digest::import_less_safe(truncated, aws_hash).unwrap();
+        theirs::UnparsedPublicKey::new(aws, key.public_key().as_ref())
+            .verify_digest(&aws_digest, sig.as_ref())
+            .unwrap();
+    }
+
+    // A digest shorter than the curve is its integer as is, as is the same
+    // digest zero-padded on the left to the curve's own hash.
+    for (ours, hash, aws, aws_hash) in [
+        (
+            &ECDSA_P384_SHA256_FIXED,
+            &d::SHA256,
+            &theirs::ECDSA_P384_SHA384_FIXED_SIGNING,
+            &ad::SHA384,
+        ),
+        (
+            &ECDSA_P384_SHA3_256_FIXED,
+            &d::SHA3_256,
+            &theirs::ECDSA_P384_SHA384_FIXED_SIGNING,
+            &ad::SHA384,
+        ),
+        (
+            &ECDSA_P521_SHA3_256_FIXED,
+            &d::SHA3_256,
+            &theirs::ECDSA_P521_SHA512_FIXED_SIGNING,
+            &ad::SHA512,
+        ),
+    ] {
+        use aws_lc_rs::signature::KeyPair as _;
+        let aws_key = theirs::EcdsaKeyPair::generate(aws).unwrap();
+        let digest = d::digest(hash, &msg);
+        let mut padded = std::vec![0; aws_hash.output_len() - digest.as_ref().len()];
+        padded.extend_from_slice(digest.as_ref());
+        let sig = aws_key
+            .sign_digest(&ad::Digest::import_less_safe(&padded, aws_hash).unwrap())
+            .unwrap();
+        let peer = UnparsedPublicKey::new(ours, aws_key.public_key().as_ref());
+        peer.verify(&msg, sig.as_ref()).unwrap();
+        assert!(peer.verify(b"other", sig.as_ref()).is_err());
+    }
+}
+
+/// The Brainpool composites' shorter digests verify as the same digest
+/// zero-padded on the left to the curve's own hash, signed by glomar (no
+/// reference implements Brainpool).
+#[test]
+fn ecdsa_brainpool_short_digests() {
+    use crate::digest as d;
+    let msg: [u8; 32] = rand::random();
+    for (ours, hash, signer, own) in [
+        (
+            &ECDSA_BRAINPOOLP384R1_SHA256_FIXED,
+            &d::SHA256,
+            &ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
+            &d::SHA384,
+        ),
+        (
+            &ECDSA_BRAINPOOLP384R1_SHA3_256_FIXED,
+            &d::SHA3_256,
+            &ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
+            &d::SHA384,
+        ),
+        (
+            &ECDSA_BRAINPOOLP512R1_SHA256_FIXED,
+            &d::SHA256,
+            &ECDSA_BRAINPOOLP512R1_SHA512_FIXED_SIGNING,
+            &d::SHA512,
+        ),
+        (
+            &ECDSA_BRAINPOOLP512R1_SHA384_FIXED,
+            &d::SHA384,
+            &ECDSA_BRAINPOOLP512R1_SHA512_FIXED_SIGNING,
+            &d::SHA512,
+        ),
+        (
+            &ECDSA_BRAINPOOLP512R1_SHA3_256_FIXED,
+            &d::SHA3_256,
+            &ECDSA_BRAINPOOLP512R1_SHA512_FIXED_SIGNING,
+            &d::SHA512,
+        ),
+    ] {
+        let key = EcdsaKeyPair::generate(signer).unwrap();
+        let digest = d::digest(hash, &msg);
+        let mut padded = std::vec![0; own.output_len() - digest.as_ref().len()];
+        padded.extend_from_slice(digest.as_ref());
+        let sig = key
+            .sign_digest(&Digest::import_less_safe(&padded, own).unwrap())
+            .unwrap();
+        let peer = UnparsedPublicKey::new(ours, key.public_key().as_ref());
+        peer.verify(&msg, sig.as_ref()).unwrap();
+        assert!(peer.verify(b"other", sig.as_ref()).is_err());
+    }
+}
+
 /// Ed25519's seed and both PKCS#8 versions are `aws-lc-rs`'s bytes for the
 /// same key, and read back; digest verification is refused.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -300,6 +494,9 @@ fn round_trips() {
         &ECDSA_P521_SHA512_ASN1_SIGNING,
         &ECDSA_P256K1_SHA256_FIXED_SIGNING,
         &ECDSA_P256K1_SHA256_ASN1_SIGNING,
+        &ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING,
+        &ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
+        &ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING,
     ] {
         let doc = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
         let key = EcdsaKeyPair::from_pkcs8(alg, doc.as_ref(), &rng).unwrap();
@@ -369,6 +566,7 @@ fn ecdsa_keys_export_and_import() {
         ),
         (&ECDSA_P521_SHA512_ASN1_SIGNING, None),
         (&ECDSA_P256K1_SHA256_FIXED_SIGNING, None),
+        (&ECDSA_BRAINPOOLP512R1_SHA512_FIXED_SIGNING, None),
     ] {
         let key = EcdsaKeyPair::generate(alg).unwrap();
         let public = key.public_key().as_ref();

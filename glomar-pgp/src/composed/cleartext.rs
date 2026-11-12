@@ -1,0 +1,362 @@
+//! The Cleartext Signature Framework (RFC 9580 §7).
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read, Write};
+
+use super::ArmorOptions;
+use crate::armor::{self, BlockType, DearmorOptions, Headers};
+use crate::crypto::hash::HashAlgorithm;
+use crate::errors::{Error, Result, backtrace};
+use crate::line_writer::LineBreak;
+use crate::normalize_lines::normalize_lines;
+use crate::packet::{
+    Packet, PacketParser, PacketTrait, Signature, SignatureConfig, SignatureType, Subpacket,
+    SubpacketData, V5Literal,
+};
+use crate::ser::Serialize;
+use crate::types::{KeyVersion, Password, SigningKey, Timestamp, VerifyingKey};
+
+const HEADER_LINE: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
+
+/// A message signed in the clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleartextSignedMessage {
+    csf_encoded_text: String,
+    hashes: Vec<HashAlgorithm>,
+    signatures: Vec<Signature>,
+}
+
+impl CleartextSignedMessage {
+    /// Signs `text` with `key` under `config`.
+    ///
+    /// # Errors
+    ///
+    /// If signing fails.
+    pub fn new(
+        text: &str,
+        config: SignatureConfig,
+        key: &impl SigningKey,
+        key_pw: &Password,
+    ) -> Result<Self> {
+        let hash = config.hash_alg;
+        let csf_encoded_text = dash_escape(text);
+        let signed = signed_text(&csf_encoded_text);
+        let signature = config.sign(key, key_pw, signed.as_bytes())?;
+        Ok(Self {
+            csf_encoded_text,
+            hashes: vec![hash],
+            signatures: vec![signature],
+        })
+    }
+
+    /// Signs `text` with `key`, its default hash and rPGP's subpackets.
+    ///
+    /// # Errors
+    ///
+    /// If signing fails.
+    pub fn sign<R>(rng: R, text: &str, key: &impl SigningKey, key_pw: &Password) -> Result<Self>
+    where
+        R: rand_core::CryptoRng + rand_core::RngCore,
+    {
+        let mut config = SignatureConfig::from_key(rng, key, SignatureType::Text)?;
+        config.hashed_subpackets = vec![
+            Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
+            Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))?,
+        ];
+        if key.version() <= KeyVersion::V4 {
+            config.unhashed_subpackets = vec![Subpacket::regular(SubpacketData::IssuerKeyId(
+                key.legacy_key_id(),
+            ))?];
+        }
+        Self::new(text, config, key, key_pw)
+    }
+
+    /// `text` with the signatures `signer` makes over its signed form.
+    ///
+    /// # Errors
+    ///
+    /// If `signer` fails, or returns a signature of an unknown version.
+    pub fn new_many<F>(text: &str, signer: F) -> Result<Self>
+    where
+        F: FnOnce(&str) -> Result<Vec<Signature>>,
+    {
+        let csf_encoded_text = dash_escape(text);
+        let signatures = signer(&signed_text(&csf_encoded_text))?;
+        let mut hashes = BTreeSet::new();
+        for sig in &signatures {
+            hashes.insert(u8::from(sig.hash_alg().ok_or(Error::InvalidInput {
+                backtrace: backtrace(),
+            })?));
+        }
+        Ok(Self {
+            csf_encoded_text,
+            hashes: hashes.into_iter().map(HashAlgorithm::from).collect(),
+            signatures,
+        })
+    }
+
+    /// The signatures.
+    #[must_use]
+    pub fn signatures(&self) -> &[Signature] {
+        &self.signatures
+    }
+
+    /// The first signature `key` verifies.
+    ///
+    /// # Errors
+    ///
+    /// If none does.
+    pub fn verify(&self, key: &impl VerifyingKey) -> Result<&Signature> {
+        let text = self.signed_text();
+        self.signatures
+            .iter()
+            .find(|sig| {
+                sig.verify_document(key, text.as_bytes(), V5Literal::Cleartext)
+                    .is_ok()
+            })
+            .ok_or_else(|| format_err!("No matching signature found"))
+    }
+
+    /// Runs `verifier` on each signature with the signed text.
+    ///
+    /// # Errors
+    ///
+    /// The first error `verifier` returns.
+    pub fn verify_many<F>(&self, verifier: F) -> Result<()>
+    where
+        F: Fn(usize, &Signature, &[u8]) -> Result<()>,
+    {
+        let text = self.signed_text();
+        self.signatures
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, sig)| verifier(i, sig, text.as_bytes()))
+    }
+
+    /// The text as signed: unescaped, trailing blanks removed, CR LF line
+    /// endings.
+    #[must_use]
+    pub fn signed_text(&self) -> String {
+        signed_text(&self.csf_encoded_text)
+    }
+
+    /// The dash-escaped text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.csf_encoded_text
+    }
+
+    /// Reads an armored message.
+    ///
+    /// # Errors
+    ///
+    /// If it is malformed.
+    pub fn from_armor<R: Read>(bytes: R) -> Result<(Self, Headers)> {
+        Self::from_armor_buf(BufReader::new(bytes), DearmorOptions::default())
+    }
+
+    /// Reads an armored message.
+    ///
+    /// # Errors
+    ///
+    /// If it is malformed.
+    pub fn from_string(input: &str) -> Result<(Self, Headers)> {
+        Self::from_armor_buf(input.as_bytes(), DearmorOptions::default())
+    }
+
+    /// Reads an armored message with `opt`.
+    ///
+    /// # Errors
+    ///
+    /// If it is malformed.
+    pub fn from_armor_buf<R: BufRead>(b: R, opt: DearmorOptions) -> Result<(Self, Headers)> {
+        let (typ, headers, leading, rest) =
+            armor::Dearmor::with_options(b, opt).read_only_header()?;
+        ensure!(typ == BlockType::CleartextMessage, "unexpected block type");
+        ensure!(
+            !leading,
+            "must not have leading data for a cleartext message"
+        );
+        Self::from_armor_after_header(rest, headers, opt)
+    }
+
+    /// Reads the text and signature after the header.
+    ///
+    /// # Errors
+    ///
+    /// If it is malformed.
+    pub fn from_armor_after_header<R: BufRead>(
+        mut b: R,
+        headers: Headers,
+        opt: DearmorOptions,
+    ) -> Result<(Self, Headers)> {
+        let hashes = validate_headers(headers)?;
+        let (csf_encoded_text, prefix) = read_cleartext_body(&mut b, opt.limit)?;
+        let mut dearmor = armor::Dearmor::with_options(std::io::Cursor::new(prefix).chain(b), opt);
+        dearmor.read_header()?;
+        ensure!(
+            dearmor.typ == Some(BlockType::Signature),
+            "invalid block type"
+        );
+        let mut signatures = Vec::new();
+        for packet in PacketParser::new(BufReader::new(&mut dearmor)) {
+            match packet? {
+                Packet::Signature(sig) => signatures.push(sig),
+                p => bail!("unexpected packet {:?}", p.tag()),
+            }
+        }
+        let (_, headers, _, rest) = dearmor.into_parts();
+        ensure!(!has_rest(rest)?, "unexpected trailing data");
+        Ok((
+            Self {
+                csf_encoded_text,
+                hashes,
+                signatures,
+            },
+            headers,
+        ))
+    }
+
+    /// Writes the message armored.
+    ///
+    /// # Errors
+    ///
+    /// If writing fails.
+    pub fn to_armored_writer(&self, writer: &mut impl Write, opts: ArmorOptions<'_>) -> Result<()> {
+        writeln!(writer, "{HEADER_LINE}")?;
+        for hash in &self.hashes {
+            writeln!(writer, "Hash: {hash}")?;
+        }
+        writeln!(writer)?;
+        writeln!(writer, "{}", self.csf_encoded_text)?;
+        armor::write(
+            &Signatures(&self.signatures),
+            BlockType::Signature,
+            writer,
+            opts.headers,
+            opts.include_checksum,
+        )
+    }
+
+    /// The message armored.
+    ///
+    /// # Errors
+    ///
+    /// If serializing fails.
+    pub fn to_armored_bytes(&self, opts: ArmorOptions<'_>) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.to_armored_writer(&mut out, opts)?;
+        Ok(out)
+    }
+
+    /// The message armored.
+    ///
+    /// # Errors
+    ///
+    /// If serializing fails.
+    pub fn to_armored_string(&self, opts: ArmorOptions<'_>) -> Result<String> {
+        Ok(String::from_utf8(self.to_armored_bytes(opts)?).map_err(|e| e.utf8_error())?)
+    }
+}
+
+struct Signatures<'a>(&'a [Signature]);
+
+impl Serialize for Signatures<'_> {
+    fn to_writer<W: Write>(&self, w: &mut W) -> Result<()> {
+        self.0
+            .iter()
+            .try_for_each(|sig| sig.to_writer_with_header(w))
+    }
+
+    fn write_len(&self) -> usize {
+        self.0
+            .iter()
+            .map(PacketTrait::write_len_with_header)
+            .fold(0, usize::saturating_add)
+    }
+}
+
+fn validate_headers(headers: Headers) -> Result<Vec<HashAlgorithm>> {
+    let mut hashes = Vec::new();
+    for (name, values) in headers {
+        ensure!(name == "Hash", "unexpected header {name}");
+        for value in values {
+            hashes.push(
+                value
+                    .parse()
+                    .map_err(|_| format_err!("unknown hash algorithm {value}"))?,
+            );
+        }
+    }
+    Ok(hashes)
+}
+
+fn dash_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.starts_with('-') {
+            out.push_str("- ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+fn signed_text(csf: &str) -> String {
+    let mut out = String::with_capacity(csf.len());
+    for line in csf.split_inclusive('\n') {
+        let content = line
+            .strip_suffix('\n')
+            .map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+        let end = line.get(content.len()..).unwrap_or_default();
+        out.push_str(
+            content
+                .strip_prefix("- ")
+                .unwrap_or(content)
+                .trim_end_matches([' ', '\t']),
+        );
+        out.push_str(end);
+    }
+    normalize_lines(&out, LineBreak::Crlf).into_owned()
+}
+
+fn has_rest<R: BufRead>(mut b: R) -> Result<bool> {
+    let mut buf = [0; 64];
+    loop {
+        let n = b.read(&mut buf)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if buf
+            .get(..n)
+            .unwrap_or_default()
+            .iter()
+            .any(|c| !c.is_ascii_whitespace())
+        {
+            return Ok(true);
+        }
+    }
+}
+
+/// The dash-escaped text, without the line ending before the signature,
+/// and the signature's first line.
+fn read_cleartext_body<B: BufRead>(b: &mut B, limit: usize) -> Result<(String, String)> {
+    let mut text = String::new();
+    loop {
+        let start = text.len();
+        ensure!(b.read_line(&mut text)? > 0, "unexpected early end");
+        ensure!(text.len() <= limit, "cleartext too large");
+        if text
+            .get(start..)
+            .is_some_and(|line| line.starts_with("-----"))
+        {
+            let rest = text.split_off(start);
+            if text.ends_with("\r\n") {
+                text.truncate(text.len().saturating_sub(2));
+            } else if text.ends_with('\n') {
+                text.truncate(text.len().saturating_sub(1));
+            }
+            return Ok((text, rest));
+        }
+    }
+}

@@ -20,12 +20,13 @@ private module matches any type, as callers cannot name it, and a type a
 REF takes from another crate matches one of ours with the same name, which
 replaces it (russh's `keys::PrivateKey` is ssh-key's).
 Compatible differences pass: OURS gaining `const fn`, having fewer
-bounds, a default body for a required trait method, naming a type by
-another of its paths, `Self` for the type it names, a method reached
-through `Deref` (as method calls find it), a `From` or `TryFrom` impl for
-the `Into` or `TryInto` it provides, and `static` for a REF `const` or
-back (ring declares its algorithms `static`, aws-lc-rs `const`; no crate
-can match both, and `&ALGORITHM` works with either).
+bounds, `?Sized` or bounds the REF's imply (`RngCore` for rand's `Rng`),
+a default body for a required trait method, naming a type by another of
+its paths, `Self` for the type it names, a method reached through `Deref`
+(as method calls find it), a `From` or `TryFrom` impl for the `Into` or
+`TryInto` it provides, and `static` for a REF `const` or back (ring
+declares its algorithms `static`, aws-lc-rs `const`; no crate can match
+both, and `&ALGORITHM` works with either).
 
 A difference listed in the allow file (`<crate> <path> <reason>`, crate
 as rustdoc names it, e.g. `aws_lc_rs`, and a
@@ -468,6 +469,19 @@ def split_where(sig):
     return body, set(where.split(", ")) if where else set()
 
 
+# Bounds of OURS a REF bound implies through a blanket impl: rand's
+# `impl<R: RngCore> Rng for R` makes every `Rng` an `RngCore`.
+IMPLIED_BOUNDS = {"{!RngCore}": "{!Rng}"}
+
+
+def implied(bound, ref_bounds):
+    """Whether `ref_bounds` imply `bound`; `?Sized` only relaxes."""
+    ty, _, trait = bound.partition(": ")
+    if trait in ("?Sized", "?{!Sized}"):
+        return True
+    return bound in ref_bounds or f"{ty}: {IMPLIED_BOUNDS.get(trait)}" in ref_bounds
+
+
 def compatible(ref_sig, our_sig):
     if our_sig.startswith("const fn ") and not ref_sig.startswith("const "):
         our_sig = our_sig[len("const "):]
@@ -477,7 +491,7 @@ def compatible(ref_sig, our_sig):
     our_body, our_bounds = split_where(our_sig)
     pattern = UNNAMEABLE.sub(".+?", re.escape(ref_body))
     pattern = EXTERNAL.sub(lambda m: rf"(?:\{{!{m[1]}\}}|(?:\w+::)*{m[1]})", pattern)
-    return re.fullmatch(pattern, our_body) is not None and our_bounds <= ref_bounds
+    return re.fullmatch(pattern, our_body) is not None and all(implied(b, ref_bounds) for b in our_bounds)
 
 
 def flipped(header):

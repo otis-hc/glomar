@@ -102,6 +102,8 @@ variable-latency instructions.
 | Table lookups scan every entry | All tables indexed by secrets |
 | Division forbidden (lint) | Everywhere |
 | Bitsliced, table-free | Software AES |
+| S-boxes computed, not looked up | Camellia (inversion in GF(2^8) over GF(2^4)), Twofish (key-dependent S-boxes each round; `q0`, `q1` through masked selects) |
+| Additions, rotations and xors only | Threefish, ChaCha20, MD5, RIPEMD-160 |
 | Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |
 | Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2 and fused AES kernels |
 | Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, EOR3, RAX1, XAR, BCAX |
@@ -158,6 +160,16 @@ Key generation reveals only why discarded candidates were rejected (below the
 `√2` bound, too close to `p`, a small factor, `e | w - 1`, a Miller-Rabin
 witness), and each is drawn independently. Miller-Rabin, GCD, LCM, division and
 `e^-1` on kept values are constant time.
+
+#### DSA and ElGamal
+
+Both run on `bignum`'s constant-time Montgomery arithmetic, as RSA does.
+DSA signing reveals only whether `x`, a nonce or `(r, s)` was out of range
+and redrawn, as ECDSA's does. ElGamal decryption computes `c1^(p - 1 - x)`
+in constant time and rejects bad PKCS#1 v1.5 padding implicitly, keyed by
+`HMAC-SHA256(SHA256(x), c1 || c2)`, so it reveals only the length of the
+message it returns. Both are in `scripts/ct.sh`'s matrix (`op_ffc`), as are
+Camellia, Twofish, Threefish, MD5, RIPEMD-160 and the Brainpool curves.
 
 #### Authentication verdicts
 
@@ -302,7 +314,10 @@ Everything hand-written on top of the proven arithmetic:
   deterministic signatures are byte-identical to `ring` and ed25519-dalek, and
   both verify hedged signatures.
 - **ECDSA, ECDH:** RFC 6979, Wycheproof, NIST ACVP. Keys, PKCS#8 documents and
-  signatures are checked against `ring` in both directions.
+  signatures are checked against `ring` in both directions. Brainpool:
+  Wycheproof's ECDH and ECDSA sets.
+- **DSA, ElGamal:** RFC 6979 §A.2 and Wycheproof for DSA; an ElGamal
+  ciphertext built outside glomar.
 - **RSA:** ACVP PKCS#1 v1.5 SigVer and SigGen, RSASP1, and RSADP on CRT keys.
   Wycheproof signature, OAEP and PKCS#1 v1.5 sets. Key acceptance matches
   `ring`'s, apart from keys only the trial private operation rejects. PKCS#1
@@ -328,6 +343,10 @@ Everything hand-written on top of the proven arithmetic:
   and POLYVAL implementation runs against RustCrypto, and every fused CTR, XEX
   and GCM kernel against the portable code.
 - **KWP, GMAC:** ACVP and Wycheproof, and RustCrypto for KWP.
+- **Legacy hashes and ciphers:** RFC 1321 (MD5), the RIPEMD-160 authors'
+  vectors, RFC 2202 and 2286 (their HMACs), RFC 3713, NTT's known answers and
+  Wycheproof (Camellia), the Twofish team's known answers, and the Skein
+  team's traced Threefish encryptions.
 - **KMAC, cSHAKE:** SP 800-185 samples, Wycheproof, ACVP byte-aligned cases.
 - **AArch64 tiers:** `scripts/check.sh` on AWS `c8g.large` hardware (the tiers its CPU
   has; software only), and Miri, via line-by-line transcriptions of Arm's
@@ -335,8 +354,10 @@ Everything hand-written on top of the proven arithmetic:
 
 Differential fuzzing runs against independent implementations for X25519,
 Ed25519, every hash, the AES modes, RSA (parsing, signing and verification vs
-`ring`), and ML-KEM and ML-DSA (vs `aws-lc-rs`, including implicit rejection and
-key checks). SLH-DSA has no audited independent implementation, so it's fuzzed
+`ring`), ML-KEM and ML-DSA (vs `aws-lc-rs`, including implicit rejection and
+key checks), and the legacy algorithms (MD5, RIPEMD-160, Camellia, Twofish,
+DSA, brainpoolP256r1 and P384r1 vs RustCrypto). ElGamal and brainpoolP512r1
+have no audited independent implementation and are fuzzed for consistency. SLH-DSA has no audited independent implementation, so it's fuzzed
 by its algebra.
 
 ### Misuse resistance
@@ -568,7 +589,7 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305, SipHash, key wrapping, QUIC header protection | 4 KiB |
+| A context's key setup and update, Poly1305, SipHash, Threefish blocks, key wrapping, QUIC header protection | 4 KiB |
 | Random bytes from a DRBG already instantiated | 6 KiB |
 | AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC | 7 KiB |
 | HMAC, KMAC, BLAKE2, ChaCha20, XTS, Elligator 2 | 8 KiB |

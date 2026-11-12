@@ -108,6 +108,14 @@ impl PrivateDecryptingKey {
         self.0.public().modulus_len()
     }
 
+    /// The key pair as a decryption key, for formats that store one key for
+    /// signing and decryption (OpenPGP's RSA, RFC 9580 §5.5.5.1). Not in
+    /// `ring` or `aws-lc-rs`.
+    #[must_use]
+    pub const fn from_key_pair(key_pair: KeyPair) -> Self {
+        Self(key_pair)
+    }
+
     /// The length of the modulus in bits.
     #[must_use]
     pub const fn key_size_bits(&self) -> usize {

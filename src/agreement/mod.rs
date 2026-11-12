@@ -1,5 +1,6 @@
 //! Key agreement: X25519 and X448 (RFC 7748), and ECDH (SEC 1 §3.3.1,
-//! SP 800-56A §5.7.1.2) on P-256, P-384, P-521 and secp256k1.
+//! SP 800-56A §5.7.1.2) on P-256, P-384, P-521, secp256k1 and
+//! brainpoolP256r1, P384r1 and P512r1 (RFC 5639).
 //!
 //! ECDH public keys are uncompressed SEC 1 points, `0x04 || X || Y`, and
 //! shared secrets the big-endian x-coordinate, as in `ring`. Peer keys are
@@ -51,6 +52,7 @@ use crate::platform::hex::Hex;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
+use crate::weierstrass::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
 use crate::weierstrass::{
     self, Curve, MAX_POINT_LEN, p256::P256, p384::P384, p521::P521, secp256k1::Secp256k1,
 };
@@ -72,6 +74,9 @@ enum Id {
     P384,
     P521,
     P256K1,
+    BrainpoolP256R1,
+    BrainpoolP384R1,
+    BrainpoolP512R1,
 }
 
 impl Algorithm {
@@ -134,12 +139,31 @@ pub static ECDH_P256K1: Algorithm = Algorithm {
     name: "ECDH_P256K1",
 };
 
+/// ECDH on brainpoolP256r1 (RFC 5639). Not in `ring` or `aws-lc-rs`.
+pub static ECDH_BRAINPOOLP256R1: Algorithm = Algorithm {
+    id: Id::BrainpoolP256R1,
+    name: "ECDH_BRAINPOOLP256R1",
+};
+
+/// ECDH on brainpoolP384r1 (RFC 5639). Not in `ring` or `aws-lc-rs`.
+pub static ECDH_BRAINPOOLP384R1: Algorithm = Algorithm {
+    id: Id::BrainpoolP384R1,
+    name: "ECDH_BRAINPOOLP384R1",
+};
+
+/// ECDH on brainpoolP512r1 (RFC 5639). Not in `ring` or `aws-lc-rs`.
+pub static ECDH_BRAINPOOLP512R1: Algorithm = Algorithm {
+    id: Id::BrainpoolP512R1,
+    name: "ECDH_BRAINPOOLP512R1",
+};
+
 impl Id {
     const fn private_key_len(self) -> usize {
         match self {
-            Self::X25519 | Self::P256 | Self::P256K1 => 32,
+            Self::X25519 | Self::P256 | Self::P256K1 | Self::BrainpoolP256R1 => 32,
+            Self::P384 | Self::BrainpoolP384R1 => 48,
             Self::X448 => 56,
-            Self::P384 => 48,
+            Self::BrainpoolP512R1 => 64,
             Self::P521 => 66,
         }
     }
@@ -148,8 +172,9 @@ impl Id {
         match self {
             Self::X25519 => 32,
             Self::X448 => 56,
-            Self::P256 | Self::P256K1 => 65,
-            Self::P384 => 97,
+            Self::P256 | Self::P256K1 | Self::BrainpoolP256R1 => 65,
+            Self::P384 | Self::BrainpoolP384R1 => 97,
+            Self::BrainpoolP512R1 => 129,
             Self::P521 => 133,
         }
     }
@@ -166,6 +191,9 @@ impl Id {
             Self::P384 => P384::OID,
             Self::P521 => P521::OID,
             Self::P256K1 => Secp256k1::OID,
+            Self::BrainpoolP256R1 => BrainpoolP256R1::OID,
+            Self::BrainpoolP384R1 => BrainpoolP384R1::OID,
+            Self::BrainpoolP512R1 => BrainpoolP512R1::OID,
         }
     }
 
@@ -215,6 +243,15 @@ impl PrivateKey {
                 Id::P384 => weierstrass::generate_scalar::<P384>(rng, scalar, &dit)?,
                 Id::P521 => weierstrass::generate_scalar::<P521>(rng, scalar, &dit)?,
                 Id::P256K1 => weierstrass::generate_scalar::<Secp256k1>(rng, scalar, &dit)?,
+                Id::BrainpoolP256R1 => {
+                    weierstrass::generate_scalar::<BrainpoolP256R1>(rng, scalar, &dit)?;
+                }
+                Id::BrainpoolP384R1 => {
+                    weierstrass::generate_scalar::<BrainpoolP384R1>(rng, scalar, &dit)?;
+                }
+                Id::BrainpoolP512R1 => {
+                    weierstrass::generate_scalar::<BrainpoolP512R1>(rng, scalar, &dit)?;
+                }
             }
             Ok(key)
         })
@@ -259,6 +296,9 @@ impl PrivateKey {
                 Id::P384 => weierstrass::in_range::<P384>(key_bytes, &dit),
                 Id::P521 => weierstrass::in_range::<P521>(key_bytes, &dit),
                 Id::P256K1 => weierstrass::in_range::<Secp256k1>(key_bytes, &dit),
+                Id::BrainpoolP256R1 => weierstrass::in_range::<BrainpoolP256R1>(key_bytes, &dit),
+                Id::BrainpoolP384R1 => weierstrass::in_range::<BrainpoolP384R1>(key_bytes, &dit),
+                Id::BrainpoolP512R1 => weierstrass::in_range::<BrainpoolP512R1>(key_bytes, &dit),
             };
             if !valid {
                 return Err(KeyRejected::invalid_component());
@@ -316,6 +356,9 @@ impl PrivateKey {
                 Id::P384 => ec_public::<P384>(d, out, &dit)?,
                 Id::P521 => ec_public::<P521>(d, out, &dit)?,
                 Id::P256K1 => ec_public::<Secp256k1>(d, out, &dit)?,
+                Id::BrainpoolP256R1 => ec_public::<BrainpoolP256R1>(d, out, &dit)?,
+                Id::BrainpoolP384R1 => ec_public::<BrainpoolP384R1>(d, out, &dit)?,
+                Id::BrainpoolP512R1 => ec_public::<BrainpoolP512R1>(d, out, &dit)?,
             }
             Ok(public)
         })
@@ -351,6 +394,9 @@ impl PrivateKey {
                 Id::P384 => ecdh::<P384>(d, peer, &mut shared, &dit),
                 Id::P521 => ecdh::<P521>(d, peer, &mut shared, &dit),
                 Id::P256K1 => ecdh::<Secp256k1>(d, peer, &mut shared, &dit),
+                Id::BrainpoolP256R1 => ecdh::<BrainpoolP256R1>(d, peer, &mut shared, &dit),
+                Id::BrainpoolP384R1 => ecdh::<BrainpoolP384R1>(d, peer, &mut shared, &dit),
+                Id::BrainpoolP512R1 => ecdh::<BrainpoolP512R1>(d, peer, &mut shared, &dit),
             };
             let result = agreed.and_then(|()| {
                 shared

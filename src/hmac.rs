@@ -48,6 +48,22 @@ impl fmt::Debug for Algorithm {
     }
 }
 
+/// HMAC-MD5 (RFC 2104), for legacy protocols only. Not in `ring` or
+/// `aws-lc-rs`.
+///
+/// # Security
+///
+/// **Legacy.** RFC 6151 found no practical attack on HMAC-MD5, which
+/// needs no collision resistance, but MD5 itself is broken and no new
+/// protocol should use it. Prefer [`HMAC_SHA256`].
+pub static HMAC_MD5_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm(&digest::MD5_FOR_LEGACY_USE_ONLY);
+/// HMAC-RIPEMD-160 (RFC 2286), for legacy protocols only. Not in `ring` or
+/// `aws-lc-rs`.
+///
+/// # Security
+///
+/// **Legacy.** See [`digest::RIPEMD160`]; prefer [`HMAC_SHA256`].
+pub static HMAC_RIPEMD160: Algorithm = Algorithm(&digest::RIPEMD160);
 /// HMAC-SHA-1, for legacy protocols only. HMAC does not need collision
 /// resistance, so it is not broken the way SHA-1 is.
 pub static HMAC_SHA1_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm(&digest::SHA1_FOR_LEGACY_USE_ONLY);

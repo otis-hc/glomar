@@ -1,6 +1,6 @@
 //! NIST P-384 (SP 800-186 §3.2.1.4), also SEC 2's secp384r1.
 
-use super::{Affine, Curve};
+use super::{Affine, CoefficientA, Curve};
 use crate::field::{hex, montgomery, sqrt_exponent};
 
 mod fe {
@@ -41,7 +41,7 @@ pub(crate) struct P384;
 impl Curve for P384 {
     type Fe = Fe;
     type Scalar = Scalar;
-    const A_IS_ZERO: bool = false;
+    const A: CoefficientA<Fe> = CoefficientA::MinusThree;
     const B: Fe = Fe::from_be_unchecked(&hex(
         "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
     ));

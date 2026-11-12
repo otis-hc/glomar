@@ -4,8 +4,10 @@
 //!
 //! Supported: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
 //! `ecdsa-sha2-nistp521`, and RSA of 2048 to 8192 bits signing with
-//! `rsa-sha2-256` and `rsa-sha2-512`. SHA-1 (`ssh-rsa` signatures) and DSA
-//! are refused.
+//! `rsa-sha2-256` and `rsa-sha2-512`. `ssh-dss` public keys verify, where
+//! [`Preferred::key`](crate::Preferred) lists them; SSH's DSA is 1024 bits,
+//! which glomar does not sign with (SP 800-131A), so DSA private keys are
+//! refused. SHA-1 RSA signatures (`ssh-rsa`) are refused.
 
 use std::fmt;
 use std::path::Path;
@@ -275,6 +277,9 @@ impl EcdsaCurve {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Algorithm {
+    /// DSA (`ssh-dss`, RFC 4253 §6.6): 1024-bit keys with SHA-1. Verification
+    /// only, and only where [`Preferred::key`](crate::Preferred) lists it.
+    Dsa,
     /// ECDSA on a NIST curve.
     Ecdsa {
         /// The curve.
@@ -295,14 +300,14 @@ impl Algorithm {
     ///
     /// # Errors
     ///
-    /// [`Error::UnsupportedKeyType`] for unsupported names, including
-    /// `ssh-dss`.
+    /// [`Error::UnsupportedKeyType`] for unsupported names.
     pub fn new(name: &str) -> Result<Self, Error> {
         Self::from_bytes(name.as_bytes())
     }
 
     pub(crate) fn from_bytes(name: &[u8]) -> Result<Self, Error> {
         Ok(match name {
+            b"ssh-dss" => Self::Dsa,
             b"ssh-ed25519" => Self::Ed25519,
             b"ssh-rsa" => Self::Rsa { hash: None },
             b"rsa-sha2-256" => Self::Rsa {
@@ -326,6 +331,7 @@ impl Algorithm {
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
+            Self::Dsa => "ssh-dss",
             Self::Ecdsa {
                 curve: EcdsaCurve::NistP256,
             } => "ecdsa-sha2-nistp256",

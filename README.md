@@ -77,15 +77,17 @@ it before depending on this crate.
 | Module | What's in it |
 |---|---|
 | [`aead`](https://docs.rs/glomar/latest/glomar/aead/) | AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, AES-EAX, ChaCha20-Poly1305, XChaCha20-Poly1305, QUIC header protection, OpenSSH's ChaCha20-Poly1305 |
-| [`cipher`](https://docs.rs/glomar/latest/glomar/cipher/), [`chacha`](https://docs.rs/glomar/latest/glomar/chacha/) | AES in CTR, CFB, CBC, ECB and XTS; raw ChaCha20 and XChaCha20 |
-| [`digest`](https://docs.rs/glomar/latest/glomar/digest/), [`blake2`](https://docs.rs/glomar/latest/glomar/blake2/) | SHA-1 (also with Git's collision detection), SHA-2, SHA-3, SHAKE, cSHAKE, TurboSHAKE, BLAKE2b and BLAKE2s (keyed too) |
+| [`cipher`](https://docs.rs/glomar/latest/glomar/cipher/), [`chacha`](https://docs.rs/glomar/latest/glomar/chacha/) | AES in CTR, CFB, CBC, ECB and XTS; Camellia and Twofish (legacy); raw ChaCha20 and XChaCha20 |
+| [`digest`](https://docs.rs/glomar/latest/glomar/digest/), [`blake2`](https://docs.rs/glomar/latest/glomar/blake2/) | SHA-1 (also with Git's collision detection), SHA-2, SHA-3, SHAKE, cSHAKE, TurboSHAKE, BLAKE2b and BLAKE2s (keyed too); MD5 and RIPEMD-160 (legacy) |
 | [`hmac`](https://docs.rs/glomar/latest/glomar/hmac/), [`cmac`](https://docs.rs/glomar/latest/glomar/cmac/), [`gmac`](https://docs.rs/glomar/latest/glomar/gmac/), [`kmac`](https://docs.rs/glomar/latest/glomar/kmac/), [`poly1305`](https://docs.rs/glomar/latest/glomar/poly1305/), [`siphash`](https://docs.rs/glomar/latest/glomar/siphash/) | The MACs and PRF they're named after |
 | [`hkdf`](https://docs.rs/glomar/latest/glomar/hkdf/), [`pbkdf2`](https://docs.rs/glomar/latest/glomar/pbkdf2/), [`argon2`](https://docs.rs/glomar/latest/glomar/argon2/), [`kdf`](https://docs.rs/glomar/latest/glomar/kdf/), [`tls_prf`](https://docs.rs/glomar/latest/glomar/tls_prf/) | HKDF, PBKDF2, Argon2d/i/id, SP 800-108 and SP 800-56C KDFs, the TLS 1.2 PRF |
 | [`key_wrap`](https://docs.rs/glomar/latest/glomar/key_wrap/) | AES-KW, AES-KWP |
-| [`agreement`](https://docs.rs/glomar/latest/glomar/agreement/) | X25519, X448, ECDH on P-256, P-384, P-521 and secp256k1 |
+| [`threefish`](https://docs.rs/glomar/latest/glomar/threefish/) | Threefish-256, -512 and -1024, Skein's tweakable block ciphers |
+| [`agreement`](https://docs.rs/glomar/latest/glomar/agreement/) | X25519, X448, ECDH on P-256, P-384, P-521, secp256k1 and Brainpool |
 | [`elligator2`](https://docs.rs/glomar/latest/glomar/elligator2/) | Elligator 2 map and inverse for X25519 public keys |
-| [`signature`](https://docs.rs/glomar/latest/glomar/signature/) | Ed25519, Ed448, Red25519 (I2P), ECDSA on the same curves, RSA, ML-DSA, SLH-DSA |
+| [`signature`](https://docs.rs/glomar/latest/glomar/signature/) | Ed25519, Ed448, Red25519 (I2P), ECDSA on the same curves, RSA, ML-DSA, SLH-DSA, DSA (legacy) |
 | [`rsa`](https://docs.rs/glomar/latest/glomar/rsa/) | PKCS#1 v1.5, PSS, OAEP, key generation |
+| [`elgamal`](https://docs.rs/glomar/latest/glomar/elgamal/) | OpenPGP's ElGamal encryption (legacy) |
 | [`kem`](https://docs.rs/glomar/latest/glomar/kem/) | ML-KEM, X-Wing, MLKEM768-P256, MLKEM1024-P384, NTRU Prime (`sntrup*`, `ntrulpr*`) |
 | [`hpke`](https://docs.rs/glomar/latest/glomar/hpke/) | RFC 9180, with ML-KEM and its hybrids |
 

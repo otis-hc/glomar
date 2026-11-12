@@ -1,6 +1,6 @@
 //! secp256k1 (SEC 2 §2.4.1): `y^2 = x^3 + 7`.
 
-use super::{Affine, Curve};
+use super::{Affine, CoefficientA, Curve};
 use crate::field::{hex, montgomery, sqrt_exponent};
 
 mod fe {
@@ -48,7 +48,7 @@ pub(crate) struct Secp256k1;
 impl Curve for Secp256k1 {
     type Fe = Fe;
     type Scalar = Scalar;
-    const A_IS_ZERO: bool = true;
+    const A: CoefficientA<Fe> = CoefficientA::Zero;
     const B: Fe = Fe::from_be_unchecked(&hex(
         "0000000000000000000000000000000000000000000000000000000000000007",
     ));

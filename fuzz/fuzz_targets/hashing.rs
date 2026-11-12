@@ -1,7 +1,7 @@
-//! Differential: every SHA-2, SHA-3 and BLAKE2 digest, and SHAKE output, must
-//! equal RustCrypto's (`sha2`, `sha3`, `blake2`, `shake`) on arbitrary messages, fed in two
-//! pieces split at an arbitrary point; SHAKE output is also read in two
-//! arbitrary pieces.
+//! Differential: every SHA-2, SHA-3, BLAKE2, MD5 and RIPEMD-160 digest, and
+//! SHAKE output, must equal RustCrypto's (`sha2`, `sha3`, `blake2`, `md-5`,
+//! `ripemd`, `shake`) on arbitrary messages, fed in two pieces split at an
+//! arbitrary point; SHAKE output is also read in two arbitrary pieces.
 
 #![no_main]
 
@@ -42,7 +42,12 @@ fuzz_target!(|input: (Vec<u8>, u16, u16, u16)| {
     let (msg, cut, out_len, split) = input;
     let cut = usize::from(cut) % (msg.len() + 1);
 
-    let digests: [(&'static Algorithm, Vec<u8>); 13] = [
+    let digests: [(&'static Algorithm, Vec<u8>); 15] = [
+        (
+            &digest::MD5_FOR_LEGACY_USE_ONLY,
+            md5::Md5::digest(&msg).to_vec(),
+        ),
+        (&digest::RIPEMD160, ripemd::Ripemd160::digest(&msg).to_vec()),
         (&digest::SHA224, sha2::Sha224::digest(&msg).to_vec()),
         (&digest::SHA256, sha2::Sha256::digest(&msg).to_vec()),
         (&digest::SHA384, sha2::Sha384::digest(&msg).to_vec()),
@@ -53,9 +58,18 @@ fuzz_target!(|input: (Vec<u8>, u16, u16, u16)| {
         (&digest::SHA3_256, sha3::Sha3_256::digest(&msg).to_vec()),
         (&digest::SHA3_384, sha3::Sha3_384::digest(&msg).to_vec()),
         (&digest::SHA3_512, sha3::Sha3_512::digest(&msg).to_vec()),
-        (&digest::BLAKE2B_256, blake2::Blake2b256::digest(&msg).to_vec()),
-        (&digest::BLAKE2B_512, blake2::Blake2b512::digest(&msg).to_vec()),
-        (&digest::BLAKE2S_256, blake2::Blake2s256::digest(&msg).to_vec()),
+        (
+            &digest::BLAKE2B_256,
+            blake2::Blake2b256::digest(&msg).to_vec(),
+        ),
+        (
+            &digest::BLAKE2B_512,
+            blake2::Blake2b512::digest(&msg).to_vec(),
+        ),
+        (
+            &digest::BLAKE2S_256,
+            blake2::Blake2s256::digest(&msg).to_vec(),
+        ),
     ];
     for (algorithm, expected) in digests {
         assert_eq!(ours(algorithm, &msg, cut), expected, "{algorithm:?}");

@@ -1,3 +1,4 @@
+use super::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
 use super::p256::P256;
 use super::p384::P384;
 use super::p521::P521;
@@ -109,6 +110,9 @@ fn comb_teeth_are_powers_of_two_of_g() {
     comb_teeth::<P384>();
     comb_teeth::<P521>();
     comb_teeth::<Secp256k1>();
+    comb_teeth::<BrainpoolP256R1>();
+    comb_teeth::<BrainpoolP384R1>();
+    comb_teeth::<BrainpoolP512R1>();
 }
 
 #[test]
@@ -118,6 +122,9 @@ fn group_laws_hold() {
         group_laws::<P384>();
         group_laws::<P521>();
         group_laws::<Secp256k1>();
+        group_laws::<BrainpoolP256R1>();
+        group_laws::<BrainpoolP384R1>();
+        group_laws::<BrainpoolP512R1>();
     }
 }
 

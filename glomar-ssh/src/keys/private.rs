@@ -61,7 +61,9 @@ impl PrivateKey {
     ///
     /// # Errors
     ///
-    /// [`Error::CouldNotReadKey`] if the RNG fails.
+    /// [`Error::CouldNotReadKey`] if the RNG fails, and
+    /// [`Error::UnsupportedKeyType`] for DSA, which glomar does not sign
+    /// with at SSH's 1024 bits.
     pub fn random(_rng: &mut OsRng, algorithm: Algorithm) -> Result<Self, Error> {
         let rng_failed = |_| Error::CouldNotReadKey;
         match algorithm {
@@ -78,6 +80,7 @@ impl PrivateKey {
                 let pair = RsaKeyPair::generate(KeySize::Rsa4096).map_err(rng_failed)?;
                 Self::rsa(Box::new(pair))
             }
+            Algorithm::Dsa => Err(Error::unsupported(algorithm.as_str().as_bytes())),
         }
     }
 
@@ -260,7 +263,10 @@ impl PrivateKey {
     #[allow(clippy::many_single_char_names, reason = "RFC 8017's names")]
     pub(crate) fn read_private(r: &mut Reader<'_>) -> Result<Self, Error> {
         let corrupt = |_| Error::KeyIsCorrupt;
-        match Algorithm::from_bytes(r.string()?)? {
+        let name = r.string()?;
+        match Algorithm::from_bytes(name)? {
+            // 1024-bit DSA, which glomar does not sign with.
+            Algorithm::Dsa => Err(Error::unsupported(name)),
             Algorithm::Ed25519 => {
                 let public = r.string()?;
                 let pair = r.string()?;

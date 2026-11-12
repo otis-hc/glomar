@@ -35,6 +35,18 @@ fn wycheproof_verify() {
             &RSA_PKCS1_2048_8192_SHA512,
         ),
         (
+            "rsa_signature_2048_sha224_test",
+            &RSA_PKCS1_2048_8192_SHA224,
+        ),
+        (
+            "rsa_signature_2048_sha3_256_test",
+            &RSA_PKCS1_2048_8192_SHA3_256,
+        ),
+        (
+            "rsa_signature_2048_sha3_512_test",
+            &RSA_PKCS1_2048_8192_SHA3_512,
+        ),
+        (
             "rsa_signature_3072_sha384_test",
             &RSA_PKCS1_3072_8192_SHA384,
         ),
@@ -537,5 +549,38 @@ fn raw_digest_matches_unprefixed_pkcs1() {
         ours.sign(encoding, &SystemRandom::new(), &msg, &mut standard_sig)
             .unwrap();
         assert!(raw.verify(&msg, &standard_sig).is_err(), "{digest:?}");
+    }
+}
+
+/// MD5 and RIPEMD-160 signatures, made by `rsa` over the `DigestInfo`
+/// prefixes as RFC 4880 §5.2.2 lists them, verify.
+#[test]
+fn legacy_openpgp_digests_verify() {
+    use ::rsa::pkcs8::DecodePrivateKey as _;
+    use ::rsa::{Pkcs1v15Sign, PrivateKey};
+    let json = wycheproof(SIG_GEN[0]);
+    let pkcs8 = field(&groups(&json)[0], "privateKeyPkcs8");
+    let theirs = PrivateKey::from_pkcs8_der(&pkcs8).unwrap();
+    let ours = KeyPair::from_pkcs8(&pkcs8).unwrap();
+    for (params, digest, prefix) in [
+        (
+            &RSA_PKCS1_2048_8192_MD5_FOR_LEGACY_USE_ONLY,
+            &digest::MD5_FOR_LEGACY_USE_ONLY,
+            "3020300C06082A864886F70D020505000410",
+        ),
+        (
+            &RSA_PKCS1_2048_8192_RIPEMD160_FOR_LEGACY_USE_ONLY,
+            &digest::RIPEMD160,
+            "3021300906052B2403020105000414",
+        ),
+    ] {
+        let msg: [u8; 64] = rand::random();
+        let signed = [hex(prefix), digest::digest(digest, &msg).as_ref().to_vec()].concat();
+        let sig = theirs
+            .sign(Pkcs1v15Sign::new_unprefixed(), &signed)
+            .unwrap();
+        let key = UnparsedPublicKey::new(params, ours.public_key().as_ref());
+        assert!(key.verify(&msg, &sig).is_ok(), "{params:?}");
+        assert!(key.verify(b"other", &sig).is_err(), "{params:?}");
     }
 }

@@ -12,6 +12,10 @@
 //! [`Sha1CheckedContext`] is SHA-1 that refuses the near-collision blocks
 //! of known attacks, as Git hashes objects.
 //!
+//! [`MD5_FOR_LEGACY_USE_ONLY`] and [`RIPEMD160`] are for reading what older
+//! protocols wrote (OpenPGP v3 and v4 keys and signatures, X.509, RADIUS);
+//! see the warning on each.
+//!
 //! [`XofContext`] does SHAKE128/256 (FIPS 202), cSHAKE128/256 (SP 800-185)
 //! and TurboSHAKE128/256 (RFC 9861). [`ParallelXofContext`] runs 4 or 8
 //! SHAKE computations at once, in SIMD lanes.
@@ -39,7 +43,9 @@ pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
 use crate::blake2::engine::{Blake2b, Blake2s};
 use crate::keccak::sponge::{KECCAK_SUFFIX, SHA3_SUFFIX, Sponge, rate};
+use crate::md5::Md5;
 use crate::platform::array::copy;
+use crate::ripemd160::Ripemd160;
 use crate::sha1::Sha1;
 use crate::sha2::{self, Sha256, Sha512};
 use core::fmt;
@@ -53,6 +59,10 @@ pub const MAX_BLOCK_LEN: usize = SHA3_224_RATE;
 /// The longest [`Algorithm::chaining_len`], in bytes.
 pub const MAX_CHAINING_LEN: usize = MAX_OUTPUT_LEN;
 
+/// The output length of [`MD5_FOR_LEGACY_USE_ONLY`], in bytes.
+pub const MD5_OUTPUT_LEN: usize = 16;
+/// The output length of [`RIPEMD160`], in bytes.
+pub const RIPEMD160_OUTPUT_LEN: usize = 20;
 /// The output length of [`SHA1_FOR_LEGACY_USE_ONLY`], in bytes.
 pub const SHA1_OUTPUT_LEN: usize = 20;
 /// The output length of [`SHA224`], in bytes.
@@ -103,6 +113,8 @@ pub struct Algorithm {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Id {
+    Md5,
+    Ripemd160,
     Sha1,
     Sha224,
     Sha256,
@@ -178,6 +190,37 @@ macro_rules! algorithm {
     };
 }
 
+algorithm!(
+    /// MD5 (RFC 1321). Not in `ring` or `aws-lc-rs`.
+    ///
+    /// # Security
+    ///
+    /// **Broken.** Collisions take seconds on a laptop, and chosen-prefix
+    /// collisions forged a rogue CA certificate in 2008 and Flame's
+    /// Microsoft code-signing certificate in 2012. Never sign with it, name
+    /// content by it, or hash anything an attacker can influence. Use it
+    /// only where a legacy protocol requires it and a collision gains an
+    /// attacker nothing. HMAC-MD5 is not broken the same way (RFC 6151).
+    MD5_FOR_LEGACY_USE_ONLY,
+    Md5,
+    MD5_OUTPUT_LEN,
+    64
+);
+algorithm!(
+    /// RIPEMD-160 (ISO/IEC 10118-3), as in OpenPGP v4 signatures and
+    /// Bitcoin addresses. Not in `ring` or `aws-lc-rs`.
+    ///
+    /// # Security
+    ///
+    /// **Legacy.** Not broken, but its 160 bits give only 80-bit collision
+    /// resistance, below SP 800-131A's 112-bit floor, and RFC 9580 forbids
+    /// it in new OpenPGP signatures. Use it only to verify what older
+    /// software produced; prefer [`SHA256`] or [`SHA3_256`].
+    RIPEMD160,
+    Ripemd160,
+    RIPEMD160_OUTPUT_LEN,
+    64
+);
 algorithm!(
     /// SHA-1 (FIPS 180-4), broken for collision resistance: only for
     /// legacy protocols that require it, such as HMAC-SHA-1.
@@ -331,6 +374,14 @@ const STATE_LEN: usize = {
 #[derive(Clone)]
 #[repr(u64)]
 enum State {
+    Md5 {
+        hash: Md5,
+        _fill: [u8; STATE_LEN - size_of::<Md5>()],
+    },
+    Ripemd160 {
+        hash: Ripemd160,
+        _fill: [u8; STATE_LEN - size_of::<Ripemd160>()],
+    },
     Sha1 {
         hash: Sha1,
         _fill: [u8; STATE_LEN - size_of::<Sha1>()],
@@ -383,6 +434,14 @@ impl Context {
     #[must_use]
     pub const fn new(algorithm: &'static Algorithm) -> Self {
         let state = match algorithm.id {
+            Id::Md5 => State::Md5 {
+                hash: Md5::new(),
+                _fill: [0; _],
+            },
+            Id::Ripemd160 => State::Ripemd160 {
+                hash: Ripemd160::new(),
+                _fill: [0; _],
+            },
             Id::Sha1 => State::Sha1 {
                 hash: Sha1::new(),
                 _fill: [0; _],
@@ -443,6 +502,8 @@ impl Context {
     pub fn update(&mut self, data: &[u8]) {
         let _dit = crate::platform::dit::enable();
         match &mut self.state {
+            State::Md5 { hash: s, .. } => s.update(data),
+            State::Ripemd160 { hash: s, .. } => s.update(data),
             State::Sha1 { hash: s, .. } => s.update(data),
             State::Sha256 { hash: s, .. } => s.update(data),
             State::Sha512 { hash: s, .. } => s.update(data),
@@ -462,6 +523,8 @@ impl Context {
         let mut value = [0; MAX_OUTPUT_LEN];
         let sha3_suffix = self.sha3_suffix();
         match self.state {
+            State::Md5 { hash: s, .. } => copy(&mut value, &s.finish()),
+            State::Ripemd160 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha1 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha256 { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Sha512 { hash: s, .. } => copy(&mut value, &s.finish()),
@@ -490,6 +553,8 @@ impl Context {
         let mut value = [0; MAX_OUTPUT_LEN];
         let sha3_suffix = self.sha3_suffix();
         match &self.state {
+            State::Md5 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::Ripemd160 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
             State::Sha1 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
             State::Sha256 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
             State::Sha512 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),

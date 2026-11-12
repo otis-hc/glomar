@@ -1,10 +1,12 @@
 //! Short Weierstrass curves of prime order: NIST P-256, P-384 and P-521
-//! (SP 800-186, identical to SEC 2's secp256r1, secp384r1 and secp521r1) and
-//! secp256k1 (SEC 2 §2.4.1). Field and scalar arithmetic is fiat-crypto's.
+//! (SP 800-186, identical to SEC 2's secp256r1, secp384r1 and secp521r1),
+//! secp256k1 (SEC 2 §2.4.1) and brainpoolP256r1, P384r1 and P512r1 (RFC
+//! 5639). Field and scalar arithmetic is fiat-crypto's.
 //!
 //! Every curve has cofactor 1, so a point on the curve other than the
 //! identity generates the whole group.
 
+pub(crate) mod brainpool;
 pub(crate) mod ecdsa;
 pub(crate) mod p256;
 pub(crate) mod p384;
@@ -20,12 +22,11 @@ use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
 use point::Point;
 
-/// A curve `y^2 = x^3 + ax + b` with `a = -3` or `a = 0`, and its base point
-/// `G` of prime order `n`.
+/// A curve `y^2 = x^3 + ax + b` and its base point `G` of prime order `n`.
 pub(crate) trait Curve: Sized + 'static {
     type Fe: Field;
     type Scalar: Scalar;
-    const A_IS_ZERO: bool;
+    const A: CoefficientA<Self::Fe>;
     const B: Self::Fe;
     const G: Affine<Self>;
     /// `[2^d]G`, `[2^2d]G` and `[2^3d]G` for `d = ceil(N_BITS / 4)`, the
@@ -50,6 +51,14 @@ pub(crate) trait Curve: Sized + 'static {
     fn mul_base(k: &Self::Scalar) -> (Affine<Self>, Choice) {
         Point::mul_base(k).to_affine()
     }
+}
+
+/// A curve's `a`: `0` and `-3` have cheaper formulas than any other value.
+#[derive(Clone, Copy)]
+pub(crate) enum CoefficientA<F> {
+    Zero,
+    MinusThree,
+    Other(F),
 }
 
 /// A point other than the identity, `(x, y)`.
@@ -151,10 +160,10 @@ impl<C: Curve> Affine<C> {
 /// `x^3 + ax + b`.
 fn rhs<C: Curve>(x: &C::Fe) -> C::Fe {
     let rhs = x.square().mul(x).add(&C::B);
-    if C::A_IS_ZERO {
-        rhs
-    } else {
-        rhs.sub(&x.add(x).add(x))
+    match C::A {
+        CoefficientA::Zero => rhs,
+        CoefficientA::MinusThree => rhs.sub(&x.add(x).add(x)),
+        CoefficientA::Other(a) => rhs.add(&a.mul(x)),
     }
 }
 

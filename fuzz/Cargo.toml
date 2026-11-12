@@ -35,6 +35,16 @@ sha2 = "0.11"
 sha3 = "0.12"
 shake = "0.1"
 x25519-dalek = "3"
+# Legacy algorithms and Brainpool.
+bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha384"] }
+camellia = "0.2"
+dsa = { version = "0.7", features = ["hazmat"] }
+ecdsa = { version = "0.17", features = ["algorithm"] }
+elliptic-curve = { version = "0.14", features = ["ecdh"] }
+md-5 = "0.11"
+ripemd = "0.2"
+twofish = "0.8"
 
 [workspace]
 members = ["."]
@@ -154,6 +164,48 @@ bench = false
 [[bin]]
 name = "slhdsa"
 path = "fuzz_targets/slhdsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_ciphers"
+path = "fuzz_targets/legacy_ciphers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "brainpoolp256r1"
+path = "fuzz_targets/brainpoolp256r1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "brainpoolp384r1"
+path = "fuzz_targets/brainpoolp384r1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "brainpoolp512r1"
+path = "fuzz_targets/brainpoolp512r1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dsa"
+path = "fuzz_targets/dsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elgamal"
+path = "fuzz_targets/elgamal.rs"
 test = false
 doc = false
 bench = false

@@ -81,3 +81,27 @@ pub(crate) mod secp256k1_scalar;
 #[path = "../vendor/fiat-crypto/poly1305_64.rs"]
 #[rustfmt::skip]
 pub(crate) mod poly1305;
+
+#[path = "../vendor/fiat-crypto/brainpool_p256r1_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod brainpool_p256r1;
+
+#[path = "../vendor/fiat-crypto/brainpool_p256r1_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod brainpool_p256r1_scalar;
+
+#[path = "../vendor/fiat-crypto/brainpool_p384r1_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod brainpool_p384r1;
+
+#[path = "../vendor/fiat-crypto/brainpool_p384r1_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod brainpool_p384r1_scalar;
+
+#[path = "../vendor/fiat-crypto/brainpool_p512r1_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod brainpool_p512r1;
+
+#[path = "../vendor/fiat-crypto/brainpool_p512r1_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod brainpool_p512r1_scalar;

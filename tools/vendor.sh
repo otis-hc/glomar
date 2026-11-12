@@ -32,6 +32,29 @@ CONCRETE_KEMS_SHA256=2292aa51d2b0e3bfe5f46ae67d945855c6fe8df7792f1e9af3cc7477a7b
 # TurboSHAKE known-answer tests: Section 5 of this RFC.
 TURBOSHAKE=rfc9861
 TURBOSHAKE_SHA256=ce6d2bc42c4f69e435fec1c3f237e100181c35c188fc672736c92d764e65899d
+# OpenPGP (glomar-pgp): the sample keys and messages of Appendix A of RFC 9580
+# and RFC 9980 and of draft-wussler-openpgp-forwarding-00, and rPGP 0.21.1's
+# interoperability samples (its tests/rfc9580, made by other implementations).
+OPENPGP=rfc9580
+OPENPGP_SHA256=36540e57b63d24c0b17be0748b704bdeed3d643ce99a4fb1abb6469c1eb1ff18
+OPENPGP_PQC=rfc9980
+OPENPGP_PQC_SHA256=3d2b30bdaecaf28bfde85545bd24e661a97f1e7b371a963778d4314a678c93ac
+OPENPGP_FORWARDING=draft-wussler-openpgp-forwarding-00
+OPENPGP_FORWARDING_SHA256=80504759a88214e6c1ad8f33893fdd1e6508464a7e7e956b542afe952bda98a6
+RPGP_COMMIT=56a40045e1d7516e5ec02244ea2884c92bece45f
+# The Twofish team's known answers from their AES submission (1998): variable
+# key, variable text and the table test. The Monte Carlo files are left out.
+TWOFISH_KAT_SHA256=b2d05566e5651585a45b06648b4bede3cd0703e05316db2c047f1e2d188875e5
+# NTT's Camellia known answers (CRYPTREC submission): 30 keys, 128 plaintexts
+# each.
+CAMELLIA_KAT_SHA256=035c98319fa10e93f86f0fd2f1739c28b23d90d3cf15aa4e8b925b0513765b7e
+# The Skein team's NIST round 3 package (v1.3, public domain): its Threefish
+# traces, round by round, for every block size.
+SKEIN_SHA256=121b73a4d5300b4977d3757064a29ba5e11c0fb01786171b2bc729ef099b89ad
+# NTRU Prime's round-3 NIST submission: the first two entries of each
+# parameter set's kat_kem.rsp (the full files are 100 entries, ~10 MB).
+NTRUPRIME=ntruprime-20201007
+NTRUPRIME_SHA256=280e5dad090144446a49cc0e283163b8167a7961f5ccb183817501fcc3b695ce
 # Elligator 2 map and inverse vectors, from Monocypher's test suite.
 MONOCYPHER_COMMIT=ee7f34bee15e8fd29846f81d46debfaf7899827e
 # The BLAKE2 team's known answers; only BLAKE2b's and BLAKE2s's are kept.
@@ -50,13 +73,20 @@ FIAT_RUN=39253469796
 FIAT_GENERATOR_SHA256=ae8f0329f551f56bcbb3f765e2f2c5a00a9f91ed493fd29bf94d5e4c1407d825
 FIAT_IMAGE=debian@sha256:92d7265e51d67d3a2094c1aad9faa88c74cf9d52e6c354200e429cd60237cc55
 # <file> <word-by-word-montgomery arguments>: the group orders of edwards448
-# (RFC 8032 §5.2) and P-521 (RFC 5903 §3.3), with the operations of fiat's
-# other scalar files.
+# (RFC 8032 §5.2) and P-521 (RFC 5903 §3.3), and the primes and group orders
+# of brainpoolP256r1, P384r1 and P512r1 (RFC 5639 §3.4, §3.6, §3.7), with
+# the operations of fiat's other scalar files.
 FIAT_MONTGOMERY_OPS="mul square add sub opp from_montgomery to_montgomery nonzero selectznz \
 to_bytes from_bytes one msat divstep divstep_precomp"
 FIAT_GENERATED=(
     "curve448_scalar_64 curve448_scalar 64 '2^446 - 13818066809895115352007386748515426880336692474882178609894547503885'"
     "p521_scalar_64 p521_scalar 64 '2^521 - 657877501894328237357444332315020117536923257219387276263472201219398408051703'"
+    "brainpool_p256r1_64 brainpool_p256r1 64 76884956397045344220809746629001649093037950200943055203735601445031516197751"
+    "brainpool_p256r1_scalar_64 brainpool_p256r1_scalar 64 76884956397045344220809746629001649092737531784414529538755519063063536359079"
+    "brainpool_p384r1_64 brainpool_p384r1 64 21659270770119316173069236842332604979796116387017648600081618503821089934025961822236561982844534088440708417973331"
+    "brainpool_p384r1_scalar_64 brainpool_p384r1_scalar 64 21659270770119316173069236842332604979796116387017648600075645274821611501358515537962695117368903252229601718723941"
+    "brainpool_p512r1_64 brainpool_p512r1 64 8948962207650232551656602815159153422162609644098354511344597187200057010413552439917934304191956942765446530386427345937963894309923928536070534607816947"
+    "brainpool_p512r1_scalar_64 brainpool_p512r1_scalar 64 8948962207650232551656602815159153422162609644098354511344597187200057010413418528378981730643524959857451398370029280583094215613882043973354392115544169"
 )
 FIAT_LICENSES=(COPYRIGHT AUTHORS LICENSE-MIT LICENSE-APACHE LICENSE-BSD-1)
 WYCHEPROOF_FILES=(
@@ -67,14 +97,25 @@ WYCHEPROOF_FILES=(
     ecdsa_secp384r1_sha256_test ecdsa_secp384r1_sha384_test ecdsa_secp384r1_sha384_p1363_test
     ecdsa_secp521r1_sha512_test ecdsa_secp521r1_sha512_p1363_test
     ecdsa_secp256k1_sha256_test ecdsa_secp256k1_sha256_p1363_test
+    ecdh_brainpoolP256r1_test ecdh_brainpoolP384r1_test ecdh_brainpoolP512r1_test
+    ecdsa_brainpoolP256r1_sha256_test ecdsa_brainpoolP256r1_sha256_p1363_test
+    ecdsa_brainpoolP384r1_sha384_test ecdsa_brainpoolP384r1_sha384_p1363_test
+    ecdsa_brainpoolP512r1_sha512_test ecdsa_brainpoolP512r1_sha512_p1363_test
+    ecdsa_brainpoolP256r1_sha3_256_test ecdsa_brainpoolP512r1_sha3_512_test
+    dsa_2048_224_sha224_test dsa_2048_224_sha224_p1363_test
+    dsa_2048_224_sha256_test dsa_2048_224_sha256_p1363_test
+    dsa_2048_256_sha256_test dsa_2048_256_sha256_p1363_test
+    dsa_3072_256_sha256_test dsa_3072_256_sha256_p1363_test
     hmac_sha1_test hmac_sha224_test hmac_sha256_test hmac_sha384_test hmac_sha512_test
     hmac_sha3_224_test hmac_sha3_256_test hmac_sha3_384_test hmac_sha3_512_test
     hkdf_sha1_test hkdf_sha256_test hkdf_sha384_test hkdf_sha512_test
     aes_gcm_test aes_gcm_siv_test aes_ccm_test aead_aes_siv_cmac_test aes_eax_test aes_cmac_test
     aes_cbc_pkcs5_test aes_xts_test aes_wrap_test aes_kwp_test aes_gmac_test
+    camellia_cbc_pkcs5_test
     kmac128_no_customization_test kmac256_no_customization_test
     chacha20_poly1305_test xchacha20_poly1305_test
-    rsa_signature_2048_sha256_test rsa_signature_2048_sha512_test rsa_signature_3072_sha384_test
+    rsa_signature_2048_sha224_test rsa_signature_2048_sha256_test rsa_signature_2048_sha512_test
+    rsa_signature_2048_sha3_256_test rsa_signature_2048_sha3_512_test rsa_signature_3072_sha384_test
     rsa_signature_4096_sha512_test rsa_signature_8192_sha256_test
     rsa_pss_2048_sha256_mgf1_32_test rsa_pss_2048_sha384_mgf1_48_test
     rsa_pss_4096_sha512_mgf1_64_test
@@ -246,6 +287,61 @@ sed -n '/^5\.  Test Vectors$/,/^6\.  IANA Considerations$/p' "$turboshake" | sed
     echo
     sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$turboshake" | sed '$d' | cat -s
 } >"$out/vectors/turboshake/NOTICE.md"
+
+twofish="$work/twofish-kat.zip"
+curl -sfL --proto '=https' -o "$twofish" https://www.schneier.com/code/twofish-kat.zip
+echo "$TWOFISH_KAT_SHA256  $twofish" | sha256sum --quiet -c
+mkdir -p "$out/vectors/twofish"
+unzip -q -d "$out/vectors/twofish" "$twofish" README ECB_VK.TXT ECB_VT.TXT ECB_TBL.TXT
+mkdir -p "$out/vectors/camellia"
+curl -sfL --proto '=https' -o "$out/vectors/camellia/t_camellia.txt" \
+    https://info.isl.ntt.co.jp/crypt/eng/camellia/dl/cryptrec/t_camellia.txt
+echo "$CAMELLIA_KAT_SHA256  $out/vectors/camellia/t_camellia.txt" | sha256sum --quiet -c
+skein="$work/skein.zip"
+curl -sfL --proto '=https' -o "$skein" https://www.schneier.com/code/skein.zip
+echo "$SKEIN_SHA256  $skein" | sha256sum --quiet -c
+mkdir -p "$out/vectors/skein"
+unzip -q -j -d "$out/vectors/skein" "$skein" NIST/CD/KAT_MCT/skein_golden_kat_short_internals.txt
+
+ntruprime="$work/$NTRUPRIME.tar.gz"
+curl -sfL --proto '=https' -o "$ntruprime" "https://ntruprime.cr.yp.to/nist/$NTRUPRIME.tar.gz"
+echo "$NTRUPRIME_SHA256  $ntruprime" | sha256sum --quiet -c
+tar -xzf "$ntruprime" -C "$work" "$NTRUPRIME/KAT/kem"
+mkdir -p "$out/vectors/ntruprime"
+for kat in "$work/$NTRUPRIME/KAT/kem"/*/kat_kem.rsp; do
+    set_name=$(basename "$(dirname "$kat")")
+    awk '/^count = 2$/ { exit } { print }' "$kat" >"$out/vectors/ntruprime/$set_name.rsp"
+done
+cat >"$out/vectors/ntruprime/NOTICE.md" <<EOF
+From the NTRU Prime team's round-3 NIST PQC submission,
+https://ntruprime.cr.yp.to/nist/$NTRUPRIME.tar.gz (KAT/kem/*/kat_kem.rsp),
+cut to their first two entries.
+EOF
+
+mkdir -p "$out/vectors/openpgp"
+# openpgp <document> <sha256> <url> <first line> <line after> <page break regex>
+openpgp() {
+    local doc="$work/$1.txt"
+    curl -sfL --proto '=https' -o "$doc" "$3"
+    echo "$2  $doc" | sha256sum --quiet -c
+    sed -n "/^$4/,/^$5/p" "$doc" | sed '$d' | rg -v "$6" | cat -s \
+        >"$out/vectors/openpgp/$1-appendix-a.txt"
+    {
+        echo "From $1 ($3):"
+        echo
+        sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$doc" | sed '$d' | rg -v "$6" | cat -s
+    } >"$out/vectors/openpgp/$1-NOTICE.md"
+}
+openpgp "$OPENPGP" "$OPENPGP_SHA256" "https://www.rfc-editor.org/rfc/$OPENPGP.txt" \
+    'Appendix A\.  Test Vectors$' 'Appendix B\.' '\f'
+openpgp "$OPENPGP_PQC" "$OPENPGP_PQC_SHA256" "https://www.rfc-editor.org/rfc/$OPENPGP_PQC.txt" \
+    'Appendix A\.  Test Vectors$' 'Acknowledgments$' '\f'
+openpgp "$OPENPGP_FORWARDING" "$OPENPGP_FORWARDING_SHA256" \
+    "https://www.ietf.org/archive/id/$OPENPGP_FORWARDING.txt" \
+    'Appendix A\.  Test vectors$' 'Contributors$' '^(Wussler  |Internet-Draft  )|\f'
+fetch rpgp/rpgp "$RPGP_COMMIT" rpgp /tests/rfc9580 /LICENSE-MIT /LICENSE-APACHE
+mkdir -p "$out/vectors/rpgp"
+cp -r "$work/src/rpgp/tests/rfc9580" "$work/src/rpgp"/LICENSE-{MIT,APACHE} "$out/vectors/rpgp/"
 
 fetch LoupVaillant/Monocypher "$MONOCYPHER_COMMIT" monocypher \
     /tests/gen/vectors/elligator_dir /tests/gen/vectors/elligator_inv /LICENCE.md

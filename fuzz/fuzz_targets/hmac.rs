@@ -1,6 +1,7 @@
 //! Differential: every HMAC agrees with RustCrypto's `hmac` over its `sha1`,
-//! `sha2` and `sha3`, for keys and messages of any length fed in two pieces,
-//! and `verify` accepts that tag and no tag with a bit flipped.
+//! `sha2`, `sha3`, `md-5` and `ripemd`, for keys and messages of any length
+//! fed in two pieces, and `verify` accepts that tag and no tag with a bit
+//! flipped.
 
 #![no_main]
 
@@ -17,7 +18,9 @@ where
     mac.finalize().into_bytes().to_vec()
 }
 
-const ALGORITHMS: [(Algorithm, fn(&[u8], &[u8]) -> Vec<u8>); 9] = [
+const ALGORITHMS: [(Algorithm, fn(&[u8], &[u8]) -> Vec<u8>); 11] = [
+    (ours::HMAC_MD5_FOR_LEGACY_USE_ONLY, theirs::<md5::Md5>),
+    (ours::HMAC_RIPEMD160, theirs::<ripemd::Ripemd160>),
     (ours::HMAC_SHA1_FOR_LEGACY_USE_ONLY, theirs::<sha1::Sha1>),
     (ours::HMAC_SHA224, theirs::<sha2::Sha224>),
     (ours::HMAC_SHA256, theirs::<sha2::Sha256>),

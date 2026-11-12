@@ -1,6 +1,6 @@
 use std::fmt;
 
-use glomar::signature::{self, UnparsedPublicKey};
+use glomar::signature::{self, DsaPublicKey, DsaSignatureFormat, UnparsedPublicKey};
 
 use super::{Algorithm, EcdsaCurve, Error, HashAlg};
 use crate::wire::{Reader, Writer as _};
@@ -19,6 +19,13 @@ pub(crate) enum KeyData {
     Rsa {
         e: Vec<u8>,
         n: Vec<u8>,
+    },
+    /// Big-endian, without leading zeros.
+    Dsa {
+        p: Vec<u8>,
+        q: Vec<u8>,
+        g: Vec<u8>,
+        y: Vec<u8>,
     },
 }
 
@@ -133,6 +140,15 @@ impl PublicKey {
                 Ok(KeyData::Rsa { e, n })
             }
             Algorithm::Rsa { .. } => Err(Error::unsupported(name)),
+            Algorithm::Dsa => {
+                let mut mpint = || r.mpint().map(<[u8]>::to_vec);
+                Ok(KeyData::Dsa {
+                    p: mpint()?,
+                    q: mpint()?,
+                    g: mpint()?,
+                    y: mpint()?,
+                })
+            }
         }
     }
 
@@ -163,6 +179,11 @@ impl PublicKey {
                 out.put_mpint(e);
                 out.put_mpint(n);
             }
+            KeyData::Dsa { p, q, g, y } => {
+                for part in [p, q, g, y] {
+                    out.put_mpint(part);
+                }
+            }
         }
     }
 
@@ -173,6 +194,7 @@ impl PublicKey {
             KeyData::Ed25519(_) => Algorithm::Ed25519,
             KeyData::Ecdsa { curve, .. } => Algorithm::Ecdsa { curve: *curve },
             KeyData::Rsa { .. } => Algorithm::Rsa { hash: None },
+            KeyData::Dsa { .. } => Algorithm::Dsa,
         }
     }
 
@@ -232,6 +254,15 @@ impl PublicKey {
                 };
                 signature::RsaPublicKeyComponents { n, e }.verify(params, msg, &padded)
             }
+            // RFC 4253 §6.6: SHA-1, and `r || s` of 20 bytes each.
+            (KeyData::Dsa { p, q, g, y }, _) => DsaPublicKey::from_components(p, q, g, y)
+                .map_err(|_| Error::InvalidSignature)?
+                .verify(
+                    &glomar::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                    msg,
+                    DsaSignatureFormat::Fixed,
+                    sig,
+                ),
             // `ssh-rsa`: SHA-1.
             (KeyData::Rsa { .. }, _) => {
                 return Err(Error::UnknownSignatureType {
@@ -300,5 +331,99 @@ impl fmt::Display for Fingerprint {
         };
         let encoded = crate::base64::encode(&self.digest);
         write!(f, "{prefix}:{}", encoded.trim_end_matches('='))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn openssl(args: &[&str]) -> Vec<u8> {
+        let out = Command::new("/usr/bin/openssl")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    /// The `INTEGER` contents of a DER `SEQUENCE` of short definite lengths.
+    fn der_integers(der: &[u8]) -> Vec<&[u8]> {
+        let mut rest = &der[2..];
+        let mut out = Vec::new();
+        while let [0x02, len, tail @ ..] = rest {
+            let (value, next) = tail.split_at(usize::from(*len));
+            out.push(value);
+            rest = next;
+        }
+        out
+    }
+
+    fn left_pad(v: &[u8], len: usize) -> Vec<u8> {
+        let v = &v[v.len().saturating_sub(len)..];
+        [vec![0; len - v.len()], v.to_vec()].concat()
+    }
+
+    /// `ssh-dss` signatures by OpenSSL, over random data, verify; tampered
+    /// data does not.
+    #[test]
+    fn ssh_dss_verifies_openssl() {
+        if !std::path::Path::new("/usr/bin/openssl").exists() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("glomar-ssh-dss-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        openssl(&[
+            "genpkey",
+            "-genparam",
+            "-algorithm",
+            "DSA",
+            "-pkeyopt",
+            "dsa_paramgen_bits:1024",
+            "-pkeyopt",
+            "dsa_paramgen_q_bits:160",
+            "-out",
+            &path("params"),
+        ]);
+        openssl(&[
+            "genpkey",
+            "-paramfile",
+            &path("params"),
+            "-out",
+            &path("key"),
+        ]);
+        let spki = openssl(&["pkey", "-in", &path("key"), "-pubout", "-outform", "DER"]);
+        let dsa = DsaPublicKey::from_der(&spki).unwrap();
+        let [p, q, g] = dsa.parameters().components();
+        let mut blob = Vec::new();
+        blob.put_string("ssh-dss");
+        for part in [p, q, g, dsa.y()] {
+            blob.put_mpint(part);
+        }
+        let key = PublicKey::from_bytes(&blob).unwrap();
+        assert_eq!(key.algorithm(), Algorithm::Dsa);
+        assert_eq!(key.blob(), blob);
+
+        let msg: [u8; 64] = rand::random();
+        std::fs::write(path("msg"), msg).unwrap();
+        let der = openssl(&["dgst", "-sha1", "-sign", &path("key"), &path("msg")]);
+        let rs: Vec<u8> = der_integers(&der)
+            .iter()
+            .flat_map(|v| left_pad(v, 20))
+            .collect();
+        let mut signature = Vec::new();
+        signature.put_string("ssh-dss");
+        signature.put_string(&rs);
+        assert!(key.verify(&msg, &signature).is_ok());
+        assert!(key.verify(b"other", &signature).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

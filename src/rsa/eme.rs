@@ -90,7 +90,7 @@ pub(crate) fn oaep_decode(
 
 /// EME-PKCS1-v1_5 encoding of `msg` into `em`: `00 02 PS 00 M` with at
 /// least 8 random nonzero bytes of `PS`.
-pub(super) fn pkcs1_encode(
+pub(crate) fn pkcs1_encode(
     msg: &[u8],
     em: &mut [u8],
     rng: &dyn SecureRandom,

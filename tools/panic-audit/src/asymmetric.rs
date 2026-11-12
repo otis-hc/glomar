@@ -10,11 +10,11 @@ use glomar::encoding::{
     Pkcs8V2Der, PublicKeyX509Der,
 };
 use glomar::rand::{SecureRandom, SystemRandom};
-use glomar::rsa;
 use glomar::signature::{
-    self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, Red25519KeyPair,
-    RsaKeyPair, RsaPssSaltLength,
+    self, DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat, EcdsaKeyPair, Ed448KeyPair,
+    Ed25519KeyPair, KeyPair, ParsedPublicKey, Red25519KeyPair, RsaKeyPair, RsaPssSaltLength,
 };
+use glomar::{elgamal, rsa};
 
 pub(super) fn exercise_agreement() {
     let rng = SystemRandom::new();
@@ -25,6 +25,9 @@ pub(super) fn exercise_agreement() {
         &agreement::ECDH_P384,
         &agreement::ECDH_P521,
         &agreement::ECDH_P256K1,
+        &agreement::ECDH_BRAINPOOLP256R1,
+        &agreement::ECDH_BRAINPOOLP384R1,
+        &agreement::ECDH_BRAINPOOLP512R1,
     ] {
         debug(algorithm);
         let _ = black_box(algorithm.public_key_len());
@@ -100,6 +103,9 @@ pub(super) fn exercise_signature() {
         &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
         &signature::ECDSA_P256K1_SHA256_FIXED_SIGNING,
         &signature::ECDSA_P256K1_SHA256_ASN1_SIGNING,
+        &signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING,
+        &signature::ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
+        &signature::ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING,
     ] {
         let alg = black_box(alg);
         let _ = black_box(*alg == signature::ECDSA_P256_SHA256_ASN1_SIGNING);
@@ -229,6 +235,8 @@ pub(super) fn exercise_rsa() {
     let Ok(key_pair) = RsaKeyPair::from_pkcs8(opaque_slice(&junk)) else {
         return;
     };
+    let decrypting = rsa::PrivateDecryptingKey::from_key_pair(black_box(key_pair.clone()));
+    let _ = black_box(decrypting.key_size_bits());
     let mut sig = [0u8; 512];
     for encoding in [
         &signature::RSA_PKCS1_SHA256,
@@ -338,6 +346,82 @@ pub(super) fn exercise_rsa_encryption() {
         let _ = black_box((pkcs1.key_size_bits(), pkcs1.key_size_bytes()));
         let _ = black_box(pkcs1.min_output_size());
     }
+}
+
+/// DSA and ElGamal, the finite-field legacy algorithms.
+pub(super) fn exercise_ffc() {
+    let junk = [0x5au8; 300];
+    let mut out = [0u8; 1024];
+    let digest_alg = black_box(&digest::SHA256);
+    let component = |len| opaque_len(&junk, len);
+    let format = black_box(DsaSignatureFormat::Fixed);
+    let _ = black_box(DsaPublicKey::from_der(opaque_slice(&junk)).is_ok());
+    let _ = black_box(
+        DsaPublicKey::from_components(
+            component(256),
+            component(32),
+            component(256),
+            component(256),
+        )
+        .is_ok(),
+    );
+    if let Ok(params) = DsaParameters::new(component(256), component(32), component(256)) {
+        debug(&params);
+        let _ = black_box((params.p_bits(), params.components().map(<[u8]>::len)));
+        if let Ok(public) = DsaPublicKey::new(params.clone(), component(256)) {
+            debug(&public);
+            let _ = black_box((public.parameters().p_bits(), public.y().len()));
+            let _ = black_box(public.verify(digest_alg, component(64), format, component(64)));
+            let _ = black_box(public.verify_digest(&junk_digest(&junk), format, component(72)));
+        }
+        let _ =
+            black_box(DsaKeyPair::from_private_key(params.clone(), component(32), None).is_ok());
+        if let Ok(pair) = DsaKeyPair::generate(params) {
+            debug(&pair);
+            let _ = black_box((pair.private_key().len(), pair.public_key().y().len()));
+            let _ = black_box(pair.sign(digest_alg, component(64), format).is_ok());
+            let _ = black_box(
+                pair.sign_digest(&junk_digest(&junk), DsaSignatureFormat::Asn1)
+                    .is_ok(),
+            );
+        }
+    }
+
+    let _ = black_box(
+        elgamal::PrivateKey::from_components(
+            component(256),
+            component(1),
+            component(256),
+            component(255),
+        )
+        .is_ok(),
+    );
+    let Ok(public) =
+        elgamal::PublicKey::from_components(component(256), component(1), component(256))
+    else {
+        return;
+    };
+    debug(&public);
+    let _ = black_box((public.key_size_bits(), public.max_plaintext_size()));
+    let _ = black_box(public.components().map(<[u8]>::len));
+    let len = public.key_size_bytes();
+    let (mut c1, mut c2) = ([0u8; 1024], [0u8; 1024]);
+    let (c1, c2) = (
+        c1.get_mut(..len).unwrap_or_default(),
+        c2.get_mut(..len).unwrap_or_default(),
+    );
+    let _ = black_box(public.encrypt(component(32), c1, c2).is_ok());
+    let Ok(private) = elgamal::PrivateKey::from_components(
+        component(256),
+        component(1),
+        component(256),
+        component(255),
+    ) else {
+        return;
+    };
+    debug(&private);
+    let _ = black_box(private.public_key().key_size_bits());
+    let _ = black_box(private.decrypt(c1, c2, &mut out).map(|m| m.len()));
 }
 
 /// The API shared by the `EdDSA` key pairs.

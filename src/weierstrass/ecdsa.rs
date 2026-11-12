@@ -38,18 +38,7 @@ pub(crate) fn sign<C: Curve>(
     let h1_octets = h1_octets.get_mut(..len)?;
     e.write_be(h1_octets)?;
 
-    // RFC 6979 §3.2 steps b to g; `provided` is HMAC_DRBG's provided_data.
-    let mut drbg = HmacDrbg::new(digest);
-    let zeros = [0; digest::MAX_BLOCK_LEN];
-    let pad = |used: usize| zeros.get(..pad_len(used, digest.block_len()));
-    let d = d.get(..len)?;
-    match z {
-        None => drbg.update(&[d, h1_octets]),
-        Some(z) => {
-            let used = digest.output_len().wrapping_add(1).wrapping_add(len);
-            drbg.update(&[z, pad(used)?, d, pad(len)?, h1_octets]);
-        }
-    }
+    let mut drbg = nonce_drbg(digest, z, d.get(..len)?, h1_octets)?;
 
     // Step h. A nonce out of range, or one giving `r = 0` or `s = 0`, moves
     // the state on (step h.3). Sixteen rejections in a row never happen.
@@ -72,6 +61,29 @@ pub(crate) fn sign<C: Curve>(
     let (r, s) = result?;
     r.write_be(r_out)?;
     s.write_be(s_out)
+}
+
+/// RFC 6979 §3.2 steps b to g for private key `x` and `bits2octets(h1)`,
+/// both `x.len()` bytes: `HMAC_DRBG` keyed for the nonce, `provided_data`
+/// hedged with `z` (as many random bytes) if present, as
+/// draft-irtf-cfrg-det-sigs-with-noise-05 §4 does it.
+pub(crate) fn nonce_drbg(
+    digest: &'static digest::Algorithm,
+    z: Option<&[u8]>,
+    x: &[u8],
+    h1_octets: &[u8],
+) -> Option<HmacDrbg> {
+    let mut drbg = HmacDrbg::new(digest);
+    let zeros = [0; digest::MAX_BLOCK_LEN];
+    let pad = |used: usize| zeros.get(..pad_len(used, digest.block_len()));
+    match z {
+        None => drbg.update(&[x, h1_octets]),
+        Some(z) => {
+            let used = digest.output_len().wrapping_add(1).wrapping_add(x.len());
+            drbg.update(&[z, pad(used)?, x, pad(x.len())?, h1_octets]);
+        }
+    }
+    Some(drbg)
 }
 
 /// Zero bytes taking `used` to a multiple of `block` (not a power of two

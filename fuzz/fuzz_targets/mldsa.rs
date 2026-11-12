@@ -14,7 +14,7 @@
 
 use aws_lc_rs::encoding::AsRawBytes as _;
 use aws_lc_rs::signature::{self as theirs, KeyPair as _};
-use glomar::encoding::AsRawBytes as _;
+use glomar::encoding::{AsRawBytes as _, PqdsaPrivateKeyRaw};
 use glomar::fuzzing;
 use glomar::signature::{self as ours, KeyPair as _};
 use libfuzzer_sys::fuzz_target;
@@ -49,7 +49,7 @@ fuzz_target!(|input: (u8, [u8; 32], [u8; 32], Vec<u8>, Vec<u8>)| {
     let their_key = theirs::PqdsaKeyPair::from_seed(their_alg, &seed).unwrap();
     let public_key = key.public_key().as_ref();
     assert_eq!(public_key, their_key.public_key().as_ref());
-    let private_key = key.private_key().as_raw_bytes().unwrap();
+    let private_key: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
     let private_key = private_key.as_ref();
     let their_private_key = their_key.private_key().as_raw_bytes().unwrap();
     assert_eq!(private_key, their_private_key.as_ref());

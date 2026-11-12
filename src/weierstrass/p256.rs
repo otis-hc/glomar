@@ -1,6 +1,6 @@
 //! NIST P-256 (SP 800-186 §3.2.1.3), also SEC 2's secp256r1.
 
-use super::{Affine, Curve};
+use super::{Affine, CoefficientA, Curve};
 use crate::field::{hex, montgomery, sqrt_exponent};
 
 mod fe {
@@ -41,7 +41,7 @@ pub(crate) struct P256;
 impl Curve for P256 {
     type Fe = Fe;
     type Scalar = Scalar;
-    const A_IS_ZERO: bool = false;
+    const A: CoefficientA<Fe> = CoefficientA::MinusThree;
     const B: Fe = Fe::from_be_unchecked(&hex(
         "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
     ));

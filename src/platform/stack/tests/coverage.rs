@@ -19,7 +19,7 @@ use crate::signature::{
 };
 use crate::{
     agreement, argon2, blake2, chacha, cmac, elligator2, gmac, hkdf, hmac, hpke, kdf, key_wrap,
-    kmac, pbkdf2, poly1305, siphash, tls_prf,
+    kmac, pbkdf2, poly1305, siphash, threefish, tls_prf,
 };
 use core::num::NonZeroU32;
 use std::boxed::Box;
@@ -144,6 +144,30 @@ pub(super) fn cipher_doors(scan: &mut Scan) {
     scan.check("streaming decrypt finish", &secrets, || {
         black_box(&decrypting.finish(&mut tail));
     });
+
+    macro_rules! threefish {
+        ($t:ty, $name:literal) => {
+            let key: Box<[u8; <$t>::BLOCK_LEN]> = Box::new(rand::random());
+            let plaintext: Box<[u8; <$t>::BLOCK_LEN]> = Box::new(rand::random());
+            let tweak: [u8; threefish::TWEAK_LEN] = rand::random();
+            let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
+            scan.check(concat!($name, " key"), &secrets, || {
+                black_box(&<$t>::new(&key));
+            });
+            let cipher = Box::new(<$t>::new(&key));
+            let mut block = Box::new(*plaintext);
+            scan.check(concat!($name, " encrypt"), &secrets, || {
+                cipher.encrypt_block(&tweak, &mut block);
+            });
+            scan.check(concat!($name, " decrypt"), &secrets, || {
+                cipher.decrypt_block(&tweak, &mut block);
+            });
+            assert_eq!(block, plaintext);
+        };
+    }
+    threefish!(threefish::Threefish256, "Threefish-256");
+    threefish!(threefish::Threefish512, "Threefish-512");
+    threefish!(threefish::Threefish1024, "Threefish-1024");
 }
 
 pub(super) fn mac_doors(scan: &mut Scan) {

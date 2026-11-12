@@ -52,11 +52,13 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_signature();
     asymmetric::exercise_rsa();
     asymmetric::exercise_rsa_encryption();
+    asymmetric::exercise_ffc();
     aead_keys::exercise_aead();
     aead_keys::exercise_randomized_nonce_key();
     aead_keys::exercise_chacha_poly1305();
     symmetric::exercise_cipher();
     symmetric::exercise_mac_and_wrap();
+    symmetric::exercise_threefish();
     symmetric::exercise_key_wrap();
     symmetric::exercise_hmac_hkdf();
     symmetric::exercise_pbkdf2_openssh_quic();

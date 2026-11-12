@@ -1,14 +1,14 @@
-//! Points of `y^2 = x^3 + ax + b` with `a = -3` or `a = 0`, in homogeneous
-//! projective coordinates `(X : Y : Z)`, `x = X/Z`, `y = Y/Z`; the identity
-//! is `(0 : 1 : 0)`.
+//! Points of `y^2 = x^3 + ax + b`, in homogeneous projective coordinates
+//! `(X : Y : Z)`, `x = X/Z`, `y = Y/Z`; the identity is `(0 : 1 : 0)`.
 //!
 //! Addition and doubling are the complete formulas of Renes, Costello and
 //! Batina, "Complete addition formulas for prime order elliptic curves"
-//! (EUROCRYPT 2016, ePrint 2015/1060), Algorithms 4 and 6 (`a = -3`) and 7
-//! and 9 (`a = 0`), one line per step with the paper's names. They hold for
-//! every pair of points, the identity included, so nothing branches.
+//! (EUROCRYPT 2016, ePrint 2015/1060), Algorithms 1 and 3 (any `a`), 4 and 6
+//! (`a = -3`) and 7 and 9 (`a = 0`), one line per step with the paper's
+//! names. They hold for every pair of points, the identity included, so
+//! nothing branches.
 
-use super::{Affine, Curve};
+use super::{Affine, CoefficientA, Curve};
 use crate::field::{Field, MAX_LEN};
 use crate::platform::ct::{Choice, Select};
 use crate::platform::zeroize::{Zeroize, overwrite};
@@ -61,18 +61,112 @@ impl<C: Curve> Point<C> {
     }
 
     pub(crate) fn add(&self, rhs: &Self) -> Self {
-        if C::A_IS_ZERO {
-            self.add_a0(rhs)
-        } else {
-            self.add_a3(rhs)
+        match C::A {
+            CoefficientA::Zero => self.add_a0(rhs),
+            CoefficientA::MinusThree => self.add_a3(rhs),
+            CoefficientA::Other(a) => self.add_any_a(rhs, &a),
         }
     }
 
     pub(crate) fn double(&self) -> Self {
-        if C::A_IS_ZERO {
-            self.double_a0()
-        } else {
-            self.double_a3()
+        match C::A {
+            CoefficientA::Zero => self.double_a0(),
+            CoefficientA::MinusThree => self.double_a3(),
+            CoefficientA::Other(a) => self.double_any_a(&a),
+        }
+    }
+
+    /// Algorithm 1: any `a`, with `b3 = 3b`.
+    fn add_any_a(&self, rhs: &Self, a: &C::Fe) -> Self {
+        let (x1, y1, z1) = (self.x, self.y, self.z);
+        let (x2, y2, z2) = (rhs.x, rhs.y, rhs.z);
+        let b3 = C::B.add(&C::B).add(&C::B);
+        let t0 = x1.mul(&x2); // 1
+        let t1 = y1.mul(&y2); // 2
+        let t2 = z1.mul(&z2); // 3
+        let t3 = x1.add(&y1); // 4
+        let t4 = x2.add(&y2); // 5
+        let t3 = t3.mul(&t4); // 6
+        let t4 = t0.add(&t1); // 7
+        let t3 = t3.sub(&t4); // 8
+        let t4 = x1.add(&z1); // 9
+        let t5 = x2.add(&z2); // 10
+        let t4 = t4.mul(&t5); // 11
+        let t5 = t0.add(&t2); // 12
+        let t4 = t4.sub(&t5); // 13
+        let t5 = y1.add(&z1); // 14
+        let x3 = y2.add(&z2); // 15
+        let t5 = t5.mul(&x3); // 16
+        let x3 = t1.add(&t2); // 17
+        let t5 = t5.sub(&x3); // 18
+        let z3 = a.mul(&t4); // 19
+        let x3 = b3.mul(&t2); // 20
+        let z3 = x3.add(&z3); // 21
+        let x3 = t1.sub(&z3); // 22
+        let z3 = t1.add(&z3); // 23
+        let y3 = x3.mul(&z3); // 24
+        let t1 = t0.add(&t0); // 25
+        let t1 = t1.add(&t0); // 26
+        let t2 = a.mul(&t2); // 27
+        let t4 = b3.mul(&t4); // 28
+        let t1 = t1.add(&t2); // 29
+        let t2 = t0.sub(&t2); // 30
+        let t2 = a.mul(&t2); // 31
+        let t4 = t4.add(&t2); // 32
+        let t0 = t1.mul(&t4); // 33
+        let y3 = y3.add(&t0); // 34
+        let t0 = t5.mul(&t4); // 35
+        let x3 = t3.mul(&x3); // 36
+        let x3 = x3.sub(&t0); // 37
+        let t0 = t3.mul(&t1); // 38
+        let z3 = t5.mul(&z3); // 39
+        let z3 = z3.add(&t0); // 40
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// Algorithm 3: any `a`, with `b3 = 3b`.
+    fn double_any_a(&self, a: &C::Fe) -> Self {
+        let (x, y, z) = (self.x, self.y, self.z);
+        let b3 = C::B.add(&C::B).add(&C::B);
+        let t0 = x.square(); // 1
+        let t1 = y.square(); // 2
+        let t2 = z.square(); // 3
+        let t3 = x.mul(&y); // 4
+        let t3 = t3.add(&t3); // 5
+        let z3 = x.mul(&z); // 6
+        let z3 = z3.add(&z3); // 7
+        let x3 = a.mul(&z3); // 8
+        let y3 = b3.mul(&t2); // 9
+        let y3 = x3.add(&y3); // 10
+        let x3 = t1.sub(&y3); // 11
+        let y3 = t1.add(&y3); // 12
+        let y3 = x3.mul(&y3); // 13
+        let x3 = t3.mul(&x3); // 14
+        let z3 = b3.mul(&z3); // 15
+        let t2 = a.mul(&t2); // 16
+        let t3 = t0.sub(&t2); // 17
+        let t3 = a.mul(&t3); // 18
+        let t3 = t3.add(&z3); // 19
+        let z3 = t0.add(&t0); // 20
+        let t0 = z3.add(&t0); // 21
+        let t0 = t0.add(&t2); // 22
+        let t0 = t0.mul(&t3); // 23
+        let y3 = y3.add(&t0); // 24
+        let t2 = y.mul(&z); // 25
+        let t2 = t2.add(&t2); // 26
+        let t0 = t2.mul(&t3); // 27
+        let x3 = x3.sub(&t0); // 28
+        let z3 = t2.mul(&t1); // 29
+        let z3 = z3.add(&z3); // 30
+        let z3 = z3.add(&z3); // 31
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
         }
     }
 

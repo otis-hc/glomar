@@ -1,0 +1,1088 @@
+//! Building messages, streamed: literal data, optionally signed,
+//! compressed and encrypted.
+
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+
+use bytes::Bytes;
+
+use super::types::{ArmorOptions, Esk};
+use crate::armor::{self, BlockType, Crc24};
+use crate::base64::Encoder;
+use crate::composed::RawSessionKey;
+use crate::composed::signature::{SubpacketConfig, document_config};
+use crate::compression::Deflater;
+use crate::crypto::aead::{AeadAlgorithm, ChunkSize, StreamEncryptor};
+use crate::crypto::hash::HashAlgorithm;
+use crate::crypto::sym::SymmetricKeyAlgorithm;
+use crate::errors::Result;
+use crate::line_writer::{LineBreak, LineWriter};
+use crate::packet::{
+    DataMode, LiteralDataHeader, OnePassSignature, PacketHeader, PacketTrait,
+    PublicKeyEncryptedSessionKey, SignatureHasher, SignatureType, SignatureVersionSpecific,
+    SymEncryptedProtectedDataConfig, SymKeyEncryptedSessionKey,
+};
+use crate::ser::Serialize;
+use crate::types::{
+    CompressionAlgorithm, EncryptionKey, Fingerprint, KeyId, KeyVersion, PacketHeaderVersion,
+    PacketLength, Password, SigningKey, StringToKey, Tag,
+};
+
+/// The reader type of builders that read bytes or a file.
+pub type DummyReader = Cursor<Vec<u8>>;
+
+/// The default partial body chunk size: 512 KiB.
+pub const DEFAULT_PARTIAL_CHUNK_SIZE: u32 = 1024 * 512;
+
+enum Source<R> {
+    Bytes { bytes: Bytes },
+    File(PathBuf),
+    Reader { reader: R },
+}
+
+/// No encryption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoEncryption;
+
+/// SEIPDv1 encryption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptionSeipdV1 {
+    session_key: RawSessionKey,
+    sym_esks: Vec<SymKeyEncryptedSessionKey>,
+    pub_esks: Vec<PublicKeyEncryptedSessionKey>,
+    sym_alg: SymmetricKeyAlgorithm,
+}
+
+/// SEIPDv2 encryption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptionSeipdV2 {
+    session_key: RawSessionKey,
+    sym_esks: Vec<SymKeyEncryptedSessionKey>,
+    pub_esks: Vec<PublicKeyEncryptedSessionKey>,
+    sym_alg: SymmetricKeyAlgorithm,
+    aead: AeadAlgorithm,
+    chunk_size: ChunkSize,
+    salt: [u8; 32],
+}
+
+/// How a builder encrypts what it generates.
+pub trait Encryption: PartialEq {
+    /// Writes `generator`'s packets to `out`, encrypted.
+    ///
+    /// # Errors
+    ///
+    /// If reading, encrypting or writing fails.
+    fn encrypt<R, READ, W>(
+        self,
+        rng: R,
+        generator: READ,
+        partial_chunk_size: u32,
+        len: Option<u32>,
+        out: W,
+    ) -> Result<()>
+    where
+        R: rand_core::CryptoRng + rand_core::RngCore,
+        READ: Read,
+        W: Write;
+
+    /// Whether this encrypts nothing.
+    fn is_plaintext(&self) -> bool;
+}
+
+#[derive(Debug)]
+struct SigningConfig<'a> {
+    key: &'a dyn SigningKey,
+    key_pw: Password,
+    hash_algorithm: HashAlgorithm,
+    subpackets: SubpacketConfig,
+}
+
+/// Builds a message from data (rPGP's `Builder`).
+pub struct MessageBuilder<'a, R = DummyReader, E = NoEncryption> {
+    source: Source<R>,
+    compression: Option<CompressionAlgorithm>,
+    signing: Vec<SigningConfig<'a>>,
+    encryption: E,
+    partial_chunk_size: u32,
+    data_mode: DataMode,
+    sign_typ: SignatureType,
+}
+
+impl<R, E> std::fmt::Debug for MessageBuilder<'_, R, E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageBuilder").finish_non_exhaustive()
+    }
+}
+
+impl<R> MessageBuilder<'_, R, NoEncryption> {
+    const fn with_source(source: Source<R>) -> Self {
+        Self {
+            source,
+            compression: None,
+            signing: Vec::new(),
+            encryption: NoEncryption,
+            partial_chunk_size: DEFAULT_PARTIAL_CHUNK_SIZE,
+            data_mode: DataMode::Binary,
+            sign_typ: SignatureType::Binary,
+        }
+    }
+}
+
+impl MessageBuilder<'_, DummyReader> {
+    /// A message of the file at `path`.
+    pub fn from_file(path: impl AsRef<Path>) -> Self {
+        Self::with_source(Source::File(path.as_ref().into()))
+    }
+
+    /// A message of `bytes`; the file name is not recorded.
+    pub fn from_bytes(_name: impl Into<Bytes>, bytes: impl Into<Bytes>) -> Self {
+        Self::with_source(Source::Bytes {
+            bytes: bytes.into(),
+        })
+    }
+}
+
+impl<R: Read> MessageBuilder<'_, R, NoEncryption> {
+    /// A message of `reader`'s data; the file name is not recorded.
+    pub fn from_reader(_file_name: impl Into<Bytes>, reader: R) -> Self {
+        Self::with_source(Source::Reader { reader })
+    }
+}
+
+impl<'a, R: Read> MessageBuilder<'a, R, NoEncryption> {
+    fn with_encryption<E>(self, encryption: E) -> MessageBuilder<'a, R, E> {
+        MessageBuilder {
+            source: self.source,
+            compression: self.compression,
+            signing: self.signing,
+            encryption,
+            partial_chunk_size: self.partial_chunk_size,
+            data_mode: self.data_mode,
+            sign_typ: self.sign_typ,
+        }
+    }
+
+    /// Encrypts in SEIPDv1 with a fresh `sym_alg` session key.
+    pub fn seipd_v1<RAND: rand_core::CryptoRng + rand_core::RngCore>(
+        self,
+        mut rng: RAND,
+        sym_alg: SymmetricKeyAlgorithm,
+    ) -> MessageBuilder<'a, R, EncryptionSeipdV1> {
+        let session_key = sym_alg.new_session_key(&mut rng);
+        self.with_encryption(EncryptionSeipdV1 {
+            session_key,
+            sym_esks: Vec::new(),
+            pub_esks: Vec::new(),
+            sym_alg,
+        })
+    }
+
+    /// Encrypts in SEIPDv2 with a fresh `sym_alg` session key and salt.
+    pub fn seipd_v2<RAND: rand_core::CryptoRng + rand_core::RngCore>(
+        self,
+        mut rng: RAND,
+        sym_alg: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: ChunkSize,
+    ) -> MessageBuilder<'a, R, EncryptionSeipdV2> {
+        let session_key = sym_alg.new_session_key(&mut rng);
+        let mut salt = [0; 32];
+        rng.fill_bytes(&mut salt);
+        self.with_encryption(EncryptionSeipdV2 {
+            session_key,
+            sym_esks: Vec::new(),
+            pub_esks: Vec::new(),
+            sym_alg,
+            aead,
+            chunk_size,
+            salt,
+        })
+    }
+}
+
+macro_rules! session_key_fns {
+    ($encryption:ident) => {
+        impl<R: Read> MessageBuilder<'_, R, $encryption> {
+            /// Replaces the session key.
+            ///
+            /// # Errors
+            ///
+            /// After session keys were encrypted, or for a key of the wrong
+            /// length.
+            pub fn set_session_key(&mut self, sk: RawSessionKey) -> Result<&mut Self> {
+                ensure!(
+                    self.encryption.pub_esks.is_empty(),
+                    "Session key may not be set, already have PKESK"
+                );
+                ensure!(
+                    self.encryption.sym_esks.is_empty(),
+                    "Session key may not be set, already have SKESK"
+                );
+                ensure!(
+                    sk.len() == self.encryption.sym_alg.key_size(),
+                    "Session key has inappropriate length for the symmetric algorithm"
+                );
+                self.encryption.session_key = sk;
+                Ok(self)
+            }
+
+            /// The session key.
+            pub const fn session_key(&self) -> &RawSessionKey {
+                &self.encryption.session_key
+            }
+        }
+    };
+}
+
+session_key_fns!(EncryptionSeipdV1);
+session_key_fns!(EncryptionSeipdV2);
+
+impl<R: Read> MessageBuilder<'_, R, EncryptionSeipdV1> {
+    /// Encrypts the session key to `enc` in a v3 PKESK.
+    ///
+    /// # Errors
+    ///
+    /// If encryption fails.
+    pub fn encrypt_to_key<RAND, E>(&mut self, rng: RAND, enc: &E) -> Result<&mut Self>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        E: EncryptionKey,
+    {
+        let esk = PublicKeyEncryptedSessionKey::from_session_key_v3(
+            rng,
+            &self.encryption.session_key,
+            self.encryption.sym_alg,
+            enc,
+        )?;
+        self.encryption.pub_esks.push(esk);
+        Ok(self)
+    }
+
+    /// As [`Self::encrypt_to_key`], with the wildcard key ID.
+    ///
+    /// # Errors
+    ///
+    /// If encryption fails.
+    pub fn encrypt_to_key_anonymous<RAND, E>(&mut self, rng: RAND, enc: &E) -> Result<&mut Self>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        E: EncryptionKey,
+    {
+        let mut esk = PublicKeyEncryptedSessionKey::from_session_key_v3(
+            rng,
+            &self.encryption.session_key,
+            self.encryption.sym_alg,
+            enc,
+        )?;
+        if let PublicKeyEncryptedSessionKey::V3 { id, .. } = &mut esk {
+            *id = KeyId::WILDCARD;
+        }
+        self.encryption.pub_esks.push(esk);
+        Ok(self)
+    }
+
+    /// Encrypts the session key with `msg_pw` in a v4 SKESK.
+    ///
+    /// # Errors
+    ///
+    /// For an unsalted or weak S2K.
+    pub fn encrypt_with_password(
+        &mut self,
+        s2k: StringToKey,
+        msg_pw: &Password,
+    ) -> Result<&mut Self> {
+        let esk = SymKeyEncryptedSessionKey::encrypt_v4(
+            msg_pw,
+            &self.encryption.session_key,
+            s2k,
+            self.encryption.sym_alg,
+        )?;
+        self.encryption.sym_esks.push(esk);
+        Ok(self)
+    }
+}
+
+impl<R: Read> MessageBuilder<'_, R, EncryptionSeipdV2> {
+    /// Encrypts the session key to `enc` in a v6 PKESK.
+    ///
+    /// # Errors
+    ///
+    /// If encryption fails.
+    pub fn encrypt_to_key<RAND, E>(&mut self, rng: RAND, enc: &E) -> Result<&mut Self>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        E: EncryptionKey,
+    {
+        let esk = PublicKeyEncryptedSessionKey::from_session_key_v6(
+            rng,
+            &self.encryption.session_key,
+            enc,
+        )?;
+        self.encryption.pub_esks.push(esk);
+        Ok(self)
+    }
+
+    /// As [`Self::encrypt_to_key`], without the recipient's fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// If encryption fails.
+    pub fn encrypt_to_key_anonymous<RAND, E>(&mut self, rng: RAND, enc: &E) -> Result<&mut Self>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        E: EncryptionKey,
+    {
+        let mut esk = PublicKeyEncryptedSessionKey::from_session_key_v6(
+            rng,
+            &self.encryption.session_key,
+            enc,
+        )?;
+        if let PublicKeyEncryptedSessionKey::V6 { fingerprint, .. } = &mut esk {
+            *fingerprint = None;
+        }
+        self.encryption.pub_esks.push(esk);
+        Ok(self)
+    }
+
+    /// Encrypts the session key with `msg_pw` in a v6 SKESK.
+    ///
+    /// # Errors
+    ///
+    /// For an unsalted or weak S2K.
+    pub fn encrypt_with_password<RAND>(
+        &mut self,
+        rng: RAND,
+        s2k: StringToKey,
+        msg_pw: &Password,
+    ) -> Result<&mut Self>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+    {
+        let enc = &self.encryption;
+        let esk = SymKeyEncryptedSessionKey::encrypt_v6(
+            rng,
+            msg_pw,
+            &enc.session_key,
+            s2k,
+            enc.sym_alg,
+            enc.aead,
+        )?;
+        self.encryption.sym_esks.push(esk);
+        Ok(self)
+    }
+}
+
+impl<'a, R: Read, E: Encryption> MessageBuilder<'a, R, E> {
+    /// Sets the data mode: binary or UTF-8 (whose line endings must be
+    /// CR LF).
+    ///
+    /// # Errors
+    ///
+    /// For other modes.
+    pub fn data_mode(&mut self, mode: DataMode) -> Result<&mut Self> {
+        ensure!(
+            matches!(mode, DataMode::Binary | DataMode::Utf8),
+            "Unsupported data mode {mode:?}"
+        );
+        self.data_mode = mode;
+        Ok(self)
+    }
+
+    /// Signs as binary.
+    pub const fn sign_binary(&mut self) -> &mut Self {
+        self.sign_typ = SignatureType::Binary;
+        self
+    }
+
+    /// Signs as text.
+    pub const fn sign_text(&mut self) -> &mut Self {
+        self.sign_typ = SignatureType::Text;
+        self
+    }
+
+    /// Sets the partial body chunk size.
+    ///
+    /// # Errors
+    ///
+    /// Unless it is a power of two of at least 512.
+    pub fn partial_chunk_size(&mut self, size: u32) -> Result<&mut Self> {
+        ensure!(size >= 512, "partial chunk size must be at least 512");
+        ensure!(
+            size.is_power_of_two(),
+            "partial chunk size must be a power of two"
+        );
+        self.partial_chunk_size = size;
+        Ok(self)
+    }
+
+    /// Compresses with `compression`.
+    pub const fn compression(&mut self, compression: CompressionAlgorithm) -> &mut Self {
+        self.compression = Some(compression);
+        self
+    }
+
+    /// Adds a one-pass signature by `key`.
+    pub fn sign(
+        &mut self,
+        key: &'a dyn SigningKey,
+        key_pw: Password,
+        hash_algorithm: HashAlgorithm,
+    ) -> &mut Self {
+        self.sign_with_subpackets(key, key_pw, hash_algorithm, SubpacketConfig::Default)
+    }
+
+    /// Adds a one-pass signature by `key` with `subpackets`.
+    pub fn sign_with_subpackets(
+        &mut self,
+        key: &'a dyn SigningKey,
+        key_pw: Password,
+        hash_algorithm: HashAlgorithm,
+        subpackets: SubpacketConfig,
+    ) -> &mut Self {
+        self.signing.push(SigningConfig {
+            key,
+            key_pw,
+            hash_algorithm,
+            subpackets,
+        });
+        self
+    }
+
+    /// Writes the message to `out`.
+    ///
+    /// # Errors
+    ///
+    /// If reading, signing, encrypting or writing fails.
+    pub fn to_writer<RAND, W>(self, mut rng: RAND, out: W) -> Result<()>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        W: Write,
+    {
+        let chunk = self.partial_chunk_size;
+        let mode = self.data_mode;
+        let (sign_typ, signing, compression, encryption) = (
+            self.sign_typ,
+            self.signing,
+            self.compression,
+            self.encryption,
+        );
+        let write = |source: Box<dyn Read + '_>, len: Option<u32>| -> Result<()> {
+            let signed = Signed::new(&mut rng, sign_typ, mode, source, len, signing, chunk)?;
+            match compression {
+                None => encryption.encrypt(&mut rng, signed, chunk, None, out),
+                Some(alg) => {
+                    encryption.encrypt(&mut rng, compressed(alg, signed, chunk)?, chunk, None, out)
+                }
+            }
+        };
+        match self.source {
+            Source::Bytes { bytes } => {
+                let len = u32::try_from(bytes.len()).ok();
+                write(Box::new(Cursor::new(bytes)), len)
+            }
+            Source::File(path) => {
+                let file = std::fs::File::open(&path)?;
+                let len = u32::try_from(file.metadata()?.len()).ok();
+                write(Box::new(BufReader::new(file)), len)
+            }
+            Source::Reader { reader } => write(Box::new(reader), None),
+        }
+    }
+
+    /// Writes the message armored to `out`.
+    ///
+    /// # Errors
+    ///
+    /// If reading, signing, encrypting or writing fails.
+    pub fn to_armored_writer<RAND, W>(
+        self,
+        rng: RAND,
+        opts: ArmorOptions<'_>,
+        mut out: W,
+    ) -> Result<()>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        W: Write,
+    {
+        let typ = BlockType::Message;
+        armor::write_header(&mut out, typ, opts.headers)?;
+        let mut crc = opts.include_checksum.then(Crc24::default);
+        {
+            let mut lines = LineWriter::<_, 64>::new(out.by_ref(), LineBreak::Lf);
+            let mut encoder = Encoder::new(&mut lines);
+            match crc.as_mut() {
+                Some(crc) => self.to_writer(rng, Tee(crc, &mut encoder))?,
+                None => self.to_writer(rng, &mut encoder)?,
+            }
+            encoder.finish()?;
+            lines.finish()?;
+        }
+        armor::write_footer(&mut out, typ, crc)?;
+        Ok(out.flush()?)
+    }
+
+    /// Writes the message to the file at `out_path`.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn to_file<RAND, P>(self, rng: RAND, out_path: P) -> Result<()>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        P: AsRef<Path>,
+    {
+        let mut out = BufWriter::new(create(out_path.as_ref())?);
+        self.to_writer(rng, &mut out)?;
+        Ok(out.flush()?)
+    }
+
+    /// Writes the message armored to the file at `out_path`.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn to_armored_file<RAND, P>(
+        self,
+        rng: RAND,
+        out_path: P,
+        opts: ArmorOptions<'_>,
+    ) -> Result<()>
+    where
+        RAND: rand_core::CryptoRng + rand_core::RngCore,
+        P: AsRef<Path>,
+    {
+        let mut out = BufWriter::new(create(out_path.as_ref())?);
+        self.to_armored_writer(rng, opts, &mut out)?;
+        Ok(out.flush()?)
+    }
+
+    /// The message.
+    ///
+    /// # Errors
+    ///
+    /// If generating it fails.
+    pub fn to_vec<RAND: rand_core::CryptoRng + rand_core::RngCore>(
+        self,
+        rng: RAND,
+    ) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.to_writer(rng, &mut out)?;
+        Ok(out)
+    }
+
+    /// The message armored.
+    ///
+    /// # Errors
+    ///
+    /// If generating it fails.
+    pub fn to_armored_string<RAND: rand_core::CryptoRng + rand_core::RngCore>(
+        self,
+        rng: RAND,
+        opts: ArmorOptions<'_>,
+    ) -> Result<String> {
+        let mut out = Vec::new();
+        self.to_armored_writer(rng, opts, &mut out)?;
+        Ok(String::from_utf8(out).map_err(|e| e.utf8_error())?)
+    }
+}
+
+fn create(path: &Path) -> Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?)
+}
+
+/// Writes to both.
+struct Tee<'a, A, B>(&'a mut A, &'a mut B);
+
+impl<A: Write, B: Write> Write for Tee<'_, A, B> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.1.write(buf)?;
+        self.0.write_all(buf.get(..n).unwrap_or_default())?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()?;
+        self.1.flush()
+    }
+}
+
+/// Reads until `buf` is full or the source ends.
+fn fill(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while let Some(rest) = buf.get_mut(filled..).filter(|r| !r.is_empty()) {
+        match source.read(rest)? {
+            0 => break,
+            n => filled = filled.saturating_add(n),
+        }
+    }
+    Ok(filled)
+}
+
+/// Frames a body as one packet: with a fixed length when it is known, in
+/// partial chunks otherwise.
+struct PacketFramer<R> {
+    source: R,
+    tag: Tag,
+    /// The body's first octets, before the source's.
+    prefix: Vec<u8>,
+    /// The source's length, when known.
+    remaining: Option<u64>,
+    chunk_size: usize,
+    started: bool,
+    out: Vec<u8>,
+    pos: usize,
+    done: bool,
+}
+
+impl<R: Read> PacketFramer<R> {
+    fn new(tag: Tag, prefix: Vec<u8>, source: R, len: Option<u32>, chunk_size: u32) -> Self {
+        Self {
+            source,
+            tag,
+            prefix,
+            remaining: len.map(u64::from),
+            chunk_size: usize::try_from(chunk_size).unwrap_or(usize::MAX),
+            started: false,
+            out: Vec::new(),
+            pos: 0,
+            done: false,
+        }
+    }
+
+    fn into_inner(self) -> R {
+        self.source
+    }
+
+    fn header(tag: Tag, length: PacketLength) -> io::Result<Vec<u8>> {
+        PacketHeader::from_parts(PacketHeaderVersion::New, tag, length)
+            .and_then(|h| h.to_bytes())
+            .map_err(io::Error::other)
+    }
+
+    /// The next framed output.
+    fn next(&mut self) -> io::Result<()> {
+        self.out.clear();
+        self.pos = 0;
+        if let Some(remaining) = self.remaining {
+            if !std::mem::replace(&mut self.started, true) {
+                let len = u64::try_from(self.prefix.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(remaining);
+                let len = u32::try_from(len).map_err(io::Error::other)?;
+                self.out = Self::header(self.tag, PacketLength::Fixed(len))?;
+                self.out.extend_from_slice(&self.prefix);
+                return Ok(());
+            }
+            let mut chunk = vec![
+                0;
+                self.chunk_size
+                    .min(usize::try_from(remaining).unwrap_or(usize::MAX))
+                    .max(1)
+            ];
+            let n = fill(&mut self.source, &mut chunk)?;
+            let n64 = u64::try_from(n).unwrap_or(u64::MAX);
+            if n == 0 || n64 > remaining {
+                self.done = true;
+                if remaining != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "input length changed while reading",
+                    ));
+                }
+                return Ok(());
+            }
+            self.remaining = Some(remaining.saturating_sub(n64));
+            chunk.truncate(n);
+            self.out = chunk;
+            return Ok(());
+        }
+        let first = !std::mem::replace(&mut self.started, true);
+        let mut chunk = if first {
+            std::mem::take(&mut self.prefix)
+        } else {
+            Vec::new()
+        };
+        let have = chunk.len();
+        chunk.resize(self.chunk_size.max(have), 0);
+        let n = fill(&mut self.source, chunk.get_mut(have..).unwrap_or_default())?;
+        chunk.truncate(have.saturating_add(n));
+        let length = if chunk.len() == self.chunk_size {
+            PacketLength::Partial(u32::try_from(self.chunk_size).map_err(io::Error::other)?)
+        } else {
+            self.done = true;
+            PacketLength::Fixed(u32::try_from(chunk.len()).map_err(io::Error::other)?)
+        };
+        self.out = if first {
+            Self::header(self.tag, length)?
+        } else {
+            let mut out = Vec::new();
+            length.to_writer_new(&mut out).map_err(io::Error::other)?;
+            out
+        };
+        self.out.extend_from_slice(&chunk);
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for PacketFramer<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.pos >= self.out.len() {
+            if self.done {
+                return Ok(0);
+            }
+            self.next()?;
+        }
+        let available = self.out.get(self.pos..).unwrap_or_default();
+        let n = available.len().min(buf.len());
+        buf.get_mut(..n)
+            .unwrap_or_default()
+            .copy_from_slice(available.get(..n).unwrap_or_default());
+        self.pos = self.pos.saturating_add(n);
+        Ok(n)
+    }
+}
+
+/// Hashes what it reads; for UTF-8 data, checks it is UTF-8 with CR LF line
+/// endings.
+struct Hashing<R> {
+    source: R,
+    hashers: Vec<SignatureHasher>,
+    utf8: Option<Utf8Check>,
+}
+
+#[derive(Default)]
+struct Utf8Check {
+    partial: Vec<u8>,
+    last_was_cr: bool,
+}
+
+impl Utf8Check {
+    fn check(&mut self, data: &[u8]) -> io::Result<()> {
+        for &b in data {
+            if b == b'\n' && !self.last_was_cr {
+                return Err(io::Error::other(
+                    "Illegal line ending (LF without preceding CR)",
+                ));
+            }
+            self.last_was_cr = b == b'\r';
+        }
+        self.partial.extend_from_slice(data);
+        let valid = match std::str::from_utf8(&self.partial) {
+            Ok(_) => self.partial.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid UTF-8 data",
+                ));
+            }
+        };
+        self.partial.drain(..valid);
+        Ok(())
+    }
+
+    fn finish(&self) -> io::Result<()> {
+        if self.partial.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid UTF-8 data",
+            ))
+        }
+    }
+}
+
+impl<R: Read> Read for Hashing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.source.read(buf)?;
+        let data = buf.get(..n).unwrap_or_default();
+        if let Some(check) = &mut self.utf8 {
+            if n == 0 {
+                check.finish()?;
+            } else {
+                check.check(data)?;
+            }
+        }
+        for hasher in &mut self.hashers {
+            hasher.update(data);
+        }
+        Ok(n)
+    }
+}
+
+/// One-pass signatures, the literal data packet, then the signatures.
+struct Signed<'a, R> {
+    pre: Cursor<Vec<u8>>,
+    body: Option<PacketFramer<Hashing<R>>>,
+    signers: Vec<SigningConfig<'a>>,
+    post: Cursor<Vec<u8>>,
+}
+
+impl<'a, R: Read> Signed<'a, R> {
+    fn new<RAND: rand_core::CryptoRng + rand_core::RngCore>(
+        mut rng: RAND,
+        typ: SignatureType,
+        mode: DataMode,
+        source: R,
+        len: Option<u32>,
+        signers: Vec<SigningConfig<'a>>,
+        chunk_size: u32,
+    ) -> Result<Self> {
+        let mut pre = Vec::new();
+        let mut hashers = Vec::with_capacity(signers.len());
+        let last = signers.len().saturating_sub(1);
+        for (i, signer) in signers.iter().enumerate() {
+            let config = document_config(
+                &mut rng,
+                typ,
+                signer.key,
+                signer.hash_algorithm,
+                &signer.subpackets,
+            )?;
+            let (alg, hash) = (signer.key.algorithm(), signer.hash_algorithm);
+            let mut ops = match (
+                signer.key.version(),
+                &config.version_specific,
+                signer.key.fingerprint(),
+            ) {
+                (KeyVersion::V4, _, _) => {
+                    OnePassSignature::v3(typ, hash, alg, signer.key.legacy_key_id())
+                }
+                (KeyVersion::V6, SignatureVersionSpecific::V6 { salt }, Fingerprint::V6(fp)) => {
+                    OnePassSignature::v6(typ, hash, alg, salt.clone(), fp)
+                }
+                (v, ..) => bail!("unsupported key version {v:?}"),
+            };
+            if i != last {
+                ops.set_is_nested();
+            }
+            ops.to_writer_with_header(&mut pre)?;
+            hashers.push(config.into_hasher()?);
+        }
+        let header = LiteralDataHeader::new(mode).to_bytes()?;
+        let utf8 = (mode == DataMode::Utf8).then(Utf8Check::default);
+        let body = PacketFramer::new(
+            Tag::LiteralData,
+            header,
+            Hashing {
+                source,
+                hashers,
+                utf8,
+            },
+            len,
+            chunk_size,
+        );
+        Ok(Self {
+            pre: Cursor::new(pre),
+            body: Some(body),
+            signers,
+            post: Cursor::new(Vec::new()),
+        })
+    }
+}
+
+impl<R: Read> Read for Signed<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.pre.read(buf)?;
+        if n > 0 {
+            return Ok(n);
+        }
+        if let Some(body) = &mut self.body {
+            let n = body.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            let hashers = self
+                .body
+                .take()
+                .map(|b| b.into_inner().hashers)
+                .unwrap_or_default();
+            let mut post = Vec::new();
+            // The signatures bracket the one-pass signatures: last first.
+            for (hasher, signer) in hashers.into_iter().zip(&self.signers).rev() {
+                hasher
+                    .sign(signer.key, &signer.key_pw)
+                    .and_then(|sig| sig.to_writer_with_header(&mut post))
+                    .map_err(io::Error::other)?;
+            }
+            self.post = Cursor::new(post);
+        }
+        self.post.read(buf)
+    }
+}
+
+/// The Compressed Data packet of `source`.
+fn compressed<'r, R: Read + 'r>(
+    alg: CompressionAlgorithm,
+    source: R,
+    chunk_size: u32,
+) -> Result<Box<dyn Read + 'r>> {
+    let prefix = vec![u8::from(alg)];
+    Ok(match alg {
+        CompressionAlgorithm::Uncompressed => Box::new(PacketFramer::new(
+            Tag::CompressedData,
+            prefix,
+            source,
+            None,
+            chunk_size,
+        )),
+        CompressionAlgorithm::ZIP => Box::new(PacketFramer::new(
+            Tag::CompressedData,
+            prefix,
+            Deflater::new(source, false),
+            None,
+            chunk_size,
+        )),
+        CompressionAlgorithm::ZLIB => Box::new(PacketFramer::new(
+            Tag::CompressedData,
+            prefix,
+            Deflater::new(source, true),
+            None,
+            chunk_size,
+        )),
+        other => {
+            return Err(unsupported_err!(
+                "CompressionAlgorithm {other:?} is unsupported"
+            ));
+        }
+    })
+}
+
+fn write_esks(
+    out: &mut impl Write,
+    sym: Vec<SymKeyEncryptedSessionKey>,
+    public: Vec<PublicKeyEncryptedSessionKey>,
+) -> Result<()> {
+    sym.into_iter()
+        .map(Esk::from)
+        .chain(public.into_iter().map(Esk::from))
+        .try_for_each(|esk| esk.to_writer(out))
+}
+
+impl Encryption for NoEncryption {
+    fn encrypt<R, READ, W>(
+        self,
+        _rng: R,
+        mut generator: READ,
+        _chunk: u32,
+        _len: Option<u32>,
+        mut out: W,
+    ) -> Result<()>
+    where
+        R: rand_core::CryptoRng + rand_core::RngCore,
+        READ: Read,
+        W: Write,
+    {
+        io::copy(&mut generator, &mut out)?;
+        Ok(())
+    }
+
+    fn is_plaintext(&self) -> bool {
+        true
+    }
+}
+
+impl Encryption for EncryptionSeipdV1 {
+    fn encrypt<R, READ, W>(
+        self,
+        rng: R,
+        generator: READ,
+        chunk: u32,
+        _len: Option<u32>,
+        mut out: W,
+    ) -> Result<()>
+    where
+        R: rand_core::CryptoRng + rand_core::RngCore,
+        READ: Read,
+        W: Write,
+    {
+        write_esks(&mut out, self.sym_esks, self.pub_esks)?;
+        let encrypted = self
+            .sym_alg
+            .stream_encryptor(rng, self.session_key.as_ref(), generator)?;
+        let prefix = SymEncryptedProtectedDataConfig::V1.to_bytes()?;
+        io::copy(
+            &mut PacketFramer::new(
+                Tag::SymEncryptedProtectedData,
+                prefix,
+                encrypted,
+                None,
+                chunk,
+            ),
+            &mut out,
+        )?;
+        Ok(())
+    }
+
+    fn is_plaintext(&self) -> bool {
+        false
+    }
+}
+
+impl Encryption for EncryptionSeipdV2 {
+    fn encrypt<R, READ, W>(
+        self,
+        _rng: R,
+        generator: READ,
+        chunk: u32,
+        _len: Option<u32>,
+        mut out: W,
+    ) -> Result<()>
+    where
+        R: rand_core::CryptoRng + rand_core::RngCore,
+        READ: Read,
+        W: Write,
+    {
+        let Self {
+            session_key,
+            sym_esks,
+            pub_esks,
+            sym_alg,
+            aead,
+            chunk_size,
+            salt,
+        } = self;
+        ensure!(
+            session_key.len() == sym_alg.key_size(),
+            "Unexpected session key length for {sym_alg:?}"
+        );
+        write_esks(&mut out, sym_esks, pub_esks)?;
+        let config = SymEncryptedProtectedDataConfig::V2 {
+            sym_alg,
+            aead,
+            chunk_size,
+            salt,
+        };
+        let encrypted = StreamEncryptor::new(
+            sym_alg,
+            aead,
+            chunk_size,
+            session_key.as_ref(),
+            salt,
+            generator,
+        )?;
+        io::copy(
+            &mut PacketFramer::new(
+                Tag::SymEncryptedProtectedData,
+                config.to_bytes()?,
+                encrypted,
+                None,
+                chunk,
+            ),
+            &mut out,
+        )?;
+        Ok(())
+    }
+
+    fn is_plaintext(&self) -> bool {
+        false
+    }
+}

@@ -13,12 +13,14 @@ use glomar::digest::{self, Context, ParallelXofContext, XofContext};
 use glomar::error::Unspecified;
 use glomar::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
 use glomar::rand::SystemRandom;
-use glomar::{blake2, cmac, constant_time, gmac, iv, kmac, siphash};
+use glomar::{blake2, cmac, constant_time, gmac, iv, kmac, siphash, threefish};
 use glomar::{hkdf, hmac, pbkdf2};
 
 pub(super) fn exercise_digest() {
     let data = [0x5au8; 300];
     let algorithms = [
+        &digest::MD5_FOR_LEGACY_USE_ONLY,
+        &digest::RIPEMD160,
         &digest::SHA1_FOR_LEGACY_USE_ONLY,
         &digest::SHA224,
         &digest::SHA256,
@@ -162,6 +164,8 @@ pub(super) fn exercise_hmac_hkdf() {
             hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
             hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY,
         ),
+        (hmac::HMAC_MD5_FOR_LEGACY_USE_ONLY, hkdf::HKDF_SHA256),
+        (hmac::HMAC_RIPEMD160, hkdf::HKDF_SHA256),
         (hmac::HMAC_SHA224, hkdf::HKDF_SHA256),
         (hmac::HMAC_SHA256, hkdf::HKDF_SHA256),
         (hmac::HMAC_SHA384, hkdf::HKDF_SHA384),
@@ -317,6 +321,12 @@ pub(super) fn exercise_cipher() {
         &cipher::AES_256,
         &cipher::AES_128_XTS,
         &cipher::AES_256_XTS,
+        &cipher::CAMELLIA_128,
+        &cipher::CAMELLIA_192,
+        &cipher::CAMELLIA_256,
+        &cipher::TWOFISH_128,
+        &cipher::TWOFISH_192,
+        &cipher::TWOFISH_256,
     ];
     for algorithm in algorithms {
         let key = || UnboundCipherKey::new(black_box(algorithm), opaque_len(&data, 32));
@@ -472,6 +482,30 @@ fn streaming_cipher(
         let _ = black_box(k.less_safe_update(piece, out).map(|u| u.written().len()));
         let _ = black_box(k.finish(out).map(|u| u.written().len()));
     }
+}
+
+pub(super) fn exercise_threefish() {
+    let data = [0x5au8; 300];
+    macro_rules! exercise {
+        ($t:ty) => {
+            let (Ok(key), Ok(tweak), Ok(block)) = (
+                <&[u8; <$t>::BLOCK_LEN]>::try_from(opaque_len(&data, <$t>::BLOCK_LEN)),
+                <&[u8; threefish::TWEAK_LEN]>::try_from(opaque_len(&data, threefish::TWEAK_LEN)),
+                <&[u8; <$t>::BLOCK_LEN]>::try_from(opaque_len(&data, <$t>::BLOCK_LEN)),
+            ) else {
+                return;
+            };
+            let key = <$t>::new(key);
+            debug(&key);
+            let mut block = *block;
+            key.encrypt_block(tweak, &mut block);
+            key.decrypt_block(tweak, &mut block);
+            let _ = black_box(block);
+        };
+    }
+    exercise!(threefish::Threefish256);
+    exercise!(threefish::Threefish512);
+    exercise!(threefish::Threefish1024);
 }
 
 pub(super) fn exercise_mac_and_wrap() {

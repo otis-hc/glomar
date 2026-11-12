@@ -76,8 +76,11 @@ peers never reach the decompressor; it's the only one OpenSSH still offers.
 
 Left out on purpose:
 
-- SHA-1 signatures (`ssh-rsa`), DSA, CBC packet ciphers and 3DES. An RSA key with
-  no hash signs with `rsa-sha2-256`, where russh falls back to SHA-1.
+- SHA-1 RSA signatures (`ssh-rsa`), CBC packet ciphers and 3DES. An RSA key
+  with no hash signs with `rsa-sha2-256`, where russh falls back to SHA-1.
+- DSA signing: `ssh-dss` (1024-bit DSA with SHA-1) verifies peers' host and
+  user keys when `Preferred::key` lists `Algorithm::Dsa`, which the defaults
+  don't; DSA private keys are refused.
 - Compression by default: `Preferred::DEFAULT` offers only `none`, where
   russh's accepts zlib from a peer that asks. The feature is `zlib`, not
   `flate2`, and isn't on by default.
