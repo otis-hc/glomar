@@ -5,16 +5,11 @@
 //! `W_g = SHA1SU1(SHA1SU0(W_{g-4}, W_{g-3}, W_{g-2}), W_{g-1})`.
 
 use super::K;
-#[cfg(miri)]
-use super::aarch64_miri::{
-    vsha1cq_u32, vsha1h_u32, vsha1mq_u32, vsha1pq_u32, vsha1su0q_u32, vsha1su1q_u32,
-};
 use crate::platform::cpu;
 use crate::platform::neon::{load_u8, load_u32, store_u32};
 use core::arch::aarch64::{
     vaddq_u32, vdupq_n_u32, vgetq_lane_u32, vreinterpretq_u32_u8, vrev32q_u8,
 };
-#[cfg(not(miri))]
 use core::arch::aarch64::{
     vsha1cq_u32, vsha1h_u32, vsha1mq_u32, vsha1pq_u32, vsha1su0q_u32, vsha1su1q_u32,
 };

@@ -127,7 +127,7 @@ REVIEWED = {
 }
 # External calls accepted after review.
 EXTERNAL = {
-    "getauxval": "CPU feature detection: reads AT_HWCAP, a constant argument",
+    "getauxval": "CPU feature detection and the signal frame size a wipe leaves room for: reads AT_HWCAP or AT_MINSIGSTKSZ, constant arguments",
 }
 # Atomics, through compiler-rt's outline helpers (`__aarch64_cas8_relax`)
 # or inline with LSE. Their callers are scoped as x86's `cmpxchg` is.
@@ -408,6 +408,24 @@ def references(audit, function):
     return found
 
 
+def outlined_writes(audit, operands):
+    """The registers a `bl` writes when its target is one of LLVM's
+    machine-outlined fragments (`OUTLINED_FUNCTION_*`, opt-level z): x30 and
+    whatever the fragment writes, if it runs straight to its `ret` without
+    touching `sp`. None for any other call."""
+    target = TARGET.match(operands)
+    callee = target and target[2].startswith("OUTLINED_FUNCTION_") \
+        and audit.functions.get(int(target[1], 16))
+    if not callee or not callee.instructions or callee.instructions[-1][1] != "ret":
+        return None
+    written = {"x30"}
+    for _, mnemonic, ops, _ in callee.instructions[:-1]:
+        if mnemonic in DIRECT | INDIRECT | {"ret"} or mnemonic.startswith("b."):
+            return None
+        written |= writes(mnemonic, parts(ops))
+    return None if "sp" in written else written
+
+
 def code_pointers(function, audit, table):
     """For each indirect branch in `function`, by index, the values that
     every path to it can leave in its register, or None if some path leaves
@@ -421,7 +439,9 @@ def code_pointers(function, audit, table):
     gets the values of its divisor, where `VL` marks a multiple of the SVE
     vector length. Calls clobber x0-x18 and x30; they and stores to other
     memory clobber the stack slots an escaped stack address could reach;
-    changes to `sp` that are not a known constant clobber all of them.
+    changes to `sp` that are not a known constant clobber all of them. A
+    call to an outlined fragment clobbers only the registers it writes
+    (`outlined_writes`), but every stack slot.
     Slots are told apart by their offset from `sp` at entry (`SP`), which
     LLVM's inline stack probe moves by its size."""
     code = function.instructions
@@ -451,10 +471,13 @@ def code_pointers(function, audit, table):
         ops = parts(operands)
         regs = [GPR.get(p) for p in ops]
         sp = delta(state)
-        out = {k: v for k, v in state.items() if k not in writes(mnemonic, ops)}
+        fragment = outlined_writes(audit, operands) if mnemonic == "bl" else None
+        out = {k: v for k, v in state.items() if k not in (fragment or writes(mnemonic, ops))}
         mem = memory(ops)
         result = None
-        if mnemonic in {"bl"} or mnemonic in INDIRECT and mnemonic.startswith("bl"):
+        if fragment is not None:
+            out = {k: v for k, v in out.items() if not isinstance(k, int)}
+        elif mnemonic in {"bl"} or mnemonic in INDIRECT and mnemonic.startswith("bl"):
             out = {k: v for k, v in out.items()
                    if not isinstance(k, int) or escape is not None and k + 8 <= escape}
         elif mnemonic == "sub" and len(regs) >= 3 and regs[1] == "sp" and regs[0] != "sp" and sp is not None \

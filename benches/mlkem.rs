@@ -1,6 +1,6 @@
 //! ML-KEM-512, -768 and -1024 key generation, encapsulation and
-//! decapsulation against aws-lc-rs and `RustCrypto`'s (unaudited) `ml-kem`;
-//! ring has no ML-KEM.
+//! decapsulation against aws-lc-rs, `RustCrypto`'s`ml-kem` and
+//! verified-garbage (no ML-KEM-512); ring has no ML-KEM.
 
 #![allow(
     clippy::unwrap_used,
@@ -50,6 +50,26 @@ macro_rules! rustcrypto {
     }};
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+macro_rules! vg {
+    ($group:ident, $module:ident :: $dk:ident, $set:literal) => {{
+        use verified_garbage::$module::$dk;
+        let dk = $dk::from_seed(&common::random()).unwrap();
+        let ek = dk.encapsulation_key();
+        let (k, ct) = ek.encapsulate().unwrap();
+        assert_eq!(dk.decapsulate(&ct).unwrap(), k);
+        $group.bench_function(BenchmarkId::new("KeyGen/VerifiedGarbage", $set), |b| {
+            b.iter(|| $dk::from_seed(&common::random()));
+        });
+        $group.bench_function(BenchmarkId::new("Encaps/VerifiedGarbage", $set), |b| {
+            b.iter(|| ek.encapsulate());
+        });
+        $group.bench_function(BenchmarkId::new("Decaps/VerifiedGarbage", $set), |b| {
+            b.iter(|| dk.decapsulate(&ct));
+        });
+    }};
+}
+
 fn bench(c: &mut Criterion) {
     let mut group = group(c, "ML-KEM");
 
@@ -68,6 +88,11 @@ fn bench(c: &mut Criterion) {
         rustcrypto!(group, MlKem512, "512");
         rustcrypto!(group, MlKem768, "768");
         rustcrypto!(group, MlKem1024, "1024");
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if should_run("verified-garbage") {
+        vg!(group, mlkem768::DecapsulationKey768, "768");
+        vg!(group, mlkem1024::DecapsulationKey1024, "1024");
     }
 
     group.finish();

@@ -10,11 +10,6 @@ aws_lc_rs agreement::agree_ephemeral follows ring: (key, &UnparsedPublicKey, kdf
 aws_lc_rs aead::LessSafeKey::open_in_place_separate_tag follows ring: (nonce, aad, Tag, in_out, ciphertext: RangeFrom) -> Result<&mut [u8], Unspecified>
 ring signature::VerificationAlgorithm follows aws-lc-rs: an extra `Any` supertrait; sealed, so no ring caller implements it
 
-# Legacy or withdrawn: not implemented.
-# TDEA was withdrawn at the end of 2023 (SP 800-131A r2), and DES S-boxes are
-# not constant-time without bitslicing.
-aws_lc_rs cmac::DES_EDE3_FOR_LEGACY_USE_ONLY 3DES is withdrawn
-aws_lc_rs cmac::TDES_FOR_LEGACY_USE_ONLY 3DES is withdrawn
 # Deprecated test harness macro that needs std file I/O.
 ring test_file deprecated test harness
 aws_lc_rs test_file deprecated test harness

@@ -3,13 +3,10 @@
 //! parities, RAX1 for `D[x] = C[x - 1] ^ rot(C[x + 1], 1)`, XAR for θ and ρ
 //! together (`rot(A ^ D, r)`, a right rotation by `64 - r`) and BCAX for χ.
 
-#[cfg(miri)]
-use super::aarch64_miri::{vbcaxq_u64, veor3q_u64, vrax1q_u64, vxarq_u64};
 use crate::platform::cpu;
 use crate::platform::neon::{load_u64, store_u64};
 use crate::platform::zeroize::overwrite;
 use core::arch::aarch64::{uint64x2_t, vdupq_n_u64, veorq_u64};
-#[cfg(not(miri))]
 use core::arch::aarch64::{vbcaxq_u64, veor3q_u64, vrax1q_u64, vxarq_u64};
 
 cpu::kernel! { KeccakSha3 =>

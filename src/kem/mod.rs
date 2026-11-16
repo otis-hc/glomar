@@ -7,7 +7,8 @@
 //! X-Wing). And the NTRU Prime round-3 KEMs, Streamlined NTRU Prime
 //! (`sntrup653` to `sntrup1277`) and NTRU `LPRime` (`ntrulpr653` to
 //! `ntrulpr1277`), which never fail to decrypt; `sntrup761` is the one
-//! OpenSSH uses.
+//! OpenSSH uses. And HQC-1, HQC-3 and HQC-5 (HQC specification v5.1, ahead
+//! of FIPS 207), the code-based KEM NIST selected besides ML-KEM.
 //!
 //! Keys, ciphertexts and shared secrets live in fixed-size buffers, so no
 //! allocator is needed. Every key is checked as FIPS 203 §7 requires: an
@@ -40,6 +41,7 @@
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
 
+mod hqc;
 mod ml_kem;
 mod ml_kem_ecdh;
 mod ntru_prime;
@@ -53,12 +55,14 @@ pub use crate::encoding::{
 };
 
 use crate::error::{KeyRejected, Unspecified};
+use crate::hqc::ParameterSet as HqcSet;
 use crate::mlkem::{self, ParameterSet as MlKemSet};
 use crate::ntruprime::{self, ParameterSet};
 use crate::platform::hex::Hex;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
+use hqc::Hqc;
 use ml_kem::MlKem;
 use ml_kem_ecdh::MlKemEcdh;
 use ntru_prime::NtruPrime;
@@ -66,13 +70,25 @@ use scheme::{AnyDecapsulationKey, AnyEncapsulationKey, Decapsulate, Encapsulate,
 use x_wing::XWing;
 
 /// [`scrubbed`] as deep as `scheme`'s encapsulation and decapsulation go:
-/// NTRU Prime's reach further than ML-KEM's and its hybrids'.
+/// NTRU Prime's reach further than ML-KEM's and its hybrids', and HQC's
+/// further still.
 fn op_scrubbed<R>(scheme: Scheme, f: impl FnOnce() -> R) -> R {
     match scheme {
         Scheme::MlKem(_) | Scheme::XWing(_) | Scheme::MlKemEcdh(_) => {
             scrubbed::<{ stack::ML_KEM_OP }, _>(f)
         }
         Scheme::NtruPrime(_) => scrubbed::<{ stack::PQ_OP }, _>(f),
+        Scheme::Hqc(_) => scrubbed::<{ stack::HQC }, _>(f),
+    }
+}
+
+/// [`scrubbed`] as deep as `scheme`'s key generation and loading go.
+fn key_scrubbed<R>(scheme: Scheme, f: impl FnOnce() -> R) -> R {
+    match scheme {
+        Scheme::MlKem(_) | Scheme::XWing(_) | Scheme::MlKemEcdh(_) | Scheme::NtruPrime(_) => {
+            scrubbed::<{ stack::KEM_KEY }, _>(f)
+        }
+        Scheme::Hqc(_) => scrubbed::<{ stack::HQC }, _>(f),
     }
 }
 
@@ -188,6 +204,21 @@ algorithms! {
     /// [`SNTRUP_653`].
     NTRULPR_1277: Ntrulpr1277("ntrulpr1277 (NTRU Prime round 3).") =
         Scheme::NtruPrime(NtruPrime(ParameterSet::Ntrulpr1277));
+    /// HQC-1 (HQC specification v5.1, ahead of FIPS 207): NIST security
+    /// category 1.
+    ///
+    /// Its encapsulation key is 2241 bytes, its ciphertext 4433. Like every
+    /// HQC set here: the decapsulation key is the specification's 32-byte
+    /// seed, which [`DecapsulationKey::new`] expands again; decapsulation
+    /// rejects implicitly; and decryption fails with probability below
+    /// `2^-128` (the specification's bound). Not in `aws-lc-rs`.
+    HQC_1: Hqc1("HQC-1 (HQC v5.1).") = Scheme::Hqc(Hqc(HqcSet::Hqc1));
+    /// HQC-3: NIST security category 3. Its encapsulation key is 4514
+    /// bytes, its ciphertext 8978. See [`HQC_1`].
+    HQC_3: Hqc3("HQC-3 (HQC v5.1).") = Scheme::Hqc(Hqc(HqcSet::Hqc3));
+    /// HQC-5: NIST security category 5. Its encapsulation key is 7237
+    /// bytes, its ciphertext 14421. See [`HQC_1`].
+    HQC_5: Hqc5("HQC-5 (HQC v5.1).") = Scheme::Hqc(Hqc(HqcSet::Hqc5));
 }
 
 /// The largest of [`ALL`]'s `Lengths::$len`.
@@ -247,6 +278,14 @@ impl<Id: AlgorithmIdentifier> Algorithm<Id> {
     pub const fn seed_len(&self) -> usize {
         self.scheme.lengths().seed
     }
+
+    pub(crate) const fn ek_len(&self) -> usize {
+        self.scheme.lengths().ek
+    }
+
+    pub(crate) const fn ct_len(&self) -> usize {
+        self.scheme.lengths().ct
+    }
 }
 
 impl<Id: AlgorithmIdentifier> fmt::Debug for Algorithm<Id> {
@@ -277,7 +316,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// §7.3's hash check or §7.2's modulus check on its `ek` (`aws-lc-rs`
     /// checks the length only).
     pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEM_KEY }, _>(|| {
+        key_scrubbed(alg.scheme, || {
             Self::build(alg, |key| {
                 let dit = crate::platform::dit::enable();
                 alg.scheme.decapsulation_key(bytes, &mut key.key, &dit)
@@ -292,7 +331,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(alg: &'static Algorithm<Id>) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEM_KEY }, _>(|| {
+        key_scrubbed(alg.scheme, || {
             Self::build(alg, |key| {
                 let mut buffer = [0; MAX_SEED_LEN];
                 let seed = buffer.get_mut(..alg.seed_len()).ok_or(Unspecified)?;
@@ -334,7 +373,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// ```
     pub fn from_seed(alg: &'static Algorithm<Id>, seed: &[u8]) -> Result<Self, KeyRejected> {
         KeyRejected::check_len(seed.len(), alg.seed_len())?;
-        scrubbed::<{ stack::KEM_KEY }, _>(|| Self::expand(alg, seed))
+        key_scrubbed(alg.scheme, || Self::expand(alg, seed))
     }
 
     /// Key generation from a seed of the right length.
@@ -488,32 +527,55 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     /// probability below `2^-128`) a NIST-curve hybrid rejects every
     /// scalar candidate.
     pub fn encapsulate(&self) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
+        // The ciphertext is public, so it is written outside the wiped
+        // stack, which HQC-5's would deepen for every scheme; the result is
+        // built inside, so that no copy of the secret is left behind.
+        let len = self.algorithm.scheme.lengths().ct;
+        let mut bytes = [0; MAX_CT_LEN];
         op_scrubbed(self.algorithm.scheme, || {
-            let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
-            let len = self.algorithm.scheme.lengths().encapsulation_seed;
-            let seed = buffer.get_mut(..len).ok_or(Unspecified)?;
-            let encapsulated = crate::rand::fill(seed).and_then(|()| self.encapsulate_with(seed));
-            buffer.zeroize();
-            encapsulated
+            let secret = self.encapsulate_random(bytes.get_mut(..len).ok_or(Unspecified)?)?;
+            Ok((Ciphertext(Storage::Owned { bytes, len }), secret))
         })
+    }
+
+    /// [`Self::encapsulate`], into `ct` of the scheme's length.
+    pub(crate) fn encapsulate_to(&self, ct: &mut [u8]) -> Result<SharedSecret, Unspecified> {
+        op_scrubbed(self.algorithm.scheme, || self.encapsulate_random(ct))
+    }
+
+    fn encapsulate_random(&self, ct: &mut [u8]) -> Result<SharedSecret, Unspecified> {
+        let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
+        let len = self.algorithm.scheme.lengths().encapsulation_seed;
+        let seed = buffer.get_mut(..len).ok_or(Unspecified)?;
+        let secret = crate::rand::fill(seed).and_then(|()| self.encapsulate_into(seed, ct));
+        buffer.zeroize();
+        secret
     }
 
     /// Encapsulation with the scheme's randomness: ML-KEM's `m`, for
     /// `ML-KEM.Encaps_internal(ek, m)` (FIPS 203 Algorithm 17), or a
     /// hybrid's `EncapsDerand` randomness. Never public: reusing it reveals
     /// the shared secret.
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn encapsulate_with(
         &self,
         seed: &[u8],
     ) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
+        let lengths = self.algorithm.scheme.lengths();
+        if seed.len() != lengths.encapsulation_seed {
+            return Err(Unspecified);
+        }
+        let len = lengths.ct;
+        let mut bytes = [0; MAX_CT_LEN];
+        let secret = self.encapsulate_into(seed, bytes.get_mut(..len).ok_or(Unspecified)?)?;
+        Ok((Ciphertext(Storage::Owned { bytes, len }), secret))
+    }
+
+    /// `Self::encapsulate_with`, into `ct` of the scheme's length.
+    fn encapsulate_into(&self, seed: &[u8], ct: &mut [u8]) -> Result<SharedSecret, Unspecified> {
         let dit = crate::platform::dit::enable();
-        let len = self.algorithm.scheme.lengths().ct;
-        let mut owned = [0; MAX_CT_LEN];
-        let secret = self
-            .key
-            .encapsulate(seed, owned.get_mut(..len).ok_or(Unspecified)?, &dit)?;
-        let ciphertext = Ciphertext(Storage::Owned { bytes: owned, len });
-        Ok((ciphertext, SharedSecret(Zeroizing(secret))))
+        let secret = self.key.encapsulate(seed, ct, &dit)?;
+        Ok(SharedSecret(Zeroizing(secret)))
     }
 }
 

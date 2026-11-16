@@ -162,14 +162,12 @@ fn default_fill(dest: &mut [u8]) -> Result<(), Unspecified> {
         static DRBG: core::cell::OnceCell<Drbg> = const { core::cell::OnceCell::new() };
     }
     // Once the thread's locals are destroyed, a one-off DRBG.
+    // `set` and `get`: `get_or_init` keeps a reentrancy panic.
     DRBG.try_with(|cell| {
-        let drbg = if let Some(drbg) = cell.get() {
-            drbg
-        } else {
-            let fresh = Drbg::new()?;
-            cell.get_or_init(|| fresh)
-        };
-        drbg.fill(dest)
+        if cell.get().is_none() {
+            cell.set(Drbg::new()?).map_err(|_| Unspecified)?;
+        }
+        cell.get().ok_or(Unspecified)?.fill(dest)
     })
     .unwrap_or_else(|_| Drbg::new()?.fill(dest))
 }

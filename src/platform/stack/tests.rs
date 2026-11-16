@@ -121,7 +121,7 @@ pub(super) mod probe {
     /// Paints from `low` to just under this frame, and returns the top.
     #[inline(never)]
     fn paint_under_here(low: usize) -> usize {
-        let top = stack_pointer!() - RESERVE;
+        let top = crate::platform::asm::stack_pointer!() - RESERVE;
         paint(low, top);
         top
     }
@@ -153,12 +153,13 @@ pub(super) mod probe {
         });
     }
 
-    pub(in crate::platform::stack) fn exit(depth: usize, top: usize) {
-        exit_at(depth, top);
+    /// `depth` is the wipe's nominal depth, `extent` what it zeroes.
+    pub(in crate::platform::stack) fn exit(depth: usize, extent: usize, top: usize) {
+        exit_at(depth, extent, top);
     }
 
     #[inline(never)]
-    fn exit_at(depth: usize, sp: usize) {
+    fn exit_at(depth: usize, extent: usize, sp: usize) {
         ACTIVE.with_borrow_mut(|active| {
             let Some(active) = active else { return };
             let level = active.levels.pop().unwrap();
@@ -174,7 +175,7 @@ pub(super) mod probe {
                 peak,
             });
             if let Some(outer) = active.levels.last_mut() {
-                outer.wiped.push((sp - depth, sp));
+                outer.wiped.push((sp - extent, sp));
                 outer.wiped.extend(level.wiped);
             }
         });
@@ -275,7 +276,7 @@ impl Scan {
 
     /// The dead stack below the caller, then the vector registers.
     pub(super) fn left_behind(&mut self, call: impl FnOnce()) -> Vec<u8> {
-        let low = stack_pointer!() - GAP - REGION;
+        let low = crate::platform::asm::stack_pointer!() - GAP - REGION;
         paint(low, low + REGION);
         probe::start(low);
         below_gap(call);
@@ -432,6 +433,9 @@ fn no_secret_survives_a_call() {
             &crate::kem::NTRULPR_953,
             &crate::kem::NTRULPR_1013,
             &crate::kem::NTRULPR_1277,
+            &crate::kem::HQC_1,
+            &crate::kem::HQC_3,
+            &crate::kem::HQC_5,
         ] {
             cases::kem_cases(&mut scan, alg);
         }
@@ -439,6 +443,8 @@ fn no_secret_survives_a_call() {
         cases::ecdsa_cases(&mut scan);
         cases::pq_signature_cases(&mut scan);
         cases::rsa_cases(&mut scan);
+        cases::ffc_cases(&mut scan);
+        cases::sm2_cases(&mut scan);
         cases::agreement_cases(&mut scan);
         cases::symmetric_cases(&mut scan);
         cases::aead_op_cases(&mut scan);

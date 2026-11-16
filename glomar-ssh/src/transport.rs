@@ -229,8 +229,9 @@ impl Transport {
 
     /// Starts a key exchange if the limits are reached.
     pub(crate) fn maybe_rekey(&mut self) -> Result<(), Error> {
-        let due = self.tx.bytes >= self.limits.rekey_write_limit
-            || self.rx.bytes >= self.limits.rekey_read_limit
+        let cap = |limit: usize, cipher: Option<usize>| cipher.map_or(limit, |c| limit.min(c));
+        let due = self.tx.bytes >= cap(self.limits.rekey_write_limit, self.tx.keys.rekey_bytes())
+            || self.rx.bytes >= cap(self.limits.rekey_read_limit, self.rx.keys.rekey_bytes())
             || self.last_kex.elapsed() >= self.limits.rekey_time_limit;
         if self.connected && !self.kex.running() && due {
             self.send_kexinit()?;

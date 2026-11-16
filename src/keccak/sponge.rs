@@ -1,5 +1,5 @@
 //! The FIPS 202 sponge (SHA-3 and SHAKE): XOR input into the state, pad,
-//! and read output back out. `ROUNDS` is 24 (Keccak-f[1600]) but for
+//! and read output back out. `ROUNDS` is 24 (Keccak-f\[1600\]) but for
 //! `TurboSHAKE`'s 12 (RFC 9861).
 
 use super::{keccak_f1600, keccak_p1600_12};
@@ -14,7 +14,7 @@ pub(crate) const KECCAK_SUFFIX: u8 = 0x01;
 /// SHAKE domain separation and the first padding bit (FIPS 202 §6.2).
 pub(crate) const SHAKE_SUFFIX: u8 = 0x1f;
 
-/// The rate in bytes of Keccak[c] with capacity `c = 2 * strength` bytes:
+/// The rate in bytes of Keccak\[c\] with capacity `c = 2 * strength` bytes:
 /// `200 - c` (FIPS 202 §6). SHA3-d's strength is its output length.
 pub(crate) const fn rate(strength: usize) -> usize {
     200usize.saturating_sub(strength.saturating_mul(2))

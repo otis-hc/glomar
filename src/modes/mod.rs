@@ -4,6 +4,7 @@
 //! An AEAD mode implements [`Aead`]; adding one to the public `aead` API is
 //! then one line in its table.
 
+pub(crate) mod aegis;
 pub(crate) mod ccm;
 pub(crate) mod chacha20_poly1305;
 pub(crate) mod cmac;
@@ -95,7 +96,7 @@ fn split_blocks<const B: usize>(first: &mut [u8], second: &mut [u8], mut f: impl
 
 /// The computed tag, cut to the given tag's length, compared in constant
 /// time, then wiped: on failure it is the forgery the caller lacked.
-fn tag_matches(mut computed: Block, tag: &[u8]) -> Choice {
+pub(crate) fn tag_matches(mut computed: Block, tag: &[u8]) -> Choice {
     let ok = crate::platform::ct::bytes_equal(computed.get(..tag.len()).unwrap_or_default(), tag);
     crate::platform::zeroize::overwrite(&mut computed, [0; crate::block::BLOCK_LEN]);
     // An empty tag would match an empty cut of any tag.

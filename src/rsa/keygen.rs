@@ -92,11 +92,15 @@ pub(super) fn generate(size: KeySize, rng: &dyn SecureRandom) -> Result<KeyPair,
     let dit = crate::platform::dit::enable();
     let half = size.len() << 2;
     let bound = sqrt2_bound(half);
-    // FIPS 186-5 §A.1.1: start again if `d` is too small, which for random
-    // primes happens with negligible probability.
+    // Start again if a prime search runs out (about 2^-12 per prime) or `d`
+    // is too small (FIPS 186-5 §A.1.1, negligible).
     for _ in 0..8 {
-        let p = prime(rng, half, &bound, None)?;
-        let q = prime(rng, half, &bound, Some(&p))?;
+        let Some(p) = prime(rng, half, &bound, None)? else {
+            continue;
+        };
+        let Some(q) = prime(rng, half, &bound, Some(&p))? else {
+            continue;
+        };
         if let Some(key) = assemble(p, q, half, &dit)? {
             // A pairwise consistency test; signing checks its own result.
             let mut sig = [0; super::MAX_LEN];
@@ -173,17 +177,20 @@ fn assemble(
 }
 
 /// A random prime of `bits` bits (§A.1.3 steps 4 and 5): above `bound`,
-/// and, if `other` is given, more than `2^(bits - 100)` from it.
+/// and, if `other` is given, more than `2^(bits - 100)` from it. `None`
+/// after `5 * bits` candidates, the standard's FAILURE.
 fn prime(
     rng: &dyn SecureRandom,
     bits: usize,
     bound: &[u64; PRIME_LIMBS],
     other: Option<&Secret<PRIME_LIMBS>>,
-) -> Result<Secret<PRIME_LIMBS>, Unspecified> {
+) -> Result<Option<Secret<PRIME_LIMBS>>, Unspecified> {
     let k = bits >> 6;
     let mut bytes = [0; PRIME_LIMBS * 8];
     let bytes = bytes.get_mut(..bits >> 3).ok_or(Unspecified)?;
-    // Steps 4.7 and 5.8; `aws-lc` fails with probability about `2^-21` here.
+    // Steps 4.7 and 5.8: each candidate is above `bound` and prime with
+    // probability about `0.59 * 2 / ln(2^bits)`, so this fails with
+    // probability about `e^-8.4 = 2^-12` at any size.
     for _ in 0..bits.saturating_mul(5) {
         rng.fill(bytes)?;
         let mut w = Secret(words_from_be::<PRIME_LIMBS>(bytes));
@@ -211,10 +218,10 @@ fn prime(
             continue;
         }
         if miller_rabin(rng, &w, bits)? {
-            return Ok(w);
+            return Ok(Some(w));
         }
     }
-    Err(Unspecified)
+    Ok(None)
 }
 
 /// Whether a small prime divides `w`, which exceeds them all. `aws-lc`

@@ -46,7 +46,7 @@ pub(crate) const DSA1024: Key = Key {
 };
 
 /// RFC 6979 §A.2.2.
-const DSA2048: Key = Key {
+pub(crate) const DSA2048: Key = Key {
     p: concat!(
         "9db6fb5951b66bb6fe1e140f1d2ce5502374161fd6538df1648218642f0b5c48",
         "c8f7a41aadfa187324b87674fa1822b00f1ecf8136943d7c55757264e5a1a44f",

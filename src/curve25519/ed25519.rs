@@ -1,6 +1,6 @@
 //! Ed25519 (RFC 8032 §5.1), pure `EdDSA` without context or prehash.
 
-use super::edwards::{Point, decode_affine};
+use super::edwards::{Point, decode_affine, encode_affine};
 use super::scalar::Scalar;
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
@@ -31,7 +31,7 @@ impl ExpandedSecret {
 
     /// RFC 8032 §5.1.5 step 4: `A = [s]B`, encoded.
     pub(crate) fn public_key(&self, _: &Guard) -> [u8; 32] {
-        Point::mul_base(self.scalar).encode()
+        encode_affine(Point::mul_base_affine(self.scalar))
     }
 
     /// RFC 8032 §5.1.6, deterministic: `r = SHA-512(prefix || M)`.
@@ -81,7 +81,7 @@ pub(super) fn sign_with_nonce_hash(
     let mut r_wide = sha512(nonce_input);
     let mut r = Scalar::from_bytes_wide(&r_wide);
     r_wide.zeroize();
-    let big_r = Point::mul_base(r).encode();
+    let big_r = encode_affine(Point::mul_base_affine(r));
     let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
     let s = k * scalar + r;
     r.zeroize();
@@ -103,22 +103,38 @@ impl Drop for ExpandedSecret {
 /// non-canonical ones. `A` and `R` of small order are rejected, as in
 /// `ed25519-dalek`'s `verify_strict`: `ring` accepts them, and with them one
 /// signature can verify for many messages. No honest signer produces either.
+/// Each must be canonical to verify, so its encoding is looked up in
+/// [`SMALL_ORDER`].
 pub(crate) fn verify(public_key: &[u8; 32], msg: &[u8], signature: &[u8; 64]) -> bool {
     let [big_r, s] = halves(signature);
+    if SMALL_ORDER.contains(public_key) || SMALL_ORDER.contains(&big_r) {
+        return false;
+    }
     let Some(s) = Scalar::from_canonical_bytes(&s) else {
         return false;
     };
     let Some((x, y)) = decode_affine(public_key) else {
         return false;
     };
-    let minus_a = Point::from_affine((x.negate(), y));
-    if minus_a.has_small_order() {
-        return false;
-    }
     let k = Scalar::from_bytes_wide(&sha512(&[&big_r, public_key, msg]));
-    let expected_r = Point::vartime_mul_double_base(s, k, &minus_a);
-    expected_r.encode() == big_r && !expected_r.has_small_order()
+    let expected_r = Point::vartime_mul_double_base(s, k, (x.negate(), y));
+    encode_affine(expected_r) == big_r
 }
+
+/// The canonical encodings of the eight points of order dividing 8.
+const SMALL_ORDER: [[u8; 32]; 8] = {
+    use crate::field::hex;
+    [
+        hex("0100000000000000000000000000000000000000000000000000000000000000"),
+        hex("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+        hex("0000000000000000000000000000000000000000000000000000000000000000"),
+        hex("0000000000000000000000000000000000000000000000000000000000000080"),
+        hex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
+        hex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"),
+        hex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
+        hex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"),
+    ]
+};
 
 pub(crate) fn halves(bytes: &[u8; 64]) -> [[u8; 32]; 2] {
     let mut out = [[0; 32]; 2];

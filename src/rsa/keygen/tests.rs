@@ -84,3 +84,32 @@ fn generates_every_size() {
         .unwrap();
     }
 }
+
+/// `KeyPair::from_primes` takes primes of 1024 to 4096 bits in steps of
+/// 512 only, though `assemble` builds keys from other sizes.
+#[test]
+fn from_primes_size_bounds() {
+    let rng = SystemRandom::new();
+    for half in [512, 1088] {
+        let bound = sqrt2_bound(half);
+        let new_prime = |other| loop {
+            if let Some(p) = prime(&rng, half, &bound, other).unwrap() {
+                break p;
+            }
+        };
+        let p = new_prime(None);
+        let q = new_prime(Some(&p));
+        let be = |x: &Secret<PRIME_LIMBS>| {
+            let mut out = std::vec![0; half >> 3];
+            words_to_be(&x.0, &mut out);
+            out
+        };
+        assert_eq!(
+            KeyPair::from_primes(&be(&p), &be(&q)).unwrap_err(),
+            KeyRejected::invalid_component()
+        );
+        if half == 1088 {
+            assert!(from_primes(p, q, half).is_ok());
+        }
+    }
+}

@@ -5,14 +5,11 @@
 //! AESIMC derives per call (a dozen instructions, so only the cipher's keys
 //! are stored). Eight blocks are in flight at a time.
 
-#[cfg(miri)]
-use super::aarch64_miri::{vaesdq_u8, vaeseq_u8, vaesimcq_u8, vaesmcq_u8};
 use super::{Block, MAX_ROUNDS};
 use crate::platform::cpu;
 use crate::platform::neon::{load_u8, store_u8};
 use crate::platform::zeroize::overwrite;
 use core::arch::aarch64::{uint8x16_t, vdupq_n_u8, veorq_u8};
-#[cfg(not(miri))]
 use core::arch::aarch64::{vaesdq_u8, vaeseq_u8, vaesimcq_u8, vaesmcq_u8};
 
 /// The cipher's round keys.

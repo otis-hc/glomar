@@ -1,5 +1,6 @@
 //! SHA-2, SHA-3 and BLAKE2 one-shot digests against ring (no SHA-3),
-//! aws-lc-rs and `RustCrypto`'s `sha2`, `sha3` and `blake2`; and SHA-1 with
+//! aws-lc-rs, `RustCrypto`'s `sha2`, `sha3` and `blake2`, and
+//! verified-garbage (SHA-256, SHA-512, SHA3-256); and SHA-1 with
 //! collision detection against plain SHA-1.
 
 #![allow(
@@ -25,6 +26,13 @@ macro_rules! digest {
 fn rustcrypto<D: sha2::Digest>(group: &mut Group<'_>, name: &str, msg: &[u8]) {
     group.bench_function(BenchmarkId::new(name, msg.len()), |b| {
         b.iter(|| D::digest(black_box(msg)));
+    });
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn vg<H: verified_garbage::hashes::HashFunction>(group: &mut Group<'_>, name: &str, msg: &[u8]) {
+    group.bench_function(BenchmarkId::new(name, msg.len()), |b| {
+        b.iter(|| H::digest(black_box(msg)));
     });
 }
 
@@ -62,6 +70,13 @@ fn bench(c: &mut Criterion) {
             rustcrypto::<sha3::Sha3_256>(&mut group, "SHA3-256/RustCrypto", &msg);
             rustcrypto::<blake2::Blake2b512>(&mut group, "BLAKE2b-512/RustCrypto", &msg);
             rustcrypto::<blake2::Blake2s256>(&mut group, "BLAKE2s-256/RustCrypto", &msg);
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if should_run("verified-garbage") {
+            use verified_garbage::hashes::{sha3::Sha3_256, sha256::Sha256, sha512::Sha512};
+            vg::<Sha256>(&mut group, "SHA-256/VerifiedGarbage", &msg);
+            vg::<Sha512>(&mut group, "SHA-512/VerifiedGarbage", &msg);
+            vg::<Sha3_256>(&mut group, "SHA3-256/VerifiedGarbage", &msg);
         }
     }
 

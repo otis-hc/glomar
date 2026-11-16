@@ -7,6 +7,7 @@ pub(crate) use core::arch::x86 as arch;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use core::arch::x86_64 as arch;
 
+pub(crate) use super::asm::{opaque128, opaque256};
 use arch::{
     __m128i, __m256i, __m512i, _mm_loadu_si128, _mm_storeu_si128, _mm256_loadu_si256,
     _mm256_storeu_si256, _mm512_loadu_si512, _mm512_storeu_si512,
@@ -20,7 +21,8 @@ macro_rules! moves {
         $feature:literal $intrinsic:ident:
         $(load $load:ident: $from:ty => $vector:ty;)*
         $(store $store:ident: $v:ty => $to:ty;)*
-    )+) => {$(
+    )+) => {
+    $(
         $(
             #[target_feature(enable = $feature)]
             pub(crate) fn $load(array: &$from) -> $vector {
@@ -45,7 +47,39 @@ macro_rules! moves {
                 out
             }
         )*
-    )+};
+    )+
+
+        /// Each move reads or writes exactly its array, and moves its bytes.
+        #[cfg(kani)]
+        mod proofs {
+            use super::*;
+            use crate::platform::kani::{bytes, from_bytes};
+
+            $(
+                $(
+                    #[kani::proof]
+                    fn $load() {
+                        let array: $from = kani::any();
+                        #[allow(unsafe_code, reason = "enters the move's target feature")]
+                        // SAFETY: Kani runs no CPU instructions.
+                        let vector = unsafe { super::$load(&array) };
+                        let got: [u8; size_of::<$vector>()] = bytes(&vector);
+                        assert!(got == bytes(&array));
+                    }
+                )*
+                $(
+                    #[kani::proof]
+                    fn $store() {
+                        let want: [u8; size_of::<$v>()] = kani::any();
+                        #[allow(unsafe_code, reason = "enters the move's target feature")]
+                        // SAFETY: Kani runs no CPU instructions.
+                        let array = unsafe { super::$store(from_bytes(want)) };
+                        assert!(bytes(&array) == want);
+                    }
+                )*
+            )+
+        }
+    };
 }
 
 moves! {
@@ -78,43 +112,4 @@ moves! {
     "avx512f" _mm512_storeu_si512:
         store store512: __m512i => [[u8; 16]; 4];
         store store_u64x8: __m512i => [u64; 8];
-}
-
-/// [`opaque256`] on a 128-bit register.
-#[target_feature(enable = "avx")]
-pub(crate) fn opaque128(v: __m128i) -> __m128i {
-    #[cfg_attr(miri, expect(unused_mut))]
-    let mut v = v;
-    #[cfg(not(miri))]
-    #[allow(
-        unsafe_code,
-        reason = "the optimisation barrier is an empty inline asm block"
-    )]
-    // SAFETY: an empty asm block that only claims to read and write one
-    // register; it touches no memory, stack or flags.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(xmm_reg) v, options(pure, nomem, nostack, preserves_flags));
-    }
-    v
-}
-
-/// `v`, opaque to the optimiser, so LLVM cannot fuse the operations on
-/// either side into one outside Intel's DOIT list (VNNI's VPDPWSSD from
-/// VPMADDWD and VPADDD, or VBLENDVPS from mask arithmetic), nor split one
-/// shuffle into two (PSHUFB by a constant into PSHUFLW and PSHUFHW).
-#[target_feature(enable = "avx")]
-pub(crate) fn opaque256(v: __m256i) -> __m256i {
-    #[cfg_attr(miri, expect(unused_mut))]
-    let mut v = v;
-    #[cfg(not(miri))]
-    #[allow(
-        unsafe_code,
-        reason = "the optimisation barrier is an empty inline asm block"
-    )]
-    // SAFETY: an empty asm block that only claims to read and write one
-    // register; it touches no memory, stack or flags.
-    unsafe {
-        core::arch::asm!("/* {0} */", inout(ymm_reg) v, options(pure, nomem, nostack, preserves_flags));
-    }
-    v
 }

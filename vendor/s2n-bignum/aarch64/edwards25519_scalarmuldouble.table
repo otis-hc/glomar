@@ -1,0 +1,28 @@
+// s2n-bignum arm/proofs/edwards25519_scalarmuldouble.ml at 421518da1a826fff2e412254ae2be79ab61ac1cc, by tools/s2n-asm.py: edwards25519_scalarmuldouble_constant of its .S
+// SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+[
+    0x9d10_3905_d740_913e, 0xfd39_9f05_d140_beb3, 0xa5c1_8434_688f_8a09, 0x44fd_2f92_98f8_1267,
+    0x2fbc_93c6_f58c_3b85, 0xcf93_2dc6_fb8c_0e19, 0x270b_4898_643d_42c2, 0x07cf_9d3a_33d4_ba65,
+    0xabc9_1205_877a_aa68, 0x26d9_e823_ccaa_c49e, 0x5a1b_7dcb_dd43_598c, 0x6f11_7b68_9f0c_65a8,
+    0x8a99_a560_42b4_d5a8, 0x8f2b_810c_4e60_acf6, 0xe09e_236b_b16e_37aa, 0x6bb5_95a6_69c9_2555,
+    0x9224_e7fc_933c_71d7, 0x9f46_9d96_7a0f_f5b5, 0x5aa6_9a65_e1d6_0702, 0x590c_063f_a87d_2e2e,
+    0x43fa_a8b3_a59b_7a5f, 0x36c1_6bdd_5d9a_cf78, 0x500f_a084_0b3d_6a31, 0x701a_f5b1_3ea5_0b73,
+    0x5661_1fe8_a4fc_d265, 0x3bd3_53fd_e5c1_ba7d, 0x8131_f31a_214b_d6bd, 0x2ab9_1587_555b_da62,
+    0xaf25_b0a8_4cee_9730, 0x025a_8430_e886_4b8a, 0xc11b_5002_9f01_6732, 0x7a16_4e1b_9a80_f8f4,
+    0x14ae_933f_0dd0_d889, 0x5894_2322_1c35_da62, 0xd170_e545_8cf2_db4c, 0x5a28_26af_12b9_b4c6,
+    0x95fe_050a_0568_18bf, 0x327e_8971_5660_faa9, 0xc3e8_e3cd_06a0_5073, 0x2793_3f4c_7445_a49a,
+    0x2873_51b9_8efc_099f, 0x6765_c6f4_7dfd_2538, 0xca34_8d3d_fb0a_9265, 0x680e_9103_21e5_8727,
+    0x5a13_fbe9_c476_ff09, 0x6e9e_3945_7b5c_c172, 0x5ddb_dcf9_102b_4494, 0x7f9d_0cbf_6355_3e2b,
+    0x7f91_82c3_a447_d6ba, 0xd500_14d1_4b27_29b7, 0xe33c_f11c_b864_a087, 0x154a_7e73_eb1b_55f3,
+    0xa212_bc44_08a5_bb33, 0x8d50_48c3_c75e_ed02, 0xdd1b_eb0c_5abf_ec44, 0x2945_ccf1_46e2_06eb,
+    0xbcbb_dbf1_812a_8285, 0x270e_0807_d0bd_d1fc, 0xb41b_670b_1bbd_a72d, 0x43aa_be69_6b3b_b69a,
+    0x4998_06b6_7b7d_8ca4, 0x575b_e284_27d2_2739, 0xbb08_5ce7_2045_53b9, 0x38b6_4c41_ae41_7884,
+    0x3a0c_eeeb_7715_7131, 0x9b27_1589_00c8_af88, 0x8065_b668_da59_a736, 0x51e5_7bb6_a2cc_38bd,
+    0x85ac_3267_02ea_4b71, 0xbe70_e003_41a1_bb01, 0x53e4_a24b_083b_c144, 0x10b8_e91a_9f0d_61e3,
+    0xba6f_2c9a_aa32_21b1, 0x6ca0_2153_3bba_23a7, 0x9dea_764f_9219_2c3a, 0x1d6e_dd5d_2e53_17e0,
+    0x6b1a_5cd0_944e_a3bf, 0x7470_353a_b39d_c0d2, 0x71b2_5282_2854_2e49, 0x461b_ea69_283c_927e,
+    0xf183_6dc8_01b8_b3a2, 0xb303_5f47_053e_a49a, 0x529c_41ba_5877_adf3, 0x7a9f_bb1c_6a0f_90a7,
+    0xe2a7_5ded_f392_34d9, 0x963d_7680_e1b5_58f9, 0x2c27_41ac_6e3c_23fb, 0x3a90_24a1_320e_01c3,
+    0x59b7_5966_04dd_3e8f, 0x6cb3_0377_e288_702c, 0xb133_9c66_5ed9_c323, 0x0915_e760_61bc_e52f,
+    0xe7c1_f5d9_c9a2_911a, 0xb8a3_7178_8bcc_a7d7, 0x6364_1219_0eb6_2a32, 0x2690_7c5c_2ecc_4e95,
+]

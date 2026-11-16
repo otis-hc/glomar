@@ -14,18 +14,18 @@ default-members = [".", "glomar-rustls", "glomar-ssh", "glomar-pgp"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "0BSD OR Apache-2.0"
 authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 
 [workspace.dependencies]
 bytes = "1"
+deflate-turbo = "0.1"
 futures-core = { version = "0.3", default-features = false }
 getrandom = { version = "0.4", default-features = false }
-glomar = { path = ".", version = "0.3" }
-miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+glomar = { path = ".", version = "0.4" }
 rand = "0.10"
 # Exact: `hpke` uses `rustls::internal`, which has no semver guarantee.
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
@@ -55,6 +55,7 @@ unused_lifetimes = "deny"
 meta_variable_misuse = "deny"
 unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(fuzzing)',
+    'cfg(kani)',
     'cfg(glomar_audit)',
     'cfg(glomar_static_dispatch)',
     'cfg(glomar_rng, values("os", "drbg"))',
@@ -108,6 +109,12 @@ broken_intra_doc_links = "deny"
 lto = "fat"
 codegen-units = 1
 
+# Tests in scripts/check.sh: optimised, but with every debug check kept.
+[profile.checked]
+inherits = "dev"
+opt-level = 2
+debug = "line-tables-only"
+
 # No LTO: each crate's panic paths must be dead without cross-crate inlining.
 [profile.audit]
 inherits = "release"
@@ -122,7 +129,7 @@ panic = "abort"
 
 [package]
 name = "glomar"
-description = "Constant-time cryptography in pure Rust, with the ring and aws-lc-rs APIs"
+description = "Pure-Rust, constant-time cryptography with the ring and aws-lc-rs APIs: no C, no_std, no alloc, post-quantum (ML-KEM, ML-DSA, SLH-DSA, HPKE)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -130,8 +137,8 @@ license.workspace = true
 authors.workspace = true
 documentation = "https://docs.rs/glomar"
 readme = "README.md"
-keywords = ["crypto", "aes", "post-quantum", "constant-time", "tls"]
-categories = ["cryptography", "no-std"]
+keywords = ["crypto", "ring", "aws-lc-rs", "post-quantum", "constant-time"]
+categories = ["cryptography", "no-std", "no-std::no-alloc", "wasm", "embedded"]
 include = ["/src", "/vendor", "/LICENSE-*", "/README.md", "/SECURITY.md"]
 
 [lints]
@@ -176,6 +183,8 @@ sha3 = "0.12"
 shake = "0.1"
 x25519-dalek = "3"
 # Benches
+ascon-aead = "0.6"
+ascon-hash = "0.4"
 criterion = "0.8"
 k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 md-5 = "0.11"
@@ -184,17 +193,27 @@ p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 p521 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 # Benches, unaudited
+# libaegis (C, by the AEGIS draft's author) through `cc`.
+aegis = "0.9"
+blowfish = "0.10"
 bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "getrandom", "sha256"] }
 bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "getrandom", "sha384"] }
 camellia = "0.2"
+cast5 = "0.12"
+des = "0.9"
 dsa = { version = "0.7", features = ["hazmat"] }
 ecdsa = { version = "0.17", features = ["algorithm", "getrandom"] }
+# Curve448 (dignifiedquire's ed448-goldilocks fork, used by rPGP).
 ed448-goldilocks = "=0.14.0-pre.15"
 elliptic-curve = { version = "0.14", features = ["ecdh"] }
+idea = "0.6"
 ml-dsa = "0.1"
 ml-kem = { version = "0.3", features = ["getrandom"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 slh-dsa = "=0.2.0-rc.5"
+sm2 = { version = "0.14", features = ["dsa", "pke"] }
+sm3 = "0.5"
+sm4 = "0.6"
 # Also NTRU Prime's oracle in its tests.
 sntrup-kem = "=0.1.0-rc.0"
 threefish = { version = "0.6", default-features = false }
@@ -203,6 +222,8 @@ x448 = "=0.14.0-pre.12"
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
 aws-lc-rs = "1"
+# Unpublished (`publish = false`); benches only, pinned to a reviewed commit.
+verified-garbage = { git = "https://github.com/pyca/verified-garbage", rev = "8c40366170ac15936f7ad3cac6956c559e80ceec" }
 
 [[bench]]
 name = "aes"
@@ -210,6 +231,14 @@ harness = false
 
 [[bench]]
 name = "aes_extended"
+harness = false
+
+[[bench]]
+name = "aegis"
+harness = false
+
+[[bench]]
+name = "ascon"
 harness = false
 
 [[bench]]
@@ -269,6 +298,10 @@ name = "ntruprime"
 harness = false
 
 [[bench]]
+name = "hqc"
+harness = false
+
+[[bench]]
 name = "mldsa"
 harness = false
 
@@ -281,7 +314,19 @@ name = "brainpool"
 harness = false
 
 [[bench]]
+name = "sm"
+harness = false
+
+[[bench]]
 name = "legacy"
+harness = false
+
+[[bench]]
+name = "mac"
+harness = false
+
+[[bench]]
+name = "dhe"
 harness = false
 
 [[bench]]

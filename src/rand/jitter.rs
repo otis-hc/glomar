@@ -56,13 +56,10 @@ pub(crate) const ACCESSES: usize = 1 << 14;
 static MEMORY: [AtomicU8; MEMORY_LEN] = [const { AtomicU8::new(0) }; MEMORY_LEN];
 
 /// Whether this target has a cycle counter, and so this source.
-pub(crate) const AVAILABLE: bool = cfg!(all(
-    any(
-        target_arch = "x86_64",
-        target_arch = "x86",
-        target_arch = "aarch64"
-    ),
-    not(miri)
+pub(crate) const AVAILABLE: bool = cfg!(any(
+    target_arch = "x86_64",
+    target_arch = "x86",
+    target_arch = "aarch64"
 ));
 
 /// Fills `out` with 512 bits of full entropy.
@@ -77,7 +74,7 @@ pub(crate) fn entropy(out: &mut [u8; OUTPUT_LEN]) -> Result<(), Unspecified> {
     }
     let mut health = Health::new();
     let mut conditioner = digest::Context::new(&digest::SHA512);
-    let mut walk = Walk::new();
+    let mut walk = Walk::new(counter());
     for _ in 0..SAMPLES {
         let sample = walk.sample(ACCESSES);
         health.test(sample)?;
@@ -98,7 +95,7 @@ pub(crate) fn samples(out: &mut [u64], accesses: usize) -> bool {
     if !AVAILABLE {
         return false;
     }
-    let mut walk = Walk::new();
+    let mut walk = Walk::new(counter());
     for sample in out {
         *sample = walk.sample(accesses);
     }
@@ -123,8 +120,8 @@ struct Walk {
 }
 
 impl Walk {
-    fn new() -> Self {
-        let previous = counter();
+    /// Starts from `previous`, a counter reading.
+    const fn new(previous: u64) -> Self {
         Self {
             previous,
             state: previous | 1,
@@ -204,45 +201,13 @@ const fn reached(count: u32, cutoff: u32) -> u8 {
     low
 }
 
-/// The cycle counter; 0 without one.
-#[cfg(all(target_arch = "x86_64", not(miri)))]
-pub(crate) fn counter() -> u64 {
-    #[allow(unsafe_code, reason = "_rdtsc is an unsafe intrinsic")]
-    // SAFETY: RDTSC exists on every x86 CPU Rust targets and touches no memory.
-    let tsc = unsafe { core::arch::x86_64::_rdtsc() };
-    tsc
-}
+/// The cycle counter: the time-stamp counter on x86, the virtual counter
+/// on `AArch64` (24 MHz on Apple M1, 1 GHz from Armv8.6, so fewer bits of
+/// jitter per sample on the former); 0 without one.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"))]
+pub(crate) use crate::platform::asm::counter;
 
-#[cfg(all(target_arch = "x86", not(miri)))]
-pub(crate) fn counter() -> u64 {
-    #[allow(unsafe_code, reason = "_rdtsc is an unsafe intrinsic")]
-    // SAFETY: RDTSC exists on every x86 CPU Rust targets and touches no memory.
-    let tsc = unsafe { core::arch::x86::_rdtsc() };
-    tsc
-}
-
-/// The virtual counter: readable at EL0 on Linux, Windows and Apple
-/// platforms. Its frequency varies widely (24 MHz on Apple M1, 1 GHz from
-/// Armv8.6), so its samples carry less jitter there.
-#[cfg(all(target_arch = "aarch64", not(miri)))]
-pub(crate) fn counter() -> u64 {
-    let value: u64;
-    #[allow(unsafe_code, reason = "no intrinsic reads CNTVCT_EL0")]
-    // SAFETY: reads a system register; no memory or stack access.
-    unsafe {
-        core::arch::asm!(
-            "mrs {}, cntvct_el0",
-            out(reg) value,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    value
-}
-
-#[cfg(any(
-    miri,
-    not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"))
-))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))]
 pub(crate) const fn counter() -> u64 {
     0
 }

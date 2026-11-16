@@ -4,7 +4,7 @@ use glomar::agreement;
 use glomar::rand::SystemRandom;
 use rustls::crypto::{ActiveKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
-use rustls::{Error, NamedGroup, PeerMisbehaved};
+use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
 
 /// Ephemeral X25519 (RFC 7748).
 pub static X25519: &dyn SupportedKxGroup = &X25519_GROUP;
@@ -28,15 +28,81 @@ pub(crate) static SECP384R1_GROUP: KxGroup =
 pub static SECP521R1: &dyn SupportedKxGroup =
     &KxGroup::new(NamedGroup::secp521r1, &agreement::ECDH_P521);
 
+/// Ephemeral ECDH on brainpoolP256r1, TLS 1.3 only (RFC 8734).
+pub static BRAINPOOLP256R1TLS13: &dyn SupportedKxGroup = &KxGroup::new(
+    NamedGroup::Unknown(0x001f),
+    &agreement::ECDH_BRAINPOOLP256R1,
+)
+.only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on brainpoolP384r1, TLS 1.3 only (RFC 8734).
+pub static BRAINPOOLP384R1TLS13: &dyn SupportedKxGroup = &KxGroup::new(
+    NamedGroup::Unknown(0x0020),
+    &agreement::ECDH_BRAINPOOLP384R1,
+)
+.only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on brainpoolP512r1, TLS 1.3 only (RFC 8734).
+pub static BRAINPOOLP512R1TLS13: &dyn SupportedKxGroup = &KxGroup::new(
+    NamedGroup::Unknown(0x0021),
+    &agreement::ECDH_BRAINPOOLP512R1,
+)
+.only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on brainpoolP256r1, TLS 1.2 only (RFC 7027).
+pub static BRAINPOOLP256R1: &dyn SupportedKxGroup = &KxGroup::new(
+    NamedGroup::Unknown(0x001a),
+    &agreement::ECDH_BRAINPOOLP256R1,
+)
+.only(ProtocolVersion::TLSv1_2);
+
+/// Ephemeral ECDH on brainpoolP384r1, TLS 1.2 only (RFC 7027).
+pub static BRAINPOOLP384R1: &dyn SupportedKxGroup = &KxGroup::new(
+    NamedGroup::Unknown(0x001b),
+    &agreement::ECDH_BRAINPOOLP384R1,
+)
+.only(ProtocolVersion::TLSv1_2);
+
+/// Ephemeral ECDH on brainpoolP512r1, TLS 1.2 only (RFC 7027).
+pub static BRAINPOOLP512R1: &dyn SupportedKxGroup = &KxGroup::new(
+    NamedGroup::Unknown(0x001c),
+    &agreement::ECDH_BRAINPOOLP512R1,
+)
+.only(ProtocolVersion::TLSv1_2);
+
+/// Ephemeral ECDH on SM2's curve, TLS 1.3 only (RFC 8998).
+pub static CURVESM2: &dyn SupportedKxGroup = &CURVESM2_GROUP;
+pub(crate) static CURVESM2_GROUP: KxGroup =
+    KxGroup::new(NamedGroup::Unknown(0x0029), &agreement::ECDH_SM2).only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on secp256k1, TLS 1.2 only: RFC 8422 deprecates it and
+/// TLS 1.3 never defined it.
+pub static SECP256K1: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0016), &agreement::ECDH_P256K1)
+        .only(ProtocolVersion::TLSv1_2);
+
 #[derive(Clone, Copy)]
 pub(crate) struct KxGroup {
     name: NamedGroup,
     alg: &'static agreement::Algorithm,
+    /// The one version whose registry has this code point, if not both.
+    only: Option<ProtocolVersion>,
 }
 
 impl KxGroup {
     const fn new(name: NamedGroup, alg: &'static agreement::Algorithm) -> Self {
-        Self { name, alg }
+        Self {
+            name,
+            alg,
+            only: None,
+        }
+    }
+
+    const fn only(self, version: ProtocolVersion) -> Self {
+        Self {
+            only: Some(version),
+            ..self
+        }
     }
 
     /// The length of a key share, ours or the peer's.
@@ -77,6 +143,10 @@ impl SupportedKxGroup for KxGroup {
 
     fn name(&self) -> NamedGroup {
         self.name
+    }
+
+    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
+        self.only.is_none_or(|only| only == version)
     }
 }
 

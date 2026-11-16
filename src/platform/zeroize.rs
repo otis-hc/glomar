@@ -1,10 +1,35 @@
-//! Best-effort wiping of secrets (see SECURITY.md: copies in registers are
-//! not wiped, and dead stack is [`super::stack`]'s). The stores are kept by
-//! [`super::barrier`].
+//! Wiping secrets (see SECURITY.md: copies in registers and dead stack are
+//! [`super::stack`]'s).
 
 use core::ops::{Deref, DerefMut};
 
-pub(crate) use super::barrier::overwrite;
+/// Zeroes `bytes` (a `memset`, or `memory.fill` on WebAssembly), then keeps
+/// the stores with [`asm::retain`](super::asm::retain).
+pub(crate) fn zero(bytes: &mut [u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    bytes.fill(0);
+    super::asm::retain(bytes.as_ptr());
+}
+
+/// Overwrites `target` with `value` in a way the optimiser may not remove:
+/// one volatile store of the whole value (vector stores for arrays), on
+/// every target. An ordinary store plus the asm barrier would free LLVM to
+/// reschedule the SIMD kernels around it, onto instructions asm-audit has
+/// not checked.
+pub(crate) fn overwrite<T: Copy>(target: &mut T, value: T) {
+    #[allow(
+        unsafe_code,
+        reason = "volatile writes keep the compiler from eliding the wipe"
+    )]
+    // SAFETY: `target` is a valid, aligned, exclusive reference, and `T: Copy`
+    // has no destructor to skip.
+    unsafe {
+        core::ptr::write_volatile(target, value);
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
 
 pub(crate) trait Zeroize {
     fn zeroize(&mut self);
@@ -12,13 +37,13 @@ pub(crate) trait Zeroize {
 
 impl Zeroize for [u8] {
     fn zeroize(&mut self) {
-        super::barrier::zero(self);
+        zero(self);
     }
 }
 
 impl<const N: usize> Zeroize for [u8; N] {
     fn zeroize(&mut self) {
-        super::barrier::zero(self);
+        zero(self);
     }
 }
 
@@ -65,5 +90,40 @@ impl<T: Zeroize> Deref for Zeroizing<T> {
 impl<T: Zeroize> DerefMut for Zeroizing<T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `zero` clears every byte of any slice of a buffer, and no other.
+    #[kani::proof]
+    fn zero_clears_exactly_its_slice() {
+        let before: [u8; 8] = kani::any();
+        let (from, to): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(from <= to && to <= 8);
+        let mut buf = before;
+        if let Some(slice) = buf.get_mut(from..to) {
+            zero(slice);
+        }
+        for (i, (byte, old)) in buf.iter().zip(before).enumerate() {
+            assert!(*byte == if (from..to).contains(&i) { 0 } else { old });
+        }
+    }
+
+    #[kani::proof]
+    fn overwrite_writes_exactly_its_value() {
+        let (mut target, value): ([u64; 4], [u64; 4]) = (kani::any(), kani::any());
+        overwrite(&mut target, value);
+        assert!(target == value);
+    }
+
+    /// A `None` too, whose payload a move fills with stale stack.
+    #[kani::proof]
+    fn option_zeroizes_to_zeros() {
+        let mut value: Option<[u8; 8]> = kani::any();
+        value.zeroize();
+        assert!(value == Some([0; 8]));
     }
 }

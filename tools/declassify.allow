@@ -1,49 +1,84 @@
 # Every value derived from secrets that glomar makes public on purpose
-# (`platform::ct::declassify` or `Choice::declassify`), counted per file and
-# checked by scripts/ct.sh. A changed count fails until the new site is
-# reviewed here and, for a new kind, in SECURITY.md.
-#   <file> <call sites> <what becomes public, and why that's safe>
+# (`platform::ct::declassify` or `Choice::declassify`), per enclosing function
+# (tools/declassify-sites.py). scripts/ct.sh fails on any change until the new
+# site is reviewed here and, for a new kind, in SECURITY.md.
+#   <file> <fn> <call sites> <ct|-> <what becomes public, and why that's safe>
+# `ct`: tools/ct-audit's debug build runs the function's sites, and ct.sh
+# fails if that set changes; `-`: outside the audit, reviewed only.
 
 # Verdicts the caller gets anyway, as `Ok` or `Err`.
-src/aead/mod.rs 1 open: whether the tag matched
-src/aead/chacha20_poly1305_openssh.rs 1 open: whether the tag matched
-src/cmac.rs 1 verify: whether the tag matched
-src/constant_time.rs 1 verify_slices_are_equal: whether the slices matched
-src/gmac.rs 1 verify: whether the tag matched
-src/hmac.rs 1 verify: whether the tag matched
-src/kmac.rs 1 verify: whether the tag matched
-src/blake2.rs 1 verify: whether the tag matched
-src/poly1305/mod.rs 1 verify: whether the tag matched
-src/siphash.rs 1 verify: whether the tag matched
-src/curve25519/elligator2.rs 1 inverse: whether the key has a representative (`None`), which key generation retries on
-src/pbkdf2.rs 1 verify: whether the derived key matched
-src/argon2.rs 1 verify: whether the derived key matched
-src/key_wrap.rs 2 unwrap, unwrap_with_padding: whether the integrity check passed
-src/cipher/mod.rs 1 PKCS#7 and ISO 10126 unpadding: whether the padding was valid (padding oracle: the caller must authenticate first)
-src/cipher/streaming.rs 2 streaming PKCS#7 unpadding: as src/cipher/mod.rs, then the unpadded length, which the caller gets with the plaintext
-src/modes/xts.rs 1 XTS key setup: whether the two halves are equal, which is rejected
-src/rsa/encryption.rs 1 OAEP decryption: whether the padding was valid (PKCS#1 v1.5 uses implicit rejection instead)
-src/signature/pqdsa.rs 2 key import: whether the private key matches the one its seed expands to
-src/field.rs 1 field and scalar decoding: whether the encoding was canonical
-src/weierstrass/mod.rs 5 private keys and ECDH: whether a scalar is zero or out of range, and whether a result is the identity (rejected, or unreachable for valid keys)
-src/rsa/crt.rs 3 CRT components check on import: only the verdict
-src/rsa/mod.rs 1 RSAVP1: whether the signature is below n; the signature is public
-src/rand/jitter.rs 1 jitter health tests: whether a raw sample failed the repetition count or adaptive proportion test, which fails the call (the counts and samples stay secret)
+src/aead/chacha20_poly1305_openssh.rs open_in_place 1 - whether the tag matched
+src/aead/mod.rs open 1 - whether the tag matched
+src/argon2.rs verify 1 - whether the derived key matched
+src/blake2.rs verify_unscrubbed 1 - whether the tag matched
+src/cipher/mod.rs decrypt 1 ct PKCS#7 and ISO 10126 unpadding: whether the padding was valid (padding oracle: the caller must authenticate first)
+src/cipher/streaming.rs finish 2 ct streaming PKCS#7 unpadding: as src/cipher/mod.rs, then the unpadded length, which the caller gets with the plaintext
+src/cmac.rs check 1 - whether the tag matched
+src/constant_time.rs verify_slices_are_equal 1 - whether the slices matched
+src/curve25519/elligator2.rs inverse 1 - whether the key has a representative (`None`), which key generation retries on
+src/des.rs rejected 1 ct DES and TDEA key setup: whether a key is weak or semi-weak or two keys are equal (leaving single DES or 2TDEA), one verdict, which is rejected
+src/dhe.rs from_private_key 1 ct whether x is in [1, (p - 1) / 2), which is rejected
+src/dhe.rs generate 1 - whether the random exponent is zero, which is redrawn
+src/elgamal.rs decrypt 2 ct whether c2 is zero (rejected); the message's length, which the caller gets with it
+src/elgamal.rs from_components 1 - whether x gives y, which is rejected
+src/elgamal.rs is_exponent 1 - whether x or a random exponent is 0 or p - 1: rejected on import, redrawn in encryption
+src/ffc.rs element 1 ct DSA and ElGamal decoding: whether a value is below p, which is rejected (or, for a random exponent, redrawn)
+src/field.rs from_be 1 - field and scalar decoding: whether the encoding was canonical
+src/gmac.rs verify 1 - whether the tag matched
+src/hmac.rs verify 1 - whether the tag matched
+src/key_wrap.rs unwrap 1 - whether the integrity check passed
+src/key_wrap.rs unwrap_with_padding 1 - whether the integrity check passed
+src/kmac.rs verify_unscrubbed 1 - whether the tag matched
+src/modes/xts.rs new 1 - XTS key setup: whether the two halves are equal, which is rejected
+src/pbkdf2.rs verify 1 - whether the derived key matched
+src/poly1305/mod.rs check 1 - whether the tag matched
+src/rand/jitter.rs test 1 ct whether a raw sample failed the repetition count or adaptive proportion test, which fails the call (the counts and samples stay secret)
+src/rsa/crt.rs check 3 - CRT components check on import: only the verdict
+src/rsa/encryption.rs decrypt 1 - OAEP decryption: whether the padding was valid (PKCS#1 v1.5 uses implicit rejection instead)
+src/rsa/keypair.rs ciphertext_in_range 1 - whether the ciphertext is in (1, n - 1), which is rejected
+src/rsa/keypair.rs without_trial 1 - import's components check: whether p * q = n and d is in range
+src/rsa/mod.rs rsavp1 1 - whether the signature is below n; the signature is public
+src/signature/pqdsa.rs from_ml_dsa_private_key 1 - whether the private key matches the one its seed expands to
+src/signature/pqdsa.rs from_raw_private_key 1 - whether the private key matches the one its seed expands to
+src/siphash.rs verify 1 - whether the tag matched
+src/tls_cbc.rs check 2 ct TLS CBC record open: whether padding and MAC both passed (one combined verdict, Lucky13-safe), then the plaintext length, which the caller gets with the record
+src/umac.rs verify 1 ct whether the tag matched
+src/weierstrass/mod.rs ecdh 1 - whether the shared point is the identity (unreachable for valid keys: prime order, d in [1, n - 1])
+src/weierstrass/mod.rs in_range 1 - private-key import: whether the scalar is zero, which is rejected
+src/weierstrass/mod.rs public_key 1 ct whether the scalar was valid and the public point is not the identity, which is rejected
+src/weierstrass/sm2/dsa.rs usable 1 - SM2 private key import: whether d is in [1, n - 2], which is rejected
+src/weierstrass/sm2/pke.rs decrypt_with 1 ct whether C1 and C3 checked out
 
 # Rejection sampling: whether a random draw was discarded, independent of the one kept.
-src/weierstrass/ecdsa.rs 5 signing: whether a nonce or (r, s) is zero and is redrawn; verification, on public values only
-src/rsa/keygen.rs 6 prime and d generation: whether a candidate was discarded (size, distance, Miller-Rabin)
-src/rsa/keypair.rs 6 blinding draws and the components check; the result check on the private operation (fault attacks)
-src/ffc.rs 1 DSA and ElGamal decoding: whether a value is below p, which is rejected (or, for a random exponent, redrawn)
-src/signature/dsa.rs 6 parameters: whether q divides p - 1 (public); private keys and signing: whether x or a nonce is in [1, q - 1] and whether (r, s) is zero, redrawn; verification, on public values only
-src/elgamal.rs 4 key import: whether x is in [1, p - 2] and gives y (rejected); encryption: whether a random exponent is 0 or p - 1, redrawn; decryption: the message's length, which the caller gets with it
-src/mldsa/mod.rs 5 rho and pk (public); whether a signing attempt was rejected; the hint h (in the signature); the key consistency verdict
-src/mldsa/poly.rs 2 RejBoundedPoly and SampleInBall: which SHAKE bytes were rejected
-src/ntruprime/mod.rs 1 Streamlined NTRU Prime key generation: whether g was invertible mod 3, which is redrawn
+src/hqc/sample.rs fixed_weight_rejection 1 ct whether a fixed batch of candidates fell short of filling y and x (below 2^-200), which draws another
+src/mldsa/mod.rs keygen 2 ct rho (the public key carries it) and pk
+src/mldsa/mod.rs public_key 1 ct the key consistency verdict, which import rejects on
+src/mldsa/mod.rs sign 2 ct whether a signing attempt was rejected; the hint h, which the signature carries
+src/mldsa/poly.rs rej_bounded_polys 1 ct which SHAKE256 nibbles RejBoundedPoly discarded
+src/mldsa/poly.rs sample_in_ball 1 ct which SHAKE256 bytes SampleInBall rejected
+src/ntruprime/mod.rs streamlined_keygen 1 ct whether g was invertible mod 3, which is redrawn
+src/rsa/keygen.rs assemble 1 - whether d is too small, which starts again
+src/rsa/keygen.rs miller_rabin 3 - whether a Miller-Rabin round found a candidate composite
+src/rsa/keygen.rs prime 2 - whether a candidate is too small or too close to p, which is discarded
+src/rsa/keypair.rs blinding 2 - whether a blinding draw is out of range or not invertible, which is redrawn
+src/rsa/keypair.rs private 2 - whether the input is below n (rejected); the result check against the public operation (fault attacks)
+src/signature/dsa.rs new 1 ct parameters: whether q divides p - 1 (public)
+src/signature/dsa.rs scalar 1 - whether x is in [1, q - 1], which is rejected
+src/signature/dsa.rs sign_rs 2 ct whether a nonce is in [1, q - 1] and whether r or s is zero, redrawn
+src/signature/dsa.rs verify_rs 1 - verification, on public values only
+src/weierstrass/ecdsa.rs sign 2 - whether a nonce or (r, s) is zero, which is redrawn
+src/weierstrass/ecdsa.rs verify 2 - verification, on public values only
+src/weierstrass/mod.rs generate_scalar 1 - whether a random scalar is zero, which is redrawn
+src/weierstrass/point.rs public_is_zero 1 - verification's Jacobian additions, on public values only: whether two summands share an x-coordinate (doubled or cancelled)
+src/weierstrass/sm2/dsa.rs sign 3 ct whether a nonce candidate is out of range or gives r = 0, r + k = n or s = 0 (redrawn, as in ECDSA), and whether 16 draws all failed
+src/weierstrass/sm2/dsa.rs verify 3 - verification, on public values only
+src/weierstrass/sm2/pke.rs encrypt 1 - whether the KDF output was all zero, which is redrawn with a fresh k
 
 # Public by definition.
-src/mlkem/mod.rs 1 rho, which the encapsulation key carries
-src/slhdsa/mod.rs 6 the public root, R and each signature part (and so tree indices and chain lengths)
+src/mlkem/mod.rs pke_keygen 1 ct rho, which the encapsulation key carries
+src/slhdsa/mod.rs ht_sign 2 ct each layer's signature and root, which the next layer signs and the signature carries
+src/slhdsa/mod.rs keygen 1 ct the public root
+src/slhdsa/mod.rs sign 3 ct R, the FORS signature and its public key (and so tree indices and chain lengths)
 
 # Fuzz harness only (cfg(fuzzing)), never shipped.
-src/fuzzing.rs 1 whether a fuzzed scalar is valid
+src/fuzzing.rs on 1 - whether a fuzzed scalar is valid

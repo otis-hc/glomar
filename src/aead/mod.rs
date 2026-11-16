@@ -3,6 +3,8 @@
 //! | Algorithm | Standard | Key | Nonce | Tag |
 //! |---|---|---|---|---|
 //! | [`AES_128_GCM`], [`AES_192_GCM`], [`AES_256_GCM`] | SP 800-38D | 16, 24, 32 | 12 | 16 |
+//! | [`CAMELLIA_128_GCM`], [`CAMELLIA_256_GCM`] | SP 800-38D with Camellia (RFC 3713, RFC 6367) | 16, 32 | 12 | 16 |
+//! | [`SM4_GCM`], [`SM4_CCM`] | RFC 8998 §2.2: SP 800-38D and SP 800-38C with SM4 | 16 | 12 | 16 |
 //! | [`AES_128_GCM_SIV`], [`AES_256_GCM_SIV`] | RFC 8452 | 16, 32 | 12 | 16 |
 //! | [`AES_128_CCM`], [`AES_192_CCM`], [`AES_256_CCM`] | SP 800-38C, RFC 5116 | 16, 24, 32 | 12 | 16 |
 //! | [`AES_128_CCM_8`], [`AES_256_CCM_8`] | RFC 6655 | 16, 32 | 12 | 8 |
@@ -12,6 +14,16 @@
 //! | [`AES_128_EAX`], [`AES_192_EAX`], [`AES_256_EAX`] | Bellare, Rogaway and Wagner (FSE 2004) | 16, 24, 32 | 1–128 (16 recommended) | 16 |
 //! | [`CHACHA20_POLY1305`] | RFC 8439 | 32 | 12 | 16 |
 //! | [`XCHACHA20_POLY1305`] | draft-irtf-cfrg-xchacha-03 | 32 | 24 | 16 |
+//! | [`AEGIS_128L`], [`AEGIS_256`] | draft-irtf-cfrg-aegis-aead-18 | 16, 32 | 16, 32 | 16 |
+//! | [`ASCON_AEAD128`] and `_TAGLEN96`, `_TAGLEN64`, `_TAGLEN32` | SP 800-232 | 16 | 16 | 16, 12, 8, 4 |
+//! | [`ASCON_AEAD128_NONCE_MASKING`] and `_TAGLEN96`, `_TAGLEN64`, `_TAGLEN32` | SP 800-232 §4.2.2 | 32 | 16 | 16, 12, 8, 4 |
+//!
+//! Names follow each standard's registry, and those count differently.
+//! CCM's suffixes are bytes: `_8` is an 8-byte tag (RFC 6655), and `_13_4`
+//! a 13-byte nonce with a 4-byte tag, in the same style. OCB's and Ascon's
+//! `_TAGLEN` suffixes are bits: `_TAGLEN64` is an 8-byte tag (RFC 7253 §6,
+//! SP 800-232). Without a suffix, the tag is 16 bytes.
+//! [`Algorithm::tag_len`] is always in bytes.
 //!
 //! Lengths are in bytes. [`Algorithm::nonce_len`] is the recommended nonce
 //! length, which [`Nonce::assume_unique_for_key`] produces; other lengths
@@ -20,19 +32,23 @@
 //! Plaintext and associated data are bounded as each standard requires (GCM:
 //! `2^36 - 32` and `2^61 - 1` bytes; GCM-SIV: `2^36` each; OCB: `2^32 - 1`
 //! blocks each; CCM: the length field's range; (X)ChaCha20-Poly1305:
-//! `2^32 - 1` blocks of 64 bytes); longer inputs fail.
+//! `2^32 - 1` blocks of 64 bytes; AEGIS: `2^61 - 1` bytes each; Ascon:
+//! `2^54` bytes per key, nonces included); longer inputs fail.
 //!
 //! GCM-SIV and SIV resist nonce reuse: repeating a nonce reveals only
 //! whether two messages are equal. With the others it is catastrophic.
-//! XChaCha20-Poly1305's 24-byte nonces are long enough to pick at random.
+//! XChaCha20-Poly1305's 24-byte nonces are long enough to pick at random, as
+//! are AEGIS-256's 32-byte ones; AEGIS-128L's and Ascon-AEAD128's 16-byte
+//! nonces are, for up to `2^48` messages per key.
 //! Short tags make forgeries likelier (SP 800-38C Appendix B): 4- and 8-byte
 //! tags suit only protocols that bound the number of decryption failures.
 //!
-//! When authentication fails, the buffer is zeroed: unauthenticated
-//! plaintext is never released. Input refused before decrypting (a length,
-//! nonce or usage limit) is left as it was, for open as for seal; but an
-//! `open_within` from a nonzero offset refused for its tag's length or a
-//! usage limit has already moved the ciphertext to the front.
+//! When authentication fails, the plaintext area is zeroed (a trailing tag
+//! is left as it was): unauthenticated plaintext is never released. Input
+//! refused before decrypting (a length, nonce or usage limit) is left as it
+//! was, for open as for seal; but an `open_within` from a nonzero offset
+//! refused for its tag's length or a usage limit has already moved the
+//! ciphertext to the front.
 //!
 //! [`TlsRecordSealingKey`] and [`TlsRecordOpeningKey`] (TLS 1.2 and 1.3,
 //! AES-GCM) refuse a sequence number that doesn't increase.
@@ -43,15 +59,17 @@
 //! Every key enforces usage limits (draft-irtf-cfrg-aead-limits): it counts
 //! the data it seals and the forgeries it rejects, and stops at the point
 //! where an attacker's advantage could exceed `2^-57` (`2^-20` for 4-byte CCM
-//! tags, which cannot do better). Past the data limit every seal fails;
+//! tags, which cannot do better; 4-byte Ascon tags stop after one failed
+//! open, as SP 800-232 R5 asks). Past the data limit every seal fails;
 //! GCM, for example, allows `2^36` blocks (1 TiB) of seals per key. Past
 //! the forgery limit every open fails and seals still work. CCM, OCB, EAX,
-//! GCM-SIV and SIV, whose integrity bounds count both, also fail every open
+//! GCM-SIV, SIV and Ascon, whose integrity bounds count both, also fail every open
 //! once seals and failed opens together pass the data limit.
 //!
 //! Anyone who can inject messages can spend a key's opens, never its seals.
-//! A short tag's forgery limit is small: 64 failed opens for `AES_*_CCM_8`
-//! and `AES_*_OCB_TAGLEN64`, 2048 for 4-byte CCM tags; the data limit takes
+//! A short tag's forgery limit is small: 64 failed opens for `AES_*_CCM_8`,
+//! `AES_*_OCB_TAGLEN64` and `ASCON_*_TAGLEN64`, 2048 for 4-byte CCM tags,
+//! one for `ASCON_*_TAGLEN32`; the data limit takes
 //! about 128 GiB of forgeries for OCB and EAX, 256 GiB for CCM, 512 GiB for GCM-SIV
 //! and SIV. A protocol that drops bad messages and keeps its key must count
 //! them and rekey before then, or a spoofer can end its incoming traffic for
@@ -72,14 +90,17 @@
 //! ```
 
 use crate::aes::Aes;
+use crate::ascon;
 use crate::block::{BLOCK_LEN, Block};
+use crate::camellia::Camellia;
 use crate::error::Unspecified;
 use crate::hkdf;
-use crate::modes::{Aead, ccm, chacha20_poly1305, eax, gcm, gcm_siv, ocb, siv};
+use crate::modes::{Aead, aegis, ccm, chacha20_poly1305, eax, gcm, gcm_siv, ocb, siv};
 use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
+use crate::sm4::Sm4;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
 use limits::{Limits, Usage};
@@ -192,6 +213,9 @@ macro_rules! modes {
 
 modes! {
     Gcm => gcm::Key<Aes>,
+    CamelliaGcm => gcm::Key<Camellia>,
+    Sm4Gcm => gcm::Key<Sm4>,
+    Sm4Ccm => ccm::Key<Sm4>,
     GcmSiv => gcm_siv::Key,
     Ccm => ccm::Key<Aes>,
     Ocb => ocb::Key<Aes>,
@@ -199,15 +223,28 @@ modes! {
     Eax => eax::Key<Aes>,
     ChaCha20Poly1305 => chacha20_poly1305::Key<12>,
     XChaCha20Poly1305 => chacha20_poly1305::Key<24>,
+    Aegis128L => aegis::Key<16>,
+    Aegis256 => aegis::Key<32>,
+    AsconAead128 => ascon::aead::Key<16>,
+    AsconAead128NonceMasking => ascon::aead::Key<32>,
 }
 
 impl Id {
     /// [`scrubbed`] as deep as this mode's kernels go.
     fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
         match self {
-            Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv | Self::Eax => {
-                scrubbed::<{ stack::AES_OP }, _>(f)
-            }
+            Self::Gcm
+            | Self::CamelliaGcm
+            | Self::Sm4Gcm
+            | Self::Ccm
+            | Self::Sm4Ccm
+            | Self::Ocb
+            | Self::Siv
+            | Self::Eax => scrubbed::<{ stack::AES_OP }, _>(f),
+            Self::AsconAead128
+            | Self::AsconAead128NonceMasking
+            | Self::Aegis128L
+            | Self::Aegis256 => scrubbed::<{ stack::SMALL_OP }, _>(f),
             Self::GcmSiv | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => {
                 scrubbed::<{ stack::LARGE_OP }, _>(f)
             }
@@ -217,22 +254,27 @@ impl Id {
     /// The longest plaintext, in bytes, with a `nonce_len`-byte nonce.
     const fn max_input_len(self, nonce_len: usize) -> u64 {
         match self {
-            Self::Gcm => GCM_MAX,
+            Self::Gcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
-            Self::Ccm => ccm_max(nonce_len),
+            Self::Ccm | Self::Sm4Ccm => ccm_max(nonce_len),
             Self::Ocb => OCB_MAX,
             Self::Siv | Self::Eax => u64::MAX,
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => CHACHA_MAX,
+            Self::Aegis128L | Self::Aegis256 => AEGIS_MAX,
+            Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
         }
     }
 
     /// The longest associated data, in bytes.
     const fn max_aad_len(self) -> u64 {
         match self {
-            Self::Gcm => GCM_AAD_MAX,
+            Self::Gcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_AAD_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
             Self::Ocb => OCB_MAX,
+            Self::Aegis128L | Self::Aegis256 => AEGIS_MAX,
+            Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
             Self::Ccm
+            | Self::Sm4Ccm
             | Self::Siv
             | Self::Eax
             | Self::ChaCha20Poly1305
@@ -243,12 +285,14 @@ impl Id {
     /// The usage bounds with a `tag_len`-byte tag.
     const fn limits(self, tag_len: usize) -> Limits {
         match self {
-            Self::Gcm => limits::gcm(tag_len),
+            Self::Gcm | Self::CamelliaGcm | Self::Sm4Gcm => limits::gcm(tag_len),
             Self::GcmSiv | Self::Siv => limits::misuse_resistant(tag_len),
-            Self::Ccm => limits::ccm(tag_len),
+            Self::Ccm | Self::Sm4Ccm => limits::ccm(tag_len),
             Self::Ocb => limits::ocb(tag_len),
             Self::Eax => limits::eax(tag_len),
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => limits::chacha20_poly1305(tag_len),
+            Self::Aegis128L | Self::Aegis256 => limits::aegis(tag_len),
+            Self::AsconAead128 | Self::AsconAead128NonceMasking => limits::ascon(tag_len),
         }
     }
 }
@@ -307,6 +351,13 @@ const OCB_MAX: u64 = ((1 << ocb::L_COUNT) - 1) * 16;
 /// blocks of 64 bytes.
 const CHACHA_MAX: u64 = ((1 << 32) - 1) * 64;
 
+/// draft-irtf-cfrg-aegis-aead-18 §3, §4: `P_MAX` and `A_MAX` are `2^61 - 1`
+/// bytes.
+const AEGIS_MAX: u64 = (1 << 61) - 1;
+
+/// SP 800-232 R6: `2^54` bytes per key, its 16-byte nonce included.
+const ASCON_MAX: u64 = (1 << 54) - 16;
+
 /// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1).
 const fn ccm_max(nonce_len: usize) -> u64 {
     (1u64 << 15usize.wrapping_sub(nonce_len).wrapping_mul(8)).wrapping_sub(1)
@@ -353,6 +404,19 @@ algorithms! {
     AES_192_GCM: Gcm, key 24, nonce 12, tag 16;
     /// AES-256 in GCM (SP 800-38D).
     AES_256_GCM: Gcm, key 32, nonce 12, tag 16;
+    /// Camellia-128 in GCM, as in TLS's `CAMELLIA_128_GCM` suites (RFC
+    /// 6367), for legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_128_GCM: CamelliaGcm, key 16, nonce 12, tag 16;
+    /// Camellia-256 in GCM, as in TLS's `CAMELLIA_256_GCM` suites (RFC
+    /// 6367), for legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_256_GCM: CamelliaGcm, key 32, nonce 12, tag 16;
+    /// `AEAD_SM4_GCM` (RFC 8998 §2.2.1): SM4 in GCM, as in TLS 1.3's
+    /// `TLS_SM4_GCM_SM3`. Not in `ring` or `aws-lc-rs`.
+    SM4_GCM: Sm4Gcm, key 16, nonce 12, tag 16;
+    /// `AEAD_SM4_CCM` (RFC 8998 §2.2.2): SM4 in CCM with RFC 5116's nonce and
+    /// tag sizes, as in TLS 1.3's `TLS_SM4_CCM_SM3`. Plaintexts up to
+    /// `2^24 - 1` bytes. Not in `ring` or `aws-lc-rs`.
+    SM4_CCM: Sm4Ccm, key 16, nonce 12, tag 16;
     /// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
     AES_128_GCM_SIV: GcmSiv, key 16, nonce 12, tag 16;
     /// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.
@@ -417,6 +481,45 @@ algorithms! {
     /// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 §2), with 24-byte
     /// nonces safe to pick at random. Not in `ring` or `aws-lc-rs`.
     XCHACHA20_POLY1305: XChaCha20Poly1305, key 32, nonce 24, tag 16;
+    /// AEGIS-128L (draft-irtf-cfrg-aegis-aead-18 §3) with a 128-bit tag.
+    /// Commits to the key, but not fully to the associated data (§10.1.2).
+    /// Not in `ring` or `aws-lc-rs`.
+    AEGIS_128L: Aegis128L, key 16, nonce 16, tag 16;
+    /// AEGIS-256 (draft-irtf-cfrg-aegis-aead-18 §4) with a 128-bit tag, and
+    /// a 32-byte nonce safe to pick at random. Not in `ring` or `aws-lc-rs`.
+    AEGIS_256: Aegis256, key 32, nonce 32, tag 16;
+    /// Ascon-AEAD128 (NIST SP 800-232 §4) with its full 128-bit tag, for
+    /// constrained devices. Not in `ring` or `aws-lc-rs`.
+    ASCON_AEAD128: AsconAead128, key 16, nonce 16, tag 16;
+    /// [`ASCON_AEAD128`] with its tag cut to 96 bits (§4.2.1). A key takes
+    /// `2^38` failed opens.
+    ASCON_AEAD128_TAGLEN96: AsconAead128, key 16, nonce 16, tag 12;
+    /// [`ASCON_AEAD128`] with its tag cut to 64 bits (§4.2.1). A key takes
+    /// 64 failed opens.
+    ASCON_AEAD128_TAGLEN64: AsconAead128, key 16, nonce 16, tag 8;
+    /// [`ASCON_AEAD128`] with its tag cut to 32 bits (§4.2.1).
+    ///
+    /// # Security
+    ///
+    /// One guess forges with probability `2^-32`, so SP 800-232 R4 allows it
+    /// only after a risk analysis, and R5 one failed open per key: the
+    /// first forgery stops every later open under the key.
+    ASCON_AEAD128_TAGLEN32: AsconAead128, key 16, nonce 16, tag 4;
+    /// Ascon-AEAD128 with nonce masking (SP 800-232 §4.2.2). Not in `ring`
+    /// or `aws-lc-rs`.
+    ///
+    /// A 32-byte key `K1 || K2` encrypts under `K1` with nonce `N ⊕ K2`,
+    /// keeping 128-bit security across many keys (§4.4.2). It gives up
+    /// context commitment and related-key security: `(K1 || K2, N)` and
+    /// `(K1 || K2', N')` with `N ⊕ K2 = N' ⊕ K2'` encrypt alike.
+    ASCON_AEAD128_NONCE_MASKING: AsconAead128NonceMasking, key 32, nonce 16, tag 16;
+    /// [`ASCON_AEAD128_NONCE_MASKING`] with its tag cut to 96 bits.
+    ASCON_AEAD128_NONCE_MASKING_TAGLEN96: AsconAead128NonceMasking, key 32, nonce 16, tag 12;
+    /// [`ASCON_AEAD128_NONCE_MASKING`] with its tag cut to 64 bits.
+    ASCON_AEAD128_NONCE_MASKING_TAGLEN64: AsconAead128NonceMasking, key 32, nonce 16, tag 8;
+    /// [`ASCON_AEAD128_NONCE_MASKING`] with its tag cut to 32 bits: see
+    /// [`ASCON_AEAD128_TAGLEN32`]'s warning.
+    ASCON_AEAD128_NONCE_MASKING_TAGLEN32: AsconAead128NonceMasking, key 32, nonce 16, tag 4;
 }
 
 /// A nonce for a single seal or open, of up to [`MAX_NONCE_LEN`] bytes.
@@ -936,7 +1039,8 @@ impl LessSafeKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails; `in_out` is then zeroed.
+    /// [`Unspecified`] if authentication fails; `in_out` but the tag is
+    /// then zeroed.
     pub fn open_in_place<'in_out, A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,

@@ -65,14 +65,17 @@ impl PubKeyInner {
                 "v2 and v3 keys carry a validity period"
             );
         }
-        if version != KeyVersion::V4 {
+        // RFC 9580 §5.5.5.5, §5.5.5.6; LibrePGP's v5 keys still use them.
+        if version == KeyVersion::V6 {
             ensure!(
                 !matches!(
                     public_params,
-                    P::ECDH(EcdhPublicParams::Curve25519Legacy { .. }) | P::EdDSALegacy(_)
+                    P::ECDH(
+                        EcdhPublicParams::Curve25519Legacy { .. }
+                            | EcdhPublicParams::Curve448Legacy { .. }
+                    ) | P::EdDSALegacy(_)
                 ),
-                "the legacy Curve25519 formats are illegal for key version {}",
-                u8::from(version)
+                "the legacy EdDSA and ECDH formats are illegal for v6 keys"
             );
         }
         if !matches!(version, KeyVersion::V4 | KeyVersion::V6) {

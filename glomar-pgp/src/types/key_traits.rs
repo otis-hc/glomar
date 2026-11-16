@@ -204,6 +204,16 @@ pub(crate) fn verify(
             };
             ed25519::verify(key, hash, hashed, &[pad(r)?, pad(s)?].concat())
         }
+        PublicParams::EdDSALegacy(EddsaLegacyPublicParams::Ed448 { key }) => {
+            let [r, s] = sig.mpis()? else {
+                bail!("an EdDSA signature has two MPIs")
+            };
+            let pad = |m: &crate::types::Mpi| {
+                crate::util::left_pad(m.as_bytes(), ed448::KEY_LEN)
+                    .ok_or_else(|| format_err!("EdDSA signature value too long"))
+            };
+            ed448::verify(key, hash, hashed, &[pad(r)?, pad(s)?].concat())
+        }
         PublicParams::Ed25519(p) => ed25519::verify(&p.key, hash, hashed, sig.native()?),
         PublicParams::Ed448(p) => ed448::verify(&p.key, hash, hashed, sig.native()?),
         PublicParams::MlDsa65Ed25519(p) => ml_dsa65_ed25519::verify(p, hash, hashed, sig.native()?),

@@ -14,6 +14,12 @@ pub enum ECCCurve {
     Curve25519Legacy,
     /// Ed25519 in the legacy `EdDSALegacy` encoding.
     Ed25519Legacy,
+    /// Ed448 as GnuPG's `EdDSALegacy` keys use it: a native key and seed
+    /// in MPIs, under the RFC 8410 OID.
+    Ed448Legacy,
+    /// X448 as GnuPG's ECDH keys use it: native keys in MPIs, under the
+    /// RFC 8410 OID.
+    Curve448Legacy,
     /// NIST P-256.
     P256,
     /// NIST P-384.
@@ -33,7 +39,7 @@ pub enum ECCCurve {
 }
 
 /// Each known curve and the DER contents of its OID.
-const CURVES: [(ECCCurve, &[u8]); 9] = [
+const CURVES: [(ECCCurve, &[u8]); 11] = [
     (
         ECCCurve::Curve25519Legacy,
         &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01],
@@ -61,6 +67,8 @@ const CURVES: [(ECCCurve, &[u8]); 9] = [
         &[0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0d],
     ),
     (ECCCurve::Secp256k1, &[0x2b, 0x81, 0x04, 0x00, 0x0a]),
+    (ECCCurve::Ed448Legacy, &[0x2b, 0x65, 0x71]),
+    (ECCCurve::Curve448Legacy, &[0x2b, 0x65, 0x6f]),
 ];
 
 impl ECCCurve {
@@ -70,6 +78,8 @@ impl ECCCurve {
         match self {
             Self::Curve25519Legacy => "Curve25519Legacy",
             Self::Ed25519Legacy => "Ed25519Legacy",
+            Self::Ed448Legacy => "Ed448Legacy",
+            Self::Curve448Legacy => "Curve448Legacy",
             Self::P256 => "NIST P-256",
             Self::P384 => "NIST P-384",
             Self::P521 => "NIST P-521",
@@ -115,6 +125,7 @@ impl ECCCurve {
             Self::Curve25519Legacy | Self::Ed25519Legacy => 255,
             Self::P256 | Self::BrainpoolP256r1 | Self::Secp256k1 => 256,
             Self::P384 | Self::BrainpoolP384r1 => 384,
+            Self::Ed448Legacy | Self::Curve448Legacy => 448,
             Self::BrainpoolP512r1 => 512,
             Self::P521 => 521,
             Self::Unknown(_) => 0,
@@ -131,6 +142,8 @@ impl ECCCurve {
             | Self::BrainpoolP256r1
             | Self::Secp256k1 => 32,
             Self::P384 | Self::BrainpoolP384r1 => 48,
+            Self::Curve448Legacy => 56,
+            Self::Ed448Legacy => 57,
             Self::BrainpoolP512r1 => 64,
             Self::P521 => 66,
             Self::Unknown(_) => 0,
@@ -146,6 +159,8 @@ impl ECCCurve {
             Self::P256 => Some("nistp256"),
             Self::P384 => Some("nistp384"),
             Self::P521 => Some("nistp521"),
+            Self::Ed448Legacy => Some("ed448"),
+            Self::Curve448Legacy => Some("cv448"),
             _ => None,
         }
     }
@@ -154,8 +169,8 @@ impl ECCCurve {
     #[must_use]
     pub const fn pubkey_algo(&self) -> Option<PublicKeyAlgorithm> {
         match self {
-            Self::Curve25519Legacy => Some(PublicKeyAlgorithm::ECDH),
-            Self::Ed25519Legacy => Some(PublicKeyAlgorithm::EdDSALegacy),
+            Self::Curve25519Legacy | Self::Curve448Legacy => Some(PublicKeyAlgorithm::ECDH),
+            Self::Ed25519Legacy | Self::Ed448Legacy => Some(PublicKeyAlgorithm::EdDSALegacy),
             _ => None,
         }
     }
@@ -173,7 +188,9 @@ impl ECCCurve {
             | Self::BrainpoolP256r1
             | Self::Secp256k1 => Ok(HashAlgorithm::Sha256),
             Self::P384 | Self::BrainpoolP384r1 => Ok(HashAlgorithm::Sha384),
-            Self::P521 | Self::BrainpoolP512r1 => Ok(HashAlgorithm::Sha512),
+            Self::P521 | Self::BrainpoolP512r1 | Self::Ed448Legacy | Self::Curve448Legacy => {
+                Ok(HashAlgorithm::Sha512)
+            }
             Self::Unknown(_) => Err(unsupported_err!("no default hash for curve {self}")),
         }
     }
@@ -191,7 +208,9 @@ impl ECCCurve {
             | Self::BrainpoolP256r1
             | Self::Secp256k1 => Ok(SymmetricKeyAlgorithm::AES128),
             Self::P384 | Self::BrainpoolP384r1 => Ok(SymmetricKeyAlgorithm::AES192),
-            Self::P521 | Self::BrainpoolP512r1 => Ok(SymmetricKeyAlgorithm::AES256),
+            Self::P521 | Self::BrainpoolP512r1 | Self::Ed448Legacy | Self::Curve448Legacy => {
+                Ok(SymmetricKeyAlgorithm::AES256)
+            }
             Self::Unknown(_) => Err(unsupported_err!("no default cipher for curve {self}")),
         }
     }

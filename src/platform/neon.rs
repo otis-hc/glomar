@@ -9,7 +9,8 @@ use core::arch::aarch64::{
 /// Defines a load and a store between `$array` and `$vector` by LD1 and
 /// ST1, which need no alignment; any other array size fails to compile.
 macro_rules! moves {
-    ($($load:ident, $store:ident: $array:ty, $vector:ty, $ld1:ident, $st1:ident;)+) => {$(
+    ($($load:ident, $store:ident: $array:ty, $vector:ty, $ld1:ident, $st1:ident;)+) => {
+    $(
         #[target_feature(enable = "neon")]
         pub(crate) fn $load(array: &$array) -> $vector {
             const { assert!(size_of::<$array>() == size_of::<$vector>()) };
@@ -31,7 +32,36 @@ macro_rules! moves {
             }
             out
         }
-    )+};
+    )+
+
+        /// Each move reads or writes exactly its array, and moves its bytes.
+        #[cfg(kani)]
+        mod proofs {
+            use super::*;
+            use crate::platform::kani::{bytes, from_bytes};
+
+            $(
+                #[kani::proof]
+                fn $load() {
+                    let array: $array = kani::any();
+                    #[allow(unsafe_code, reason = "enters the move's target feature")]
+                    // SAFETY: Kani runs no CPU instructions.
+                    let vector = unsafe { super::$load(&array) };
+                    let got: [u8; 16] = bytes(&vector);
+                    assert!(got == bytes(&array));
+                }
+
+                #[kani::proof]
+                fn $store() {
+                    let want: [u8; 16] = kani::any();
+                    #[allow(unsafe_code, reason = "enters the move's target feature")]
+                    // SAFETY: Kani runs no CPU instructions.
+                    let array = unsafe { super::$store(from_bytes::<$vector, 16>(want)) };
+                    assert!(bytes(&array) == want);
+                }
+            )+
+        }
+    };
 }
 
 moves! {

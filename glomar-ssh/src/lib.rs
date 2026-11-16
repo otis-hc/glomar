@@ -8,7 +8,7 @@
 //! limits under [Differences from russh](#differences-from-russh):
 //!
 //! ```toml
-//! russh = { package = "glomar-ssh", version = "0.3" }
+//! russh = { package = "glomar-ssh", version = "0.4" }
 //! ```
 //!
 //! # Example
@@ -64,7 +64,7 @@
 //!
 //! # Supported algorithms
 //!
-//! In the default order of preference. Only what's listed negotiates.
+//! [`Preferred::DEFAULT`] offers these, in this order:
 //!
 //! | Kind | Algorithms | Specification |
 //! |---|---|---|
@@ -82,8 +82,21 @@
 //! | | `hmac-sha2-512`, `hmac-sha2-256` | RFC 6668 |
 //! | | `hmac-sha1-etm@openssh.com`, `hmac-sha1` | RFC 4253 |
 //! | Compression | `none` | RFC 4253 |
-//! | | `zlib@openssh.com`, with the `zlib` feature | OpenSSH `PROTOCOL` §1.2 |
-//! | | `zlib`, with the `zlib` feature | RFC 4253 |
+//!
+//! These negotiate only when listed in [`Preferred`], for peers that offer
+//! nothing better ([`cipher::ALL_CIPHERS`] and [`mac::ALL_MAC_ALGORITHMS`]
+//! have them all; [`cipher`] and [`mac`] say what is weak about each):
+//!
+//! | Kind | Algorithms | Specification |
+//! |---|---|---|
+//! | Host and user keys | `ssh-dss`, verification only | RFC 4253 |
+//! | Ciphers | `AEAD_AES_256_GCM`, `AEAD_AES_128_GCM` | RFC 5647 |
+//! | | `aes256-cbc` (and `rijndael-cbc@lysator.liu.se`), `aes192-cbc`, `aes128-cbc` | RFC 4253 |
+//! | | `twofish256-ctr`, `twofish192-ctr`, `twofish128-ctr`, `3des-ctr`, `blowfish-ctr`, `cast128-ctr`, `idea-ctr` | RFC 4344 |
+//! | | `twofish256-cbc` (and `twofish-cbc`), `twofish192-cbc`, `twofish128-cbc`, `3des-cbc`, `blowfish-cbc`, `cast128-cbc`, `idea-cbc`, `des-cbc` | RFC 4253 |
+//! | MACs | `umac-128-etm@openssh.com`, `umac-64-etm@openssh.com`, `umac-128@openssh.com`, `umac-64@openssh.com` | RFC 4418, OpenSSH `PROTOCOL` §1.6 |
+//! | | `hmac-sha1-96`, `hmac-md5`, `hmac-md5-96`, `hmac-ripemd160` (and `@openssh.com`), each also `-etm@openssh.com` | RFC 4253 |
+//! | Compression | `zlib@openssh.com`, `zlib`, with the `zlib` feature ([`Preferred::COMPRESSED`]) | OpenSSH `PROTOCOL` §1.2, RFC 4253 |
 //!
 //! Strict key exchange (OpenSSH's `PROTOCOL` §1.10, against the Terrapin
 //! attack, CVE-2023-48795) is used whenever the peer offers it, as every
@@ -97,47 +110,49 @@
 //! or not ([`keys::decode_secret_key`]), PKCS#8, plain or encrypted with
 //! PBES2 ([`keys::pkcs8`]), PKCS#1 and RFC 5915; public keys are
 //! `authorized_keys` lines.
-//! [`keys::PrivateKey::random`] generates every key type, RSA at 4096 bits. OpenSSH certificates, `known_hosts`,
-//! the agent protocol (client and server), keyboard-interactive, client
-//! GSS-API (with a caller-supplied [`GssapiAuthenticator`]) and
-//! host key rotation (`hostkeys-00@openssh.com`) work as in russh.
+//! [`keys::PrivateKey::random`] generates every key type, RSA at 4096 bits.
+//! OpenSSH certificates, `known_hosts`, the agent protocol (client and
+//! server), keyboard-interactive, client GSS-API (with a caller-supplied
+//! [`GssapiAuthenticator`]) and host key rotation (`hostkeys-00@openssh.com`)
+//! work as in russh.
 //!
 //! # Differences from russh
 //!
 //! Left out on purpose:
 //!
-//! - SHA-1 RSA signatures (`ssh-rsa`), CBC packet ciphers and 3DES. An RSA
+//! - Signing with SHA-1 (`ssh-rsa`) or DSA (`ssh-dss`, 1024 bits with
+//!   SHA-1, RFC 4253 §6.6; SP 800-131A disallows both). An RSA
 //!   [`keys::PrivateKeyWithHashAlg`] with no hash signs with
-//!   `rsa-sha2-256`, where russh falls back to SHA-1.
-//! - DSA signing: `ssh-dss` is 1024-bit DSA with SHA-1 (RFC 4253 §6.6),
-//!   which glomar verifies but does not sign with (SP 800-131A). Peers'
-//!   `ssh-dss` host and user keys verify where [`Preferred::key`] lists
-//!   [`keys::Algorithm::Dsa`]; it is not in [`Preferred::DEFAULT`], and DSA
-//!   private keys are [`keys::Error::UnsupportedKeyType`].
+//!   `rsa-sha2-256`, where russh falls back to SHA-1. Peers' `ssh-dss` host
+//!   and user keys verify where [`Preferred::key`] lists
+//!   [`keys::Algorithm::Dsa`]; DSA private keys are
+//!   [`keys::Error::UnsupportedKeyType`].
 //! - Compression by default: [`Preferred::DEFAULT`] offers only `none`,
 //!   where russh's accepts zlib from a peer that asks. The feature is
 //!   `zlib`, not `flate2`, and isn't on by default.
 //! - Exporting the shared secret: `kex_done` always gets `None`.
 //! - Caller-supplied randomness: [`keys::PrivateKey::random`] takes only
 //!   [`keys::ssh_key::rand_core::OsRng`], standing for glomar's system RNG.
-//! - Names that would only be ignored: the CBC, 3DES and finite-field DH
-//!   names, `client::Config::anonymous`, and `query_extension`'s contents.
-//!   Code using them fails to compile.
+//! - Names that would only be ignored: the finite-field DH key exchange
+//!   names, `client::Config::anonymous`, and `query_extension`'s
+//!   contents. Code using them fails to compile.
 //! - Types of other crates (ssh-key, ssh-encoding, flate2, pkcs8 and such) in
 //!   the API, and the internals behind them: [`client::Msg`] and
 //!   [`server::Msg`] are opaque, and one [`client::ChannelOpenHandle`]
 //!   serves both sides.
 //!
-//! Not supported yet:
+//! Not supported:
 //!
-//! - Finite-field Diffie-Hellman key exchange and its group exchange.
+//! - Finite-field Diffie-Hellman key exchange (`diffie-hellman-group*`) and
+//!   its group exchange.
 //! - OpenSSL's legacy PKCS#5 encryption (`Proc-Type` headers), whose key
 //!   derivation is MD5, `chacha20-poly1305@openssh.com`-encrypted OpenSSH
 //!   keys, and `PuTTY` keys.
 //!
 //! Beyond russh: the `sntrup761x25519-sha512`, `mlkem*nistp*` and
-//! `curve448-sha512` key exchanges, and
-//! [`keys::PrivateKey::to_openssh_encrypted`].
+//! `curve448-sha512` key exchanges, UMAC, RFC 5647's `AEAD_AES_*_GCM`, the
+//! Twofish, Blowfish, CAST-128, IDEA and DES ciphers, the truncated, MD5
+//! and RIPEMD-160 MACs, and [`keys::PrivateKey::to_openssh_encrypted`].
 //!
 //! [russh]: https://docs.rs/russh/0.65
 #![cfg_attr(docsrs, feature(doc_cfg))]

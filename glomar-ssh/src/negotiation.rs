@@ -81,7 +81,8 @@ const DEFAULT_MACS: &[mac::Name] = &[
 ];
 
 impl Preferred {
-    /// Everything supported, post-quantum key exchange first.
+    /// The modern algorithms, post-quantum key exchange first. The legacy
+    /// ones are in [`cipher::ALL_CIPHERS`] and [`mac::ALL_MAC_ALGORITHMS`].
     pub const DEFAULT: Self = Self {
         kex: Cow::Borrowed(DEFAULT_KEX),
         key: Cow::Borrowed(DEFAULT_KEYS),
@@ -282,12 +283,15 @@ pub(crate) fn kexinit(
             .collect(),
     };
     let ciphers = usable("cipher", &preferred.cipher, |n| n.mode().is_some())?;
-    // AEAD ciphers carry their own MAC, so only the others need one.
+    // AEAD ciphers carry their own MAC, so only the others, and RFC 5647's
+    // GCM names, need one.
     let needs_mac = preferred
         .cipher
         .iter()
-        .any(|n| n.mode().is_some_and(|m| !m.is_aead()));
-    let macs = match usable("mac", &preferred.mac, |n| n.hmac().is_some()) {
+        .any(|n| n.mode().is_some_and(|m| !m.is_aead() || m.is_rfc5647()));
+    let macs = match usable("mac", &preferred.mac, |n| {
+        n.mac().is_some() || n.is_rfc5647()
+    }) {
         Err(_) if !needs_mac => Vec::new(),
         macs => macs?,
     };
@@ -399,13 +403,24 @@ pub(crate) fn negotiate(
         };
         let name = first_common(AlgorithmKind::Cipher, c, s)?;
         let cipher = cipher::Name::try_from(name).map_err(|()| Error::UnknownAlgo)?;
-        let aead = cipher.mode().is_some_and(cipher::Mode::is_aead);
-        if !aead {
+        let mode = cipher.mode().ok_or(Error::UnknownAlgo)?;
+        if !mode.is_aead() || mode.is_rfc5647() {
             let (Some(c), Some(s)) = (client.mac.get(dir), server.mac.get(dir)) else {
                 return Err(Error::KexInit);
             };
             let name = first_common(AlgorithmKind::Mac, c, s)?;
-            if let (Some(slot), Ok(mac)) = (macs.get_mut(dir), mac::Name::try_from(name)) {
+            let mac = mac::Name::try_from(name).map_err(|()| Error::UnknownAlgo)?;
+            // RFC 5647 §5.1: its GCM names are chosen as both or neither.
+            if mode.is_rfc5647() != mac.is_rfc5647()
+                || (mode.is_rfc5647() && mac.as_ref() != cipher.as_ref())
+            {
+                return Err(Error::NoCommonAlgo {
+                    kind: AlgorithmKind::Mac,
+                    ours: vec![cipher.to_string()],
+                    theirs: vec![mac.to_string()],
+                });
+            }
+            if let Some(slot) = macs.get_mut(dir) {
                 *slot = mac;
             }
         }

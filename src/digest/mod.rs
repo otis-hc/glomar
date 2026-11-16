@@ -12,6 +12,12 @@
 //! [`Sha1CheckedContext`] is SHA-1 that refuses the near-collision blocks
 //! of known attacks, as Git hashes objects.
 //!
+//! [`ASCON_HASH256`] is Ascon-Hash256 (SP 800-232), for constrained devices;
+//! [`AsconXofContext`] does its XOFs, Ascon-XOF128 and Ascon-CXOF128.
+//!
+//! [`SM3`] is the Chinese national hash (GB/T 32905-2016), for SM2
+//! signatures and RFC 8998's TLS suites.
+//!
 //! [`MD5_FOR_LEGACY_USE_ONLY`] and [`RIPEMD160`] are for reading what older
 //! protocols wrote (OpenPGP v3 and v4 keys and signatures, X.509, RADIUS);
 //! see the warning on each.
@@ -33,14 +39,17 @@
 //! assert_eq!(one_shot.as_ref(), ctx.finish().as_ref());
 //! ```
 
+mod ascon;
 mod checked;
 mod parallel;
 pub(crate) mod xof;
 
+pub use ascon::{AsconXofContext, AsconXofReader};
 pub use checked::{Sha1CheckedContext, sha1_checked};
 pub use parallel::{ParallelXofContext, ParallelXofReader};
 pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
+use crate::ascon::hash::Sponge as AsconSponge;
 use crate::blake2::engine::{Blake2b, Blake2s};
 use crate::keccak::sponge::{KECCAK_SUFFIX, SHA3_SUFFIX, Sponge, rate};
 use crate::md5::Md5;
@@ -48,6 +57,7 @@ use crate::platform::array::copy;
 use crate::ripemd160::Ripemd160;
 use crate::sha1::Sha1;
 use crate::sha2::{self, Sha256, Sha512};
+use crate::sm3::Sm3;
 use core::fmt;
 
 /// The longest output of any [`Algorithm`] (SHA-512), in bytes.
@@ -97,6 +107,10 @@ pub const BLAKE2B_256_OUTPUT_LEN: usize = 32;
 pub const BLAKE2B_512_OUTPUT_LEN: usize = 64;
 /// The output length of [`BLAKE2S_256`], in bytes.
 pub const BLAKE2S_256_OUTPUT_LEN: usize = 32;
+/// The output length of [`SM3`], in bytes.
+pub const SM3_OUTPUT_LEN: usize = 32;
+/// The output length of [`ASCON_HASH256`], in bytes.
+pub const ASCON_HASH256_OUTPUT_LEN: usize = 32;
 
 const SHA3_224_RATE: usize = rate(SHA3_224_OUTPUT_LEN);
 const SHA3_256_RATE: usize = rate(SHA3_256_OUTPUT_LEN);
@@ -133,6 +147,8 @@ enum Id {
     Blake2b256,
     Blake2b512,
     Blake2s256,
+    AsconHash256,
+    Sm3,
 }
 
 impl Algorithm {
@@ -360,6 +376,23 @@ algorithm!(
     BLAKE2S_256_OUTPUT_LEN,
     Blake2s::BLOCK_LEN
 );
+algorithm!(
+    /// Ascon-Hash256 (NIST SP 800-232 §5.1). Its block length is the
+    /// 8-byte rate. Not in `ring` or `aws-lc-rs`.
+    ASCON_HASH256,
+    AsconHash256,
+    ASCON_HASH256_OUTPUT_LEN,
+    8
+);
+
+algorithm!(
+    /// SM3 (GB/T 32905-2016, ISO/IEC 10118-3:2018), as SM2 and RFC 8998's
+    /// TLS 1.3 suites use it. Not in `ring` or `aws-lc-rs`.
+    SM3,
+    Sm3,
+    SM3_OUTPUT_LEN,
+    64
+);
 
 /// The largest variant of [`State`].
 const STATE_LEN: usize = {
@@ -417,6 +450,14 @@ enum State {
     Blake2s {
         hash: Blake2s,
         _fill: [u8; STATE_LEN - size_of::<Blake2s>()],
+    },
+    AsconHash256 {
+        hash: AsconSponge,
+        _fill: [u8; STATE_LEN - size_of::<AsconSponge>()],
+    },
+    Sm3 {
+        hash: Sm3,
+        _fill: [u8; STATE_LEN - size_of::<Sm3>()],
     },
 }
 
@@ -494,6 +535,14 @@ impl Context {
                 hash: Blake2s::unkeyed(algorithm.output_len),
                 _fill: [0; _],
             },
+            Id::AsconHash256 => State::AsconHash256 {
+                hash: AsconSponge::hash256(),
+                _fill: [0; _],
+            },
+            Id::Sm3 => State::Sm3 {
+                hash: Sm3::new(),
+                _fill: [0; _],
+            },
         };
         Self { algorithm, state }
     }
@@ -513,6 +562,8 @@ impl Context {
             State::Sha3_512 { hash: s, .. } => s.update(data),
             State::Blake2b { hash: s, .. } => s.update(data),
             State::Blake2s { hash: s, .. } => s.update(data),
+            State::AsconHash256 { hash: s, .. } => s.update(data),
+            State::Sm3 { hash: s, .. } => s.update(data),
         }
     }
 
@@ -534,6 +585,8 @@ impl Context {
             State::Sha3_512 { hash: s, .. } => s.finish(sha3_suffix).squeeze(&mut value),
             State::Blake2b { hash: s, .. } => copy(&mut value, &s.finish()),
             State::Blake2s { hash: s, .. } => copy(&mut value, &s.finish()),
+            State::AsconHash256 { hash: s, .. } => copy(&mut value, &s.finish_hash256()),
+            State::Sm3 { hash: s, .. } => copy(&mut value, &s.finish()),
         }
         self.algorithm.digest(value)
     }
@@ -572,6 +625,10 @@ impl Context {
             }
             State::Blake2b { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
             State::Blake2s { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::AsconHash256 { hash: s, .. } => {
+                copy(&mut value, &with_data!(s).finish_hash256());
+            }
+            State::Sm3 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
         }
         self.algorithm.digest(value)
     }

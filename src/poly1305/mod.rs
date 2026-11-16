@@ -13,7 +13,7 @@
 //! # Example
 //!
 //! ```
-//! use glomar::poly1305;
+//! use glomar::hazmat::poly1305;
 //!
 //! let key_bytes = [0x42; 32]; // in practice, fresh for every message
 //! let tag = poly1305::sign(poly1305::Key::new(&key_bytes)?, b"message");

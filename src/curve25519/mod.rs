@@ -10,16 +10,40 @@ pub(crate) mod red25519;
 pub(crate) mod scalar;
 
 use crate::montgomery;
+use crate::platform::cpu::CurveTier;
 use crate::platform::ct::Blinded;
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use edwards::Point;
-use field::Fe;
+use field::{Fe, Loose};
 use scalar::Scalar;
 
 /// RFC 7748 §5 X25519 by the Montgomery ladder, without the all-zero output
-/// check.
+/// check: s2n-bignum's where [`CurveTier`] has it, else fiat-crypto's.
 pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32], _: &Guard) -> [u8; 32] {
+    match CurveTier::get() {
+        #[cfg(all(
+            target_arch = "x86_64",
+            unix,
+            not(target_vendor = "apple"),
+            target_pointer_width = "64",
+            not(kani)
+        ))]
+        CurveTier::S2nAdx(t) => crate::platform::asm::s2n::x25519(t, scalar, point),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_pointer_width = "64",
+            unix,
+            not(target_vendor = "apple"),
+            not(kani)
+        ))]
+        CurveTier::S2nArm(t) => crate::platform::asm::s2n::x25519(t, scalar, point),
+        CurveTier::FiatCurve(_) => fiat_x25519(scalar, point),
+    }
+}
+
+fn fiat_x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
     let mut clamped = clamp(scalar);
     // Bit 255 is clear after clamping. The clamped scalar is even and below
     // 2p, so not p, the one multiple of p it could be: a nonzero blind.
@@ -29,50 +53,93 @@ pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32], _: &Guard) -> [u8; 32]
     u.to_bytes()
 }
 
-/// RFC 7748 X25519 with the base point `u = 9`, as `[s]B` on edwards25519,
+/// RFC 7748 X25519 with the base point `u = 9`: s2n-bignum's where
+/// [`CurveTier`] has it, else [`fiat_x25519_base`].
+pub(crate) fn x25519_base(scalar: &[u8; 32], _: &Guard) -> [u8; 32] {
+    match CurveTier::get() {
+        #[cfg(all(
+            target_arch = "x86_64",
+            unix,
+            not(target_vendor = "apple"),
+            target_pointer_width = "64",
+            not(kani)
+        ))]
+        CurveTier::S2nAdx(t) => crate::platform::asm::s2n::x25519_base(t, scalar),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_pointer_width = "64",
+            unix,
+            not(target_vendor = "apple"),
+            not(kani)
+        ))]
+        CurveTier::S2nArm(t) => crate::platform::asm::s2n::x25519_base(t, scalar),
+        CurveTier::FiatCurve(_) => fiat_x25519_base(scalar),
+    }
+}
+
+/// X25519 with the base point `u = 9`, as `[s]B` on edwards25519,
 /// whose image is `u = 9`, mapped to its u-coordinate. `B` has order L, so the
 /// clamped scalar may be reduced mod L; it is never 0 mod L, so the result is
 /// never the identity.
-pub(crate) fn x25519_base(scalar: &[u8; 32], _: &Guard) -> [u8; 32] {
+fn fiat_x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
     let mut clamped = clamp(scalar);
     let mut s = Scalar::from_bytes_mod_order(&clamped);
     clamped.zeroize();
-    let u = Point::mul_base(s).to_montgomery_u();
+    let u = Point::fiat_mul_base(s).to_montgomery_u();
     s.zeroize();
     u
 }
 
 impl montgomery::LadderField for Fe {
+    type Loose = Loose;
     const ZERO: Self = Self::ZERO;
 
-    fn add(self, rhs: Self) -> Self {
-        self + rhs
+    #[inline]
+    fn add(self, rhs: Self) -> Loose {
+        self.add_loose(rhs)
     }
 
-    fn sub(self, rhs: Self) -> Self {
-        self - rhs
+    #[inline]
+    fn sub(self, rhs: Self) -> Loose {
+        self.sub_loose(rhs)
     }
 
-    fn mul(self, rhs: Self) -> Self {
-        self * rhs
+    #[inline]
+    fn relax(self) -> Loose {
+        Self::relax(self)
     }
 
-    fn square(self) -> Self {
-        Self::square(self)
+    #[inline]
+    fn mul(a: Loose, b: Loose) -> Self {
+        a.mul(b)
     }
 
+    #[inline]
+    fn square(a: Loose) -> Self {
+        a.square()
+    }
+
+    #[inline]
+    fn negate(self) -> Self {
+        Self::negate(self)
+    }
+
+    #[inline]
     fn invert(self) -> Self {
         Self::invert(self)
     }
 
+    #[inline]
     fn swap(a: &Self, b: &Self, c: Blinded) -> (Self, Self) {
         Self::swap(a, b, c)
     }
 
     /// `a24 = 121665`, so `AA + a24 E = BB + 121666 E`: fiat has a
     /// carrying multiply by 121666.
-    fn aa_plus_a24_e(_: Self, bb: Self, e: Self) -> Self {
-        bb + e.mul_121666()
+    #[inline]
+    fn aa_plus_a24_e(_: Self, bb: Self, e: Loose) -> Loose {
+        bb.add_loose(e.mul_121666())
     }
 }
 

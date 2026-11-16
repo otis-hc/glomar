@@ -1,0 +1,2 @@
+// CURVE25519_X25519_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer.
+([32, 32, 32], 464)

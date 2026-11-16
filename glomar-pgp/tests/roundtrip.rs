@@ -67,8 +67,8 @@ fn message_round_trip(key: &SignedSecretKey, public: &SignedPublicKey) {
     let encrypt_to = &public.public_subkeys[0].key;
     let builder = MessageBuilder::from_bytes("", data.clone());
     let encrypted = if rand::random() {
-        // Camellia and Twofish have no AEAD in glomar, and RFC 9580 §5.1.6
-        // wraps only AES for X25519, X448 and the ML-KEM composites.
+        // RFC 9580 §5.1.6 wraps only AES for X25519, X448 and the ML-KEM
+        // composites in v3 PKESKs.
         let legacy_wrap = matches!(
             encrypt_to.algorithm(),
             PublicKeyAlgorithm::RSA | PublicKeyAlgorithm::ECDH | PublicKeyAlgorithm::ElgamalEncrypt
@@ -79,6 +79,10 @@ fn message_round_trip(key: &SignedSecretKey, public: &SignedPublicKey) {
             SymmetricKeyAlgorithm::Camellia192,
             SymmetricKeyAlgorithm::Camellia256,
             SymmetricKeyAlgorithm::Twofish,
+            SymmetricKeyAlgorithm::IDEA,
+            SymmetricKeyAlgorithm::TripleDES,
+            SymmetricKeyAlgorithm::CAST5,
+            SymmetricKeyAlgorithm::Blowfish,
         ]);
         let sym = if legacy_wrap { sym } else { pick(&aes) };
         let mut builder = builder.seipd_v1(TestRng, sym);
@@ -93,7 +97,16 @@ fn message_round_trip(key: &SignedSecretKey, public: &SignedPublicKey) {
     } else {
         let aead = pick(&[AeadAlgorithm::Eax, AeadAlgorithm::Ocb, AeadAlgorithm::Gcm]);
         let chunk = pick(&[ChunkSize::C64B, ChunkSize::C4KiB]);
-        let mut builder = builder.seipd_v2(TestRng, pick(&aes), aead, chunk);
+        // Camellia's only AEAD in glomar is GCM.
+        let sym = match aead {
+            AeadAlgorithm::Gcm => pick(&[
+                pick(&aes),
+                SymmetricKeyAlgorithm::Camellia128,
+                SymmetricKeyAlgorithm::Camellia256,
+            ]),
+            _ => pick(&aes),
+        };
+        let mut builder = builder.seipd_v2(TestRng, sym, aead, chunk);
         builder
             .sign(&key.primary_key, Password::empty(), hash)
             .encrypt_to_key(TestRng, encrypt_to)

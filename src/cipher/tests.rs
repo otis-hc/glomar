@@ -271,13 +271,7 @@ fn matches_rustcrypto() {
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     for key_len in [16, 24, 32] {
         let (raw_key, raw_iv) = (random(key_len), random(16));
-        let count = || {
-            if cfg!(miri) {
-                39
-            } else {
-                rand::random_range(0..80)
-            }
-        };
+        let count = || rand::random_range(0..80);
         let blocks = random(16 * count());
         let tail = random(16 * count() + rand::random_range(0..16));
         let a = aes(key_len);
@@ -324,17 +318,9 @@ fn random_ivs_round_trip() {
     let msg: Vec<u8> = (0..rand::random_range(0..5) * 16)
         .map(|_| rand::random())
         .collect();
-    for (encrypting, decrypting) in [
-        (
-            EncryptingKey::ctr(key(&AES_256, &raw)),
-            DecryptingKey::ctr(key(&AES_256, &raw)),
-        ),
-        (
-            EncryptingKey::cbc(key(&AES_256, &raw)),
-            DecryptingKey::cbc(key(&AES_256, &raw)),
-        ),
-    ] {
-        let (encrypting, decrypting) = (encrypting.unwrap(), decrypting.unwrap());
+    for mode in [OperatingMode::CTR, OperatingMode::CBC] {
+        let encrypting = encrypting(mode, key(&AES_256, &raw));
+        let decrypting = decrypting(mode, key(&AES_256, &raw));
         let (mut first, mut second) = (msg.clone(), msg.clone());
         let context = encrypting.encrypt(&mut first).unwrap();
         encrypting.encrypt(&mut second).unwrap();
@@ -393,7 +379,6 @@ fn padded_matches_unpadded() {
 /// An XTS data unit is at most `2^20` blocks, a partial last one included
 /// (SP 800-38E §4).
 #[test]
-#[cfg_attr(miri, ignore = "16 MiB")]
 fn xts_data_unit_limit() {
     let encrypting = EncryptingKey::xts(key(&AES_128_XTS, &rand::random::<[u8; 32]>())).unwrap();
     let mut data = std::vec![0; 16 << 20];
@@ -625,6 +610,10 @@ fn streaming_matches_aws_lc_rs() {
                 let bytes: &[u8; 16] = iv.as_ref();
                 DecryptionContext::Iv128(FixedLength::from(bytes))
             }
+            DecryptionContext::Iv64(iv) => {
+                let bytes: &[u8; 8] = iv.as_ref();
+                DecryptionContext::Iv64(FixedLength::from(bytes))
+            }
             DecryptionContext::None => DecryptionContext::None,
         };
         assert_eq!(
@@ -681,5 +670,173 @@ fn legacy_ciphers_stream() {
         let context = encrypting.encrypt(&mut padded).unwrap();
         let decrypting = PaddedBlockDecryptingKey::cbc_pkcs7(key(algorithm, &raw)).unwrap();
         assert_eq!(decrypting.decrypt(&mut padded, context).unwrap(), msg);
+    }
+}
+
+/// NIST ACVP's 3DES ECB, CBC, CFB64, CFB8, CFB1, OFB and CTR: every
+/// byte-aligned AFT case. `K1 || K2 || K1` runs as 2TDEA; most cases use
+/// SP 800-20's weak keys, which `new` refuses (checked here), so they run
+/// on an unchecked key.
+#[test]
+fn acvp_tdes() {
+    for (dir, mode) in [
+        ("ACVP-TDES-ECB-1.0", OperatingMode::ECB),
+        ("ACVP-TDES-CBC-1.0", OperatingMode::CBC),
+        ("ACVP-TDES-CFB64-1.0", OperatingMode::CFB64),
+        ("ACVP-TDES-CFB8-1.0", OperatingMode::CFB8),
+        ("ACVP-TDES-CFB1-1.0", OperatingMode::CFB1),
+        ("ACVP-TDES-OFB-1.0", OperatingMode::OFB),
+        ("ACVP-TDES-CTR-1.0", OperatingMode::CTR),
+    ] {
+        let set = Acvp::load(dir);
+        let mut checked = 0;
+        for case in set.cases() {
+            let (group, test, result) = (case.group, case.test, case.expected);
+            let field = |v: &serde_json::Value, name: &str| v[name].as_str().map(hex);
+            if group["testType"] != "AFT" || test["payloadLen"].as_u64().is_some_and(|b| b & 7 != 0)
+            {
+                continue;
+            }
+            let keys = [
+                field(test, "key1"),
+                field(test, "key2"),
+                field(test, "key3"),
+            ]
+            .map(|k| <[u8; 8]>::try_from(k.unwrap()).unwrap());
+            let unbound = if keys[0] == keys[2] {
+                UnboundCipherKey::new(&DES_EDE_FOR_LEGACY_USE_ONLY, &keys[..2].concat())
+            } else {
+                UnboundCipherKey::new(&DES_EDE3_FOR_LEGACY_USE_ONLY, &keys.concat())
+            };
+            let unbound = unbound.unwrap_or_else(|_| {
+                let weak = keys.iter().any(|k| Des::new(k).is_none());
+                assert!(
+                    weak,
+                    "{dir} tcId {}: refused a key with no weak Ki",
+                    test["tcId"]
+                );
+                UnboundCipherKey {
+                    algorithm: &DES_EDE3_FOR_LEGACY_USE_ONLY,
+                    key: Key::TripleDes(TripleDes::unchecked(keys)),
+                }
+            });
+            let context =
+                field(test, "iv").map_or(EncryptionContext::None, |v| iv_context(&v).unwrap());
+            let (mut data, expected) = if group["direction"] == "encrypt" {
+                let mut pt = field(test, "pt").unwrap();
+                let key = encrypting(mode, unbound);
+                key.less_safe_encrypt(&mut pt, context).unwrap();
+                (pt, field(result, "ct").unwrap())
+            } else {
+                let mut ct = field(test, "ct").unwrap();
+                decrypting(mode, unbound)
+                    .decrypt(&mut ct, context.into())
+                    .unwrap();
+                (ct, field(result, "pt").unwrap())
+            };
+            assert_eq!(data, expected, "{dir} tcId {}", test["tcId"]);
+            data.clear();
+            checked += 1;
+        }
+        // Most CFB1 cases are a few bits long; ours take whole bytes.
+        let enough = if mode == OperatingMode::CFB1 { 2 } else { 50 };
+        assert!(checked >= enough, "{dir}: only {checked} cases checked");
+    }
+}
+
+fn encrypting(mode: OperatingMode, key: UnboundCipherKey) -> EncryptingKey {
+    match mode {
+        OperatingMode::ECB => EncryptingKey::ecb(key),
+        OperatingMode::CBC => EncryptingKey::cbc(key),
+        OperatingMode::CFB64 => EncryptingKey::cfb64(key),
+        OperatingMode::CFB8 => EncryptingKey::cfb8(key),
+        OperatingMode::CFB1 => EncryptingKey::cfb1(key),
+        OperatingMode::OFB => EncryptingKey::ofb(key),
+        _ => EncryptingKey::ctr(key),
+    }
+    .unwrap()
+}
+
+fn decrypting(mode: OperatingMode, key: UnboundCipherKey) -> DecryptingKey {
+    match mode {
+        OperatingMode::ECB => DecryptingKey::ecb(key),
+        OperatingMode::CBC => DecryptingKey::cbc(key),
+        OperatingMode::CFB64 => DecryptingKey::cfb64(key),
+        OperatingMode::CFB8 => DecryptingKey::cfb8(key),
+        OperatingMode::CFB1 => DecryptingKey::cfb1(key),
+        OperatingMode::OFB => DecryptingKey::ofb(key),
+        _ => DecryptingKey::ctr(key),
+    }
+    .unwrap()
+}
+
+/// The 64-bit ciphers round-trip in every mode with random 8-byte IVs,
+/// pad to 8-byte blocks, and refuse CFB128, XTS, 16-byte IVs and streaming.
+#[test]
+fn ciphers_64_bit() {
+    for algorithm in [
+        &DES_FOR_LEGACY_USE_ONLY,
+        &DES_EDE_FOR_LEGACY_USE_ONLY,
+        &DES_EDE3_FOR_LEGACY_USE_ONLY,
+        &CAST5_128_FOR_LEGACY_USE_ONLY,
+        &IDEA_128_FOR_LEGACY_USE_ONLY,
+        &BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+    ] {
+        let raw: Vec<u8> = (0..algorithm.key_len()).map(|_| rand::random()).collect();
+        let msg: Vec<u8> = (0..rand::random_range(1..10) * 8)
+            .map(|_| rand::random())
+            .collect();
+        assert_eq!(algorithm.block_len(), 8);
+        for mode in [
+            OperatingMode::ECB,
+            OperatingMode::CBC,
+            OperatingMode::CFB64,
+            OperatingMode::CFB8,
+            OperatingMode::CFB1,
+            OperatingMode::OFB,
+            OperatingMode::CTR,
+        ] {
+            let mut data = msg.clone();
+            let context = encrypting(mode, key(algorithm, &raw))
+                .encrypt(&mut data)
+                .unwrap();
+            assert!(matches!(
+                (mode, &context),
+                (OperatingMode::ECB, DecryptionContext::None) | (_, DecryptionContext::Iv64(_))
+            ));
+            assert_ne!(data, msg, "{algorithm:?} {mode:?}");
+            let plain = decrypting(mode, key(algorithm, &raw))
+                .decrypt(&mut data, context)
+                .unwrap();
+            assert_eq!(plain, msg, "{algorithm:?} {mode:?}");
+        }
+        assert!(EncryptingKey::cfb128(key(algorithm, &raw)).is_err());
+        assert!(EncryptingKey::xts(key(algorithm, &raw)).is_err());
+        assert!(EncryptingKey::cfb64(key(&AES_128, &[0; 16])).is_err());
+        let cbc = EncryptingKey::cbc(key(algorithm, &raw)).unwrap();
+        assert!(
+            cbc.less_safe_encrypt(&mut msg.clone(), iv(&[0; 16]))
+                .is_err()
+        );
+        assert!(StreamingEncryptingKey::cbc_pkcs7(key(algorithm, &raw)).is_err());
+
+        let tail = &msg[..rand::random_range(0..msg.len())];
+        let pad = 8 - (tail.len() & 7);
+        let padded_msg: Vec<u8> = tail
+            .iter()
+            .copied()
+            .chain(core::iter::repeat_n(u8::try_from(pad).unwrap(), pad))
+            .collect();
+        let iv_bytes: [u8; 8] = rand::random();
+        let (mut ours, mut expected) = (tail.to_vec(), padded_msg);
+        let padded = PaddedBlockEncryptingKey::cbc_pkcs7(key(algorithm, &raw)).unwrap();
+        let context = padded
+            .less_safe_encrypt(&mut ours, iv_context(&iv_bytes).unwrap())
+            .unwrap();
+        cbc.less_safe_encrypt(&mut expected, iv_context(&iv_bytes).unwrap())
+            .unwrap();
+        assert_eq!(ours, expected, "{algorithm:?}, {} bytes", tail.len());
+        let unpadding = PaddedBlockDecryptingKey::cbc_pkcs7(key(algorithm, &raw)).unwrap();
+        assert_eq!(unpadding.decrypt(&mut ours, context).unwrap(), tail);
     }
 }

@@ -51,7 +51,7 @@ fn theirs<C: KeyIvInit + StreamCipher + StreamCipherSeek>(
 #[test]
 fn matches_rustcrypto() {
     let tiers = ChaChaTier::available();
-    let rounds = if cfg!(miri) { 2 } else { 24 };
+    let rounds = 24;
     for _ in 0..rounds {
         let (key, nonce): ([u8; KEY_LEN], [u8; NONCE_LEN]) = (rand::random(), rand::random());
         let data = random(rand::random_range(0..2200));

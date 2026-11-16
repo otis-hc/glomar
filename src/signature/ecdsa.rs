@@ -14,13 +14,17 @@ use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::weierstrass::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
-use crate::weierstrass::ecdsa::sign;
+use crate::weierstrass::ecdsa::{self, sign};
 use crate::weierstrass::p256::P256;
 use crate::weierstrass::p384::P384;
 use crate::weierstrass::p521::P521;
 use crate::weierstrass::secp256k1::Secp256k1;
+use crate::weierstrass::sm2::{self, Sm2};
 use crate::weierstrass::{self, Affine, Curve, MAX_POINT_LEN, point_len};
 use core::fmt;
+
+pub(super) mod algorithms;
+pub(super) mod sm2_algorithms;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CurveId {
@@ -31,6 +35,8 @@ pub(super) enum CurveId {
     BrainpoolP256R1,
     BrainpoolP384R1,
     BrainpoolP512R1,
+    /// The SM2 signature scheme (GB/T 32918.2) rather than ECDSA.
+    Sm2,
 }
 
 impl CurveId {
@@ -43,13 +49,14 @@ impl CurveId {
             Self::BrainpoolP256R1 => BrainpoolP256R1::OID,
             Self::BrainpoolP384R1 => BrainpoolP384R1::OID,
             Self::BrainpoolP512R1 => BrainpoolP512R1::OID,
+            Self::Sm2 => Sm2::OID,
         }
     }
 
     /// The length of private keys and of each of `r` and `s`.
     pub(super) const fn len(self) -> usize {
         match self {
-            Self::P256 | Self::P256K1 | Self::BrainpoolP256R1 => 32,
+            Self::P256 | Self::P256K1 | Self::BrainpoolP256R1 | Self::Sm2 => 32,
             Self::P384 | Self::BrainpoolP384R1 => 48,
             Self::BrainpoolP512R1 => 64,
             Self::P521 => 66,
@@ -93,183 +100,6 @@ impl core::ops::Deref for EcdsaSigningAlgorithm {
     }
 }
 
-macro_rules! algorithms {
-    ($(
-        $(#[$doc:meta])*
-        $name:ident $(/ $signing:ident)?: $curve:ident, $digest:ident, $format:ident;
-    )+) => {$(
-        $(#[$doc])*
-        pub static $name: EcdsaVerificationAlgorithm = EcdsaVerificationAlgorithm {
-            curve: CurveId::$curve,
-            digest: &digest::$digest,
-            format: Format::$format,
-            name: stringify!($name),
-        };
-        $(
-            #[doc = concat!("Signing with [`", stringify!($name), "`].")]
-            pub static $signing: EcdsaSigningAlgorithm = EcdsaSigningAlgorithm(&$name);
-        )?
-    )+};
-}
-
-algorithms! {
-    /// ECDSA on P-256 with SHA-256, fixed-length signatures.
-    ECDSA_P256_SHA256_FIXED / ECDSA_P256_SHA256_FIXED_SIGNING: P256, SHA256, Fixed;
-    /// ECDSA on P-256 with SHA-256, ASN.1 DER signatures.
-    ECDSA_P256_SHA256_ASN1 / ECDSA_P256_SHA256_ASN1_SIGNING: P256, SHA256, Asn1;
-    /// ECDSA on P-256 with SHA-384, ASN.1 DER signatures. Verification only,
-    /// as in `ring`.
-    ECDSA_P256_SHA384_ASN1: P256, SHA384, Asn1;
-    /// ECDSA on P-384 with SHA-256, ASN.1 DER signatures. Verification only,
-    /// as in `ring`.
-    ECDSA_P384_SHA256_ASN1: P384, SHA256, Asn1;
-    /// ECDSA on P-384 with SHA-384, fixed-length signatures.
-    ECDSA_P384_SHA384_FIXED / ECDSA_P384_SHA384_FIXED_SIGNING: P384, SHA384, Fixed;
-    /// ECDSA on P-384 with SHA-384, ASN.1 DER signatures.
-    ECDSA_P384_SHA384_ASN1 / ECDSA_P384_SHA384_ASN1_SIGNING: P384, SHA384, Asn1;
-    /// ECDSA on P-521 with SHA-512, fixed-length signatures. Not in `ring`.
-    ECDSA_P521_SHA512_FIXED / ECDSA_P521_SHA512_FIXED_SIGNING: P521, SHA512, Fixed;
-    /// ECDSA on P-521 with SHA-512, ASN.1 DER signatures. Not in `ring`.
-    ECDSA_P521_SHA512_ASN1 / ECDSA_P521_SHA512_ASN1_SIGNING: P521, SHA512, Asn1;
-    /// ECDSA on secp256k1 with SHA-256, fixed-length signatures. Not in
-    /// `ring`. High and low `s` are both accepted, as FIPS 186-5 and SEC 1
-    /// define ECDSA (Bitcoin's low-`s` rule is a protocol's, not ECDSA's).
-    ECDSA_P256K1_SHA256_FIXED / ECDSA_P256K1_SHA256_FIXED_SIGNING: P256K1, SHA256, Fixed;
-    /// ECDSA on secp256k1 with SHA-256, ASN.1 DER signatures. Not in `ring`.
-    ECDSA_P256K1_SHA256_ASN1 / ECDSA_P256K1_SHA256_ASN1_SIGNING: P256K1, SHA256, Asn1;
-
-    // `aws-lc-rs`'s other pairings; none is in `ring`.
-    /// ECDSA on P-256 with SHA-1, ASN.1 DER signatures. Verification of
-    /// legacy signatures only.
-    ECDSA_P256_SHA1_ASN1: P256, SHA1_FOR_LEGACY_USE_ONLY, Asn1;
-    /// ECDSA on P-256 with SHA-512, ASN.1 DER signatures. Verification only.
-    ECDSA_P256_SHA512_ASN1: P256, SHA512, Asn1;
-    /// ECDSA on P-384 with SHA-512, ASN.1 DER signatures. Verification only.
-    ECDSA_P384_SHA512_ASN1: P384, SHA512, Asn1;
-    /// ECDSA on P-521 with SHA-1, ASN.1 DER signatures. Verification of
-    /// legacy signatures only.
-    ECDSA_P521_SHA1_ASN1: P521, SHA1_FOR_LEGACY_USE_ONLY, Asn1;
-    /// ECDSA on P-521 with SHA-1, fixed-length signatures. Verification of
-    /// legacy signatures only.
-    ECDSA_P521_SHA1_FIXED: P521, SHA1_FOR_LEGACY_USE_ONLY, Fixed;
-    /// ECDSA on P-521 with SHA-224, fixed-length signatures.
-    ECDSA_P521_SHA224_FIXED / ECDSA_P521_SHA224_FIXED_SIGNING: P521, SHA224, Fixed;
-    /// ECDSA on P-521 with SHA-224, ASN.1 DER signatures.
-    ECDSA_P521_SHA224_ASN1 / ECDSA_P521_SHA224_ASN1_SIGNING: P521, SHA224, Asn1;
-    /// ECDSA on P-521 with SHA-256, fixed-length signatures.
-    ECDSA_P521_SHA256_FIXED / ECDSA_P521_SHA256_FIXED_SIGNING: P521, SHA256, Fixed;
-    /// ECDSA on P-521 with SHA-256, ASN.1 DER signatures.
-    ECDSA_P521_SHA256_ASN1 / ECDSA_P521_SHA256_ASN1_SIGNING: P521, SHA256, Asn1;
-    /// ECDSA on P-521 with SHA-384, fixed-length signatures.
-    ECDSA_P521_SHA384_FIXED / ECDSA_P521_SHA384_FIXED_SIGNING: P521, SHA384, Fixed;
-    /// ECDSA on P-521 with SHA-384, ASN.1 DER signatures.
-    ECDSA_P521_SHA384_ASN1 / ECDSA_P521_SHA384_ASN1_SIGNING: P521, SHA384, Asn1;
-    /// ECDSA on P-384 with SHA3-384, fixed-length signatures.
-    ECDSA_P384_SHA3_384_FIXED / ECDSA_P384_SHA3_384_FIXED_SIGNING: P384, SHA3_384, Fixed;
-    /// ECDSA on P-384 with SHA3-384, ASN.1 DER signatures.
-    ECDSA_P384_SHA3_384_ASN1 / ECDSA_P384_SHA3_384_ASN1_SIGNING: P384, SHA3_384, Asn1;
-    /// ECDSA on P-521 with SHA3-512, fixed-length signatures.
-    ECDSA_P521_SHA3_512_FIXED / ECDSA_P521_SHA3_512_FIXED_SIGNING: P521, SHA3_512, Fixed;
-    /// ECDSA on P-521 with SHA3-512, ASN.1 DER signatures.
-    ECDSA_P521_SHA3_512_ASN1 / ECDSA_P521_SHA3_512_ASN1_SIGNING: P521, SHA3_512, Asn1;
-    /// ECDSA on secp256k1 with SHA3-256, fixed-length signatures.
-    ECDSA_P256K1_SHA3_256_FIXED / ECDSA_P256K1_SHA3_256_FIXED_SIGNING: P256K1, SHA3_256, Fixed;
-    /// ECDSA on secp256k1 with SHA3-256, ASN.1 DER signatures.
-    ECDSA_P256K1_SHA3_256_ASN1 / ECDSA_P256K1_SHA3_256_ASN1_SIGNING: P256K1, SHA3_256, Asn1;
-
-    // The rest of the pairings OpenPGP allows (RFC 9580 §5.2.3.2: a digest at
-    // least the curve's field size). In neither `ring` nor `aws-lc-rs`.
-    /// ECDSA on P-256 with SHA-384, fixed-length signatures.
-    ECDSA_P256_SHA384_FIXED / ECDSA_P256_SHA384_FIXED_SIGNING: P256, SHA384, Fixed;
-    /// ECDSA on P-256 with SHA-512, fixed-length signatures.
-    ECDSA_P256_SHA512_FIXED / ECDSA_P256_SHA512_FIXED_SIGNING: P256, SHA512, Fixed;
-    /// ECDSA on P-256 with SHA3-256, fixed-length signatures.
-    ECDSA_P256_SHA3_256_FIXED / ECDSA_P256_SHA3_256_FIXED_SIGNING: P256, SHA3_256, Fixed;
-    /// ECDSA on P-256 with SHA3-512, fixed-length signatures.
-    ECDSA_P256_SHA3_512_FIXED / ECDSA_P256_SHA3_512_FIXED_SIGNING: P256, SHA3_512, Fixed;
-    /// ECDSA on P-384 with SHA-512, fixed-length signatures.
-    ECDSA_P384_SHA512_FIXED / ECDSA_P384_SHA512_FIXED_SIGNING: P384, SHA512, Fixed;
-    /// ECDSA on P-384 with SHA3-512, fixed-length signatures.
-    ECDSA_P384_SHA3_512_FIXED / ECDSA_P384_SHA3_512_FIXED_SIGNING: P384, SHA3_512, Fixed;
-    /// ECDSA on secp256k1 with SHA-384, fixed-length signatures.
-    ECDSA_P256K1_SHA384_FIXED / ECDSA_P256K1_SHA384_FIXED_SIGNING: P256K1, SHA384, Fixed;
-    /// ECDSA on secp256k1 with SHA-512, fixed-length signatures.
-    ECDSA_P256K1_SHA512_FIXED / ECDSA_P256K1_SHA512_FIXED_SIGNING: P256K1, SHA512, Fixed;
-    /// ECDSA on secp256k1 with SHA3-512, fixed-length signatures.
-    ECDSA_P256K1_SHA3_512_FIXED / ECDSA_P256K1_SHA3_512_FIXED_SIGNING: P256K1, SHA3_512, Fixed;
-    // OpenPGP's ML-DSA + ECDSA composites take any digest of 256 bits or more
-    // (draft-ietf-openpgp-nist-bp-comp-05 §6.3.1). Verification only.
-    /// ECDSA on P-384 with SHA-256, fixed-length signatures. Verification
-    /// only.
-    ECDSA_P384_SHA256_FIXED: P384, SHA256, Fixed;
-    /// ECDSA on P-384 with SHA3-256, fixed-length signatures. Verification
-    /// only.
-    ECDSA_P384_SHA3_256_FIXED: P384, SHA3_256, Fixed;
-    /// ECDSA on P-521 with SHA3-256, fixed-length signatures. Verification
-    /// only.
-    ECDSA_P521_SHA3_256_FIXED: P521, SHA3_256, Fixed;
-
-    // Brainpool (RFC 5639): each curve with its SHA-2 (RFC 5639 §3), then
-    // the rest of the pairings OpenPGP allows. In neither `ring` nor
-    // `aws-lc-rs`.
-    /// ECDSA on brainpoolP256r1 with SHA-256, fixed-length signatures.
-    ECDSA_BRAINPOOLP256R1_SHA256_FIXED / ECDSA_BRAINPOOLP256R1_SHA256_FIXED_SIGNING:
-        BrainpoolP256R1, SHA256, Fixed;
-    /// ECDSA on brainpoolP256r1 with SHA-256, ASN.1 DER signatures.
-    ECDSA_BRAINPOOLP256R1_SHA256_ASN1 / ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING:
-        BrainpoolP256R1, SHA256, Asn1;
-    /// ECDSA on brainpoolP384r1 with SHA-384, fixed-length signatures.
-    ECDSA_BRAINPOOLP384R1_SHA384_FIXED / ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING:
-        BrainpoolP384R1, SHA384, Fixed;
-    /// ECDSA on brainpoolP384r1 with SHA-384, ASN.1 DER signatures.
-    ECDSA_BRAINPOOLP384R1_SHA384_ASN1 / ECDSA_BRAINPOOLP384R1_SHA384_ASN1_SIGNING:
-        BrainpoolP384R1, SHA384, Asn1;
-    /// ECDSA on brainpoolP512r1 with SHA-512, fixed-length signatures.
-    ECDSA_BRAINPOOLP512R1_SHA512_FIXED / ECDSA_BRAINPOOLP512R1_SHA512_FIXED_SIGNING:
-        BrainpoolP512R1, SHA512, Fixed;
-    /// ECDSA on brainpoolP512r1 with SHA-512, ASN.1 DER signatures.
-    ECDSA_BRAINPOOLP512R1_SHA512_ASN1 / ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING:
-        BrainpoolP512R1, SHA512, Asn1;
-    /// ECDSA on brainpoolP256r1 with SHA-384, fixed-length signatures.
-    ECDSA_BRAINPOOLP256R1_SHA384_FIXED / ECDSA_BRAINPOOLP256R1_SHA384_FIXED_SIGNING:
-        BrainpoolP256R1, SHA384, Fixed;
-    /// ECDSA on brainpoolP256r1 with SHA-512, fixed-length signatures.
-    ECDSA_BRAINPOOLP256R1_SHA512_FIXED / ECDSA_BRAINPOOLP256R1_SHA512_FIXED_SIGNING:
-        BrainpoolP256R1, SHA512, Fixed;
-    /// ECDSA on brainpoolP256r1 with SHA3-256, fixed-length signatures.
-    ECDSA_BRAINPOOLP256R1_SHA3_256_FIXED / ECDSA_BRAINPOOLP256R1_SHA3_256_FIXED_SIGNING:
-        BrainpoolP256R1, SHA3_256, Fixed;
-    /// ECDSA on brainpoolP256r1 with SHA3-512, fixed-length signatures.
-    ECDSA_BRAINPOOLP256R1_SHA3_512_FIXED / ECDSA_BRAINPOOLP256R1_SHA3_512_FIXED_SIGNING:
-        BrainpoolP256R1, SHA3_512, Fixed;
-    /// ECDSA on brainpoolP384r1 with SHA-512, fixed-length signatures.
-    ECDSA_BRAINPOOLP384R1_SHA512_FIXED / ECDSA_BRAINPOOLP384R1_SHA512_FIXED_SIGNING:
-        BrainpoolP384R1, SHA512, Fixed;
-    /// ECDSA on brainpoolP384r1 with SHA3-512, fixed-length signatures.
-    ECDSA_BRAINPOOLP384R1_SHA3_512_FIXED / ECDSA_BRAINPOOLP384R1_SHA3_512_FIXED_SIGNING:
-        BrainpoolP384R1, SHA3_512, Fixed;
-    /// ECDSA on brainpoolP512r1 with SHA3-512, fixed-length signatures.
-    ECDSA_BRAINPOOLP512R1_SHA3_512_FIXED / ECDSA_BRAINPOOLP512R1_SHA3_512_FIXED_SIGNING:
-        BrainpoolP512R1, SHA3_512, Fixed;
-    // The composites' shorter digests, as for P-384 and P-521 above.
-    // Verification only.
-    /// ECDSA on brainpoolP384r1 with SHA-256, fixed-length signatures.
-    /// Verification only.
-    ECDSA_BRAINPOOLP384R1_SHA256_FIXED: BrainpoolP384R1, SHA256, Fixed;
-    /// ECDSA on brainpoolP384r1 with SHA3-256, fixed-length signatures.
-    /// Verification only.
-    ECDSA_BRAINPOOLP384R1_SHA3_256_FIXED: BrainpoolP384R1, SHA3_256, Fixed;
-    /// ECDSA on brainpoolP512r1 with SHA-256, fixed-length signatures.
-    /// Verification only.
-    ECDSA_BRAINPOOLP512R1_SHA256_FIXED: BrainpoolP512R1, SHA256, Fixed;
-    /// ECDSA on brainpoolP512r1 with SHA-384, fixed-length signatures.
-    /// Verification only.
-    ECDSA_BRAINPOOLP512R1_SHA384_FIXED: BrainpoolP512R1, SHA384, Fixed;
-    /// ECDSA on brainpoolP512r1 with SHA3-256, fixed-length signatures.
-    /// Verification only.
-    ECDSA_BRAINPOOLP512R1_SHA3_256_FIXED: BrainpoolP512R1, SHA3_256, Fixed;
-}
-
 impl PartialEq for EcdsaVerificationAlgorithm {
     fn eq(&self, other: &Self) -> bool {
         core::ptr::eq(self, other)
@@ -304,6 +134,7 @@ impl sealed::Sealed for EcdsaVerificationAlgorithm {
             CurveId::BrainpoolP256R1 => Affine::<BrainpoolP256R1>::decode(key).is_some(),
             CurveId::BrainpoolP384R1 => Affine::<BrainpoolP384R1>::decode(key).is_some(),
             CurveId::BrainpoolP512R1 => Affine::<BrainpoolP512R1>::decode(key).is_some(),
+            CurveId::Sm2 => Affine::<Sm2>::decode(key).is_some(),
         };
         if valid {
             Ok(key)
@@ -317,8 +148,16 @@ impl sealed::Sealed for EcdsaVerificationAlgorithm {
         [&pkcs8::EC_PUBLIC_KEY, self.curve.oid()]
     }
 
+    /// For SM2, the message is hashed with `Z_A` of
+    /// [`SM2_DEFAULT_ID`](super::SM2_DEFAULT_ID).
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
-        self.verify_digest(public_key, &digest::digest(self.digest, msg), signature)
+        let digest = match self.curve {
+            CurveId::Sm2 => {
+                sm2::dsa::message_digest(sm2_algorithms::SM2_DEFAULT_ID, public_key, msg)
+            }
+            _ => Some(digest::digest(self.digest, msg)),
+        };
+        digest.is_some_and(|digest| self.verify_digest(public_key, &digest, signature))
     }
 
     fn verify_digest(&self, public_key: &[u8], digest: &digest::Digest, signature: &[u8]) -> bool {
@@ -326,29 +165,34 @@ impl sealed::Sealed for EcdsaVerificationAlgorithm {
             return false;
         }
         match self.curve {
-            CurveId::P256 => self.verify_on::<P256>(public_key, digest, signature),
-            CurveId::P384 => self.verify_on::<P384>(public_key, digest, signature),
-            CurveId::P521 => self.verify_on::<P521>(public_key, digest, signature),
-            CurveId::P256K1 => self.verify_on::<Secp256k1>(public_key, digest, signature),
+            CurveId::P256 => self.verify_on::<P256>(public_key, digest, signature, ecdsa::verify),
+            CurveId::P384 => self.verify_on::<P384>(public_key, digest, signature, ecdsa::verify),
+            CurveId::P521 => self.verify_on::<P521>(public_key, digest, signature, ecdsa::verify),
+            CurveId::P256K1 => {
+                self.verify_on::<Secp256k1>(public_key, digest, signature, ecdsa::verify)
+            }
             CurveId::BrainpoolP256R1 => {
-                self.verify_on::<BrainpoolP256R1>(public_key, digest, signature)
+                self.verify_on::<BrainpoolP256R1>(public_key, digest, signature, ecdsa::verify)
             }
             CurveId::BrainpoolP384R1 => {
-                self.verify_on::<BrainpoolP384R1>(public_key, digest, signature)
+                self.verify_on::<BrainpoolP384R1>(public_key, digest, signature, ecdsa::verify)
             }
             CurveId::BrainpoolP512R1 => {
-                self.verify_on::<BrainpoolP512R1>(public_key, digest, signature)
+                self.verify_on::<BrainpoolP512R1>(public_key, digest, signature, ecdsa::verify)
             }
+            CurveId::Sm2 => self.verify_on::<Sm2>(public_key, digest, signature, sm2::dsa::verify),
         }
     }
 }
 
 impl EcdsaVerificationAlgorithm {
+    /// Parses the key and signature, then runs `verify`: ECDSA's or SM2's.
     fn verify_on<C: Curve>(
         &self,
         public_key: &[u8],
         digest: &digest::Digest,
         signature: &[u8],
+        verify: fn(&Affine<C>, &digest::Digest, &[u8], &[u8]) -> bool,
     ) -> bool {
         let len = C::Scalar::LEN;
         let Some(q) = Affine::<C>::decode(public_key) else {
@@ -368,7 +212,7 @@ impl EcdsaVerificationAlgorithm {
             }),
             Format::Asn1 => parse_asn1(signature, r, s),
         };
-        parsed.is_some() && weierstrass::ecdsa::verify::<C>(&q, digest, r, s)
+        parsed.is_some() && verify(&q, digest, r, s)
     }
 }
 
@@ -419,6 +263,7 @@ impl EcdsaKeyPair {
                 CurveId::BrainpoolP256R1 => generate::<BrainpoolP256R1>(rng, d, q, &dit),
                 CurveId::BrainpoolP384R1 => generate::<BrainpoolP384R1>(rng, d, q, &dit),
                 CurveId::BrainpoolP512R1 => generate::<BrainpoolP512R1>(rng, d, q, &dit),
+                CurveId::Sm2 => generate::<Sm2>(rng, d, q, &dit),
             };
             generated.and_then(|public_len| {
                 pkcs8::ec_document(
@@ -480,6 +325,7 @@ impl EcdsaKeyPair {
                 CurveId::BrainpoolP512R1 => {
                     weierstrass::generate_scalar::<BrainpoolP512R1>(&rng, &mut *d, &dit)
                 }
+                CurveId::Sm2 => weierstrass::generate_scalar::<Sm2>(&rng, &mut *d, &dit),
             }?;
             let d = d.get(..alg.curve.len()).ok_or(Unspecified)?;
             Self::from_private_key(alg, d).map_err(|_| Unspecified)
@@ -566,6 +412,9 @@ impl EcdsaKeyPair {
                 CurveId::BrainpoolP256R1 => public_from::<BrainpoolP256R1>(private_key, out, &dit),
                 CurveId::BrainpoolP384R1 => public_from::<BrainpoolP384R1>(private_key, out, &dit),
                 CurveId::BrainpoolP512R1 => public_from::<BrainpoolP512R1>(private_key, out, &dit),
+                CurveId::Sm2 => sm2::dsa::usable(private_key, &dit)
+                    .then(|| public_from::<Sm2>(private_key, out, &dit))
+                    .flatten(),
             })
             .ok_or_else(KeyRejected::invalid_component)?;
             if public_key.is_some_and(|public_key| computed.as_ref() != public_key) {
@@ -612,8 +461,21 @@ impl EcdsaKeyPair {
     /// # Errors
     ///
     /// Never fails in practice; the `Result` matches `ring`.
+    ///
+    /// For SM2, the message is hashed with `Z_A` of
+    /// [`SM2_DEFAULT_ID`](super::SM2_DEFAULT_ID); for another identifier,
+    /// sign [`sm2_digest`](super::sm2_digest) with [`Self::sign_digest`].
     pub fn sign(&self, rng: &dyn SecureRandom, message: &[u8]) -> Result<Signature, Unspecified> {
-        self.sign_hash(rng, &digest::digest(self.algorithm.digest, message))
+        let digest = match self.algorithm.curve {
+            CurveId::Sm2 => sm2::dsa::message_digest(
+                sm2_algorithms::SM2_DEFAULT_ID,
+                self.public_key.as_ref(),
+                message,
+            )
+            .ok_or(Unspecified)?,
+            _ => digest::digest(self.algorithm.digest, message),
+        };
+        self.sign_hash(rng, &digest)
     }
 
     /// Signs a precomputed `digest` of the message, as [`Self::sign`] with
@@ -660,6 +522,7 @@ impl EcdsaKeyPair {
                 CurveId::BrainpoolP512R1 => {
                     sign::<BrainpoolP512R1>(private_key, digest, hedge, r, s, &dit)
                 }
+                CurveId::Sm2 => sm2::dsa::sign(private_key, digest, hedge, r, s, &dit),
             };
             noise.zeroize();
             signed.ok_or(Unspecified)?;

@@ -9,6 +9,7 @@ use crate::encoding::{
     EcPrivateKeyRfc5915Der, Pkcs8V1Der, Pkcs8V2Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw,
 };
 use crate::error::Unspecified;
+use crate::hazmat::{chacha, elligator2, poly1305, siphash, threefish};
 use crate::key_wrap::{KeyWrap, KeyWrapPadded};
 use crate::rand::SystemRandom;
 use crate::rsa::{
@@ -18,8 +19,8 @@ use crate::signature::{
     self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair, PqdsaKeyPair, Red25519KeyPair,
 };
 use crate::{
-    agreement, argon2, blake2, chacha, cmac, elligator2, gmac, hkdf, hmac, hpke, kdf, key_wrap,
-    kmac, pbkdf2, poly1305, siphash, threefish, tls_prf,
+    agreement, argon2, blake2, cmac, gmac, hkdf, hmac, hpke, kdf, key_wrap, kmac, pbkdf2, tls_prf,
+    umac,
 };
 use core::num::NonZeroU32;
 use std::boxed::Box;
@@ -291,6 +292,23 @@ pub(super) fn keyed_hash_doors(scan: &mut Scan) {
         crate::with_scrubbed_stack(|| {
             (*reader).as_mut().unwrap().squeeze(&mut [0; 200]);
         });
+    });
+
+    let umac_secrets = [("key", &key[..umac::KEY_LEN])];
+    let mut umac_key = Box::new(None);
+    scan.check("UMAC key", &umac_secrets, || {
+        crate::with_scrubbed_stack(|| {
+            *umac_key = umac::Key::new(&umac::UMAC_128, &key[..umac::KEY_LEN]).ok();
+        });
+    });
+    let umac_key = umac_key.unwrap();
+    let nonce = random_bytes(8);
+    let tag = umac::sign(&umac_key, &nonce, &data).unwrap();
+    scan.check("UMAC sign", &umac_secrets, || {
+        black_box(&umac::sign(&umac_key, &nonce, &data));
+    });
+    scan.check("UMAC verify", &umac_secrets, || {
+        black_box(&umac::verify(&umac_key, &nonce, &data, tag.as_ref()));
     });
 
     let blake2_key = Box::new(blake2::Key::new(&blake2::BLAKE2B, &key, 32).unwrap());

@@ -1,5 +1,5 @@
-//! ChaCha20-Poly1305 sealing against ring, aws-lc-rs and `RustCrypto`'s
-//! `chacha20poly1305`.
+//! ChaCha20-Poly1305 sealing against ring, aws-lc-rs, `RustCrypto`'s
+//! `chacha20poly1305` and verified-garbage.
 
 #![allow(
     clippy::unwrap_used,
@@ -56,6 +56,18 @@ fn bench(c: &mut Criterion) {
                 "ChaCha20-Poly1305/RustCrypto",
                 &key,
                 &mut buf,
+            );
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if should_run("verified-garbage") {
+            let cipher = verified_garbage::aead::chacha20poly1305::ChaCha20Poly1305::new(&key);
+            group.bench_function(
+                criterion::BenchmarkId::new("ChaCha20-Poly1305/VerifiedGarbage", size),
+                |b| {
+                    b.iter(|| {
+                        cipher.encrypt_in_place(&[0; 12], &[], std::hint::black_box(&mut buf))
+                    });
+                },
             );
         }
     }

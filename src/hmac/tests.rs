@@ -134,7 +134,8 @@ fn acvp() {
     }
 }
 
-/// HMAC from `RustCrypto`'s `hmac` over its `sha1`, `sha2` and `sha3`.
+/// HMAC from `RustCrypto`'s `hmac` over its `sha1`, `sha2`, `sha3`,
+/// `ascon-hash` and `sm3`.
 fn rustcrypto<D>(key: &[u8], msg: &[u8]) -> Vec<u8>
 where
     D: ::hmac::digest::Digest + ::hmac::digest::common::BlockSizeUser,
@@ -148,7 +149,7 @@ where
 type Oracle = fn(&[u8], &[u8]) -> Vec<u8>;
 
 /// Every algorithm, with `RustCrypto`'s HMAC over the same hash.
-const ALGORITHMS: [(Algorithm, Oracle); 11] = [
+const ALGORITHMS: [(Algorithm, Oracle); 13] = [
     (HMAC_SHA1_FOR_LEGACY_USE_ONLY, rustcrypto::<::sha1::Sha1>),
     (HMAC_SHA512_224, rustcrypto::<::sha2::Sha512_224>),
     (HMAC_SHA512_256, rustcrypto::<::sha2::Sha512_256>),
@@ -160,6 +161,8 @@ const ALGORITHMS: [(Algorithm, Oracle); 11] = [
     (HMAC_SHA3_256, rustcrypto::<::sha3::Sha3_256>),
     (HMAC_SHA3_384, rustcrypto::<::sha3::Sha3_384>),
     (HMAC_SHA3_512, rustcrypto::<::sha3::Sha3_512>),
+    (HMAC_ASCON_HASH256, rustcrypto::<::ascon_hash::AsconHash256>),
+    (HMAC_SM3, rustcrypto::<::sm3::Sm3>),
 ];
 
 /// Random keys (on both sides of every block length) and messages, fed in

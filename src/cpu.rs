@@ -14,10 +14,11 @@
 //! | Poly1305 | AVX2 (4 blocks) | | Software |
 //! | SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | Software |
 //! | SHA-224, SHA-256 | SHA-NI, AVX2 + BMI2 | SHA256H/H2/SU0/SU1 | Software |
-//! | SHA-384, SHA-512 | SHA512 extension, AVX2 + BMI2 | `FEAT_SHA512` | Software |
+//! | SHA-384, SHA-512 | AVX2 + BMI2 | `FEAT_SHA512` | Software |
 //! | `BLAKE2b`, `BLAKE2s`, Argon2 | AVX2 | | Software |
 //! | Keccak-f\[1600\] | BMI1 (ANDN) | | Software |
 //! | Keccak-f\[1600\], 4 or 8 lanes | AVX-512 (8), AVX2 (4) | `FEAT_SHA3` (2 lanes: EOR3, RAX1, XAR, BCAX) | Software |
+//! | P-256, P-384, P-521 `[k]P`; X25519; Ed25519 | s2n-bignum (BMI2 + ADX; x86-64 Unix, not Apple) | s2n-bignum (Unix, not Apple) | fiat-crypto |
 //!
 //! Other architectures use the software implementations. Each family picks
 //! its tier like this:
@@ -34,11 +35,6 @@
 //! On `AArch64` (Linux, Android, Apple platforms), every operation on secrets
 //! runs with `PSTATE.DIT` set where the CPU has `FEAT_DIT`, and restores the
 //! caller's value afterwards.
-//!
-//! Intel's DOIT list (revision 2026-02-23) doesn't include the SHA512
-//! extension (`VSHA512RNDS2`, `VSHA512MSG1`, `VSHA512MSG2`). Nothing is known
-//! to leak, but Intel makes no promise either; the extension is used where
-//! available.
 //!
 //! # Example
 //!
@@ -114,7 +110,7 @@ pub fn has_aes_gcm_hardware() -> bool {
     aes().accel() == Accel::Hardware && ghash().accel() == Accel::Hardware
 }
 
-#[cfg(all(test, target_arch = "x86_64", not(glomar_static_dispatch), not(miri)))]
+#[cfg(all(test, target_arch = "x86_64", not(glomar_static_dispatch)))]
 mod tests {
     use super::*;
 

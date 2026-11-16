@@ -2,6 +2,7 @@
 //! (§3.7.2.1).
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use bytes::Bytes;
 use zeroize::Zeroizing;
@@ -19,10 +20,66 @@ use crate::util::{random_array, write_u8};
 /// rPGP's default iteration count octet: 65011712 bytes hashed.
 const DEFAULT_ITER_SALTED_COUNT: u8 = 224;
 
-/// The largest Argon2 memory exponent accepted: 2 GiB, RFC 9106 §4's first
-/// recommended option. Larger values in a message would let it exhaust
-/// memory.
-const MAX_ARGON2_M_ENC: u8 = 21;
+/// Process-wide [`Argon2Limits`], `max_m_enc` in the low octet.
+static ARGON2_LIMITS: AtomicU16 = AtomicU16::new(Argon2Limits::DEFAULT.packed());
+
+/// Bounds on the Argon2 parameters a message or secret key may ask for.
+///
+/// An Argon2 S2K costs `t` passes over `2^m_enc` KiB, both chosen by
+/// whoever made the message, so a short message can make
+/// [`Message::decrypt_with_password`](crate::composed::Message::decrypt_with_password)
+/// or a key unlock allocate gigabytes. Parameters above the limits fail with
+/// [`Error::Unsupported`] before anything is allocated. Not in rPGP.
+///
+/// # Example
+///
+/// ```
+/// use glomar_pgp::types::Argon2Limits;
+///
+/// // RFC 9106 §4's second option, 64 MiB, and rPGP's 3 passes at most.
+/// Argon2Limits { max_m_enc: 16, max_t: 3 }.set();
+/// assert_eq!(Argon2Limits::get().max_m_enc, 16);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Argon2Limits {
+    /// The largest memory exponent: `2^max_m_enc` KiB. Values over 31,
+    /// RFC 9580 §3.7.1.4's maximum, act as 31.
+    pub max_m_enc: u8,
+    /// The most passes.
+    pub max_t: u8,
+}
+
+impl Argon2Limits {
+    /// 2 GiB, RFC 9106 §4's first option, and 4 passes: enough for RFC
+    /// 9580's test vectors (1 pass over 2 GiB) and rPGP's keys (3 passes
+    /// over 64 MiB).
+    pub const DEFAULT: Self = Self {
+        max_m_enc: 21,
+        max_t: 4,
+    };
+
+    /// Makes these the limits for every later S2K in this process.
+    pub fn set(self) {
+        ARGON2_LIMITS.store(self.packed(), Ordering::Relaxed);
+    }
+
+    /// The limits in force: [`Self::DEFAULT`] until [`Self::set`].
+    #[must_use]
+    pub fn get() -> Self {
+        let [max_m_enc, max_t] = ARGON2_LIMITS.load(Ordering::Relaxed).to_le_bytes();
+        Self { max_m_enc, max_t }
+    }
+
+    const fn packed(self) -> u16 {
+        u16::from_le_bytes([self.max_m_enc, self.max_t])
+    }
+}
+
+impl Default for Argon2Limits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// A string-to-key specifier: how a passphrase becomes a key.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -249,8 +306,11 @@ fn hashed(
 
 fn argon2(salt: &[u8], t: u8, p: u8, m_enc: u8, passphrase: &[u8], out: &mut [u8]) -> Result<()> {
     use glomar::argon2::{ARGON2ID, Argon2, Block, Params};
-    if m_enc > MAX_ARGON2_M_ENC {
-        return Err(unsupported_err!("Argon2 with 2^{m_enc} KiB of memory"));
+    let limits = Argon2Limits::get();
+    if m_enc > limits.max_m_enc.min(31) || t > limits.max_t {
+        return Err(unsupported_err!(
+            "Argon2 with {t} passes over 2^{m_enc} KiB, over the limits {limits:?}"
+        ));
     }
     let err = |source| Error::Argon2 {
         source,
@@ -408,6 +468,13 @@ impl S2kParams {
     pub(crate) fn parse(usage: u8, version: KeyVersion, r: &mut Reader) -> Result<Self> {
         let usage = S2kUsage::from(usage);
         if usage == S2kUsage::Unprotected {
+            // draft-koch-librepgp-03 §5.5.3: v5 counts the (absent) fields.
+            if version == KeyVersion::V5 {
+                ensure!(
+                    r.u8("S2K parameters count")? == 0,
+                    "trailing S2K parameters"
+                );
+            }
             return Ok(Self::Unprotected);
         }
         if !matches!(version, KeyVersion::V5 | KeyVersion::V6) {
@@ -469,6 +536,7 @@ impl S2kParams {
         write_u8(w, self.into())?;
         let mut fields = Vec::new();
         match self {
+            Self::Unprotected if version == KeyVersion::V5 => return write_u8(w, 0),
             Self::Unprotected => return Ok(()),
             Self::LegacyCfb { iv, .. } => fields.extend_from_slice(iv),
             Self::Aead {

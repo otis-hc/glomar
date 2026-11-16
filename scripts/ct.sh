@@ -2,22 +2,18 @@
 # Constant-time gate: tools/ct-audit per configuration, through
 # tools/asm-audit and Valgrind. A probe with planted leaks must fail both.
 # asm-audit checks x86-64 against Intel's DOIT table and AArch64 against
-# Arm's DIT list.
+# Arm's DIT list. The debug build also records which declassify sites run
+# and which functions ct-audit never links (tools/ct-coverage.allow).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
 
+state="$(tree_state)"
 export CARGO_TARGET_DIR
 CARGO_TARGET_DIR="$(target_dir)/ct-audit"
 bin="$CARGO_TARGET_DIR/ct/ct-audit"
 
-# Each value made public on purpose is reviewed in tools/declassify.allow.
-if ! diff <(rg --count-matches 'declassify\(' src -g '!src/platform/ct.rs' -g '!src/audit.rs' \
-    -g '!**/tests.rs' | LC_ALL=C sort) \
-    <(rg -v '^(#|$)' tools/declassify.allow | awk '{print $1 ":" $2}' | LC_ALL=C sort); then
-    echo "ct: declassify call sites differ from tools/declassify.allow" >&2
-    exit 1
-fi
+declassify_gate
 
 # A block ending between `bt` and its `jcc` leaves VEX unable to fold the flags
 # thunk, so Memcheck taints the branch with the flags `bt` preserves. VEX's
@@ -61,22 +57,59 @@ declare -A variants=(
 avx512() {
     rustc --print cfg -C target-cpu="$1" | rg -q '^target_feature="avx512f"$'
 }
+# Builds Valgrind cannot run: AVX-512, or an instruction it cannot decode
+# (SVE, SHA-512 and SHA-3 on older releases), which stops it with SIGILL.
+# Any other skip fails.
+declare -A skips
+if $x86; then
+    skips=([x86-64-v4]=avx512 [sapphirerapids]=avx512 [znver5]=avx512)
+    avx512 native && skips[native]=avx512
+else
+    skips=([neoverse-v2]=sigill [neoverse-v1]=sigill [apple-m4]=sigill [native]=sigill)
+fi
+skipped=()
 
 # Memcheck errors, as opposed to Valgrind's own messages.
 errors='== (Conditional jump or move|Use of uninitialised value|Syscall param|Invalid (read|write))'
 
-# Valgrind on the binary. A build for a CPU beyond the baseline may use
-# instructions this Valgrind cannot decode (SVE, SHA-512 and SHA-3 on older
-# releases), which stops it with SIGILL; with no memcheck error before that,
-# the build gets asm-audit only. On the baseline, dispatch must pick only
-# what Valgrind reports, so SIGILL fails there.
+# Valgrind's verdict depends only on the binary, Valgrind and the CPU, so a
+# binary that passed is not run again.
+memo_dir="$CARGO_TARGET_DIR/valgrind-passed"
+memo_key() {
+    {
+        sha256sum <"$bin"
+        valgrind --version
+        printf '%s\n' "${valgrind[@]}"
+        rg -m1 '^(flags|Features)' /proc/cpuinfo
+    } | sha256sum | cut -c1-16
+}
+
+# Valgrind on the binary. $1: target-cpu; $2, if given, a file the binary
+# writes, which the memo keeps. A declared SIGILL with no memcheck error
+# before it leaves the build to asm-audit; on the baseline, dispatch must
+# pick only what Valgrind runs.
 memcheck() {
-    local cpu=$1 status=0 output
-    output="$("${valgrind[@]}" --error-exitcode=1 "$bin" 2>&1)" || status=$?
-    ((status == 0)) && return
-    if [[ $cpu != "$base" ]] && rg -q 'SIGILL' <<<"$output" && ! rg -q "$errors" <<<"$output"; then
-        echo "ct: Valgrind stopped at an instruction it cannot run: target-cpu=$cpu gets asm-audit only"
+    local cpu=$1 status=0 output memo
+    shift
+    memo="$memo_dir/$(memo_key)"
+    if [[ -e $memo ]]; then
+        echo "ct: Valgrind passed this binary before"
+        [[ $# == 0 ]] || cp "$memo" "$1"
         return
+    fi
+    output="$("${valgrind[@]}" --error-exitcode=1 "$bin" "$@" 2>&1)" || status=$?
+    if ((status == 0)); then
+        mkdir -p "$memo_dir"
+        if (($#)); then cp "$1" "$memo"; else : >"$memo"; fi
+        return
+    fi
+    if rg -q 'SIGILL' <<<"$output" && ! rg -q "$errors" <<<"$output"; then
+        if [[ ${skips[$cpu]:-} == sigill ]]; then
+            echo "ct: Valgrind stopped at an instruction it cannot run: target-cpu=$cpu gets asm-audit only"
+            skipped+=("$cpu (SIGILL)")
+            return
+        fi
+        echo "ct: Valgrind cannot run target-cpu=$cpu (SIGILL), which is not declared in skips" >&2
     fi
     printf '%s\n' "$output" >&2
     exit 1
@@ -92,6 +125,7 @@ build() {
 }
 
 echo "ct: probe"
+python3 -I tools/asm-audit --self-test
 build 3 fat 1 "$base" --features probe
 report="$(python3 -I tools/asm-audit "$bin" src/audit.rs tools/ct-audit/src/main.rs || true)"
 for planted in "kernel_probe_branch:conditional branch" "op_probe_division:u?div " \
@@ -105,17 +139,30 @@ done
 # A distinct exit code: the binary's own failures exit with 1.
 status=0
 leaks="$("${valgrind[@]}" --error-exitcode=99 "$bin" 2>&1)" || status=$?
-if ((status != 99)) || ! rg -qU 'Conditional jump or move depends on uninitialised[^\n]*\n[^\n]*kernel_probe_branch' <<<"$leaks"; then
-    echo "ct: Valgrind missed the planted secret branch (exit $status)" >&2
+if ((status != 99)); then
+    echo "ct: Valgrind passed the probe (exit $status)" >&2
     exit 1
 fi
+for planted in "kernel_probe_branch:Conditional jump or move depends on uninitialised" \
+    "op_probe_lookup:Use of uninitialised value of size"; do
+    probe=${planted%%:*} reason=${planted#*:}
+    # Within the error's first three frames: inlined callees come first.
+    if ! rg -qU "$reason[^\n]*(\n[^\n]*){0,2}\n[^\n]*\b$probe\b" <<<"$leaks"; then
+        echo "ct: Valgrind missed $probe ($reason)" >&2
+        exit 1
+    fi
+done
 
 for config in "${configs[@]}"; do
     read -r opt lto units cpu variant <<<"$config"
     variant_flags=${variant:+${variants[$variant]}}
     config="$opt $lto $units $cpu"
     echo "ct: opt-level=$opt lto=$lto codegen-units=$units target-cpu=$cpu ${variant:-}"
-    build $config
+    if [[ $variant == debug ]]; then
+        rlib="$(build $config --message-format=json-render-diagnostics | artifact_rlib glomar)"
+    else
+        build $config
+    fi
     if [[ $opt != 0 ]]; then
         # opt-levels 1 and z keep fixed-count loops.
         loops=()
@@ -124,13 +171,35 @@ for config in "${configs[@]}"; do
             rg -v '^asm-audit: ok' <<<"$report" >&2
             exit 1
         fi
-        rg '^asm-audit: reviewed' <<<"$report" || true
+        rg '^asm-audit: (reviewed|proven)' <<<"$report" || true
     fi
     if $x86 && avx512 "$cpu"; then
+        if [[ ${skips[$cpu]:-} != avx512 ]]; then
+            echo "ct: target-cpu=$cpu enables AVX-512, which Valgrind cannot run; declare it in skips" >&2
+            exit 1
+        fi
         echo "ct: Valgrind skipped: target-cpu=$cpu enables AVX-512"
+        skipped+=("$cpu (AVX-512)")
+    elif [[ $variant == debug ]]; then
+        memcheck "$cpu" "$CARGO_TARGET_DIR/declassified"
+        # The sites marked `ct` in tools/declassify.allow, exactly, ran.
+        if ! diff <(awk '!/^(#|$)/ && $4 == "ct" {print $1, $2}' tools/declassify.allow | LC_ALL=C sort) \
+            <(python3 -I tools/declassify-sites.py "$CARGO_TARGET_DIR/declassified"); then
+            echo "ct: declassify sites run by ct-audit differ from those marked ct in tools/declassify.allow" >&2
+            exit 1
+        fi
+        coverage=tools/ct-coverage.allow
+        $x86 || coverage=tools/ct-coverage-aarch64.allow
+        if [[ ! -e $coverage ]]; then
+            echo "ct: no $coverage; write it from tools/ct-coverage.py --list" >&2
+            exit 1
+        fi
+        python3 -I tools/ct-coverage.py "$rlib" "$bin" "$coverage"
     else
         memcheck "$cpu"
     fi
 done
 
+((${#skipped[@]})) && echo "ct: Valgrind skipped, as declared: ${skipped[*]}"
+record_pass ct "$state"
 echo "ct: ok"

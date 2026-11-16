@@ -55,7 +55,7 @@ impl ExpandedSecret {
 
     /// RFC 8032 §5.2.5 step 4: `A = [s]B`, encoded.
     pub(crate) fn public_key(&self, _: &Guard) -> [u8; 57] {
-        Point::BASE.mul(&self.scalar).encode()
+        Point::mul_base(&self.scalar).encode()
     }
 
     /// RFC 8032 §5.2.6, deterministic: `r = SHAKE256(dom4 || prefix || M)`.
@@ -86,7 +86,7 @@ impl ExpandedSecret {
         let mut r_wide = shake256(&[&DOM4, prefix, msg]);
         let mut r = from_wide_le(&r_wide);
         r_wide.zeroize();
-        let big_r = Point::BASE.mul(&r).encode();
+        let big_r = Point::mul_base(&r).encode();
         let k = from_wide_le(&shake256(&[&DOM4, &big_r, public_key, msg]));
         let s = r.add(&k.mul(&self.scalar));
         r.zeroize();

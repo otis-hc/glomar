@@ -1,6 +1,6 @@
 [package]
 name = "glomar-ssh"
-description = "SSH client and server with russh's API, backed by glomar"
+description = "Pure-Rust SSH client and server with russh's API, backed by glomar: OpenSSH-compatible, post-quantum key exchange, no C"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 authors.workspace = true
 documentation = "https://docs.rs/glomar-ssh"
 readme = "README.md"
-keywords = ["ssh", "openssh", "russh", "crypto", "post-quantum"]
+keywords = ["ssh", "openssh", "russh", "post-quantum", "ml-kem"]
 categories = ["cryptography", "network-programming"]
 include = ["/src", "/LICENSE-*", "/README.md"]
 
@@ -17,13 +17,13 @@ workspace = true
 
 [features]
 # zlib compression (RFC 4253 §6.2, and OpenSSH's delayed `zlib@openssh.com`).
-zlib = ["dep:miniz_oxide"]
+zlib = ["dep:deflate-turbo"]
 
 [dependencies]
 bytes.workspace = true
+deflate-turbo = { workspace = true, optional = true }
 futures-core.workspace = true
 glomar.workspace = true
-miniz_oxide = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 zeroize.workspace = true
 

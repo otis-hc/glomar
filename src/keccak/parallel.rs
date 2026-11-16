@@ -16,7 +16,7 @@ use crate::platform::zeroize::overwrite;
 /// `lanes[i][j]` is lane `i` of state `j`.
 pub(crate) type Lanes<const N: usize> = [[u64; N]; 25];
 
-/// Applies Keccak-f[1600] to each of the `N` states.
+/// Applies Keccak-f\[1600\] to each of the `N` states.
 pub(crate) fn permute<const N: usize>(lanes: &mut Lanes<N>) {
     permute_with(KeccakTier::get(), lanes);
 }

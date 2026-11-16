@@ -2,20 +2,14 @@ use super::*;
 use std::vec::Vec;
 
 /// Every tier agrees with `RustCrypto`'s `aes` on random keys and on runs of
-/// blocks long enough to reach every bulk and tail path. Under Miri, 39
-/// blocks: VAES-512's 32-block bulk, a 4-block group and a tail; VAES-256's
-/// 16-block bulk, pairs and a single; AES-NI's 8-wide bulk and a tail.
+/// blocks long enough to reach every bulk and tail path.
 #[test]
 fn tiers_match_rustcrypto() {
     use ::aes::cipher::{BlockCipherEncrypt, KeyInit};
 
     for key_len in [16, 24, 32] {
         let key: Vec<u8> = (0..key_len).map(|_| rand::random()).collect();
-        let len = if cfg!(miri) {
-            39
-        } else {
-            rand::random_range(0..80)
-        };
+        let len = rand::random_range(0..80);
         let blocks: Vec<Block> = (0..len).map(|_| rand::random()).collect();
         let mut expected: Vec<::aes::Block> = blocks.iter().map(|&b| b.into()).collect();
         match key_len {
@@ -53,11 +47,7 @@ fn fused_kernels_match_portable() {
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     for key_len in [16, 24, 32] {
         let key = random(key_len);
-        let blocks = if cfg!(miri) {
-            37
-        } else {
-            rand::random_range(0..80)
-        };
+        let blocks = rand::random_range(0..80);
         let data = random(16 * blocks + rand::random_range(0..16));
         let h: Block = rand::random();
         for tier in AesTier::available() {

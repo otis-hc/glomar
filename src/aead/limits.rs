@@ -133,6 +133,41 @@ pub(super) const fn ocb(tag_len: usize) -> Limits {
     }
 }
 
+/// Not in the draft. AEGIS (draft-irtf-cfrg-aegis-aead-18 §10.3): no
+/// birthday bound on the data, as it is not a block cipher mode, and a
+/// forgery chance of `2^-128` per attempt with a full tag.
+pub(super) const fn aegis(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::Nothing,
+        failure_data: Charge::Nothing,
+        data: UNLIMITED,
+        failure: Charge::One,
+        forgeries: full_tag(tag_len, UNLIMITED),
+    }
+}
+
+/// Not in the draft. Ascon-AEAD128 (SP 800-232 §4.3), with or without
+/// nonce masking: R6's `2^54` bytes per key, counted in 16-byte blocks with
+/// one for the nonce, over seals and failed opens (a successful open replays
+/// a seal). Failed opens: the lower of R5's `2^(λ - 32)` and this module's
+/// `v <= p 2^(λ - 1)`, as for CCM and OCB; R5's 1 for 32-bit tags, which no
+/// `p` near `2^-57` allows.
+pub(super) const fn ascon(tag_len: usize) -> Limits {
+    Limits {
+        seal: Charge::BlocksPlusOne,
+        failure_data: Charge::BlocksPlusOne,
+        data: 1 << 50,
+        failure: Charge::One,
+        forgeries: match tag_len {
+            4 => 1,
+            8 => 1 << 6,
+            12 => 1 << 38,
+            16 => UNLIMITED,
+            _ => 0,
+        },
+    }
+}
+
 /// Not in the draft. EAX (Bellare, Rogaway and Wagner, FSE 2004, Cor. 6):
 /// `11 σ² / 2^128` over every query, seals and opens, plus `2^-τ` per
 /// forgery; each half at `p / 2`, as for CCM. (The paper proves the `σ²`
@@ -295,12 +330,13 @@ mod tests {
     #[test]
     fn underived_tag_lengths_fail_closed() {
         type Bound = fn(usize) -> Limits;
-        let bounds: [(Bound, &[usize]); 5] = [
+        let bounds: [(Bound, &[usize]); 6] = [
             (gcm, &[16]),
             (chacha20_poly1305, &[16]),
             (ccm, &[4, 8, 16]),
             (ocb, &[8, 12, 16]),
             (misuse_resistant, &[16]),
+            (ascon, &[4, 8, 12, 16]),
         ];
         for (limits, derived) in bounds {
             let tag_len = rand::random_range(1..=32);

@@ -10,7 +10,7 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 
 use glomar::rand::SystemRandom;
-use glomar::signature::{self, Ed448KeyPair, PqdsaKeyPair};
+use glomar::signature::{self, EcdsaKeyPair, Ed448KeyPair, PqdsaKeyPair};
 use glomar_rustls::kx_group;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
@@ -22,9 +22,11 @@ use rustls::client::danger::ServerCertVerifier as _;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::quic::{self, KeyChange};
+use rustls::server::WebPkiClientVerifier;
+use rustls::sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey};
 use rustls::{
-    CertificateError, ClientConfig, ClientConnection, ConnectionCommon, HandshakeKind,
-    RootCertStore, ServerConfig, ServerConnection, Side, SupportedCipherSuite,
+    CertificateError, CipherSuite, ClientConfig, ClientConnection, ConnectionCommon, HandshakeKind,
+    RootCertStore, ServerConfig, ServerConnection, Side, SignatureScheme, SupportedCipherSuite,
     SupportedProtocolVersion,
 };
 
@@ -43,7 +45,23 @@ fn every_suite_and_group_round_trips() -> Result {
     for &suite in glomar_rustls::ALL_CIPHER_SUITES {
         let (root, leaf, key) = identities.for_suite(suite);
         for &group in glomar_rustls::ALL_KX_GROUPS {
-            if !group.usable_for_version(suite.version().version) {
+            let kx_matches = match suite {
+                SupportedCipherSuite::Tls12(tls12) => {
+                    tls12.kx == group.name().key_exchange_algorithm()
+                }
+                SupportedCipherSuite::Tls13(_) => true,
+            };
+            if !kx_matches || !group.usable_for_version(suite.version().version) {
+                continue;
+            }
+            // Each takes seconds unoptimized, so one suite per version.
+            let large_ffdhe = group.ffdhe_group().is_some_and(|g| g.p.len() > 256);
+            let first = matches!(
+                suite.suite(),
+                CipherSuite::TLS13_AES_128_GCM_SHA256
+                    | CipherSuite::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
+            );
+            if large_ffdhe && !first {
                 continue;
             }
             let provider = Arc::new(CryptoProvider {
@@ -60,6 +78,12 @@ fn every_suite_and_group_round_trips() -> Result {
             assert_eq!(negotiated_group(&server), Some(group.name()));
             round_trip(&mut client, &mut server)?;
             round_trip(&mut server, &mut client)?;
+            if let SupportedCipherSuite::Tls13(_) = suite {
+                // Both sides rederive their keys (RFC 8446 section 4.6.3).
+                client.refresh_traffic_keys()?;
+                round_trip(&mut client, &mut server)?;
+                round_trip(&mut server, &mut client)?;
+            }
         }
     }
     Ok(())
@@ -81,15 +105,29 @@ fn every_signature_scheme_round_trips() -> Result {
     ] {
         identities.push(rcgen_chain(alg)?);
     }
-    // rcgen has neither Ed448 nor SLH-DSA, so these sign themselves.
+    // rcgen has no Ed448, SLH-DSA or Brainpool, so these sign themselves.
     let rng = SystemRandom::new();
-    identities.push(self_signed(Ed448KeyPair::generate_pkcs8(&rng)?.as_ref())?);
+    identities.push(self_signed(
+        Ed448KeyPair::generate_pkcs8(&rng)?.as_ref(),
+        None,
+    )?);
     // The smallest SLH-DSA flight; every set is in `every_slh_dsa_certificate_verifies`.
     identities.push(self_signed(
         PqdsaKeyPair::generate(&signature::SLH_DSA_SHA2_128F_SIGNING)?
             .to_pkcs8v1()?
             .as_ref(),
+        None,
     )?);
+    // ecdsa-with-SHA256, -SHA384, -SHA512: 1.2.840.10045.4.3.{2,3,4}.
+    for (alg, hash) in [
+        (&signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING, 2),
+        (&signature::ECDSA_BRAINPOOLP384R1_SHA384_ASN1_SIGNING, 3),
+        (&signature::ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING, 4),
+    ] {
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng)?;
+        let oid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, hash];
+        identities.push(self_signed(pkcs8.as_ref(), Some(&oid))?);
+    }
 
     for identity in identities {
         let (mut client, mut server) = connect(&provider, &provider, identity)?;
@@ -123,7 +161,8 @@ fn every_slh_dsa_certificate_verifies() -> Result {
         &signature::SLH_DSA_SHAKE_256S_SIGNING,
         &signature::SLH_DSA_SHAKE_256F_SIGNING,
     ] {
-        let (root, leaf, _) = self_signed(PqdsaKeyPair::generate(alg)?.to_pkcs8v1()?.as_ref())?;
+        let (root, leaf, _) =
+            self_signed(PqdsaKeyPair::generate(alg)?.to_pkcs8v1()?.as_ref(), None)?;
         let mut roots = RootCertStore::empty();
         roots.add(root)?;
         WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
@@ -135,7 +174,11 @@ fn every_slh_dsa_certificate_verifies() -> Result {
 
 #[test]
 fn interoperates_with_aws_lc_rs() -> Result {
-    let ours = all();
+    // The DHE suites would need an FFDHE group, which AWS-LC's provider lacks.
+    let ours = CryptoProvider {
+        cipher_suites: glomar_rustls::DEFAULT_CIPHER_SUITES.to_vec(),
+        ..all()
+    };
     let theirs = CryptoProvider {
         kx_groups: aws_lc_rs::ALL_KX_GROUPS.to_vec(),
         ..aws_lc_rs::default_provider()
@@ -359,6 +402,86 @@ fn rejects_chain_signed_by_another_key() -> Result {
     Ok(())
 }
 
+/// RFC 9963: a TLS 1.3 client whose RSA key signs only PKCS #1 v1.5
+/// authenticates to a server verifying with `CLIENT_AUTH_SIG_ALGS`, which
+/// offers the legacy schemes, and to no other.
+#[test]
+fn legacy_rsa_client_certificates() -> Result {
+    let (root, leaf, key) = rcgen_chain(&PKCS_RSA_SHA256)?;
+    let mut roots = RootCertStore::empty();
+    roots.add(root)?;
+    let roots = Arc::new(roots);
+    let client_key = Arc::new(LegacyRsa(Arc::new(signature::RsaKeyPair::from_pkcs8(
+        key.secret_der(),
+    )?)));
+    let client = Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(all()))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(Arc::clone(&roots))
+            .with_client_cert_resolver(Arc::new(SingleCertAndKey::from(CertifiedKey::new(
+                vec![leaf.clone()],
+                client_key,
+            )))),
+    );
+
+    for (algs, accepted) in [
+        (glomar_rustls::CLIENT_AUTH_SIG_ALGS, true),
+        (glomar_rustls::SUPPORTED_SIG_ALGS, false),
+    ] {
+        let provider = Arc::new(CryptoProvider {
+            signature_verification_algorithms: algs,
+            ..all()
+        });
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
+                .build()?;
+        let server = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![leaf.clone()], key.clone_key())?;
+        let result = handshake(&client, &Arc::new(server));
+        assert_eq!(result.is_ok(), accepted, "{:?}", result.err());
+    }
+    Ok(())
+}
+
+/// An RSA key that signs only `rsa_pkcs1_sha256_legacy`.
+#[derive(Debug)]
+struct LegacyRsa(Arc<signature::RsaKeyPair>);
+
+const RSA_PKCS1_SHA256_LEGACY: SignatureScheme = SignatureScheme::Unknown(0x0420);
+
+impl SigningKey for LegacyRsa {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        offered
+            .contains(&RSA_PKCS1_SHA256_LEGACY)
+            .then(|| -> Box<dyn Signer> { Box::new(Self(Arc::clone(&self.0))) })
+    }
+
+    fn algorithm(&self) -> rustls::SignatureAlgorithm {
+        rustls::SignatureAlgorithm::RSA
+    }
+}
+
+impl Signer for LegacyRsa {
+    fn sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, rustls::Error> {
+        let mut sig = vec![0; self.0.public_modulus_len()];
+        self.0
+            .sign(
+                &signature::RSA_PKCS1_SHA256,
+                &SystemRandom::new(),
+                message,
+                &mut sig,
+            )
+            .map_err(|_| rustls::Error::General("RSA signing failed".into()))?;
+        Ok(sig)
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        RSA_PKCS1_SHA256_LEGACY
+    }
+}
+
 /// Every suite, group and signature algorithm.
 fn all() -> CryptoProvider {
     CryptoProvider {
@@ -411,18 +534,22 @@ fn rcgen_chain(alg: &'static SignatureAlgorithm) -> Result<Identity> {
 }
 
 /// A self-signed certificate for "localhost", its own root. Signed through
-/// the provider, with the key's algorithm identifier, as `EdDSA` and SLH-DSA
-/// have one for both.
-fn self_signed(pkcs8: &[u8]) -> Result<Identity> {
+/// the provider, with the signature algorithm `sig_oid`, or else the key's
+/// algorithm identifier, as `EdDSA` and SLH-DSA have one for both.
+fn self_signed(pkcs8: &[u8], sig_oid: Option<&[u8]>) -> Result<Identity> {
     let key = PrivateKeyDer::Pkcs8(pkcs8.to_vec().into());
     let signing_key = all().key_provider.load_private_key(key.clone_key())?;
     let spki = signing_key.public_key().ok_or("no public key")?;
-    // The keys here have short SPKIs: `30 len (30 len' oid) ...`.
-    let alg = spki
-        .get(3)
-        .and_then(|&len| usize::from(len).checked_add(4))
-        .and_then(|end| spki.get(2..end))
-        .ok_or("long SPKI")?;
+    let alg = match sig_oid {
+        Some(oid) => der(0x30, &der(0x06, oid)),
+        // The keys here have short SPKIs: `30 len (30 len' oid) ...`.
+        None => spki
+            .get(3)
+            .and_then(|&len| usize::from(len).checked_add(4))
+            .and_then(|end| spki.get(2..end))
+            .ok_or("long SPKI")?
+            .to_vec(),
+    };
 
     let name = der(
         0x30,
@@ -445,7 +572,7 @@ fn self_signed(pkcs8: &[u8]) -> Result<Identity> {
         &[
             der(0xa0, &der(0x02, &[2])),
             der(0x02, &[rand::random_range(1..0x80)]),
-            alg.to_vec(),
+            alg.clone(),
             name.clone(),
             der(0x30, &validity),
             name,
@@ -462,12 +589,7 @@ fn self_signed(pkcs8: &[u8]) -> Result<Identity> {
         .sign(&tbs)?;
     let cert = CertificateDer::from(der(
         0x30,
-        &[
-            tbs,
-            alg.to_vec(),
-            der(0x03, &[&[0], &signature[..]].concat()),
-        ]
-        .concat(),
+        &[tbs, alg, der(0x03, &[&[0], &signature[..]].concat())].concat(),
     ));
     Ok((cert.clone(), cert, key))
 }

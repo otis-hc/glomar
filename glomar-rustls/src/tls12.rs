@@ -11,10 +11,15 @@ use rustls::{
     SupportedCipherSuite, Tls12CipherSuite,
 };
 
-use crate::hash;
+use crate::cbc::{
+    AES_128_CBC_SHA, AES_128_CBC_SHA256, AES_256_CBC_SHA, AES_256_CBC_SHA256, AES_256_CBC_SHA384,
+    CAMELLIA_128_CBC_SHA, CAMELLIA_128_CBC_SHA256, CAMELLIA_256_CBC_SHA, CAMELLIA_256_CBC_SHA256,
+    CAMELLIA_256_CBC_SHA384, DES_EDE3_CBC_SHA,
+};
+use crate::{cbc, hash};
 
 macro_rules! suite {
-    ($(#[$doc:meta])* $name:ident, $prf:ident, $sign:ident, $aead:ident) => {
+    ($(#[$doc:meta])* $name:ident, $kx:ident, $prf:ident, $sign:ident, $aead:ident) => {
         $(#[$doc])*
         pub static $name: SupportedCipherSuite = SupportedCipherSuite::Tls12(&Tls12CipherSuite {
             common: CipherSuiteCommon {
@@ -22,8 +27,8 @@ macro_rules! suite {
                 hash_provider: $prf.hash,
                 confidentiality_limit: $aead.confidentiality_limit,
             },
-            prf_provider: &$prf.prf,
-            kx: KeyExchangeAlgorithm::ECDHE,
+            prf_provider: $prf.prf,
+            kx: KeyExchangeAlgorithm::$kx,
             sign: $sign,
             aead_alg: &$aead,
         });
@@ -33,6 +38,7 @@ macro_rules! suite {
 suite!(
     /// `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (RFC 5289).
     TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    ECDHE,
     SHA384,
     ECDSA_SCHEMES,
     AES_256_GCM
@@ -41,6 +47,7 @@ suite!(
 suite!(
     /// `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (RFC 5289).
     TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ECDHE,
     SHA256,
     ECDSA_SCHEMES,
     AES_128_GCM
@@ -49,6 +56,7 @@ suite!(
 suite!(
     /// `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` (RFC 7905).
     TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    ECDHE,
     SHA256,
     ECDSA_SCHEMES,
     CHACHA20_POLY1305
@@ -58,6 +66,7 @@ suite!(
     /// `TLS_ECDHE_ECDSA_WITH_AES_256_CCM` (RFC 7251). CCM suites use SHA-256
     /// regardless of key size (RFC 6655 section 3).
     TLS_ECDHE_ECDSA_WITH_AES_256_CCM,
+    ECDHE,
     SHA256,
     ECDSA_SCHEMES,
     AES_256_CCM
@@ -66,6 +75,7 @@ suite!(
 suite!(
     /// `TLS_ECDHE_ECDSA_WITH_AES_128_CCM` (RFC 7251).
     TLS_ECDHE_ECDSA_WITH_AES_128_CCM,
+    ECDHE,
     SHA256,
     ECDSA_SCHEMES,
     AES_128_CCM
@@ -75,6 +85,7 @@ suite!(
     /// `TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8` (RFC 7251), for constrained
     /// devices only: IANA does not recommend its 64-bit tag.
     TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8,
+    ECDHE,
     SHA256,
     ECDSA_SCHEMES,
     AES_256_CCM_8
@@ -84,6 +95,7 @@ suite!(
     /// `TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8` (RFC 7251), for constrained
     /// devices only: IANA does not recommend its 64-bit tag.
     TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8,
+    ECDHE,
     SHA256,
     ECDSA_SCHEMES,
     AES_128_CCM_8
@@ -92,6 +104,7 @@ suite!(
 suite!(
     /// `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` (RFC 5289).
     TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    ECDHE,
     SHA384,
     RSA_SCHEMES,
     AES_256_GCM
@@ -100,6 +113,7 @@ suite!(
 suite!(
     /// `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (RFC 5289).
     TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    ECDHE,
     SHA256,
     RSA_SCHEMES,
     AES_128_GCM
@@ -108,9 +122,340 @@ suite!(
 suite!(
     /// `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` (RFC 7905).
     TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    ECDHE,
     SHA256,
     RSA_SCHEMES,
     CHACHA20_POLY1305
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_GCM_SHA384` (RFC 6367).
+    TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_GCM_SHA384,
+    ECDHE,
+    SHA384,
+    ECDSA_SCHEMES,
+    CAMELLIA_256_GCM
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_GCM_SHA256` (RFC 6367).
+    TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_GCM_SHA256,
+    ECDHE,
+    SHA256,
+    ECDSA_SCHEMES,
+    CAMELLIA_128_GCM
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_CAMELLIA_256_GCM_SHA384` (RFC 6367).
+    TLS_ECDHE_RSA_WITH_CAMELLIA_256_GCM_SHA384,
+    ECDHE,
+    SHA384,
+    RSA_SCHEMES,
+    CAMELLIA_256_GCM
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_CAMELLIA_128_GCM_SHA256` (RFC 6367).
+    TLS_ECDHE_RSA_WITH_CAMELLIA_128_GCM_SHA256,
+    ECDHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_128_GCM
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_256_GCM_SHA384` (RFC 5288).
+    TLS_DHE_RSA_WITH_AES_256_GCM_SHA384,
+    DHE,
+    SHA384,
+    RSA_SCHEMES,
+    AES_256_GCM
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_128_GCM_SHA256` (RFC 5288).
+    TLS_DHE_RSA_WITH_AES_128_GCM_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_GCM
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256` (RFC 7905).
+    TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    CHACHA20_POLY1305
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_256_CCM` (RFC 6655).
+    TLS_DHE_RSA_WITH_AES_256_CCM,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_256_CCM
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_128_CCM` (RFC 6655).
+    TLS_DHE_RSA_WITH_AES_128_CCM,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_CCM
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_256_CCM_8` (RFC 6655), for constrained devices
+    /// only: IANA does not recommend its 64-bit tag.
+    TLS_DHE_RSA_WITH_AES_256_CCM_8,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_256_CCM_8
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_128_CCM_8` (RFC 6655), for constrained devices
+    /// only: IANA does not recommend its 64-bit tag.
+    TLS_DHE_RSA_WITH_AES_128_CCM_8,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_CCM_8
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CAMELLIA_256_GCM_SHA384` (RFC 6367).
+    TLS_DHE_RSA_WITH_CAMELLIA_256_GCM_SHA384,
+    DHE,
+    SHA384,
+    RSA_SCHEMES,
+    CAMELLIA_256_GCM
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CAMELLIA_128_GCM_SHA256` (RFC 6367).
+    TLS_DHE_RSA_WITH_CAMELLIA_128_GCM_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_128_GCM
+);
+
+// MAC-then-encrypt CBC (RFC 5246 section 6.2.3.2), legacy peers only. The
+// `SHA384` suites take the SHA-384 PRF; the rest take TLS 1.2's SHA-256 PRF,
+// as RFC 5246 section 5 sets for suites defined before it.
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384` (RFC 5289).
+    TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,
+    ECDHE,
+    SHA384_CBC,
+    ECDSA_SCHEMES,
+    AES_256_CBC_SHA384
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_CBC_SHA384` (RFC 6367).
+    TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_CBC_SHA384,
+    ECDHE,
+    SHA384_CBC,
+    ECDSA_SCHEMES,
+    CAMELLIA_256_CBC_SHA384
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA` (RFC 8422).
+    TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
+    ECDHE,
+    SHA256,
+    ECDSA_SCHEMES,
+    AES_256_CBC_SHA
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA` (RFC 8422).
+    TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
+    ECDHE,
+    SHA256,
+    ECDSA_SCHEMES,
+    AES_128_CBC_SHA
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256` (RFC 5289).
+    TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256,
+    ECDHE,
+    SHA256,
+    ECDSA_SCHEMES,
+    AES_128_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_CBC_SHA256` (RFC 6367).
+    TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_CBC_SHA256,
+    ECDHE,
+    SHA256,
+    ECDSA_SCHEMES,
+    CAMELLIA_128_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA` (RFC 8422).
+    TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA,
+    ECDHE,
+    SHA256,
+    ECDSA_SCHEMES,
+    DES_EDE3_CBC_SHA
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384` (RFC 5289).
+    TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
+    ECDHE,
+    SHA384_CBC,
+    RSA_SCHEMES,
+    AES_256_CBC_SHA384
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_CAMELLIA_256_CBC_SHA384` (RFC 6367).
+    TLS_ECDHE_RSA_WITH_CAMELLIA_256_CBC_SHA384,
+    ECDHE,
+    SHA384_CBC,
+    RSA_SCHEMES,
+    CAMELLIA_256_CBC_SHA384
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA` (RFC 8422).
+    TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+    ECDHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_256_CBC_SHA
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA` (RFC 8422).
+    TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+    ECDHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_CBC_SHA
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256` (RFC 5289).
+    TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,
+    ECDHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256` (RFC 6367).
+    TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256,
+    ECDHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_128_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA` (RFC 8422).
+    TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA,
+    ECDHE,
+    SHA256,
+    RSA_SCHEMES,
+    DES_EDE3_CBC_SHA
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_256_CBC_SHA256` (RFC 5246).
+    TLS_DHE_RSA_WITH_AES_256_CBC_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_256_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_128_CBC_SHA256` (RFC 5246).
+    TLS_DHE_RSA_WITH_AES_128_CBC_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_256_CBC_SHA` (RFC 5246).
+    TLS_DHE_RSA_WITH_AES_256_CBC_SHA,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_256_CBC_SHA
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_AES_128_CBC_SHA` (RFC 5246).
+    TLS_DHE_RSA_WITH_AES_128_CBC_SHA,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    AES_128_CBC_SHA
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256` (RFC 5932).
+    TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_256_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA256` (RFC 5932).
+    TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA256,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_128_CBC_SHA256
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA` (RFC 5932).
+    TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_256_CBC_SHA
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA` (RFC 5932).
+    TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    CAMELLIA_128_CBC_SHA
+);
+
+suite!(
+    /// `TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA` (RFC 5246).
+    TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA,
+    DHE,
+    SHA256,
+    RSA_SCHEMES,
+    DES_EDE3_CBC_SHA
 );
 
 /// Most preferred first, as in TLS 1.3.
@@ -134,17 +479,23 @@ static RSA_SCHEMES: &[SignatureScheme] = &[
 /// A suite's handshake hash and the PRF over its HMAC.
 struct Prf {
     hash: &'static hash::Hash,
-    prf: PrfUsingHmac<'static>,
+    prf: &'static dyn rustls::crypto::tls12::Prf,
 }
 
 static SHA256: Prf = Prf {
     hash: &hash::SHA256,
-    prf: PrfUsingHmac(&hash::HMAC_SHA256),
+    prf: &PrfUsingHmac(&hash::HMAC_SHA256),
 };
 
 static SHA384: Prf = Prf {
     hash: &hash::SHA384,
-    prf: PrfUsingHmac(&hash::HMAC_SHA384),
+    prf: &PrfUsingHmac(&hash::HMAC_SHA384),
+};
+
+/// For the `CBC_SHA384` suites, whose MAC keys rustls can't carry whole.
+static SHA384_CBC: Prf = Prf {
+    hash: &hash::SHA384,
+    prf: &cbc::SHA384_KEY_BLOCK,
 };
 
 // Confidentiality limits from draft-irtf-cfrg-aead-limits-08, as in TLS 1.3.
@@ -162,6 +513,21 @@ static AES_256_GCM: Aead = Aead {
     secrets: Some(|key, iv| ConnectionTrafficSecrets::Aes256Gcm { key, iv }),
 };
 
+// RFC 6367 section 3.1: GCM with RFC 5288's nonce, so AES-GCM's limit.
+static CAMELLIA_128_GCM: Aead = Aead {
+    alg: &aead::CAMELLIA_128_GCM,
+    explicit_nonce_len: 8,
+    confidentiality_limit: 1 << 24,
+    secrets: None,
+};
+
+static CAMELLIA_256_GCM: Aead = Aead {
+    alg: &aead::CAMELLIA_256_GCM,
+    explicit_nonce_len: 8,
+    confidentiality_limit: 1 << 24,
+    secrets: None,
+};
+
 static CHACHA20_POLY1305: Aead = Aead {
     alg: &aead::CHACHA20_POLY1305,
     explicit_nonce_len: 0,
@@ -175,8 +541,9 @@ static AES_128_CCM_8: Aead = Aead::ccm(&aead::AES_128_CCM_8);
 static AES_256_CCM_8: Aead = Aead::ccm(&aead::AES_256_CCM_8);
 
 /// The record nonce is a fixed IV from the key block followed by an
-/// explicit part sent with each record: 4 + 8 bytes for GCM (RFC 5288) and
-/// CCM (RFC 6655), 12 + 0 for ChaCha20-Poly1305 (RFC 7905).
+/// explicit part sent with each record: 4 + 8 bytes for GCM (RFC 5288, and
+/// RFC 6367 for Camellia) and CCM (RFC 6655), 12 + 0 for ChaCha20-Poly1305
+/// (RFC 7905).
 struct Aead {
     alg: &'static aead::Algorithm,
     explicit_nonce_len: usize,

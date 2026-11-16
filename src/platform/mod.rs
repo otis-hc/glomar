@@ -1,18 +1,23 @@
 //! What every algorithm stands on: CPU dispatch, constant-time selection,
-//! wiping, and the SIMD loads and stores.
+//! wiping, and the SIMD loads and stores. All of the library's `unsafe` is
+//! here (`tools/unsafe.allow` lists each site).
 
 pub(crate) mod array;
-#[cfg(all(target_arch = "aarch64", miri))]
-pub(crate) mod asl;
-mod barrier;
+pub(crate) mod asm;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod auxv;
 pub(crate) mod buffer;
 pub(crate) mod cpu;
 pub(crate) mod ct;
 pub(crate) mod dit;
 pub(crate) mod hex;
+#[cfg(kani)]
+mod kani;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
-pub(crate) mod registers;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) mod simd;
 pub(crate) mod stack;

@@ -1,6 +1,7 @@
 """Constant-time audit of the machine code in a linked ct-audit binary.
 
     python3 -I tools/asm-audit [--loops] BINARY SOURCE...
+    python3 -I tools/asm-audit --self-test
 
 Every `fn kernel_*` and `fn op_*` defined in the SOURCE files must exist in
 BINARY, an x86-64 or AArch64 ELF. From each such root, every function
@@ -27,12 +28,24 @@ Calls through a register, stack slot or GOT slot are resolved by a dataflow
 over the function's own code (each ISA's `code_pointers`) and the binary's
 relocations; a call resolves only if every path to it leaves a known target.
 
+s2n-bignum's functions (src/platform/asm/s2n.rs) are proven constant time
+and memory safe by their `_SUBROUTINE_SAFE` theorems, which tools/s2n-asm.py
+checks the form of: each must hold exactly the vendored bytes the proof is
+about, and is not checked further. One reading a constant table must have
+its own (the `TABLE` static next to it) holding the vendored `.table`, and
+its relocations filled in for that table and within range, as the theorem
+assumes.
+
 Secret-dependent branches and addresses are Valgrind's job (scripts/ct.sh);
 this checks what Valgrind cannot see.
+
+`--self-test` checks the instruction lists on known verdicts: instructions
+whose timing depends on their operands, and common data-independent ones.
 """
 
 import bisect
 import collections
+import os
 import re
 import subprocess
 import sys
@@ -57,6 +70,36 @@ PANIC_ONLY = (
 )
 # ELF e_machine.
 ARCHES = {62: x86, 183: aarch64}
+PROVEN = re.compile(r"^glomar::platform::asm::s2n::(\w+)::proven$")
+RELOC = re.compile(r"^\.reloc \., (R_\w+), \{TABLE\}( [+-] \d+)?$")
+S2N = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vendor", "s2n-bignum")
+S2N_DIRS = {x86: "x86_64", aarch64: "aarch64"}
+# (mnemonic, operands) each ISA's `allowed` must reject, then accept.
+KNOWN = {
+    x86: (
+        [(m, "") for m in ("div", "idiv", "divsd", "divps", "vdivpd", "sqrtsd", "vsqrtps",
+                           "bsf", "bsr", "cpuid")],
+        [(m, "") for m in ("add", "adc", "mul", "imul", "mulx", "pxor", "vpshufb", "aesenc",
+                           "pclmulqdq", "cmovne", "setne", "mov")],
+    ),
+    aarch64: (
+        [("udiv", "x0, x1, x2"), ("sdiv", "w0, w1, w2"), ("fdiv", "d0, d1, d2"),
+         ("fsqrt", "d0, d1"), ("ldr", "x0, 1234 <x>")],
+        [("add", "x0, x1, x2"), ("eor", "v0.16b, v1.16b, v2.16b"), ("mul", "x0, x1, x2"),
+         ("umulh", "x0, x1, x2"), ("csel", "x0, x1, x2, ne"), ("ldr", "x0, [x1]"),
+         ("aese", "v0.16b, v1.16b")],
+    ),
+}
+
+
+def self_test():
+    wrong = [f"{arch.__name__}: {m} {ops} {'allowed' if verdict else 'rejected'}"
+             for arch, (rejected, accepted) in KNOWN.items()
+             for verdict, cases in ((True, rejected), (False, accepted))
+             for m, ops in cases if arch.allowed(m, ops) == verdict]
+    for line in wrong:
+        print(f"asm-audit: self-test: {line}")
+    return 1 if wrong else 0
 
 
 @dataclass
@@ -103,6 +146,64 @@ def sections(binary):
     return found
 
 
+def proven_code(arch, name):
+    """The machine code of tools/s2n-asm.py's `.byte` or `.inst` lines, and
+    its `.reloc` lines as (offset, type, addend)."""
+    code, relocs = bytearray(), []
+    with open(os.path.join(S2N, S2N_DIRS[arch], f"{name}.s"), encoding="ascii") as f:
+        for line in f:
+            text = line.partition("/*")[0].strip()
+            directive, _, values = text.partition(" ")
+            if directive == ".byte":
+                code += bytes(int(v, 16) for v in values.split(","))
+            elif directive == ".inst":
+                code += int(values, 16).to_bytes(4, "little")
+            elif m := RELOC.match(text):
+                relocs.append((len(code), m[1], int(m[2].replace(" ", "")) if m[2] else 0))
+            elif directive:
+                sys.exit(f"asm-audit: {name}.s: unexpected {line.strip()}")
+    return bytes(code), relocs
+
+
+def proven_table(arch, name):
+    """tools/s2n-asm.py's `.table` as bytes, or None without one."""
+    path = os.path.join(S2N, S2N_DIRS[arch], f"{name}.table")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="ascii") as f:
+        text = "".join(line.partition("//")[0] for line in f)
+    words = re.findall(r"0x[0-9a-f_]+", text)
+    return b"".join(int(w.replace("_", ""), 16).to_bytes(8, "little") for w in words)
+
+
+def relocated(kind, field, place, target):
+    """The 4-byte `field` at `place` as the linker fills it in for `target`
+    (S + A), or None out of range."""
+    if kind == "R_X86_64_PC32":
+        value = target - place
+        return field | value & 0xFFFF_FFFF if -(2**31) <= value < 2**31 else None
+    if kind == "R_AARCH64_ADR_PREL_PG_HI21":
+        pages = ((target & ~0xFFF) - (place & ~0xFFF)) >> 12
+        return field | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5 if -(2**20) <= pages < 2**20 else None
+    if kind == "R_AARCH64_ADD_ABS_LO12_NC":
+        return field | (target & 0xFFF) << 10
+    sys.exit(f"asm-audit: unexpected relocation {kind}")
+
+
+def symbols(binary):
+    """Function address -> size, and object name -> [(address, size)], from
+    the symbol table."""
+    sizes, objects = {}, collections.defaultdict(list)
+    for line in run("readelf", "-sW", "-C", binary).splitlines():
+        fields = line.split(maxsplit=7)
+        if len(fields) == 8 and fields[2].isdigit():
+            if fields[3] == "FUNC":
+                sizes[int(fields[1], 16)] = int(fields[2])
+            elif fields[3] == "OBJECT":
+                objects[fields[7]].append((int(fields[1], 16), int(fields[2])))
+    return sizes, objects
+
+
 def roots_in(sources):
     names = set()
     for path in sources:
@@ -125,19 +226,47 @@ class Audit:
         self.sections = sections(binary)
         # Tables are packed together: each ends at the next one's start.
         self.tables = sorted({t for f in self.functions.values() for t in self.arch.tables(f)})
+        self.sizes, self.objects = symbols(binary)
         self.reviewed = collections.Counter()
         self.scoped = collections.Counter()
+        self.proven = collections.Counter()
 
     def owner(self, address):
         return self.starts[bisect.bisect_right(self.starts, address) - 1]
 
-    def read(self, address, width, signed):
-        """The `width`-byte integer at `address`, or None outside the file."""
+    def bytes_at(self, address, width):
+        """The `width` bytes at `address`, or None outside the file."""
         for start, offset, size in self.sections:
             if start <= address and address + width <= start + size:
                 at = offset + address - start
-                return int.from_bytes(self.image[at : at + width], "little", signed=signed)
+                return self.image[at : at + width]
         return None
+
+    def read(self, address, width, signed):
+        """The `width`-byte integer at `address`, or None outside the file."""
+        data = self.bytes_at(address, width)
+        return None if data is None else int.from_bytes(data, "little", signed=signed)
+
+    def holds_proven(self, f, name):
+        """Whether `f` is exactly s2n-bignum's `name`, its relocations filled
+        in for its own table."""
+        code, relocs = proven_code(self.arch, name)
+        code = bytearray(code)
+        if relocs:
+            table = proven_table(self.arch, name)
+            found = self.objects.get(f"glomar::platform::asm::s2n::{name}::TABLE", [])
+            if table is None or len(found) != 1 or found[0][1] != len(table):
+                return False
+            address = found[0][0]
+            if self.bytes_at(address, len(table)) != table:
+                return False
+            for offset, kind, addend in relocs:
+                field = int.from_bytes(code[offset : offset + 4], "little")
+                value = relocated(kind, field, f.start + offset, address + addend)
+                if value is None:
+                    return False
+                code[offset : offset + 4] = value.to_bytes(4, "little")
+        return self.sizes.get(f.start) == len(code) and self.bytes_at(f.start, len(code)) == code
 
     def table_end(self, table):
         """The next table's start, where `table` must end at the latest."""
@@ -183,6 +312,12 @@ class Audit:
                 continue
             if f.name.endswith("@plt"):
                 follow(f, f.name.removesuffix("@plt"))
+                continue
+            if m := PROVEN.match(f.name):
+                if self.holds_proven(f, m[1]):
+                    self.proven[m[1]] += 1
+                else:
+                    violations.append((path(f.start), f"not the vendored bytes of {m[1]}"))
                 continue
             for event, *data in arch.events(self, f):
                 if event == "reference":
@@ -246,10 +381,16 @@ def main(args):
         prefixes, reason = scopes[mnemonic]
         where = ", ".join(f"{p}*" for p in prefixes)
         print(f"asm-audit: reviewed {mnemonic} x{count} in {where}: {reason}")
+    for name, count in sorted(audit.proven.items()):
+        table = " and table" if proven_table(audit.arch, name) is not None else ""
+        print(f"asm-audit: proven {name} x{count}: s2n-bignum's {name.upper()}_SUBROUTINE_SAFE,"
+              f" the vendored bytes{table}")
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        sys.exit(self_test())
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     sys.exit(main(sys.argv[1:]))

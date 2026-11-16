@@ -1,12 +1,14 @@
 //! The binary packet protocol (RFC 4253 §6) and its protection: OpenSSH's
-//! ChaCha20-Poly1305, AES-GCM (RFC 5647), and AES-CTR with HMAC, either
-//! encrypt-then-MAC (OpenSSH's `PROTOCOL` §1.5) or RFC 4253's MAC-then-
-//! encrypt.
+//! ChaCha20-Poly1305, AES-GCM (RFC 5647), and block ciphers in CTR (RFC
+//! 4344) or CBC mode with an HMAC or UMAC, either encrypt-then-MAC
+//! (OpenSSH's `PROTOCOL` §1.5) or RFC 4253's MAC-then-encrypt.
 
 use glomar::aead::chacha20_poly1305_openssh as chacha;
 use glomar::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::cipher::{EncryptingKey, EncryptionContext, UnboundCipherKey};
-use glomar::hmac;
+use glomar::cipher::{
+    DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, UnboundCipherKey,
+};
+use glomar::{hmac, umac};
 use zeroize::Zeroizing;
 
 use crate::cipher::Mode;
@@ -15,6 +17,9 @@ use crate::{Error, cipher, mac};
 /// OpenSSH's `PACKET_MAX_SIZE`; RFC 4253 §6.1 requires 35000.
 pub(crate) const MAX_PACKET_LEN: usize = 256 * 1024;
 const MIN_PADDING: usize = 4;
+
+/// RFC 4344 §3.2: rekey 64-bit block ciphers every `2^16` blocks.
+const SMALL_BLOCK_REKEY_BYTES: usize = 8 << 16;
 
 /// Key material for one direction, from RFC 4253 §7.2.
 pub(crate) struct DirectionKeys {
@@ -32,77 +37,175 @@ impl DirectionKeys {
         let mac_len = if mode.is_aead() {
             0
         } else {
-            mac.hmac()
-                .ok_or(Error::UnknownAlgo)?
-                .0
-                .digest_algorithm()
-                .output_len()
+            mac.mac().ok_or(Error::UnknownAlgo)?.key_len()
         };
         Ok([mode.iv_len(), mode.key_len(), mac_len])
     }
 }
 
+enum MacKey {
+    Hmac(Box<hmac::Key>),
+    Umac(Box<umac::Key>),
+}
+
 pub(crate) struct Mac {
-    key: hmac::Key,
+    key: MacKey,
     etm: bool,
     len: usize,
 }
 
 impl Mac {
     fn new(name: mac::Name, key: &[u8]) -> Result<Self, Error> {
-        let (alg, etm) = name.hmac().ok_or(Error::UnknownAlgo)?;
+        let m = name.mac().ok_or(Error::UnknownAlgo)?;
+        let key = match m.kind {
+            mac::Kind::Hmac(alg) => MacKey::Hmac(Box::new(hmac::Key::new(alg, key))),
+            mac::Kind::Umac(alg) => MacKey::Umac(Box::new(umac::Key::new(alg, key)?)),
+        };
         Ok(Self {
-            key: hmac::Key::new(alg, key),
-            etm,
-            len: alg.digest_algorithm().output_len(),
+            key,
+            etm: m.etm,
+            len: m.tag_len,
         })
     }
 
-    fn context(&self, seq: u32, data: &[u8]) -> hmac::Context {
-        let mut ctx = hmac::Context::with_key(&self.key);
-        ctx.update(&seq.to_be_bytes());
-        ctx.update(data);
-        ctx
+    /// The tag of packet `seq`. HMAC covers `seq || data`; UMAC takes
+    /// `seq` as a 64-bit nonce (OpenSSH's `PROTOCOL` §1.6).
+    fn tag(&self, seq: u32, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let mut tag = match &self.key {
+            MacKey::Hmac(key) => {
+                let mut ctx = hmac::Context::with_key(key);
+                ctx.update(&seq.to_be_bytes());
+                ctx.update(data);
+                ctx.sign().as_ref().to_vec()
+            }
+            MacKey::Umac(key) => umac::sign(key, &u64::from(seq).to_be_bytes(), data)?
+                .as_ref()
+                .to_vec(),
+        };
+        tag.truncate(self.len);
+        Ok(Zeroizing::new(tag))
     }
 
     fn verify(&self, seq: u32, data: &[u8], tag: &[u8]) -> Result<(), Error> {
-        let computed = self.context(seq, data).sign();
-        glomar::constant_time::verify_slices_are_equal(computed.as_ref(), tag)
+        let computed = self.tag(seq, data)?;
+        glomar::constant_time::verify_slices_are_equal(&computed, tag)
             .map_err(|_| Error::PacketAuth)
     }
 }
 
-/// AES-CTR with a counter carried across packets.
-pub(crate) struct Ctr {
-    key: EncryptingKey,
-    counter: u128,
+enum BlockKey {
+    Encrypt(EncryptingKey),
+    Decrypt(DecryptingKey),
+}
+
+/// A block cipher in CTR or CBC mode, its counter or chaining block
+/// carried across packets.
+pub(crate) struct Unauth {
+    key: BlockKey,
+    cbc: bool,
+    block: usize,
+    /// The counter or the last ciphertext block, in the first `block` bytes.
+    iv: [u8; 16],
     mac: Mac,
 }
 
-impl Ctr {
-    fn new(alg: &'static glomar::cipher::Algorithm, keys: &DirectionKeys) -> Result<Self, Error> {
-        let iv: [u8; 16] = keys
-            .iv
-            .as_slice()
-            .try_into()
-            .map_err(|_| Error::Inconsistent)?;
+impl Unauth {
+    fn new(mode: Mode, keys: &DirectionKeys, seal: bool) -> Result<Self, Error> {
+        let (Mode::Ctr(alg) | Mode::Cbc(alg)) = mode else {
+            return Err(Error::Inconsistent);
+        };
+        let cbc = matches!(mode, Mode::Cbc(_));
+        let unbound = || UnboundCipherKey::new(alg, &keys.key);
+        let key = match (cbc, seal) {
+            (false, _) => BlockKey::Encrypt(EncryptingKey::ctr(unbound()?)?),
+            (true, true) => BlockKey::Encrypt(EncryptingKey::cbc(unbound()?)?),
+            (true, false) => BlockKey::Decrypt(DecryptingKey::cbc(unbound()?)?),
+        };
+        let block = alg.block_len();
+        let mut iv = [0; 16];
+        iv.get_mut(..block)
+            .filter(|_| keys.iv.len() == block)
+            .ok_or(Error::Inconsistent)?
+            .copy_from_slice(&keys.iv);
         Ok(Self {
-            key: EncryptingKey::ctr(UnboundCipherKey::new(alg, &keys.key)?)?,
-            counter: u128::from_be_bytes(iv),
+            key,
+            cbc,
+            block,
+            iv,
             mac: Mac::new(keys.mac, &keys.mac_key)?,
         })
     }
 
-    /// XORs the keystream from the current counter, without advancing it.
-    fn apply(&self, data: &mut [u8]) -> Result<(), Error> {
-        let context = EncryptionContext::Iv128(self.counter.to_be_bytes().into());
-        self.key.less_safe_encrypt(data, context)?;
+    fn context(&self) -> Result<EncryptionContext, Error> {
+        if self.block == 16 {
+            return Ok(EncryptionContext::Iv128(self.iv.into()));
+        }
+        let iv: [u8; 8] = self.iv.first_chunk().copied().ok_or(Error::Inconsistent)?;
+        Ok(EncryptionContext::Iv64(iv.into()))
+    }
+
+    /// Runs the cipher over `data` from the current state, without
+    /// advancing it.
+    fn run(&self, data: &mut [u8]) -> Result<(), Error> {
+        let context = self.context()?;
+        match &self.key {
+            BlockKey::Encrypt(key) => {
+                key.less_safe_encrypt(data, context)?;
+            }
+            BlockKey::Decrypt(key) => {
+                key.decrypt(data, DecryptionContext::from(context))?;
+            }
+        }
         Ok(())
     }
 
-    fn advance(&mut self, len: usize) {
-        let blocks = u128::try_from(len >> 4).unwrap_or(0);
-        self.counter = self.counter.wrapping_add(blocks);
+    /// The last block of `data`, as the state stores it.
+    fn last_block(&self, data: &[u8]) -> Result<[u8; 16], Error> {
+        let last = data
+            .len()
+            .checked_sub(self.block)
+            .and_then(|i| data.get(i..))
+            .ok_or(Error::Inconsistent)?;
+        let mut out = [0; 16];
+        out.get_mut(..self.block)
+            .ok_or(Error::Inconsistent)?
+            .copy_from_slice(last);
+        Ok(out)
+    }
+
+    /// Encrypts or decrypts `data`, whole blocks, and advances the state.
+    fn apply(&mut self, data: &mut [u8]) -> Result<(), Error> {
+        let input = self.last_block(data)?;
+        self.run(data)?;
+        let blocks = data.len().checked_div(self.block).unwrap_or_default();
+        self.iv = match (&self.key, self.cbc) {
+            (BlockKey::Encrypt(_), true) => self.last_block(data)?,
+            (BlockKey::Decrypt(_), _) => input,
+            (BlockKey::Encrypt(_), false) if self.block == 16 => u128::from_be_bytes(self.iv)
+                .wrapping_add(u128::try_from(blocks).unwrap_or_default())
+                .to_be_bytes(),
+            (BlockKey::Encrypt(_), false) => {
+                let (counter, _) = self.iv.split_at(8);
+                let counter = u64::from_be_bytes(counter.try_into().unwrap_or_default());
+                let mut iv = [0; 16];
+                if let Some(c) = iv.first_chunk_mut::<8>() {
+                    *c = counter
+                        .wrapping_add(u64::try_from(blocks).unwrap_or_default())
+                        .to_be_bytes();
+                }
+                iv
+            }
+        };
+        Ok(())
+    }
+
+    /// Bytes to send or receive before RFC 4344 §3.2 wants a rekey.
+    const fn rekey_bytes(&self) -> Option<usize> {
+        if self.block < 16 {
+            Some(SMALL_BLOCK_REKEY_BYTES)
+        } else {
+            None
+        }
     }
 }
 
@@ -139,7 +242,7 @@ pub(crate) enum Sealer {
     Clear,
     ChaCha(Box<chacha::SealingKey>),
     Gcm(Box<Gcm>),
-    Ctr(Box<Ctr>),
+    Block(Box<Unauth>),
 }
 
 /// Opens incoming packets.
@@ -147,7 +250,7 @@ pub(crate) enum Opener {
     Clear,
     ChaCha(Box<chacha::OpeningKey>),
     Gcm(Box<Gcm>),
-    Ctr(Box<Ctr>),
+    Block(Box<Unauth>),
 }
 
 fn chacha_key(keys: &DirectionKeys) -> Result<&[u8; chacha::KEY_LEN], Error> {
@@ -163,8 +266,8 @@ impl Sealer {
             Mode::ChaCha20Poly1305 => {
                 Self::ChaCha(Box::new(chacha::SealingKey::new(chacha_key(keys)?)))
             }
-            Mode::Gcm(alg) => Self::Gcm(Box::new(Gcm::new(alg, keys)?)),
-            Mode::Ctr(alg) => Self::Ctr(Box::new(Ctr::new(alg, keys)?)),
+            Mode::Gcm(alg, _) => Self::Gcm(Box::new(Gcm::new(alg, keys)?)),
+            mode => Self::Block(Box::new(Unauth::new(mode, keys, true)?)),
         })
     }
 
@@ -173,14 +276,23 @@ impl Sealer {
         match self {
             Self::Clear => false,
             Self::ChaCha(_) | Self::Gcm(_) => true,
-            Self::Ctr(ctr) => ctr.mac.etm,
+            Self::Block(b) => b.mac.etm,
         }
     }
 
     const fn block_size(&self) -> usize {
         match self {
             Self::Clear | Self::ChaCha(_) => 8,
-            Self::Gcm(_) | Self::Ctr(_) => 16,
+            Self::Gcm(_) => 16,
+            Self::Block(b) => b.block,
+        }
+    }
+
+    /// Bytes to send before the cipher wants a rekey, if it limits them.
+    pub(crate) const fn rekey_bytes(&self) -> Option<usize> {
+        match self {
+            Self::Block(b) => b.rekey_bytes(),
+            _ => None,
         }
     }
 
@@ -228,19 +340,16 @@ impl Sealer {
                     .seal_in_place_separate_tag(nonce, Aad::from(&*len), body)?;
                 out.extend_from_slice(tag.as_ref());
             }
-            Self::Ctr(ctr) => {
-                if ctr.mac.etm {
-                    let body = packet.get_mut(4..).ok_or(Error::Inconsistent)?;
-                    ctr.apply(body)?;
-                    ctr.advance(body.len());
-                    let tag = ctr.mac.context(seq, packet).sign();
-                    out.extend_from_slice(tag.as_ref());
+            Self::Block(b) => {
+                let tag = if b.mac.etm {
+                    b.apply(packet.get_mut(4..).ok_or(Error::Inconsistent)?)?;
+                    b.mac.tag(seq, packet)?
                 } else {
-                    let tag = ctr.mac.context(seq, packet).sign();
-                    ctr.apply(packet)?;
-                    ctr.advance(packet.len());
-                    out.extend_from_slice(tag.as_ref());
-                }
+                    let tag = b.mac.tag(seq, packet)?;
+                    b.apply(packet)?;
+                    tag
+                };
+                out.extend_from_slice(&tag);
             }
         }
         Ok(())
@@ -253,8 +362,8 @@ impl Opener {
             Mode::ChaCha20Poly1305 => {
                 Self::ChaCha(Box::new(chacha::OpeningKey::new(chacha_key(keys)?)))
             }
-            Mode::Gcm(alg) => Self::Gcm(Box::new(Gcm::new(alg, keys)?)),
-            Mode::Ctr(alg) => Self::Ctr(Box::new(Ctr::new(alg, keys)?)),
+            Mode::Gcm(alg, _) => Self::Gcm(Box::new(Gcm::new(alg, keys)?)),
+            mode => Self::Block(Box::new(Unauth::new(mode, keys, false)?)),
         })
     }
 
@@ -262,7 +371,15 @@ impl Opener {
         match self {
             Self::Clear => 0,
             Self::ChaCha(_) | Self::Gcm(_) => 16,
-            Self::Ctr(ctr) => ctr.mac.len,
+            Self::Block(b) => b.mac.len,
+        }
+    }
+
+    /// Bytes to receive before the cipher wants a rekey, if it limits them.
+    pub(crate) const fn rekey_bytes(&self) -> Option<usize> {
+        match self {
+            Self::Block(b) => b.rekey_bytes(),
+            _ => None,
         }
     }
 
@@ -280,31 +397,45 @@ impl Opener {
                     _ => (*len, 8, false),
                 }
             }
-            Self::Ctr(ctr) if ctr.mac.etm => {
+            Self::Block(b) if b.mac.etm => {
                 let Some(len) = input.first_chunk::<4>() else {
                     return Ok(None);
                 };
-                (*len, 16, true)
+                (*len, b.block, true)
             }
-            Self::Ctr(ctr) => {
-                let Some(first) = input.first_chunk::<16>() else {
+            Self::Block(b) => {
+                let Some(first) = input.get(..b.block) else {
                     return Ok(None);
                 };
-                let mut first = Zeroizing::new(*first);
-                ctr.apply(first.as_mut_slice())?;
+                let mut first = Zeroizing::new(first.to_vec());
+                b.run(&mut first)?;
                 let len = first.first_chunk::<4>().copied().unwrap_or_default();
-                (len, 16, false)
+                (len, b.block, false)
             }
         };
         let len = usize::try_from(u32::from_be_bytes(len)).map_err(|_| Error::Inconsistent)?;
         let aligned = if outside { len } else { len.saturating_add(4) };
+        let valid = (MIN_PADDING.saturating_add(1)..=MAX_PACKET_LEN).contains(&len)
+            && aligned & block.saturating_sub(1) == 0;
+        if valid {
+            return Ok(Some(len));
+        }
+        // CVE-2008-5161: an encrypted length that fails must fail as a bad
+        // MAC would, after as many bytes, or CBC leaks plaintext bits.
+        if let Self::Block(b) = self
+            && !b.mac.etm
+        {
+            let discard = MAX_PACKET_LEN.saturating_add(4).saturating_add(b.mac.len);
+            return if input.len() < discard {
+                Ok(None)
+            } else {
+                Err(Error::PacketAuth)
+            };
+        }
         if len > MAX_PACKET_LEN {
             return Err(Error::PacketSize(len));
         }
-        if len < MIN_PADDING.saturating_add(1) || aligned & block.saturating_sub(1) != 0 {
-            return Err(Error::Inconsistent);
-        }
-        Ok(Some(len))
+        Err(Error::Inconsistent)
     }
 
     /// Opens the packet at the front of `input`: how many bytes it took and
@@ -339,17 +470,15 @@ impl Opener {
                     .open_in_place(nonce, Aad::from(&*len), rest)
                     .map_err(|_| Error::PacketAuth)?
             }
-            Self::Ctr(ctr) if ctr.mac.etm => {
-                ctr.mac.verify(seq, packet, tag)?;
+            Self::Block(b) if b.mac.etm => {
+                b.mac.verify(seq, packet, tag)?;
                 let body = plain.get_mut(4..).ok_or(Error::Inconsistent)?;
-                ctr.apply(body)?;
-                ctr.advance(body.len());
+                b.apply(body)?;
                 body
             }
-            Self::Ctr(ctr) => {
-                ctr.apply(&mut plain)?;
-                ctr.mac.verify(seq, &plain, tag)?;
-                ctr.advance(plain.len());
+            Self::Block(b) => {
+                b.apply(&mut plain)?;
+                b.mac.verify(seq, &plain, tag)?;
                 plain.get_mut(4..).ok_or(Error::Inconsistent)?
             }
         };
@@ -387,8 +516,17 @@ mod tests {
     #[test]
     fn seal_open_round_trip_and_tamper() {
         for cipher in cipher::ALL_CIPHERS {
-            for mac in mac::ALL_MAC_ALGORITHMS {
-                let [a, b] = keys(**cipher, **mac);
+            let macs: Vec<_> = if cipher.mode().unwrap().is_aead() {
+                vec![&mac::NONE]
+            } else {
+                mac::ALL_MAC_ALGORITHMS
+                    .iter()
+                    .copied()
+                    .filter(|m| m.mac().is_some())
+                    .collect()
+            };
+            for mac in macs {
+                let [a, b] = keys(**cipher, *mac);
                 let (mut sealer, mut opener) = (Sealer::new(&a).unwrap(), Opener::new(&b).unwrap());
                 let mut wire = Vec::new();
                 let payloads: Vec<_> = (0..8)
@@ -412,9 +550,9 @@ mod tests {
                 }
                 assert_eq!(offset, wire.len());
 
-                // Any flipped bit fails, or for MAC-then-encrypt CTR may
-                // also corrupt the length.
-                let [tx, rx] = keys(**cipher, **mac);
+                // Any flipped bit fails, or for MAC-then-encrypt may also
+                // corrupt the length.
+                let [tx, rx] = keys(**cipher, *mac);
                 let (mut sealer, mut opener) =
                     (Sealer::new(&tx).unwrap(), Opener::new(&rx).unwrap());
                 let mut wire = Vec::new();
@@ -427,5 +565,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn bad_cbc_length_fails_like_bad_mac() {
+        let [_, rx] = keys(cipher::AES_128_CBC, mac::HMAC_SHA256);
+        let opener = Opener::new(&rx).unwrap();
+        let discard = MAX_PACKET_LEN + 4 + 32;
+        let wire = loop {
+            let wire = random(discard);
+            if opener.packet_len(0, &wire).is_err() {
+                break wire;
+            }
+        };
+        let mut opener = Opener::new(&rx).unwrap();
+        assert!(matches!(opener.open(0, &wire[..discard - 1]), Ok(None)));
+        assert!(matches!(opener.open(0, &wire), Err(Error::PacketAuth)));
     }
 }

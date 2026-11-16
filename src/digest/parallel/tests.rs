@@ -8,7 +8,7 @@ use std::vec::Vec;
 fn matches_single<const N: usize>() {
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     for algorithm in [&SHAKE128, &SHAKE256] {
-        let len = rand::random_range(0..if cfg!(miri) { 200 } else { 600 });
+        let len = rand::random_range(0..600);
         let cut = rand::random_range(0..=len);
         let inputs: [Vec<u8>; N] = core::array::from_fn(|_| random(len));
         let out_len = rand::random_range(0..400);

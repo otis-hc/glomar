@@ -18,18 +18,18 @@ DOIT = re.compile(
       | v?pack(ss|us)(wb|dw) | v?(pand|pandn|por|pxor|pmovmskb|palignr|ptest)
       | v?p(add|sub)[bwdq] | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
       | v?ps(ll|rl|ra)[wdq] | v?ps(ll|rl)dq | v?pcmp(eq|gt)[bwdq]
-      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pmaddwd | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
+      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pmaddwd | v?phadd[wd] | v?phsubd | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
       | vperm(q|d|2i128) | vinserti128 | vextracti128 | vbroadcasti128
       | vpbroadcast[bwdq] | vzeroupper
       | v?aes(enc|enclast|dec|declast|imc|keygenassist) | v?pclmulqdq
       | v?pclmul[lh]q[lh]qdq | v?pm(ax|in)u[bd] | v?psadbw
       | sha1(rnds4|nexte|msg1|msg2) | sha256(rnds2|msg1|msg2) | v?pshuflw | v?punpckhqdq
-      | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vprol[dq] | vmovdq[au](8|16|32|64)
-      | vbroadcasti(32x4|64x2|64x4) | vextracti(32x4|64x4) | vinserti(32x4|64x4)
+      | vp(xor|and|andn|or)[dq] | vpternlog[dq] | vpro[lr]v?[dq] | vmovdq[au](8|16|32|64)
+      | vbroadcasti(32x4|64x2|64x4) | vextracti(32x4|64x4) | vinserti(32x4|32x8|64x2|64x4)
       | vshufi(32x4|64x2)
       | k(add|and|andn|mov|not|or|ortest|shiftl|shiftr|test|xnor|xor)[bwdq] | kunpck(bw|wd|dq)
-      | vpcmp(eq|lt|le|neq|nlt|nle)(u?[bwq]|ud) | vpm(ax|in)u[wq] | vpmullq | vprolvq | valignq
-      | vperm(i2|t2)[wdq] | vpermw | vpblendm[bwdq] | vpshldv?q | vpmadd52[lh]uq | vgf2p8affineqb
+      | vpcmp(eq|lt|le|neq|nlt|nle)(u?[bwq]|ud) | vpm(ax|in)u[wq] | vpmullq | valignq
+      | vperm(i2|t2)[wdq] | vpermw | vpblendm[bwdq] | vpsh[lr]dv?[wdq] | vpmadd52[lh]uq | vgf2p8affineqb | v?gf2p8affineinvqb
       | vptestn?m[bwdq]
       | vpmov(db|dw|qb|qd|qw|wb|[bwdq]2m|m2[bwdq]) | vpmovu?s(db|dw|qb|qd|qw|wb)
       | vbroadcastf(128|32x4|64x2) | vinsertf(128|64x4) | vextractf(128|32x4|64x4)
@@ -55,6 +55,8 @@ REVIEWED = {
     "andpd": "bitwise AND in the double domain, as PAND (Table 1)",
     "orps": "bitwise OR in the float domain, as POR (Table 1)",
     "vorps": "VEX form of ORPS, as VPOR (Table 1)",
+    "orpd": "bitwise OR in the double domain, as POR (Table 1)",
+    "andnps": "bitwise AND-NOT in the float domain, as PANDN (Table 1)",
     "cwde": "sign-extends AX into EAX, as MOVSX (Table 1)",
     "vandpd": "bitwise AND in the double domain, as VPAND (Table 1)",
     "movbe": "MOV fused with BSWAP, both in Table 1",
@@ -90,12 +92,10 @@ REVIEWED = {
     "vpermt2pd": "two-table qword permute in the double domain, as VPERMT2Q (Table 1)",
     "movlps": "64-bit move in the float domain, as MOVQ (Table 1)",
     "vmovlps": "VEX form of MOVLPS, a 64-bit move as MOVQ (Table 1)",
+    "vmovlpd": "VEX form of MOVLPD, a 64-bit move as MOVQ (Table 1)",
     "vmovss": "VEX form of MOVSS (Table 1)",
     "cpuid": "CPU feature detection; its inputs are constant leaf numbers",
     "xgetbv": "reads XCR0 for feature detection; no secret operands",
-    "vsha512rnds2": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
-    "vsha512msg1": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
-    "vsha512msg2": "SHA512 extension; not yet in the DOIT list (2026-02-23 revision), no known leak",
     # AVX-512 targets (x86-64-v4, sapphirerapids, znver5).
     "vmovw": "AVX512-FP16's 16-bit move between XMM and a GPR or memory, as VPINSRW, VPEXTRW and MOVD (Table 1)",
     "vmovsh": "AVX512-FP16's scalar 16-bit move or merge, no arithmetic, as VMOVSS and VMOVSD (Table 1)",
@@ -120,7 +120,7 @@ SCOPED = {
         "an AEAD key's usage counters, charged from public lengths only",
     ),
     "vzeroall": (
-        ("glomar::platform::registers::",),
+        ("glomar::platform::asm::",),
         "zeroes ZMM0-15 after a scrub; it has no data operands",
     ),
 }
@@ -434,7 +434,9 @@ def is_noop_xchg(mnemonic, operands):
 RELATIVE = "R_X86_64_RELATIVE"
 SYMBOLIC = {"R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLOT"}
 UNCONDITIONAL = {"call", "jmp"}
-EXTERNAL = {}
+EXTERNAL = {
+    "getauxval": "the signal frame size a wipe leaves room for: reads AT_MINSIGSTKSZ, a constant argument",
+}
 CALLEES = {}
 
 

@@ -1,0 +1,2 @@
+// CURVE25519_X25519BASE_BYTE_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer, then the table.
+([32, 32], 496, 48576)

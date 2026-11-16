@@ -1,0 +1,2 @@
+// P256_MONTJSCALARMUL_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer.
+([96, 32, 96], 1368)

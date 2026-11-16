@@ -9,12 +9,15 @@ use crate::rsa::{
     OaepPublicEncryptingKey, PrivateDecryptingKey,
 };
 use crate::signature::{
-    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
-    ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair,
-    ML_DSA_44_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, RSA_PSS_SHA256, SLH_DSA_SHA2_128F_SIGNING,
+    DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat, ECDSA_P256_SHA256_FIXED_SIGNING,
+    ECDSA_P384_SHA384_FIXED_SIGNING, ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, Ed448KeyPair,
+    Ed25519KeyPair, KeyPair, ML_DSA_44_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, RSA_PSS_SHA256,
+    SLH_DSA_SHA2_128F_SIGNING, SM2_SM3_FIXED_SIGNING,
 };
+use crate::test_vectors::hex;
 use crate::{
-    aead, agreement, blake2, cipher, cmac, gmac, hkdf, hmac, hpke, kem, key_wrap, kmac, tls_prf,
+    aead, agreement, blake2, cipher, cmac, elgamal, gmac, hkdf, hmac, hpke, kem, key_wrap, kmac,
+    tls_cbc, tls_prf,
 };
 use std::boxed::Box;
 use std::hint::black_box;
@@ -149,6 +152,7 @@ pub(super) fn ecdsa_cases(scan: &mut Scan) {
         ("P-256", &ECDSA_P256_SHA256_FIXED_SIGNING),
         ("P-384", &ECDSA_P384_SHA384_FIXED_SIGNING),
         ("P-521", &ECDSA_P521_SHA512_FIXED_SIGNING),
+        ("SM2", &SM2_SM3_FIXED_SIGNING),
     ] {
         let key = Box::new(EcdsaKeyPair::generate(alg).unwrap());
         let scalar: EcPrivateKeyBin<'_> = key.private_key().as_be_bytes().unwrap();
@@ -270,6 +274,121 @@ pub(super) fn rsa_cases(scan: &mut Scan) {
     });
 }
 
+/// DSA and ElGamal, sharing RFC 6979's 2048-bit group and a fresh `x`.
+pub(super) fn ffc_cases(scan: &mut Scan) {
+    let group = &crate::signature::dsa::tests::DSA2048;
+    let (p, q, g) = (hex(group.p), hex(group.q), hex(group.g));
+    scan.check("DSA parameters", &[], || {
+        black_box(&DsaParameters::new(&p, &q, &g));
+    });
+    let params = DsaParameters::new(&p, &q, &g).unwrap();
+    let mut x = Vec::new();
+    let memory = scan.left_behind(|| {
+        let key = DsaKeyPair::generate(params.clone());
+        x = copy_out(black_box(&key).as_ref().unwrap().private_key());
+    });
+    scan.report("DSA generate", &memory, &[("x", &x)]);
+
+    let secrets = [("x", &x[..])];
+    scan.check("DSA from_private_key", &secrets, || {
+        black_box(&DsaKeyPair::from_private_key(params.clone(), &x, None));
+    });
+    let key = Box::new(DsaKeyPair::from_private_key(params.clone(), &x, None).unwrap());
+    let digest = crate::digest::digest(&crate::digest::SHA256, b"stack residue");
+    scan.check("DSA sign", &secrets, || {
+        black_box(&key.sign_digest(&digest, DsaSignatureFormat::Fixed));
+    });
+    let signature = key.sign_digest(&digest, DsaSignatureFormat::Fixed).unwrap();
+    let y = key.public_key().y().to_vec();
+    scan.check("DSA public key and verify", &[], || {
+        black_box(&DsaPublicKey::new(params.clone(), &y));
+        let verdict =
+            key.public_key()
+                .verify_digest(&digest, DsaSignatureFormat::Fixed, signature.as_ref());
+        black_box(&verdict);
+    });
+
+    let message = random_bytes(32);
+    scan.check("ElGamal public key", &[], || {
+        black_box(&elgamal::PublicKey::from_components(&p, &g, &y));
+    });
+    let public = Box::new(elgamal::PublicKey::from_components(&p, &g, &y).unwrap());
+    let len = public.key_size_bytes();
+    let (mut c1, mut c2) = (vec![0; len], vec![0; len]);
+    scan.check("ElGamal encrypt", &[("message", &message)], || {
+        black_box(&public.encrypt(&message, &mut c1, &mut c2));
+    });
+    scan.check("ElGamal private key", &secrets, || {
+        black_box(&elgamal::PrivateKey::from_components(&p, &g, &y, &x));
+    });
+    let private = Box::new(elgamal::PrivateKey::from_components(&p, &g, &y, &x).unwrap());
+    // The plaintext lands in `plaintext`, on the heap.
+    let mut plaintext = vec![0; len];
+    let with_message = [("x", &x[..]), ("message", &message[..])];
+    scan.check("ElGamal decrypt", &with_message, || {
+        black_box(&private.decrypt(&c1, &c2, &mut plaintext));
+    });
+
+    // The largest group, which reaches deepest.
+    let group = &crate::dhe::FFDHE8192;
+    let rng = SystemRandom::new();
+    scan.check("DHE generate", &[], || {
+        black_box(&crate::dhe::PrivateKey::generate(group, &rng));
+    });
+    let x = random_bytes(50);
+    let secrets = [("x", &x[..])];
+    scan.check("DHE from_private_key", &secrets, || {
+        black_box(&crate::dhe::PrivateKey::from_private_key(group, &x));
+    });
+    let key = Box::new(crate::dhe::PrivateKey::from_private_key(group, &x).unwrap());
+    scan.check("DHE public key", &secrets, || {
+        black_box(&key.compute_public_key());
+    });
+    let peer = crate::dhe::PrivateKey::generate(group, &rng).unwrap();
+    let peer_public = peer.compute_public_key().unwrap();
+    let z = key.agree(peer_public.as_ref(), <[u8]>::to_vec).unwrap();
+    scan.check("DHE agree", &[("x", &x[..]), ("z", &z[..])], || {
+        black_box(&key.agree(peer_public.as_ref(), |z| z.len()));
+    });
+}
+
+pub(super) fn sm2_cases(scan: &mut Scan) {
+    use crate::sm2::{PrivateDecryptingKey, ciphertext_len};
+    scan.check("SM2 encryption generate", &[], || {
+        black_box(&PrivateDecryptingKey::generate());
+    });
+    let d = loop {
+        let d = random_bytes(32);
+        if PrivateDecryptingKey::from_private_key(&d).is_ok() {
+            break d;
+        }
+    };
+    let secrets = [("d", &d[..])];
+    scan.check("SM2 encryption from_private_key", &secrets, || {
+        black_box(&PrivateDecryptingKey::from_private_key(&d));
+    });
+    let key = Box::new(PrivateDecryptingKey::from_private_key(&d).unwrap());
+    let pkcs8 = key.to_pkcs8v1().unwrap();
+    scan.check("SM2 encryption export", &secrets, || {
+        black_box(&key.to_pkcs8v1());
+    });
+    scan.check("SM2 encryption from_pkcs8", &secrets, || {
+        black_box(&PrivateDecryptingKey::from_pkcs8(pkcs8.as_ref()));
+    });
+    let message = random_bytes(100);
+    let rng = SystemRandom::new();
+    let mut ciphertext = vec![0; ciphertext_len(message.len())];
+    scan.check("SM2 encrypt", &[("message", &message)], || {
+        black_box(&key.public_key().encrypt(&rng, &message, &mut ciphertext));
+    });
+    // The plaintext lands in `plaintext`, on the heap.
+    let mut plaintext = vec![0; message.len()];
+    let with_message = [("d", &d[..]), ("message", &message[..])];
+    scan.check("SM2 decrypt", &with_message, || {
+        black_box(&key.decrypt(&ciphertext, &mut plaintext));
+    });
+}
+
 pub(super) fn agreement_cases(scan: &mut Scan) {
     for (name, alg) in [
         ("X25519", &agreement::X25519),
@@ -277,6 +396,7 @@ pub(super) fn agreement_cases(scan: &mut Scan) {
         ("ECDH P-256", &agreement::ECDH_P256),
         ("ECDH P-384", &agreement::ECDH_P384),
         ("ECDH P-521", &agreement::ECDH_P521),
+        ("ECDH SM2", &agreement::ECDH_SM2),
     ] {
         let peer = agreement::PrivateKey::generate(alg).unwrap();
         let peer = peer.compute_public_key().unwrap().as_ref().to_vec();
@@ -389,6 +509,39 @@ pub(super) fn symmetric_cases(scan: &mut Scan) {
     });
     scan.check("HMAC key", secrets, || {
         black_box(&hmac::Key::new(hmac::HMAC_SHA256, &key));
+    });
+    let cbc = &tls_cbc::AES_256_CBC_SHA256;
+    let header = tls_cbc::Header {
+        seq: 1,
+        content_type: 23,
+        version: 0x0303,
+    };
+    scan.check("TLS CBC key", secrets, || {
+        black_box(&tls_cbc::OpeningKey::new(cbc, &key, &key));
+    });
+    scan.check("TLS CBC sealing key", secrets, || {
+        black_box(&tls_cbc::SealingKey::new(cbc, &key, &key));
+    });
+    let sealer = tls_cbc::SealingKey::new(cbc, &key, &key).unwrap();
+    let opener = tls_cbc::OpeningKey::new(cbc, &key, &key).unwrap();
+    let mut record = vec![0; sealer.sealed_len(100)];
+    scan.check("TLS CBC seal", secrets, || {
+        black_box(sealer.seal(&SystemRandom::new(), header, &[7; 100], &mut record)).unwrap();
+    });
+    scan.check("TLS CBC open", secrets, || {
+        black_box(opener.open_in_place(header, &mut record)).unwrap();
+    });
+    // SHA-384's constant-time HMAC: 128-byte blocks and 64-bit words.
+    let (cbc, mac_key) = (&tls_cbc::AES_256_CBC_SHA384, random_bytes(48));
+    let sealer = tls_cbc::SealingKey::new(cbc, &mac_key, &key).unwrap();
+    let opener = tls_cbc::OpeningKey::new(cbc, &mac_key, &key).unwrap();
+    let mut record = vec![0; sealer.sealed_len(100)];
+    sealer
+        .seal(&SystemRandom::new(), header, &[7; 100], &mut record)
+        .unwrap();
+    let sha384_secrets = [secrets, &[("SHA-384 MAC key", &mac_key[..])]].concat();
+    scan.check("TLS CBC open, SHA-384", &sha384_secrets, || {
+        black_box(opener.open_in_place(header, &mut record)).unwrap();
     });
     scan.check("HKDF extract", secrets, || {
         black_box(&hkdf::Salt::new(hkdf::HKDF_SHA256, b"salt").extract(&key));
@@ -515,6 +668,30 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
         black_box(&opening.open_in_place(7, &mut packet, &tag));
     });
 
+    for alg in [
+        &aead::CAMELLIA_128_GCM,
+        &aead::CAMELLIA_256_GCM,
+        &aead::AEGIS_128L,
+        &aead::AEGIS_256,
+        &aead::ASCON_AEAD128,
+        &aead::ASCON_AEAD128_NONCE_MASKING,
+    ] {
+        let key = random_bytes(alg.key_len());
+        let nonce = random_bytes(alg.nonce_len());
+        let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
+        let sealing = Box::new(aead::LessSafeKey::new(
+            aead::UnboundKey::new(alg, &key).unwrap(),
+        ));
+        let nonce = || aead::Nonce::try_assume_unique_for_key(&nonce).unwrap();
+        let mut sealed = plaintext.clone();
+        scan.check(&format!("{alg:?} seal"), &secrets, || {
+            black_box(&sealing.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut sealed));
+        });
+        scan.check(&format!("{alg:?} open"), &secrets, || {
+            black_box(&sealing.open_in_place(nonce(), aead::Aad::empty(), &mut sealed));
+        });
+    }
+
     let key = random_bytes(16);
     let round_keys = aes_round_keys(&key);
     secrets = vec![("key", &key[..]), ("round keys", &round_keys[..])];
@@ -613,6 +790,33 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
             context = Some(encrypting.encrypt(&mut data).unwrap());
         });
         scan.check(&format!("{name} decrypt"), &secrets, || {
+            black_box(&decrypting.decrypt(&mut data, context.unwrap()));
+        });
+    }
+
+    // The 64-bit ciphers, whose key schedules run inside `new`.
+    for alg in [
+        &cipher::DES_FOR_LEGACY_USE_ONLY,
+        &cipher::DES_EDE3_FOR_LEGACY_USE_ONLY,
+        &cipher::CAST5_128_FOR_LEGACY_USE_ONLY,
+        &cipher::IDEA_128_FOR_LEGACY_USE_ONLY,
+        &cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+    ] {
+        let key = random_bytes(alg.key_len());
+        let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
+        let mut encrypting = None;
+        scan.check(&format!("{alg:?} key"), &secrets, || {
+            encrypting = Some(Box::new(
+                EncryptingKey::cfb64(UnboundCipherKey::new(alg, &key).unwrap()).unwrap(),
+            ));
+        });
+        let decrypting =
+            Box::new(DecryptingKey::cbc(UnboundCipherKey::new(alg, &key).unwrap()).unwrap());
+        let (mut data, mut context) = (plaintext.clone(), None);
+        scan.check(&format!("{alg:?} CFB64 encrypt"), &secrets, || {
+            context = Some(encrypting.as_ref().unwrap().encrypt(&mut data).unwrap());
+        });
+        scan.check(&format!("{alg:?} CBC decrypt"), &secrets, || {
             black_box(&decrypting.decrypt(&mut data, context.unwrap()));
         });
     }

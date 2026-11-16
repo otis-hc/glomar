@@ -10,12 +10,16 @@
 
 A [rustls] `CryptoProvider` backed by [glomar]. Everything rustls needs from a
 provider comes from glomar: AEADs, hashes, HMAC, key exchange, signatures and
-randomness.
+randomness. It's pure Rust: no C, no assembly but glomar's formally proven
+curve code, and no build script, so it cross-compiles wherever Rust does.
 
 The layout follows rustls's own `aws_lc_rs` and `ring` providers, including QUIC,
 HPKE for Encrypted Client Hello, and session tickets. It covers TLS 1.3 and 1.2,
 post-quantum key exchange (ML-KEM and its hybrids) and post-quantum signatures
-(ML-DSA, SLH-DSA). The
+(ML-DSA, SLH-DSA), the AEGIS-128L and Ascon TLS 1.3 suites, and for older or
+regional peers FFDHE, Brainpool, secp256k1, Camellia, ShangMi (SM2, SM3, SM4;
+RFC 8998), the TLS 1.2 CBC suites, RFC 9150's integrity-only
+`TLS13_SHA256_SHA256` and, to verify only, TLS 1.2's SHA-1 signatures. The
 [crate docs](https://docs.rs/glomar-rustls/latest/glomar_rustls/#supported-algorithms)
 list every suite, group and scheme.
 
@@ -46,8 +50,15 @@ let config = rustls::ClientConfig::builder_with_provider(Arc::new(glomar_rustls:
 ### Choosing algorithms
 
 `default_provider()` leaves out the `CCM_8` suites, which have a 64-bit tag and
-which IANA doesn't recommend. It also leaves out SLH-DSA and any group that only
-an individual draft defines or that has no RFC yet. To turn everything on:
+which IANA doesn't recommend. It also leaves out SLH-DSA, AEGIS, Ascon and
+anything else that only a draft defines or that has no RFC yet, and the legacy
+and regional options: Brainpool, secp256k1, Camellia, ShangMi, the FFDHE
+groups (far slower than ECDHE), the TLS 1.2 `DHE` suites (RFC 10015 forbids
+them), the CBC suites (RFC 9325 discourages them without `encrypt_then_mac`,
+which rustls can't negotiate; glomar opens them in constant time against
+Lucky Thirteen), `TLS13_SHA256_SHA256` (no encryption at all) and SHA-1
+signatures (RFC 9155 forbids them). These stay available as a fallback for
+legacy peers. To turn everything on:
 
 ```rust
 use rustls::crypto::CryptoProvider;
@@ -59,6 +70,14 @@ let provider = CryptoProvider {
     ..glomar_rustls::default_provider()
 };
 ```
+
+rustls refuses a provider with `DHE` suites but no FFDHE group, so narrowing
+`kx_groups` under `ALL_CIPHER_SUITES` needs one of those, or no `DHE` suites.
+
+A server that must accept TLS 1.3 client certificates on RSA keys that sign
+only PKCS #1 v1.5 (some smart cards and TPMs) can verify them with
+`CLIENT_AUTH_SIG_ALGS`, which adds RFC 9963's `rsa_pkcs1_*_legacy` schemes.
+Give it only to the client-certificate verifier: clients must never offer them.
 
 `cipher_suite` and `kx_group` export everything by name, so you can narrow the
 provider as well:
@@ -115,16 +134,34 @@ nonce ever repeats.
 
 ## Not supported
 
-- FFDHE groups and `DHE_*` suites, ARIA, Camellia, SM2, SM3, SM4, brainpool
-  curves, AEGIS and the integrity-only suites of RFC 9150: glomar doesn't
-  implement them.
-- Static RSA, PSK and CBC suites, and TLS 1.1 and earlier: rustls doesn't support
-  them.
-- `ConnectionTrafficSecrets` export (kTLS) for CCM suites: rustls has no CCM
-  variant, so it returns `UnsupportedOperationError`. AES-GCM and
-  ChaCha20-Poly1305 work.
+- ARIA, SEED, GOST and the Belarusian `BELT`/`BASH`/`bign` suites: glomar
+  doesn't implement them.
+- `TLS_AEGIS_256_SHA512` and `TLS_SHA384_SHA384`: their keys and IVs don't
+  fit rustls's 32-byte key slot. AEGIS-128L, Ascon and `TLS_SHA256_SHA256`
+  fit, with the IV derived alongside the key or from the traffic secret.
+- `encrypt_then_mac` (RFC 7366) for the CBC suites: rustls can't negotiate
+  the extension.
+- Static RSA, PSK, anonymous and NULL suites, and TLS 1.1 and earlier: rustls
+  doesn't support them. Nor DSA in TLS 1.2, so no `DHE_DSS` suites.
+- Single DES (`TLS_DHE_RSA_WITH_DES_CBC_SHA`): RFC 5469 forbids it in
+  TLS 1.2.
+- SHA-1 signatures in certificates, and signing with SHA-1 at all.
+- Brainpool signatures in TLS 1.2 handshakes: keys sign with RFC 8734's
+  TLS 1.3 schemes only. Brainpool certificates verify in both versions.
+- As a TLS 1.2 client, `DHE` with servers whose parameters aren't one of RFC
+  7919's groups: rustls matches them against those, and OpenSSL's defaults,
+  for one, aren't.
+- `ConnectionTrafficSecrets` export (kTLS) for CCM, Camellia, AEGIS, Ascon,
+  SM4, CBC and integrity-only suites: rustls has no variant for them, so it
+  returns `UnsupportedOperationError`. AES-GCM and ChaCha20-Poly1305 work.
 - FIPS mode: glomar has no FIPS validation, so every algorithm reports
   `fips() == false`.
+
+## See also
+
+- [`glomar`](https://crates.io/crates/glomar): the cryptography underneath, with the `ring` and `aws-lc-rs` APIs
+- [`glomar-ssh`](https://crates.io/crates/glomar-ssh): SSH with russh's API
+- [`glomar-pgp`](https://crates.io/crates/glomar-pgp): OpenPGP with rPGP's API
 
 ## License
 

@@ -125,9 +125,23 @@ parameters! {
     /// PKCS#1 v1.5 with RIPEMD-160, moduli of 2048 to 8192 bits.
     /// Verification of old OpenPGP signatures only; not in `ring` or
     /// `aws-lc-rs`.
-    RSA_PKCS1_2048_8192_RIPEMD160_FOR_LEGACY_USE_ONLY: 2048, RSA_PKCS1_RIPEMD160;
+    RSA_PKCS1_2048_8192_RIPEMD160: 2048, RSA_PKCS1_RIPEMD160;
+    /// PKCS#1 v1.5 with MD5, moduli of 1024 to 8192 bits: PGP 2's
+    /// signatures. Verification only; not in `ring` or `aws-lc-rs`. As
+    /// [`RSA_PKCS1_2048_8192_MD5_FOR_LEGACY_USE_ONLY`] says.
+    RSA_PKCS1_1024_8192_MD5_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_MD5;
+    /// PKCS#1 v1.5 with RIPEMD-160, moduli of 1024 to 8192 bits.
+    /// Verification of old OpenPGP signatures only; not in `ring` or
+    /// `aws-lc-rs`.
+    RSA_PKCS1_1024_8192_RIPEMD160_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_RIPEMD160;
+    /// PKCS#1 v1.5 with SHA-224, moduli of 1024 to 8192 bits. Not in `ring`
+    /// or `aws-lc-rs`.
+    RSA_PKCS1_1024_8192_SHA224_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA224;
     /// PKCS#1 v1.5 with SHA-256, moduli of 1024 to 8192 bits.
     RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA256;
+    /// PKCS#1 v1.5 with SHA-384, moduli of 1024 to 8192 bits. Not in `ring`
+    /// or `aws-lc-rs`.
+    RSA_PKCS1_1024_8192_SHA384_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA384;
     /// PKCS#1 v1.5 with SHA-512, moduli of 1024 to 8192 bits.
     RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA512;
     /// PKCS#1 v1.5 with SHA-256, moduli of 2048 to 8192 bits.

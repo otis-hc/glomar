@@ -16,7 +16,7 @@
 //! # Example
 //!
 //! ```
-//! use glomar::chacha;
+//! use glomar::hazmat::chacha;
 //!
 //! let (key, nonce) = ([0x42; 32], [0x24; 12]);
 //! let mut data = *b"attack at dawn";

@@ -4,8 +4,8 @@
 # The crate docs list the same under "Differences from rPGP".
 
 # Legacy algorithms. DSA keys sign and verify, but glomar does not generate
-# DSA domain parameters; CAST5, IDEA, 3DES and Blowfish are dropped (their
-# keys still parse).
+# DSA domain parameters; the stream states hold glomar's ciphers, not
+# RustCrypto's.
 pgp crypto::dsa::SecretKey::generate no DSA domain parameter generation
 pgp composed::DsaKeySize::* no DSA domain parameter generation
 pgp composed::KeyType::Dsa no DSA domain parameter generation
@@ -14,8 +14,8 @@ pgp types::DsaPublicParams::key p, q, g and y are Mpi, not RustCrypto's Verifyin
 pgp crypto::sym::StreamEncryptor::* legacy ciphers; RustCrypto cipher states
 pgp crypto::sym::StreamDecryptor::* legacy ciphers; RustCrypto cipher states
 pgp packet::Decompressor::Bzip2 BZip2 is refused
-pgp packet::Decompressor::Zip miniz_oxide, not flate2
-pgp packet::Decompressor::Zlib miniz_oxide, not flate2
+pgp packet::Decompressor::Zip deflate-turbo, not flate2
+pgp packet::Decompressor::Zlib deflate-turbo, not flate2
 
 # RustCrypto, dalek and num-bigint types in rPGP's API: glomar has none, so
 # keys are raw encodings or Mpi and signers are glomar's.

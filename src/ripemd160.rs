@@ -198,7 +198,7 @@ mod tests {
     fn authors_vectors() {
         let digits = "1234567890".repeat(8);
         let million = "a".repeat(1_000_000);
-        let mut cases = std::vec![
+        let cases = std::vec![
             ("", "9c1185a5c5e9fc54612808977ee8f548b2258d31"),
             ("a", "0bdc9d2d256b3ee9daae347be6f4dc835a467ffe"),
             ("abc", "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"),
@@ -216,10 +216,8 @@ mod tests {
                 "b0e20b6e3116640286ed3a87a5713079b21f5189",
             ),
             (&digits, "9b752e45573d4b39f4dbd3323cab82bf63326bfb"),
+            (&million, "52783243c1697bdbe16d37f97f68f08325dc1528"),
         ];
-        if !cfg!(miri) {
-            cases.push((&million, "52783243c1697bdbe16d37f97f68f08325dc1528"));
-        }
         for (msg, expected) in cases {
             assert_eq!(ripemd160(msg.as_bytes()).to_vec(), hex(expected));
         }

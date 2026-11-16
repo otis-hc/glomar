@@ -100,3 +100,20 @@ fn v3_fingerprint() {
     assert_eq!(key.fingerprint().as_ref(), md5.as_ref());
     assert_eq!(key.legacy_key_id().as_ref(), &n[248..]);
 }
+
+/// PGP 2.6.3i's v3 RSA key from RNP's test data, IDEA-protected with
+/// per-MPI CFB resynchronization and an MD5-derived key (RFC 4880 §5.5.3).
+#[test]
+fn pgp2_v3_secret_key() {
+    let Ok(armor) = File::open(vector_path("rnp/rsav3-s.asc")) else {
+        return;
+    };
+    let key = SignedSecretKey::from_armor_single(armor).expect("parses").0;
+    let unlock = |pw: &str| {
+        key.primary_key
+            .unlock(&pw.into(), |_, _| Ok(()))
+            .and_then(|inner| inner)
+    };
+    unlock("password").expect("unlocks");
+    assert!(unlock("wrong").is_err());
+}

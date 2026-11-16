@@ -1,7 +1,8 @@
-//! AES-256 in every mode the `aes` bench leaves out: CCM, OCB, SIV, the
-//! SP 800-38A cipher modes, XTS, CMAC, GMAC and key wrap. Against aws-lc-rs
-//! (cipher modes, CMAC, KW) and `RustCrypto`'s `ccm`, `ocb3` and `aes-siv`;
-//! ring has none of them.
+//! AES-256 in every mode the `aes` bench leaves out: CCM, OCB, EAX, SIV,
+//! the SP 800-38A cipher modes, XTS, CMAC, GMAC, key wrap and TLS 1.2's CBC
+//! records (with HMAC-SHA-256). Against aws-lc-rs (cipher modes, CMAC, KW)
+//! and `RustCrypto`'s `ccm`, `ocb3` and `aes-siv`; ring has none of them.
+//! AEGIS and Ascon have their own benches.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,7 +15,7 @@ mod common;
 mod aead;
 
 use common::{Group, SIZES, bytes, group, random, random_vec, should_run};
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
 /// Encrypts `$buf` in place through `$krate`'s `aws-lc-rs`-shaped cipher API,
@@ -109,6 +110,7 @@ fn glomar(group: &mut Group<'_>, keys: &Keys, buf: &mut Vec<u8>) {
 
     seal!(group, "CCM/Glomar", glomar::AES_256_CCM, &keys.aes, buf);
     seal!(group, "OCB/Glomar", glomar::AES_256_OCB, &keys.aes, buf);
+    seal!(group, "EAX/Glomar", glomar::AES_256_EAX, &keys.aes, buf);
     seal!(
         group,
         "SIV-CMAC/Glomar",
@@ -147,6 +149,45 @@ fn rustcrypto(group: &mut Group<'_>, keys: &Keys, buf: &mut [u8]) {
     aead::rustcrypto::<aes_siv::Aes256SivAead>(group, "SIV-CMAC/RustCrypto", &keys.siv, buf);
 }
 
+/// Seals and opens a TLS 1.2 record of `plaintext`, which must fit one.
+fn tls_cbc(group: &mut Group<'_>, keys: &Keys, plaintext: &[u8]) {
+    use glomar::rand::SystemRandom;
+    use glomar::tls_cbc::{AES_256_CBC_SHA256, Header, OpeningKey, SealingKey};
+
+    let alg = &AES_256_CBC_SHA256;
+    let mac_key = random::<32>();
+    let sealer = SealingKey::new(alg, &mac_key, &keys.aes).unwrap();
+    let opener = OpeningKey::new(alg, &mac_key, &keys.aes).unwrap();
+    let header = Header {
+        seq: 1,
+        content_type: 23,
+        version: 0x0303,
+    };
+    let rng = SystemRandom::new();
+    let mut record = vec![0; sealer.sealed_len(plaintext.len())];
+    group.bench_function(
+        BenchmarkId::new("TLS-CBC-seal/Glomar", plaintext.len()),
+        |b| {
+            b.iter(|| sealer.seal(&rng, header, black_box(plaintext), &mut record));
+        },
+    );
+    sealer.seal(&rng, header, plaintext, &mut record).unwrap();
+    group.bench_function(
+        BenchmarkId::new("TLS-CBC-open/Glomar", plaintext.len()),
+        |b| {
+            b.iter_batched_ref(
+                || record.clone(),
+                |record| {
+                    opener
+                        .open_in_place(header, record)
+                        .map(|fragment| fragment.len())
+                },
+                BatchSize::SmallInput,
+            );
+        },
+    );
+}
+
 fn bench(c: &mut Criterion) {
     let mut group = group(c, "AES-extended");
     let keys = Keys {
@@ -161,6 +202,9 @@ fn bench(c: &mut Criterion) {
 
         if should_run("glomar") {
             glomar(&mut group, &keys, &mut buf);
+            if size <= 1 << 14 {
+                tls_cbc(&mut group, &keys, &buf);
+            }
         }
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if should_run("aws-lc") {

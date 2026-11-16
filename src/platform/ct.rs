@@ -1,11 +1,11 @@
 //! Constant-time primitives.
 //!
 //! Secrets flow through [`Choice`] (a 0/1 byte) and masks, never through
-//! `bool` or `if`. [`barrier::value`] hides a value's origin from LLVM,
+//! `bool` or `if`. [`asm::value`] hides a value's origin from LLVM,
 //! which otherwise may turn mask arithmetic back into a branch (as clang did
 //! to Kyber, "Clangover").
 
-use super::barrier;
+use super::asm;
 
 /// A secret bit, 0 or 1.
 #[derive(Clone, Copy)]
@@ -16,7 +16,7 @@ impl Choice {
     /// is always `0` or `0xff`.
     #[inline]
     pub(crate) fn from_bit(bit: u8) -> Self {
-        let [low, ..] = barrier::value(u64::from(bit & 1)).to_le_bytes();
+        let [low, ..] = asm::value(u64::from(bit & 1)).to_le_bytes();
         Self(low)
     }
 
@@ -30,7 +30,7 @@ impl Choice {
     /// words, LLVM otherwise fuses the test into a vector `movmskps`.
     #[inline]
     pub(crate) fn is_zero(x: u64) -> Self {
-        let x = barrier::value(x);
+        let x = asm::value(x);
         let [low, ..] = (((x | x.wrapping_neg()) >> 63) ^ 1).to_le_bytes();
         Self::from_bit(low)
     }
@@ -47,11 +47,12 @@ impl Choice {
 
     /// The bit as a `bool`, for a verdict the algorithm reveals anyway
     /// (see [`declassify`]).
+    #[cfg_attr(all(glomar_audit, debug_assertions), track_caller)]
     #[inline]
     pub(crate) fn declassify(self) -> bool {
         let mut bit = self.0;
         declassify(&mut bit);
-        barrier::value(u64::from(bit)) == 1
+        asm::value(u64::from(bit)) == 1
     }
 }
 
@@ -59,8 +60,11 @@ impl Choice {
 /// byte, a rejection verdict) as public for `tools/ct-audit`'s Valgrind run.
 /// `&mut`, so LLVM reloads `value` afterwards.
 #[cfg(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg_attr(debug_assertions, track_caller)]
 #[inline]
 pub(crate) fn declassify<T: ?Sized>(value: &mut T) {
+    #[cfg(all(debug_assertions, feature = "std"))]
+    crate::audit::record_declassify(core::panic::Location::caller());
     super::valgrind::unpoison(value);
 }
 
@@ -110,7 +114,7 @@ impl Blinded {
         let base = K.wrapping_add(round << 1);
         Self {
             base,
-            k: barrier::value(base.wrapping_add(u64::from(bit & 1))),
+            k: asm::value(base.wrapping_add(u64::from(bit & 1))),
         }
     }
 }
@@ -127,8 +131,8 @@ pub(crate) fn swap_word(left: u64, right: u64, bit: &Blinded) -> (u64, u64) {
     let diff = right.wrapping_sub(left);
     let (dk, d_base) = (diff.wrapping_mul(bit.k), diff.wrapping_mul(bit.base));
     (
-        barrier::value(left.wrapping_add(dk)).wrapping_sub(d_base),
-        barrier::value(right.wrapping_sub(dk)).wrapping_add(d_base),
+        asm::value(left.wrapping_add(dk)).wrapping_sub(d_base),
+        asm::value(right.wrapping_sub(dk)).wrapping_add(d_base),
     )
 }
 
@@ -148,7 +152,7 @@ pub(crate) use swap_words;
 /// Intel's DOIT list and leak through Gather Data Sampling.
 #[inline]
 pub(crate) fn opaque(x: u64) -> u64 {
-    barrier::value(x)
+    asm::value(x)
 }
 
 /// Whether every byte of `bytes` is zero, without data-dependent branches.
@@ -157,5 +161,5 @@ pub(crate) fn opaque(x: u64) -> u64 {
 #[inline]
 pub(crate) fn is_zero_public(bytes: &[u8]) -> bool {
     let acc = bytes.iter().fold(0u64, |acc, &b| acc | u64::from(b));
-    barrier::value(acc) == 0
+    asm::value(acc) == 0
 }

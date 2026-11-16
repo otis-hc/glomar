@@ -1,0 +1,173 @@
+//! Every inline `asm!` of the library but Valgrind's client requests
+//! (`super::valgrind`, audit builds only). Each block touches only the
+//! registers and memory it declares, and `tools/asm-audit` checks the
+//! machine code around it.
+//!
+//! The optimiser barriers are empty `asm!` blocks where Rust has stable
+//! inline asm. Elsewhere (e.g. WebAssembly, PowerPC, MIPS, SPARC), and
+//! under Kani, which cannot run asm, they fall back to what the `zeroize`
+//! crate uses there: `black_box` and volatile reads, whose machine code
+//! nothing checks (SECURITY.md).
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        unix,
+        not(target_vendor = "apple"),
+        target_pointer_width = "64",
+        not(kani)
+    ),
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+        unix,
+        not(target_vendor = "apple"),
+        not(kani)
+    ),
+))]
+pub(crate) mod s2n;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
+
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+pub(crate) use aarch64::dit;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use aarch64::{clear_vector_registers, counter, sm, wipe_stack};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) use x86::{clear_vector_registers, counter, opaque128, opaque256, wipe_stack};
+
+/// The stack pointer of the function this expands in: a macro, as a
+/// function would read its own.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+macro_rules! stack_pointer {
+    () => {{
+        let sp: usize;
+        #[allow(unsafe_code, reason = "reads the stack pointer")]
+        // SAFETY: copies one register.
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+            #[cfg(target_arch = "x86")]
+            core::arch::asm!("mov {}, esp", out(reg) sp, options(nomem, nostack, preserves_flags));
+            #[cfg(target_arch = "aarch64")]
+            core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+        }
+        sp
+    }};
+}
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) use stack_pointer;
+
+#[cfg(all(
+    not(kani),
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "arm64ec",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+    )
+))]
+mod barrier {
+    /// Returns `value` unchanged, opaque to the optimiser.
+    #[cfg(target_pointer_width = "64")]
+    #[inline]
+    pub(crate) fn value(mut value: u64) -> u64 {
+        #[allow(unsafe_code, reason = "an empty asm block")]
+        // SAFETY: claims to read and write one register; touches no memory,
+        // stack or flags.
+        unsafe {
+            core::arch::asm!("/* {0} */", inout(reg) value, options(pure, nomem, nostack, preserves_flags));
+        }
+        value
+    }
+
+    /// Returns `value` unchanged, opaque to the optimiser. A `u64` needs
+    /// two registers here.
+    #[cfg(not(target_pointer_width = "64"))]
+    #[inline]
+    pub(crate) fn value(value: u64) -> u64 {
+        let [l0, l1, l2, l3, h0, h1, h2, h3] = value.to_le_bytes();
+        let (mut low, mut high) = (
+            u32::from_le_bytes([l0, l1, l2, l3]),
+            u32::from_le_bytes([h0, h1, h2, h3]),
+        );
+        #[allow(unsafe_code, reason = "an empty asm block")]
+        // SAFETY: claims to read and write two registers; touches no memory,
+        // stack or flags.
+        unsafe {
+            core::arch::asm!(
+                "/* {0} {1} */",
+                inout(reg) low,
+                inout(reg) high,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+        u64::from(high) << 32 | u64::from(low)
+    }
+
+    /// Keeps every store to `*ptr` before it: the asm may read memory
+    /// through `ptr`, so those stores are not dead (`BoringSSL`'s
+    /// `OPENSSL_cleanse`).
+    #[inline]
+    pub(crate) fn retain(ptr: *const u8) {
+        #[allow(unsafe_code, reason = "an empty asm block")]
+        // SAFETY: reads one register; writes no memory, stack or flags.
+        unsafe {
+            core::arch::asm!("/* {0} */", in(reg) ptr, options(readonly, nostack, preserves_flags));
+        }
+    }
+}
+
+#[cfg(not(all(
+    not(kani),
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "arm64ec",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+    )
+)))]
+mod barrier {
+    /// Returns `value` unchanged, through a volatile read.
+    #[inline]
+    pub(crate) fn value(value: u64) -> u64 {
+        #[allow(unsafe_code, reason = "a volatile read is the barrier without asm")]
+        // SAFETY: reads the local `value`, valid and aligned.
+        unsafe {
+            core::ptr::read_volatile(&raw const value)
+        }
+    }
+
+    /// Keeps every store to `*ptr` before it, as `zeroize::optimization_barrier`
+    /// does without asm: `ptr` escapes to `black_box` and to a volatile read
+    /// in a function that is not inlined.
+    #[inline]
+    pub(crate) fn retain(ptr: *const u8) {
+        #[inline(never)]
+        fn read(ptr: *const u8) {
+            #[allow(unsafe_code, reason = "a volatile read is the barrier without asm")]
+            // SAFETY: `ptr` points into a live, initialised buffer of at
+            // least one byte (`super::super::zeroize::zero`'s).
+            let _: u8 = unsafe { core::ptr::read_volatile(ptr) };
+        }
+        read(core::hint::black_box(ptr));
+    }
+}
+
+pub(crate) use barrier::{retain, value};

@@ -105,3 +105,27 @@ pub(crate) mod brainpool_p512r1;
 #[path = "../vendor/fiat-crypto/brainpool_p512r1_scalar_64.rs"]
 #[rustfmt::skip]
 pub(crate) mod brainpool_p512r1_scalar;
+
+#[path = "../vendor/fiat-crypto/sm2_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod sm2;
+
+#[path = "../vendor/fiat-crypto/sm2_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod sm2_scalar;
+
+#[path = "../vendor/fiat-crypto/umac_p36_64.rs"]
+#[rustfmt::skip]
+// A `u64` is no wider than a reference on 32-bit targets, where clippy is quiet.
+#[cfg_attr(target_pointer_width = "64", expect(clippy::trivially_copy_pass_by_ref, reason = "fiat's one-word fields"))]
+pub(crate) mod umac_p36;
+
+#[path = "../vendor/fiat-crypto/umac_p64_64.rs"]
+#[rustfmt::skip]
+// A `u64` is no wider than a reference on 32-bit targets, where clippy is quiet.
+#[cfg_attr(target_pointer_width = "64", expect(clippy::trivially_copy_pass_by_ref, reason = "fiat's one-word fields"))]
+pub(crate) mod umac_p64;
+
+#[path = "../vendor/fiat-crypto/umac_p128_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod umac_p128;

@@ -242,7 +242,7 @@ fn mds(y: u64) -> (u32, u32) {
     (word(0), word(4))
 }
 
-/// Each byte lane times the public constant `c` in GF(2)[x]/v(x), `v(x) =
+/// Each byte lane times the public constant `c` in GF(2)\[x\]/v(x), `v(x) =
 /// x^8 + x^6 + x^5 + x^3 + 1` (§4.2).
 fn gf256_mul_lanes(mut a: u64, c: u8) -> u64 {
     let mut product = 0;
@@ -256,7 +256,7 @@ fn gf256_mul_lanes(mut a: u64, c: u8) -> u64 {
     product
 }
 
-/// §4.3's `RS` product of eight key bytes, in GF(2)[x]/w(x), `w(x) = x^8 +
+/// §4.3's `RS` product of eight key bytes, in GF(2)\[x\]/w(x), `w(x) = x^8 +
 /// x^6 + x^3 + x^2 + 1`, as `S_i = sum s_i,j 2^8j`.
 fn rs(m: [u8; 8]) -> u32 {
     let mut s = [0u8; 4];

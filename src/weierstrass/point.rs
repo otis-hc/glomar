@@ -7,6 +7,10 @@
 //! (`a = -3`) and 7 and 9 (`a = 0`), one line per step with the paper's
 //! names. They hold for every pair of points, the identity included, so
 //! nothing branches.
+//!
+//! Runs of doublings go through Jacobian coordinates ([`Jacobian`]), whose
+//! doubling is cheaper and, on these curves of odd order, has no exception
+//! either.
 
 use super::{Affine, CoefficientA, Curve};
 use crate::field::{Field, MAX_LEN};
@@ -61,26 +65,45 @@ impl<C: Curve> Point<C> {
     }
 
     pub(crate) fn add(&self, rhs: &Self) -> Self {
+        let b3 = C::B.add(&C::B).add(&C::B);
         match C::A {
-            CoefficientA::Zero => self.add_a0(rhs),
-            CoefficientA::MinusThree => self.add_a3(rhs),
-            CoefficientA::Other(a) => self.add_any_a(rhs, &a),
+            CoefficientA::Zero => self.add_a0(rhs, &b3),
+            CoefficientA::MinusThree => self.add_a3(rhs, &C::B),
+            CoefficientA::Other(a) => self.add_any_a(rhs, &a, &b3),
         }
     }
 
+    #[cfg(any(test, glomar_audit))]
     pub(crate) fn double(&self) -> Self {
+        let b3 = C::B.add(&C::B).add(&C::B);
         match C::A {
-            CoefficientA::Zero => self.double_a0(),
-            CoefficientA::MinusThree => self.double_a3(),
-            CoefficientA::Other(a) => self.double_any_a(&a),
+            CoefficientA::Zero => self.double_a0(&b3),
+            CoefficientA::MinusThree => self.double_a3(&C::B),
+            CoefficientA::Other(a) => self.double_any_a(&a, &b3),
+        }
+    }
+
+    /// [`Self::add`] on `image`. The formulas follow `C::A`, so nothing
+    /// branches at run time: `image`'s `a` is zero exactly when `C`'s is.
+    fn add_on(&self, rhs: &Self, image: &Isomorphism<C>) -> Self {
+        match C::A {
+            CoefficientA::Zero => self.add_a0(rhs, &image.b3),
+            _ => self.add_any_a(rhs, &image.a, &image.b3),
+        }
+    }
+
+    /// `Self::double` on `image`, as [`Self::add_on`].
+    fn double_on(&self, image: &Isomorphism<C>) -> Self {
+        match C::A {
+            CoefficientA::Zero => self.double_a0(&image.b3),
+            _ => self.double_any_a(&image.a, &image.b3),
         }
     }
 
     /// Algorithm 1: any `a`, with `b3 = 3b`.
-    fn add_any_a(&self, rhs: &Self, a: &C::Fe) -> Self {
+    fn add_any_a(&self, rhs: &Self, a: &C::Fe, b3: &C::Fe) -> Self {
         let (x1, y1, z1) = (self.x, self.y, self.z);
         let (x2, y2, z2) = (rhs.x, rhs.y, rhs.z);
-        let b3 = C::B.add(&C::B).add(&C::B);
         let t0 = x1.mul(&x2); // 1
         let t1 = y1.mul(&y2); // 2
         let t2 = z1.mul(&z2); // 3
@@ -129,9 +152,8 @@ impl<C: Curve> Point<C> {
     }
 
     /// Algorithm 3: any `a`, with `b3 = 3b`.
-    fn double_any_a(&self, a: &C::Fe) -> Self {
+    fn double_any_a(&self, a: &C::Fe, b3: &C::Fe) -> Self {
         let (x, y, z) = (self.x, self.y, self.z);
-        let b3 = C::B.add(&C::B).add(&C::B);
         let t0 = x.square(); // 1
         let t1 = y.square(); // 2
         let t2 = z.square(); // 3
@@ -171,10 +193,9 @@ impl<C: Curve> Point<C> {
     }
 
     /// Algorithm 4: `a = -3`.
-    fn add_a3(&self, rhs: &Self) -> Self {
+    fn add_a3(&self, rhs: &Self, b: &C::Fe) -> Self {
         let (x1, y1, z1) = (self.x, self.y, self.z);
         let (x2, y2, z2) = (rhs.x, rhs.y, rhs.z);
-        let b = C::B;
         let t0 = x1.mul(&x2); // 1
         let t1 = y1.mul(&y2); // 2
         let t2 = z1.mul(&z2); // 3
@@ -226,9 +247,9 @@ impl<C: Curve> Point<C> {
     }
 
     /// Algorithm 6: `a = -3`.
-    fn double_a3(&self) -> Self {
+    #[cfg(any(test, glomar_audit))]
+    fn double_a3(&self, b: &C::Fe) -> Self {
         let (x, y, z) = (self.x, self.y, self.z);
-        let b = C::B;
         let t0 = x.square(); // 1
         let t1 = y.square(); // 2
         let t2 = z.square(); // 3
@@ -271,10 +292,9 @@ impl<C: Curve> Point<C> {
     }
 
     /// Algorithm 7: `a = 0`, with `b3 = 3b`.
-    fn add_a0(&self, rhs: &Self) -> Self {
+    fn add_a0(&self, rhs: &Self, b3: &C::Fe) -> Self {
         let (x1, y1, z1) = (self.x, self.y, self.z);
         let (x2, y2, z2) = (rhs.x, rhs.y, rhs.z);
-        let b3 = C::B.add(&C::B).add(&C::B);
         let t0 = x1.mul(&x2); // 1
         let t1 = y1.mul(&y2); // 2
         let t2 = z1.mul(&z2); // 3
@@ -316,9 +336,8 @@ impl<C: Curve> Point<C> {
     }
 
     /// Algorithm 9: `a = 0`, with `b3 = 3b`.
-    fn double_a0(&self) -> Self {
+    fn double_a0(&self, b3: &C::Fe) -> Self {
         let (x, y, z) = (self.x, self.y, self.z);
-        let b3 = C::B.add(&C::B).add(&C::B);
         let t0 = y.square(); // 1
         let z3 = t0.add(&t0); // 2
         let z3 = z3.add(&z3); // 3
@@ -344,97 +363,140 @@ impl<C: Curve> Point<C> {
         }
     }
 
-    /// `[k]self`, constant time in `k` and `self`: 4-bit windows from the
-    /// top, each choosing from a `blind`ed `[0]P .. [15]P` by scanning every
-    /// entry.
+    /// `[k]self`, constant time in `k` and `self`, by signed odd 5-bit
+    /// windows (Joye and Tunstall, "Exponent recoding and regular
+    /// exponentiation algorithms", AFRICACRYPT 2009) over a `blind`ed table
+    /// of `[1]P, [3]P, ..., [31]P` in Jacobian coordinates. `k` is made odd
+    /// first, negating it and the result if needed.
+    ///
+    /// Before window `i > 0` the sum is `[K]P` for an odd `|K| < n / 32 + 1`,
+    /// so neither it nor the sum with the entry negated is the identity, and
+    /// the Jacobian additions have no exception; the last window uses the
+    /// complete formulas.
     pub(crate) fn mul(&self, k: &C::Scalar) -> Self {
         let mut bytes = k.to_be();
         let mut blind = blind::<C>(&bytes);
-        let mut table = multiples(&Self::blinded_identity(&blind), &self.scale(&blind));
+        let even = Choice::from_bit(bit_le::<C>(&bytes, 0) ^ 1);
+        let mut odd = C::Scalar::select(k, &k.negate(), even);
+        overwrite(&mut bytes, odd.to_be());
+        odd.zeroize();
+        let mut table = odd_multiples(&Jacobian::from_point(self).scale(&blind));
         blind.zeroize();
-        let mut acc = Self::IDENTITY;
-        for &byte in bytes.iter().take(C::Scalar::LEN) {
-            for nibble in [byte >> 4, byte & 0x0f] {
-                acc = acc.double().double().double().double();
-                acc = acc.add(&lookup(&table, nibble));
+        let windows = regular_windows::<C>();
+        let entry = |window| lookup_odd(&table, regular_digit::<C>(&bytes, window, windows));
+
+        let mut acc = entry(windows.wrapping_sub(1));
+        for window in (1..windows.wrapping_sub(1)).rev() {
+            for _ in 0..5 {
+                acc = acc.double();
             }
+            acc = acc.add(&entry(window));
         }
-        bytes.zeroize();
-        overwrite(&mut table, [Self::IDENTITY; 16]);
-        acc
-    }
-
-    /// `[k]G`, constant time in `k`, by a four-tooth comb (Lim and Lee,
-    /// CRYPTO '94). With `d = ceil(N_BITS / 4)`, bits `i`, `i + d`, `i + 2d`
-    /// and `i + 3d` of `k` pick a sum of `G`, `[2^d]G`, `[2^2d]G` and
-    /// `[2^3d]G` from 16 entries, so `d` doublings suffice. The entries are
-    /// built per call, `blind`ed.
-    pub(crate) fn mul_base(k: &C::Scalar) -> Self {
-        let spacing = C::N_BITS.div_ceil(4);
-        let mut bytes = k.to_be();
-        let mut blind = blind::<C>(&bytes);
-        let mut table = [Self::blinded_identity(&blind); 16];
-        // Entry `s` is the sum of the teeth whose bits are set in `s`.
-        for (tooth, half) in core::iter::once(&C::G).chain(&C::COMB).zip([1, 2, 4, 8]) {
-            let tooth = Self {
-                x: tooth.x.mul(&blind),
-                y: tooth.y.mul(&blind),
-                z: blind,
-            };
-            if let Some((low, [first, high @ ..])) = table.split_at_mut_checked(half) {
-                *first = tooth;
-                for (h, l) in high.iter_mut().zip(low.iter().skip(1)) {
-                    *h = l.add(&tooth);
-                }
-            }
-        }
-        blind.zeroize();
-        let mut acc = Self::IDENTITY;
-        for column in (0..spacing).rev() {
-            let digit = (0..4u32).rev().fold(0, |digit, tooth| {
-                let position = column.wrapping_add(tooth.wrapping_mul(spacing));
-                (digit << 1) | bit_le::<C>(&bytes, position)
-            });
-            acc = acc.double().add(&lookup(&table, digit));
-        }
-        bytes.zeroize();
-        overwrite(&mut table, [Self::IDENTITY; 16]);
-        acc
-    }
-
-    /// `(0 : λ : 0)`, so that no table entry is a fixed constant.
-    const fn blinded_identity(lambda: &C::Fe) -> Self {
-        Self {
-            y: *lambda,
-            ..Self::IDENTITY
-        }
-    }
-
-    fn scale(&self, lambda: &C::Fe) -> Self {
-        Self {
-            x: self.x.mul(lambda),
-            y: self.y.mul(lambda),
-            z: self.z.mul(lambda),
-        }
-    }
-
-    /// `[a]G + [b]Q` by interleaved width-5 NAFs. Variable time: public
-    /// inputs only.
-    pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
-        let tables = [odd_multiples(&Self::from_affine(&C::G)), odd_multiples(q)];
-        let (na, nb) = (wnaf::<C>(a), wnaf::<C>(b));
-        let digits = na.iter().zip(&nb).rev();
-        let mut acc = Self::IDENTITY;
-        for (&da, &db) in digits.skip_while(|&(&a, &b)| a == 0 && b == 0) {
+        for _ in 0..5 {
             acc = acc.double();
-            for (table, digit) in tables.iter().zip([da, db]) {
-                let entry = table.get(usize::from(digit.unsigned_abs() >> 1));
-                if let Some(p) = entry.filter(|_| digit != 0) {
-                    acc = acc.add(&if digit < 0 { p.negate() } else { *p });
+        }
+        let sum = acc.to_point().add(&entry(0).to_point());
+        let sum = Self::select(&sum, &sum.negate(), even);
+        // Zero, being even, went through the windows as some other value.
+        let zero = Choice::from_bit(k.is_zero().bit() | self.z.is_zero().bit());
+        bytes.zeroize();
+        for entry in &mut table {
+            entry.zeroize();
+        }
+        Self::select(&sum, &Self::IDENTITY, zero)
+    }
+
+    /// `[k]G`, constant time in `k`, by a signed comb (Hamburg, "Fast and
+    /// compact elliptic-curve cryptography", ePrint 2012/309) of [`TEETH`]
+    /// teeth spaced `d` apart: with `s = k + offset` (see [`Comb`](super::Comb)), column
+    /// `c` adds `Σ_j ±[2^(jd)]H` by bits `c + jd` of `s`, so no column is
+    /// the identity and `d` doublings suffice.
+    ///
+    /// The static entries are first mapped onto the isomorphic curve
+    /// `(x, y) -> (λ^2 x, λ^3 y)` for a `blind` `λ`, so no selected entry is
+    /// the same bytes on two calls (TEE.fail). The sum before column `c`
+    /// is `[A]H` for an odd `|A| < 2^(6d - c)`, and so is the sum with the
+    /// entry negated; while `2^(6d - c) <= 2^(N_BITS - 1) < n` neither is
+    /// the identity, so Jacobian mixed additions have no exception there.
+    /// The last `6d - N_BITS + 1` columns use the complete formulas.
+    pub(crate) fn mul_base(k: &C::Scalar) -> Self {
+        let spacing = C::N_BITS.div_ceil(TEETH);
+        let complete = spacing
+            .wrapping_mul(TEETH)
+            .wrapping_sub(C::N_BITS)
+            .wrapping_add(1);
+        let mut bytes = k.to_be();
+        let mut lambda = blind::<C>(&bytes);
+        let mut s = k.add(&C::COMB.offset);
+        overwrite(&mut bytes, s.to_be());
+        s.zeroize();
+        let mut image = Isomorphism::<C>::new(&lambda);
+        let mut table = [C::G; COMB_LEN];
+        for (entry, p) in table.iter_mut().zip(&C::COMB.table) {
+            *entry = image.apply(p);
+        }
+        let entry = |column| comb_lookup(&table, comb_digit::<C>(&bytes, column, spacing));
+
+        let mut acc = Jacobian::from_affine(&entry(spacing.wrapping_sub(1)));
+        for column in (complete..spacing.wrapping_sub(1)).rev() {
+            acc = acc.double_on(&image).add_affine(&entry(column));
+        }
+        let mut sum = acc.to_point();
+        for column in (0..complete).rev() {
+            let p = Self::from_affine(&entry(column));
+            sum = sum.double_on(&image).add_on(&p, &image);
+        }
+        // Back to `C`: `(X : Y : Z)` there is `(λX : Y : λ^3 Z)` here.
+        let out = Self {
+            x: sum.x.mul(&lambda),
+            y: sum.y,
+            z: sum.z.mul(&image.lambda3),
+        };
+        lambda.zeroize();
+        image.zeroize();
+        bytes.zeroize();
+        for entry in &mut table {
+            entry.x.zeroize();
+            entry.y.zeroize();
+        }
+        out
+    }
+
+    /// `[a]G + [b]Q`: `b` by a width-5 NAF, `a` by [`Self::mul_base`]'s
+    /// comb on its static entries, sharing doublings, in Jacobian
+    /// coordinates. Variable time: public inputs only.
+    pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
+        let table: [_; 8] = odd_multiples(&Jacobian::from_point(q));
+        let nb = wnaf::<C>(b);
+        let comb = a.add(&C::COMB.offset).to_be();
+        let spacing = C::N_BITS.div_ceil(TEETH);
+        // `None` for the identity, which no table entry is: `n` is a prime
+        // above 15 and `Q` is not the identity.
+        let mut acc: Option<Jacobian<C>> = None;
+        for (position, &digit) in (0..NAF_LEN).zip(&nb).rev() {
+            acc = acc.map(|sum| sum.double());
+            let multiple = table.get(usize::from(digit.unsigned_abs() >> 1));
+            if let Some(multiple) = multiple.filter(|_| digit != 0) {
+                let multiple = if digit < 0 {
+                    multiple.negate()
+                } else {
+                    *multiple
+                };
+                acc = acc.map_or(Some(multiple), |sum| sum.vartime_add(&multiple));
+            }
+            let column = u32::try_from(position).unwrap_or(u32::MAX);
+            if column < spacing {
+                let (index, top) = comb_digit::<C>(&comb, column, spacing);
+                if let Some(entry) = C::COMB.table.get(usize::from(index)) {
+                    let entry = if top == 0 { entry.negate() } else { *entry };
+                    acc = acc.map_or_else(
+                        || Some(Jacobian::from_affine(&entry)),
+                        |sum| sum.vartime_add_affine(&entry),
+                    );
                 }
             }
         }
-        acc
+        acc.map_or(Self::IDENTITY, Jacobian::to_point)
     }
 
     /// Whether this is not the identity and has x-coordinate `x`, with no
@@ -442,6 +504,374 @@ impl<C: Curve> Point<C> {
     pub(crate) fn vartime_has_x(&self, x: &C::Fe) -> bool {
         !self.z.vartime_eq(&C::Fe::ZERO) && self.x.vartime_eq(&x.mul(&self.z))
     }
+}
+
+/// `[k]P` by `asm`, which takes `k` and `P` in [`Jacobian`] coordinates and
+/// returns `[k]P` in them. `P` goes in as `(λ^2 x : λ^3 y : λ)` for a
+/// [`blind`] `λ`, as [`Point::mul`] scales its table, so the input is not
+/// the same bytes on every call. Constant time if `asm` is.
+#[allow(dead_code, reason = "s2n-bignum's caller, on the targets it links on")]
+pub(crate) fn mul_jacobian<C: Curve>(
+    k: &C::Scalar,
+    p: &Affine<C>,
+    asm: impl FnOnce(&C::Scalar, &[C::Fe; 3]) -> [C::Fe; 3],
+) -> (Affine<C>, Choice) {
+    let mut bytes = k.to_be();
+    let mut lambda = blind::<C>(&bytes);
+    bytes.zeroize();
+    let mut blinded = Jacobian::from_affine(p).scale(&lambda);
+    lambda.zeroize();
+    let mut input = [blinded.x, blinded.y, blinded.z];
+    blinded.zeroize();
+    let mut out = Jacobian::<C> {
+        x: C::Fe::ZERO,
+        y: C::Fe::ZERO,
+        z: C::Fe::ZERO,
+    };
+    [out.x, out.y, out.z] = asm(k, &input);
+    for fe in &mut input {
+        fe.zeroize();
+    }
+    let mut z_inv = out.z.invert();
+    let mut z_inv2 = z_inv.square();
+    let affine = Affine {
+        x: out.x.mul(&z_inv2),
+        y: out.y.mul(&z_inv2).mul(&z_inv),
+    };
+    let identity = out.z.is_zero();
+    out.zeroize();
+    z_inv.zeroize();
+    z_inv2.zeroize();
+    (affine, identity)
+}
+
+/// `(X : Y : Z)` with `x = X/Z^2`, `y = Y/Z^3`; the identity is
+/// `(t^2 : t^3 : 0)` for any `t != 0`. The doubling formulas hold for every
+/// point here, the identity included: `Z3 = 2YZ`, and no point has `y = 0`,
+/// which would have order 2 in a group of odd order.
+struct Jacobian<C: Curve> {
+    x: C::Fe,
+    y: C::Fe,
+    z: C::Fe,
+}
+
+impl<C: Curve> Clone for Jacobian<C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Curve> Copy for Jacobian<C> {}
+
+impl<C: Curve> Jacobian<C> {
+    /// `(XZ : YZ^2 : Z)`, or `(Y^2 : Y^3 : 0)` for the identity `(0 : Y :
+    /// 0)`, which the former would map to `(0 : 0 : 0)`.
+    fn from_point(p: &Point<C>) -> Self {
+        let yy = p.y.square();
+        let identity = p.z.is_zero();
+        Self {
+            x: C::Fe::select(&p.x.mul(&p.z), &yy, identity),
+            y: C::Fe::select(&p.y.mul(&p.z.square()), &yy.mul(&p.y), identity),
+            z: p.z,
+        }
+    }
+
+    const fn from_affine(p: &Affine<C>) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            z: C::Fe::ONE,
+        }
+    }
+
+    /// `(λ^2 X : λ^3 Y : λ Z)`: the same point in other bytes, for `λ != 0`.
+    fn scale(&self, lambda: &C::Fe) -> Self {
+        let mut lambda2 = lambda.square();
+        let scaled = Self {
+            x: self.x.mul(&lambda2),
+            y: self.y.mul(&lambda2).mul(lambda),
+            z: self.z.mul(lambda),
+        };
+        lambda2.zeroize();
+        scaled
+    }
+
+    /// `(XZ : Y : Z^3)`.
+    fn to_point(self) -> Point<C> {
+        Point {
+            x: self.x.mul(&self.z),
+            y: self.y,
+            z: self.z.square().mul(&self.z),
+        }
+    }
+
+    fn negate(&self) -> Self {
+        Self {
+            y: self.y.negate(),
+            ..*self
+        }
+    }
+
+    fn double(&self) -> Self {
+        match C::A {
+            CoefficientA::Zero => self.double_a0(),
+            CoefficientA::MinusThree => self.double_a3(),
+            CoefficientA::Other(a) => self.double_any_a(&a),
+        }
+    }
+
+    /// [`Self::double`] on `image`, as [`Point::double_on`].
+    fn double_on(&self, image: &Isomorphism<C>) -> Self {
+        match C::A {
+            CoefficientA::Zero => self.double_a0(),
+            _ => self.double_any_a(&image.a),
+        }
+    }
+
+    /// madd-2007-bl, with the EFD's names (`I`, `J`, `V` doubled): `self +
+    /// p` for `self` neither the identity nor `±p`. Constant time.
+    fn add_affine(&self, p: &Affine<C>) -> Self {
+        let z1z1 = self.z.square();
+        let h = p.x.mul(&z1z1).sub(&self.x);
+        let hh = h.square();
+        let ii = hh.add(&hh);
+        let ii = ii.add(&ii);
+        let jj = h.mul(&ii);
+        let r = p.y.mul(&self.z).mul(&z1z1).sub(&self.y);
+        let r = r.add(&r);
+        let vv = self.x.mul(&ii);
+        let x3 = r.square().sub(&jj).sub(&vv.add(&vv));
+        let y1j = self.y.mul(&jj);
+        let y3 = r.mul(&vv.sub(&x3)).sub(&y1j.add(&y1j));
+        let z3 = self.z.add(&h).square().sub(&z1z1).sub(&hh);
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// [`Self::add_affine`] for any `self` but the identity: `None` for
+    /// their sum if it is the identity. Variable time: public inputs only.
+    fn vartime_add_affine(&self, p: &Affine<C>) -> Option<Self> {
+        let sum = self.add_affine(p);
+        if !public_is_zero(&sum.z) {
+            return Some(sum);
+        }
+        // `Z3 = 2 Z1 H`: as in [`Self::vartime_add`].
+        let same = self.y.vartime_eq(&p.y.mul(&self.z.square().mul(&self.z)));
+        same.then(|| self.double())
+    }
+
+    /// add-2007-bl, with the EFD's names: `self + rhs` for points neither
+    /// equal nor opposite, neither the identity. Constant time.
+    fn add(&self, rhs: &Self) -> Self {
+        let (x1, y1, z1) = (self.x, self.y, self.z);
+        let (x2, y2, z2) = (rhs.x, rhs.y, rhs.z);
+        let z1z1 = z1.square();
+        let z2z2 = z2.square();
+        let u1 = x1.mul(&z2z2);
+        let u2 = x2.mul(&z1z1);
+        let s1 = y1.mul(&z2).mul(&z2z2);
+        let s2 = y2.mul(&z1).mul(&z1z1);
+        let h = u2.sub(&u1);
+        let h2 = h.add(&h);
+        let ii = h2.square();
+        let jj = h.mul(&ii);
+        let r = s2.sub(&s1);
+        let r = r.add(&r);
+        let vv = u1.mul(&ii);
+        let x3 = r.square().sub(&jj).sub(&vv.add(&vv));
+        let s1j = s1.mul(&jj);
+        let y3 = r.mul(&vv.sub(&x3)).sub(&s1j.add(&s1j));
+        let z3 = z1.add(&z2).square().sub(&z1z1).sub(&z2z2).mul(&h);
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// dbl-2001-b (`a = -3`), with the EFD's names.
+    fn double_a3(&self) -> Self {
+        let (x, y, z) = (self.x, self.y, self.z);
+        let delta = z.square();
+        let gamma = y.square();
+        let beta = x.mul(&gamma);
+        let alpha = x.sub(&delta).mul(&x.add(&delta));
+        let alpha = alpha.add(&alpha).add(&alpha);
+        let beta2 = beta.add(&beta);
+        let beta4 = beta2.add(&beta2);
+        let x3 = alpha.square().sub(&beta4.add(&beta4));
+        let z3 = y.add(&z).square().sub(&gamma).sub(&delta);
+        let gamma2 = gamma.square();
+        let gamma4 = gamma2.add(&gamma2);
+        let gamma8 = gamma4.add(&gamma4);
+        let y3 = alpha.mul(&beta4.sub(&x3)).sub(&gamma8.add(&gamma8));
+        Self {
+            x: x3,
+            y: y3,
+            z: z3,
+        }
+    }
+
+    /// dbl-2009-l (`a = 0`): the EFD's `A`, `B`, `C` are `xx`, `yy`,
+    /// `yyyy`.
+    fn double_a0(&self) -> Self {
+        let xx = self.x.square();
+        let yy = self.y.square();
+        let yyyy = yy.square();
+        let d = self.x.add(&yy).square().sub(&xx).sub(&yyyy);
+        let d = d.add(&d);
+        let e = xx.add(&xx).add(&xx);
+        let x3 = e.square().sub(&d.add(&d));
+        let yyyy2 = yyyy.add(&yyyy);
+        let yyyy4 = yyyy2.add(&yyyy2);
+        let y3 = e.mul(&d.sub(&x3)).sub(&yyyy4.add(&yyyy4));
+        let yz = self.y.mul(&self.z);
+        Self {
+            x: x3,
+            y: y3,
+            z: yz.add(&yz),
+        }
+    }
+
+    /// dbl-2007-bl (any `a`), with the EFD's names.
+    fn double_any_a(&self, coefficient: &C::Fe) -> Self {
+        let xx = self.x.square();
+        let yy = self.y.square();
+        let yyyy = yy.square();
+        let zz = self.z.square();
+        let s = self.x.add(&yy).square().sub(&xx).sub(&yyyy);
+        let s = s.add(&s);
+        let m = xx.add(&xx).add(&xx).add(&coefficient.mul(&zz.square()));
+        let t = m.square().sub(&s.add(&s));
+        let yyyy2 = yyyy.add(&yyyy);
+        let yyyy4 = yyyy2.add(&yyyy2);
+        let y3 = m.mul(&s.sub(&t)).sub(&yyyy4.add(&yyyy4));
+        let z3 = self.y.add(&self.z).square().sub(&yy).sub(&zz);
+        Self { x: t, y: y3, z: z3 }
+    }
+
+    /// [`Self::add`] for any points but the identity: `None` for their sum
+    /// if it is the identity. Variable time: public inputs only.
+    fn vartime_add(&self, rhs: &Self) -> Option<Self> {
+        let sum = self.add(rhs);
+        if !public_is_zero(&sum.z) {
+            return Some(sum);
+        }
+        // `Z3 = 2 Z1 Z2 H`: equal x, so the same point or opposite ones,
+        // whose sum is the identity.
+        let cube = |z: &C::Fe| z.square().mul(z);
+        let same = self
+            .y
+            .mul(&cube(&rhs.z))
+            .vartime_eq(&rhs.y.mul(&cube(&self.z)));
+        same.then(|| self.double())
+    }
+}
+
+impl<C: Curve> Zeroize for Jacobian<C> {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+    }
+}
+
+impl<C: Curve> Select for Jacobian<C> {
+    fn select(a: &Self, b: &Self, choice: Choice) -> Self {
+        Self {
+            x: C::Fe::select(&a.x, &b.x, choice),
+            y: C::Fe::select(&a.y, &b.y, choice),
+            z: C::Fe::select(&a.z, &b.z, choice),
+        }
+    }
+}
+
+/// The teeth of [`Point::mul_base`]'s comb.
+const TEETH: u32 = 6;
+
+/// The entries of a [`Comb`](super::Comb) table, one per sign of the lower teeth.
+pub(crate) const COMB_LEN: usize = 1 << (TEETH - 1);
+
+/// Comb column `column` of the `LEN`-byte big-endian `s`: the index into a
+/// [`Comb`](super::Comb) table and the top tooth's bit. A clear top bit stands for the
+/// negated entry at the complemented index. Constant time.
+fn comb_digit<C: Curve>(s: &[u8; MAX_LEN], column: u32, spacing: u32) -> (u8, u8) {
+    let bit = |tooth: u32| bit_le::<C>(s, column.wrapping_add(tooth.wrapping_mul(spacing)));
+    let top = bit(TEETH.wrapping_sub(1));
+    let low = (0..TEETH.wrapping_sub(1))
+        .rev()
+        .fold(0u8, |index, tooth| (index << 1) | bit(tooth));
+    let flip = top.wrapping_sub(1) & 0x1f;
+    (low ^ flip, top)
+}
+
+/// The entry for a [`comb_digit`], reading every entry.
+fn comb_lookup<C: Curve>(table: &[Affine<C>; COMB_LEN], (index, top): (u8, u8)) -> Affine<C> {
+    let [first, rest @ ..] = table;
+    let p = (1u8..).zip(rest).fold(*first, |out, (i, p)| {
+        let choice = Choice::equal(i, index);
+        Affine {
+            x: C::Fe::select(&out.x, &p.x, choice),
+            y: C::Fe::select(&out.y, &p.y, choice),
+        }
+    });
+    Affine {
+        y: C::Fe::select(&p.y.negate(), &p.y, Choice::from_bit(top)),
+        ..p
+    }
+}
+
+/// `C`'s image under `(x, y) -> (λ^2 x, λ^3 y)`, `y^2 = x^3 + a x + b` for
+/// `a = a_C λ^4` (zero, unused, if `a_C` is) and `b = b_C λ^6`.
+struct Isomorphism<C: Curve> {
+    lambda2: C::Fe,
+    lambda3: C::Fe,
+    a: C::Fe,
+    b3: C::Fe,
+}
+
+impl<C: Curve> Isomorphism<C> {
+    fn new(lambda: &C::Fe) -> Self {
+        let lambda2 = lambda.square();
+        let lambda3 = lambda2.mul(lambda);
+        let lambda4 = lambda2.square();
+        let a = match C::A {
+            CoefficientA::Zero => C::Fe::ZERO,
+            CoefficientA::MinusThree => lambda4.add(&lambda4).add(&lambda4).negate(),
+            CoefficientA::Other(a) => a.mul(&lambda4),
+        };
+        let b = C::B.mul(&lambda3.square());
+        Self {
+            lambda2,
+            lambda3,
+            a,
+            b3: b.add(&b).add(&b),
+        }
+    }
+
+    fn apply(&self, p: &Affine<C>) -> Affine<C> {
+        Affine {
+            x: p.x.mul(&self.lambda2),
+            y: p.y.mul(&self.lambda3),
+        }
+    }
+}
+
+impl<C: Curve> Zeroize for Isomorphism<C> {
+    fn zeroize(&mut self) {
+        self.lambda2.zeroize();
+        self.lambda3.zeroize();
+        self.a.zeroize();
+        self.b3.zeroize();
+    }
+}
+
+/// Whether a value computed from public inputs is zero.
+fn public_is_zero<F: Field>(x: &F) -> bool {
+    x.is_zero().declassify()
 }
 
 /// `k` as a nonzero field element (`n < p`, so nonzero for `k != 0`), by
@@ -463,32 +893,57 @@ fn bit_le<C: Curve>(be: &[u8; MAX_LEN], i: u32) -> u8 {
     byte.map_or(0, |b| (b >> (i & 7)) & 1)
 }
 
-/// `table[index]`, reading every entry.
-fn lookup<C: Curve>(table: &[Point<C>; 16], index: u8) -> Point<C> {
-    (1u8..).zip(&table[1..]).fold(table[0], |out, (i, p)| {
-        Point::select(&out, p, Choice::equal(i, index))
-    })
+/// The number of [`regular_digit`]s: enough that the top one, the bits
+/// left above them all, is below 32.
+const fn regular_windows<C: Curve>() -> u32 {
+    C::N_BITS.div_ceil(5)
 }
 
-/// `[0]P, [1]P, ..., [15]P`, from `identity`, any form of the identity.
-fn multiples<C: Curve>(identity: &Point<C>, p: &Point<C>) -> [Point<C>; 16] {
-    let mut table = [*identity; 16];
-    let mut next = *identity;
-    for entry in &mut table {
-        *entry = next;
-        next = next.add(p);
-    }
-    table
+/// Digit `window` of the odd `LEN`-byte big-endian `k`, by signed odd
+/// 5-bit windows: odd, in `[-31, 31]`. Writing `k_i` for what is left of
+/// `k` after `i` digits, `k_(i+1) = (k_i >> 5) | 1`, so `k_i = (k >> 5i) | 1`
+/// and the digit, `(k_i mod 64) - 32`, reads six bits of `k`; the top one
+/// is all of `k_i`. Constant time.
+fn regular_digit<C: Curve>(k: &[u8; MAX_LEN], window: u32, windows: u32) -> i8 {
+    let position = window.wrapping_mul(5);
+    let width = if window.wrapping_add(1) == windows {
+        5
+    } else {
+        6
+    };
+    let bits = (0..width).rev().fold(0u8, |w, j| {
+        (w << 1) | bit_le::<C>(k, position.wrapping_add(j))
+    }) | 1;
+    let digit = if width == 5 {
+        bits
+    } else {
+        bits.wrapping_sub(32)
+    };
+    digit.cast_signed()
 }
 
-/// `P, [3]P, ..., [15]P`.
-fn odd_multiples<C: Curve>(p: &Point<C>) -> [Point<C>; 8] {
+/// `[d]P` for an odd [`regular_digit`] `d`, from `table = [1]P, [3]P, ...,
+/// [31]P`, reading every entry.
+fn lookup_odd<C: Curve>(table: &[Jacobian<C>; 16], digit: i8) -> Jacobian<C> {
+    let sign = digit >> 7;
+    let index = (digit ^ sign).wrapping_sub(sign).cast_unsigned() >> 1;
+    let [first, rest @ ..] = table;
+    let p = (1u8..).zip(rest).fold(*first, |out, (i, p)| {
+        Jacobian::select(&out, p, Choice::equal(i, index))
+    });
+    Jacobian::select(&p, &p.negate(), Choice::from_bit(sign.cast_unsigned() & 1))
+}
+
+/// `P, [3]P, [5]P, ...`, `N` of them. `P` must not be the identity.
+fn odd_multiples<C: Curve, const N: usize>(p: &Jacobian<C>) -> [Jacobian<C>; N] {
     let double = p.double();
-    let mut table = [*p; 8];
+    let mut table = [*p; N];
     let mut next = *p;
-    for entry in table.iter_mut().skip(1) {
-        next = next.add(&double);
-        *entry = next;
+    if let Some((_, rest)) = table.split_first_mut() {
+        for entry in rest {
+            next = next.add(&double);
+            *entry = next;
+        }
     }
     table
 }
@@ -497,26 +952,9 @@ fn odd_multiples<C: Curve>(p: &Point<C>) -> [Point<C>; 8] {
 /// carry.
 const NAF_LEN: usize = 8 * MAX_LEN + 1;
 
-/// The width-5 NAF of `k`, little-endian: each digit zero or odd in
-/// `[-15, 15]`, and any nonzero one followed by four zeros. Variable time.
 fn wnaf<C: Curve>(k: &C::Scalar) -> [i8; NAF_LEN] {
     let be = k.to_be();
-    let mut naf = [0; NAF_LEN];
-    let (mut i, mut carry) = (0u32, 0);
-    while let Some(slot) = naf.get_mut(usize::try_from(i).unwrap_or(usize::MAX)) {
-        let bits = (0..5u32)
-            .rev()
-            .fold(0u8, |w, j| (w << 1) | bit_le::<C>(&be, i.wrapping_add(j)));
-        let window = bits.wrapping_add(carry);
-        if window & 1 == 0 {
-            i = i.wrapping_add(1);
-            continue;
-        }
-        carry = u8::from(window > 16);
-        *slot = i8::try_from(window).map_or(0, |w| if w < 16 { w } else { w.wrapping_sub(32) });
-        i = i.wrapping_add(5);
-    }
-    naf
+    crate::field::wnaf(5, |i| bit_le::<C>(&be, i))
 }
 
 impl<C: Curve> Select for Point<C> {

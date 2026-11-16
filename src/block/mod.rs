@@ -7,9 +7,12 @@
 //! default here is the portable reference.
 //!
 //! Wide-block ciphers (e.g. Threefish's 256-1024-bit blocks) get a sibling
-//! trait when they arrive: these modes are defined for 128-bit blocks.
+//! trait when they arrive: these modes are defined for 128-bit blocks. The
+//! legacy 64-bit ciphers implement [`BlockCipher64`], which only the SP
+//! 800-38A modes take.
 
 mod gf128;
+pub(crate) mod sbox;
 
 pub(crate) use gf128::{dbl, double};
 
@@ -42,30 +45,17 @@ pub(crate) enum Counter {
 impl Counter {
     /// Advances `block` by `n` steps. The 32-bit counters wrap mod `2^32`.
     pub(crate) fn advance(self, block: &mut Block, n: u64) {
-        let low = low32(n);
-        match self {
-            Self::Be128 => {
-                *block = u128::from_be_bytes(*block)
-                    .wrapping_add(u128::from(n))
-                    .to_be_bytes();
-            }
-            Self::Be32 => {
-                if let Some((_, tail)) = block.split_last_chunk_mut::<4>() {
-                    *tail = u32::from_be_bytes(*tail).wrapping_add(low).to_be_bytes();
-                }
-            }
-            Self::Le32 => {
-                if let Some((head, _)) = block.split_first_chunk_mut::<4>() {
-                    *head = u32::from_le_bytes(*head).wrapping_add(low).to_le_bytes();
-                }
-            }
-        }
+        const LOW: u128 = 0xffff_ffff;
+        let n = u128::from(n);
+        let wrap32 = |x: u128| x & !LOW | x.wrapping_add(n) & LOW;
+        // Whole-block stores: a 4-byte one would fail to forward to the
+        // 16-byte load of the next block.
+        *block = match self {
+            Self::Be128 => u128::from_be_bytes(*block).wrapping_add(n).to_be_bytes(),
+            Self::Be32 => wrap32(u128::from_be_bytes(*block)).to_be_bytes(),
+            Self::Le32 => wrap32(u128::from_le_bytes(*block)).to_le_bytes(),
+        };
     }
-}
-
-/// `n mod 2^32`.
-fn low32(n: u64) -> u32 {
-    u32::try_from(n & 0xffff_ffff).unwrap_or(0)
 }
 
 /// A block cipher with 128-bit blocks.
@@ -120,6 +110,32 @@ pub(crate) trait BlockCipher: Sized {
     }
 }
 
+/// A block cipher with 64-bit blocks (3DES, CAST5, IDEA, Blowfish), for
+/// legacy protocols only.
+pub(crate) trait BlockCipher64: Sized {
+    /// Expands `key`; `None` if its length does not suit the cipher.
+    fn new(key: &[u8]) -> Option<Self>;
+
+    fn encrypt_block(&self, block: [u8; 8]) -> [u8; 8];
+
+    fn decrypt_block(&self, block: [u8; 8]) -> [u8; 8];
+}
+
+/// A 64-bit block as its big-endian halves.
+pub(crate) const fn halves64(block: [u8; 8]) -> (u32, u32) {
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = block;
+    (
+        u32::from_be_bytes([b0, b1, b2, b3]),
+        u32::from_be_bytes([b4, b5, b6, b7]),
+    )
+}
+
+/// [`halves64`]'s inverse.
+pub(crate) const fn join64(left: u32, right: u32) -> [u8; 8] {
+    let ([b0, b1, b2, b3], [b4, b5, b6, b7]) = (left.to_be_bytes(), right.to_be_bytes());
+    [b0, b1, b2, b3, b4, b5, b6, b7]
+}
+
 /// [`BlockCipher::ctr`] through `encrypt_blocks`, a batch at a time.
 pub(crate) fn portable_ctr<C: BlockCipher>(
     cipher: &C,
@@ -131,16 +147,20 @@ pub(crate) fn portable_ctr<C: BlockCipher>(
         return;
     }
     let mut keystream = [[0; BLOCK_LEN]; BATCH];
+    // In a local: through `counter`, LLVM reloads it after each store, and the
+    // load waits on a failed store forward.
+    let mut next = *counter;
     for chunk in data.chunks_mut(BATCH * BLOCK_LEN) {
         let blocks = chunk.len().div_ceil(BLOCK_LEN);
         let used = keystream.get_mut(..blocks).unwrap_or_default();
         for block in used.iter_mut() {
-            *block = *counter;
-            kind.advance(counter, 1);
+            *block = next;
+            kind.advance(&mut next, 1);
         }
         cipher.encrypt_blocks(used);
         xor_into(chunk, used.as_flattened());
     }
+    *counter = next;
     overwrite(&mut keystream, [[0; BLOCK_LEN]; BATCH]);
 }
 

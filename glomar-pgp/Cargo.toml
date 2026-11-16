@@ -1,6 +1,6 @@
 [package]
 name = "glomar-pgp"
-description = "OpenPGP (RFC 9580, RFC 9980) with rPGP's API, backed by glomar"
+description = "Pure-Rust OpenPGP (RFC 9580) with rPGP's API, backed by glomar: post-quantum keys (RFC 9980), GnuPG and legacy PGP interop, no C"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,8 @@ license.workspace = true
 authors.workspace = true
 documentation = "https://docs.rs/glomar-pgp"
 readme = "README.md"
-keywords = ["openpgp", "pgp", "rpgp", "crypto", "post-quantum"]
-categories = ["cryptography", "encoding"]
+keywords = ["openpgp", "pgp", "rpgp", "gnupg", "post-quantum"]
+categories = ["cryptography", "encoding", "email"]
 include = ["/src", "/LICENSE-*", "/README.md"]
 
 [lints]
@@ -23,8 +23,8 @@ pqc = []
 
 [dependencies]
 bytes.workspace = true
+deflate-turbo.workspace = true
 glomar.workspace = true
-miniz_oxide.workspace = true
 # rPGP's API takes rand 0.8's RNGs, whose traits are rand_core 0.6's.
 rand_core = { version = "0.6", default-features = false }
 zeroize.workspace = true

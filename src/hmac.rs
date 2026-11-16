@@ -88,6 +88,16 @@ pub static HMAC_SHA3_256: Algorithm = Algorithm(&digest::SHA3_256);
 pub static HMAC_SHA3_384: Algorithm = Algorithm(&digest::SHA3_384);
 /// HMAC-SHA3-512. Not in `ring` or `aws-lc-rs`.
 pub static HMAC_SHA3_512: Algorithm = Algorithm(&digest::SHA3_512);
+/// HMAC-SM3 (GB/T 32905-2016's hash in RFC 2104), as RFC 8998's TLS 1.3
+/// suites use it. Not in `ring` or `aws-lc-rs`.
+pub static HMAC_SM3: Algorithm = Algorithm(&digest::SM3);
+/// HMAC over Ascon-Hash256 (SP 800-232). Not in `ring` or `aws-lc-rs`.
+///
+/// Its block is the 8-byte rate, as in `RustCrypto`'s `SimpleHmac`, so keys
+/// longer than 8 bytes are hashed first. It serves the `ASCONHASH256` TLS
+/// suites, but no standard fixes the block, so no other implementation is
+/// known to agree.
+pub static HMAC_ASCON_HASH256: Algorithm = Algorithm(&digest::ASCON_HASH256);
 
 /// Renamed to [`Tag`].
 #[deprecated(since = "0.1.0", note = "renamed to `Tag`")]

@@ -3,42 +3,12 @@
 use crate::{Buffer, debug, opaque_len, opaque_slice};
 use core::hint::black_box;
 use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::{chacha, poly1305};
+use glomar::hazmat::{chacha, poly1305};
 
 pub(super) fn exercise_aead() {
     let data = [0x5au8; 300];
-    let algorithms = [
-        &aead::AES_128_GCM,
-        &aead::AES_192_GCM,
-        &aead::AES_256_GCM,
-        &aead::AES_128_GCM_SIV,
-        &aead::AES_256_GCM_SIV,
-        &aead::AES_128_CCM,
-        &aead::AES_192_CCM,
-        &aead::AES_256_CCM,
-        &aead::AES_128_CCM_8,
-        &aead::AES_256_CCM_8,
-        &aead::AES_128_CCM_13_16,
-        &aead::AES_128_CCM_13_8,
-        &aead::AES_128_CCM_13_4,
-        &aead::AES_128_OCB,
-        &aead::AES_192_OCB,
-        &aead::AES_256_OCB,
-        &aead::AES_128_OCB_TAGLEN96,
-        &aead::AES_192_OCB_TAGLEN96,
-        &aead::AES_256_OCB_TAGLEN96,
-        &aead::AES_128_OCB_TAGLEN64,
-        &aead::AES_192_OCB_TAGLEN64,
-        &aead::AES_256_OCB_TAGLEN64,
-        &aead::AES_SIV_CMAC_256,
-        &aead::AES_SIV_CMAC_384,
-        &aead::AES_SIV_CMAC_512,
-        &aead::AES_128_EAX,
-        &aead::AES_192_EAX,
-        &aead::AES_256_EAX,
-        &aead::CHACHA20_POLY1305,
-        &aead::XCHACHA20_POLY1305,
-    ];
+    // Every algorithm, so a new one can't be left out.
+    let algorithms = aead::ALL_ALGORITHMS;
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);
         // Any key, nonce, tag and buffer lengths: wrong ones must fail.

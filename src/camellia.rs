@@ -334,7 +334,7 @@ fn h(x: u64) -> u64 {
 
 /// The specification's `g`, inversion (with `1/0 = 0`) in GF(2^8). A lane
 /// `a1 || ... || a8` is `x + y α`, `x = a8 + a7 β + a6 β^2 + a5 β^3` and
-/// `y` likewise from `a4 .. a1`, in GF(2^4) = GF(2)[β]/(β^4 + β + 1). Over
+/// `y` likewise from `a4 .. a1`, in GF(2^4) = GF(2)\[β\]/(β^4 + β + 1). Over
 /// GF(2^4), `α^2 = α + q` with `q = β^3 + 1` (derived from the
 /// specification's `α^8 + α^6 + α^5 + α^3 + 1 = 0` and `β = α^238`, and
 /// checked against every entry of RFC 3713's `SBOX1`), so
@@ -352,7 +352,7 @@ fn g(v: u64) -> u64 {
     gf16_mul(x ^ y | y << 4, inverse)
 }
 
-/// Products in GF(2^4) = GF(2)[β]/(β^4 + β + 1), shift and add with masks:
+/// Products in GF(2^4) = GF(2)\[β\]/(β^4 + β + 1), shift and add with masks:
 /// each nibble of `a` times the low nibble of `b`'s lane.
 fn gf16_mul(mut a: u64, b: u64) -> u64 {
     const NIBBLE_LSB: u64 = 0x1111_1111_1111_1111;

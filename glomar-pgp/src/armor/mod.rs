@@ -77,7 +77,8 @@ impl BlockType {
         }
         Some(match label {
             "PGP PUBLIC KEY BLOCK" => Self::PublicKey,
-            "PGP PRIVATE KEY BLOCK" => Self::PrivateKey,
+            // PGP 2's label (RFC 1991 §6.2), still read by GnuPG.
+            "PGP PRIVATE KEY BLOCK" | "PGP SECRET KEY BLOCK" => Self::PrivateKey,
             "PGP MESSAGE" => Self::Message,
             "PGP SIGNATURE" => Self::Signature,
             "PGP ARMORED FILE" => Self::File,

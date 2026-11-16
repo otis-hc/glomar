@@ -14,7 +14,7 @@ use glomar::signature::{
     self, DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat, EcdsaKeyPair, Ed448KeyPair,
     Ed25519KeyPair, KeyPair, ParsedPublicKey, Red25519KeyPair, RsaKeyPair, RsaPssSaltLength,
 };
-use glomar::{elgamal, rsa};
+use glomar::{dhe, elgamal, rsa, sm2};
 
 pub(super) fn exercise_agreement() {
     let rng = SystemRandom::new();
@@ -28,6 +28,7 @@ pub(super) fn exercise_agreement() {
         &agreement::ECDH_BRAINPOOLP256R1,
         &agreement::ECDH_BRAINPOOLP384R1,
         &agreement::ECDH_BRAINPOOLP512R1,
+        &agreement::ECDH_SM2,
     ] {
         debug(algorithm);
         let _ = black_box(algorithm.public_key_len());
@@ -106,6 +107,8 @@ pub(super) fn exercise_signature() {
         &signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING,
         &signature::ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
         &signature::ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING,
+        &signature::SM2_SM3_ASN1_SIGNING,
+        &signature::SM2_SM3_FIXED_SIGNING,
     ] {
         let alg = black_box(alg);
         let _ = black_box(*alg == signature::ECDSA_P256_SHA256_ASN1_SIGNING);
@@ -424,6 +427,73 @@ pub(super) fn exercise_ffc() {
     let _ = black_box(private.decrypt(c1, c2, &mut out).map(|m| m.len()));
 }
 
+pub(super) fn exercise_sm2() {
+    let rng = SystemRandom::new();
+    let junk = [0x5au8; 300];
+    let _ = black_box(signature::sm2_digest(
+        opaque_slice(&junk),
+        opaque_slice(&junk),
+        &junk,
+    ));
+    let _ = black_box(sm2::PublicEncryptingKey::from_der(opaque_slice(&junk)).is_ok());
+    let _ = black_box(sm2::PrivateDecryptingKey::from_pkcs8(opaque_slice(&junk)).is_ok());
+    let _ = black_box(sm2::PrivateDecryptingKey::from_private_key(opaque_slice(&junk)).is_ok());
+    let Ok(key) = sm2::PrivateDecryptingKey::generate() else {
+        return;
+    };
+    debug(&key);
+    let _ = black_box(key.to_pkcs8v1().map(|doc| doc.as_ref().len()));
+    let public = key.public_key();
+    debug(public);
+    let _ = black_box(public.as_ref().len());
+    let _ = black_box(sm2::PublicEncryptingKey::from_sec1(opaque_slice(&junk)).is_ok());
+    // Any lengths: short buffers and empty messages must fail.
+    let mut ciphertext = [0u8; 300];
+    let len = opaque_len(&junk, 100).len();
+    let _ = black_box(sm2::ciphertext_len(len));
+    let sealed = public
+        .encrypt(&rng, opaque_slice(&junk), black_box(&mut ciphertext[..]))
+        .map(|c| c.len());
+    let _ = black_box(sealed);
+    let mut plaintext = [0u8; 300];
+    let opened = key.decrypt(opaque_slice(&ciphertext), black_box(&mut plaintext[..]));
+    let _ = black_box(opened.map(|p| p.len()));
+}
+
+pub(super) fn exercise_dhe() {
+    let junk = [0x5au8; 300];
+    let groups = [
+        &dhe::FFDHE2048,
+        &dhe::FFDHE3072,
+        &dhe::FFDHE4096,
+        &dhe::FFDHE6144,
+        &dhe::FFDHE8192,
+        &dhe::MODP2048,
+        &dhe::MODP3072,
+        &dhe::MODP4096,
+        &dhe::MODP6144,
+        &dhe::MODP8192,
+    ];
+    for group in groups {
+        let group = black_box(group);
+        debug(group);
+        let _ = black_box((group.prime().len(), group.generator()));
+        let _ = black_box((group.len(), group.is_empty()));
+        let _ = black_box(group == black_box(&dhe::FFDHE2048));
+        let imported = dhe::PrivateKey::from_private_key(group, opaque_len(&junk, 40)).ok();
+        let generated = dhe::PrivateKey::generate(group, &SystemRandom::new()).ok();
+        for key in [imported, generated].into_iter().flatten() {
+            debug(&key);
+            let _ = black_box(key.group());
+            if let Ok(public) = key.compute_public_key() {
+                debug(&public);
+                let _ = black_box((public.group(), public.as_ref().len()));
+            }
+            let _ = black_box(key.agree(opaque_slice(&junk), <[u8]>::len));
+        }
+    }
+}
+
 /// The API shared by the `EdDSA` key pairs.
 trait EdKeyPair: KeyPair {
     fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<glomar::pkcs8::Document>;
@@ -533,13 +603,13 @@ fn red25519() {
 }
 
 fn elligator2() {
-    if let Ok(key_pair) = glomar::elligator2::KeyPair::generate() {
+    if let Ok(key_pair) = glomar::hazmat::elligator2::KeyPair::generate() {
         debug(&key_pair);
         let _ = black_box(key_pair.representative);
     }
-    let representative = black_box(&[0x5a; glomar::elligator2::LEN]);
-    let public_key = glomar::elligator2::map(representative);
-    let _ = black_box(glomar::elligator2::inverse(black_box(&public_key)).is_ok());
+    let representative = black_box(&[0x5a; glomar::hazmat::elligator2::LEN]);
+    let public_key = glomar::hazmat::elligator2::map(representative);
+    let _ = black_box(glomar::hazmat::elligator2::inverse(black_box(&public_key)).is_ok());
 }
 
 /// What the `EdDSA` key pairs don't share: seeds, and their own constructors.
@@ -578,9 +648,10 @@ fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], 
 
 pub(super) fn exercise_kem() {
     use glomar::kem::{
-        Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024,
-        NTRULPR_653, NTRULPR_761, NTRULPR_857, NTRULPR_953, NTRULPR_1013, NTRULPR_1277, SNTRUP_653,
-        SNTRUP_761, SNTRUP_857, SNTRUP_953, SNTRUP_1013, SNTRUP_1277, X_WING,
+        Ciphertext, DecapsulationKey, EncapsulationKey, HQC_1, HQC_3, HQC_5, ML_KEM_512,
+        ML_KEM_768, ML_KEM_1024, NTRULPR_653, NTRULPR_761, NTRULPR_857, NTRULPR_953, NTRULPR_1013,
+        NTRULPR_1277, SNTRUP_653, SNTRUP_761, SNTRUP_857, SNTRUP_953, SNTRUP_1013, SNTRUP_1277,
+        X_WING,
     };
     let junk = [0x5au8; 3200];
     for alg in [
@@ -600,6 +671,9 @@ pub(super) fn exercise_kem() {
         &NTRULPR_953,
         &NTRULPR_1013,
         &NTRULPR_1277,
+        &HQC_1,
+        &HQC_3,
+        &HQC_5,
     ] {
         let alg = black_box(alg);
         black_box(alg.id());

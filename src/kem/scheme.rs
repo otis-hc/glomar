@@ -6,6 +6,7 @@
 //! here, its `From` impls, and an arm in `dispatch!` and
 //! [`Scheme::lengths`]. The compiler flags any one missed.
 
+use super::hqc::{self, Hqc};
 use super::ml_kem::{self, MlKem};
 use super::ml_kem_ecdh::{self, MlKemEcdh};
 use super::ntru_prime::{self, NtruPrime};
@@ -88,6 +89,7 @@ pub(super) enum Scheme {
     XWing(XWing),
     MlKemEcdh(MlKemEcdh),
     NtruPrime(NtruPrime),
+    Hqc(Hqc),
 }
 
 pub(super) enum AnyDecapsulationKey {
@@ -95,6 +97,7 @@ pub(super) enum AnyDecapsulationKey {
     XWing(x_wing::DecapsulationKey),
     MlKemEcdh(ml_kem_ecdh::DecapsulationKey),
     NtruPrime(ntru_prime::DecapsulationKey),
+    Hqc(hqc::DecapsulationKey),
 }
 
 #[derive(Clone)]
@@ -103,6 +106,7 @@ pub(super) enum AnyEncapsulationKey {
     XWing(x_wing::EncapsulationKey),
     MlKemEcdh(ml_kem_ecdh::EncapsulationKey),
     NtruPrime(ntru_prime::EncapsulationKey),
+    Hqc(hqc::EncapsulationKey),
 }
 
 impl From<ml_kem::DecapsulationKey> for AnyDecapsulationKey {
@@ -126,6 +130,12 @@ impl From<ml_kem_ecdh::DecapsulationKey> for AnyDecapsulationKey {
 impl From<ntru_prime::DecapsulationKey> for AnyDecapsulationKey {
     fn from(key: ntru_prime::DecapsulationKey) -> Self {
         Self::NtruPrime(key)
+    }
+}
+
+impl From<hqc::DecapsulationKey> for AnyDecapsulationKey {
+    fn from(key: hqc::DecapsulationKey) -> Self {
+        Self::Hqc(key)
     }
 }
 
@@ -153,6 +163,12 @@ impl From<ntru_prime::EncapsulationKey> for AnyEncapsulationKey {
     }
 }
 
+impl From<hqc::EncapsulationKey> for AnyEncapsulationKey {
+    fn from(key: hqc::EncapsulationKey) -> Self {
+        Self::Hqc(key)
+    }
+}
+
 /// `$body` with `$x` bound to the scheme's own value inside `$value`, one
 /// of the enums above (all share variant names).
 macro_rules! dispatch {
@@ -162,6 +178,7 @@ macro_rules! dispatch {
             Self::XWing($x) => $body,
             Self::MlKemEcdh($x) => $body,
             Self::NtruPrime($x) => $body,
+            Self::Hqc($x) => $body,
         }
     };
 }
@@ -175,6 +192,7 @@ macro_rules! dispatch_key {
             (Self::XWing($s), AnyDecapsulationKey::XWing($k)) => $body,
             (Self::MlKemEcdh($s), AnyDecapsulationKey::MlKemEcdh($k)) => $body,
             (Self::NtruPrime($s), AnyDecapsulationKey::NtruPrime($k)) => $body,
+            (Self::Hqc($s), AnyDecapsulationKey::Hqc($k)) => $body,
             _ => Err(KeyRejected::wrong_algorithm()),
         }
     };
@@ -187,6 +205,7 @@ impl Scheme {
             Self::XWing(_) => x_wing::LENGTHS,
             Self::MlKemEcdh(s) => s.lengths(),
             Self::NtruPrime(s) => s.lengths(),
+            Self::Hqc(s) => s.lengths(),
         }
     }
 }

@@ -10,7 +10,7 @@
 //! NTCP2's length mask, where each IV is the `SipHash` of the one before:
 //!
 //! ```
-//! use glomar::siphash;
+//! use glomar::hazmat::siphash;
 //!
 //! let key = siphash::Key::new(&[0x42; siphash::KEY_LEN])?; // k1 || k2, from the KDF
 //! let iv = [0x24; siphash::TAG_LEN];

@@ -164,15 +164,16 @@ pub fn ml_kem_keygen(
     crate::kem::DecapsulationKey::expand(alg, [*d, *z].as_flattened())
 }
 
-/// Deterministic encapsulation with a 32-byte seed: ML-KEM's
-/// `ML-KEM.Encaps_internal(ek, m)`, or NTRU Prime's `randombytes` stream.
+/// Deterministic encapsulation: ML-KEM's `ML-KEM.Encaps_internal(ek, m)`
+/// (32 bytes), NTRU Prime's `randombytes` stream (32 bytes), or HQC's
+/// `m || salt` (`k + 16` bytes).
 ///
 /// # Errors
 ///
-/// Never for ML-KEM or NTRU Prime.
+/// If `m` is not the scheme's length.
 pub fn kem_encapsulate(
     ek: &crate::kem::EncapsulationKey,
-    m: &[u8; 32],
+    m: &[u8],
 ) -> Result<(crate::kem::Ciphertext<'static>, crate::kem::SharedSecret), crate::error::Unspecified>
 {
     ek.encapsulate_with(m)
@@ -189,4 +190,12 @@ pub fn pqdsa_sign(
     signature: &mut [u8],
 ) -> bool {
     key_pair.sign_with(msg, rnd, signature)
+}
+
+/// AEGIS-128L (16-byte key and nonce) or AEGIS-256 (32-byte) on bitsliced
+/// AES rounds, whatever the CPU has: the public API's tier is the other
+/// side of the differential. Encrypts `data` in place and returns the tag.
+#[must_use]
+pub fn aegis_soft(key: &[u8], nonce: &[u8], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
+    crate::modes::aegis::soft_seal(key, nonce, aad, data)
 }

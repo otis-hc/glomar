@@ -5,7 +5,7 @@
 //! by a scalar `alpha` ("blinding"): `a' = a + alpha`, `A' = A + [alpha]B`.
 
 use super::ed25519::{ExpandedSecret, sign_with_nonce_hash};
-use super::edwards::{Point, decode_affine};
+use super::edwards::{Point, decode_affine, encode_affine};
 use super::scalar::Scalar;
 use crate::platform::ct;
 use crate::platform::dit::Guard;
@@ -49,7 +49,7 @@ impl Secret {
 
     /// `A = [a]B`, encoded.
     pub(crate) fn public_key(&self, _: &Guard) -> [u8; 32] {
-        Point::mul_base(self.0).encode()
+        encode_affine(Point::mul_base_affine(self.0))
     }
 
     /// `BLIND_PRIVKEY`: `a + (alpha mod L)`, for I2P's 64-byte

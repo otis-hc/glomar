@@ -2,7 +2,7 @@ use super::*;
 use crate::platform::dit;
 use crate::rand::SystemRandom;
 use crate::signature::{KeyPair as _, ParsedPublicKey, UnparsedPublicKey};
-use crate::test_vectors::{Acvp, checked_spki, hex, wycheproof};
+use crate::test_vectors::{Acvp, checked_spki, damaged, hex, wycheproof};
 use serde_json::Value;
 use std::vec::Vec;
 
@@ -569,7 +569,7 @@ fn legacy_openpgp_digests_verify() {
             "3020300C06082A864886F70D020505000410",
         ),
         (
-            &RSA_PKCS1_2048_8192_RIPEMD160_FOR_LEGACY_USE_ONLY,
+            &RSA_PKCS1_2048_8192_RIPEMD160,
             &digest::RIPEMD160,
             "3021300906052B2403020105000414",
         ),
@@ -582,5 +582,114 @@ fn legacy_openpgp_digests_verify() {
         let key = UnparsedPublicKey::new(params, ours.public_key().as_ref());
         assert!(key.verify(&msg, &sig).is_ok(), "{params:?}");
         assert!(key.verify(b"other", &sig).is_err(), "{params:?}");
+    }
+}
+
+/// A public key's bounds, each with its reason: the modulus' length, leading
+/// zero and parity, then the exponent's; and the 2048-bit minimum through a
+/// parsed key, which only the legacy parameters waive.
+#[test]
+fn public_key_bounds() {
+    let odd = |len: usize| -> Vec<u8> {
+        let mut n: Vec<u8> = (0..len).map(|_| rand::random()).collect();
+        n[0] |= 0x80;
+        n[len - 1] |= 1;
+        n
+    };
+    let modulus = |n: &[u8]| parse_modulus::<MAX_LIMBS>(n, 2048, 4096).map(|(_, bits)| bits);
+    assert_eq!(modulus(&odd(256)), Ok(2048));
+    assert_eq!(modulus(&odd(512)), Ok(4096));
+    assert_eq!(modulus(&odd(255)), Err(KeyRejected::too_small()));
+    assert_eq!(modulus(&odd(513)), Err(KeyRejected::too_large()));
+    assert_eq!(modulus(&odd(MAX_LEN + 1)), Err(KeyRejected::too_large()));
+    assert_eq!(modulus(&[]), Err(KeyRejected::invalid_encoding()));
+    assert_eq!(
+        modulus(&[&[0][..], &odd(256)].concat()),
+        Err(KeyRejected::invalid_encoding())
+    );
+    let mut even = odd(256);
+    even[255] ^= 1;
+    assert_eq!(modulus(&even), Err(KeyRejected::invalid_component()));
+
+    assert_eq!(parse_exponent(&[3], 3), Ok(3));
+    assert_eq!(parse_exponent(&[1, 0, 1], 65537), Ok(65537));
+    assert_eq!(
+        parse_exponent(&[1, 0xff, 0xff, 0xff, 0xff], 3),
+        Ok((1 << 33) - 1)
+    );
+    assert_eq!(parse_exponent(&[1], 3), Err(KeyRejected::too_small()));
+    assert_eq!(parse_exponent(&[3], 65537), Err(KeyRejected::too_small()));
+    assert_eq!(
+        parse_exponent(&[2, 0, 0, 0, 1], 3),
+        Err(KeyRejected::too_large())
+    );
+    assert_eq!(
+        parse_exponent(&[1, 0, 0, 0, 0, 1], 3),
+        Err(KeyRejected::too_large())
+    );
+    assert_eq!(parse_exponent(&[], 3), Err(KeyRejected::invalid_encoding()));
+    assert_eq!(
+        parse_exponent(&[0, 3], 3),
+        Err(KeyRejected::invalid_encoding())
+    );
+    assert_eq!(
+        parse_exponent(&[4], 3),
+        Err(KeyRejected::invalid_component())
+    );
+
+    let mut der = [0; MAX_PUBLIC_KEY_LEN];
+    let len = encode_public_key(&odd(128), &[1, 0, 1], &mut der).unwrap();
+    assert_eq!(
+        ParsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &der[..len]).unwrap_err(),
+        KeyRejected::too_small()
+    );
+    ParsedPublicKey::new(&RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, &der[..len]).unwrap();
+}
+
+/// No damaged signature, public key or message verifies, PKCS#1 v1.5 or PSS;
+/// and a damaged PKCS#8 document is rejected, or loads the same key.
+#[test]
+fn damaged_inputs_fail() {
+    let json = wycheproof(SIG_GEN[0]);
+    let pkcs8 = field(&groups(&json)[1], "privateKeyPkcs8");
+    let key = KeyPair::from_pkcs8(&pkcs8).unwrap();
+    let public = key.public_key().as_ref().to_vec();
+    let rng = SystemRandom::new();
+    let msg: [u8; 32] = rand::random();
+    let encodings: [(&'static dyn RsaEncoding, &'static RsaParameters); 2] = [
+        (&RSA_PKCS1_SHA256, &RSA_PKCS1_2048_8192_SHA256),
+        (&RSA_PSS_SHA384, &RSA_PSS_2048_8192_SHA384),
+    ];
+    for (encoding, alg) in encodings {
+        let verify = |public: &[u8], msg: &[u8], sig: &[u8]| {
+            UnparsedPublicKey::new(alg, public).verify(msg, sig).is_ok()
+        };
+        let mut sig = std::vec![0; key.public_modulus_len()];
+        key.sign(encoding, &rng, &msg, &mut sig).unwrap();
+        assert!(verify(&public, &msg, &sig), "{alg:?}");
+        for bad in damaged(&sig, 100) {
+            assert!(
+                !verify(&public, &msg, &bad),
+                "{alg:?}: signature {bad:02x?}"
+            );
+        }
+        for bad in damaged(&public, 100) {
+            assert!(!verify(&bad, &msg, &sig), "{alg:?}: public key {bad:02x?}");
+        }
+        for bad in damaged(&msg, 30) {
+            assert!(!verify(&public, &bad, &sig), "{alg:?}: message {bad:02x?}");
+        }
+    }
+
+    for bad in damaged(&pkcs8, 80) {
+        if let Ok(loaded) = KeyPair::from_pkcs8(&bad) {
+            let mut sig = std::vec![0; loaded.public_modulus_len()];
+            loaded
+                .sign(&RSA_PKCS1_SHA256, &rng, &msg, &mut sig)
+                .unwrap();
+            let verified =
+                UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &public).verify(&msg, &sig);
+            assert!(verified.is_ok(), "{bad:02x?} loaded as another key");
+        }
     }
 }

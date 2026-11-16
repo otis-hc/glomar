@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::aead::{AeadAlgorithm, hkdf_sha256};
 use crate::crypto::checksum;
+use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::errors::{Error, Result};
 use crate::parsing::Reader;
@@ -78,32 +79,23 @@ impl EncryptedSecretParams {
         let (alg, version, params) = (public.algorithm(), public.version(), public.public_params());
         let plain = match &self.s2k_params {
             S2kParams::Unprotected => bail!("the key is not encrypted"),
-            S2kParams::LegacyCfb { sym_alg, .. } => {
-                return Err(unsupported_err!(
-                    "{sym_alg:?} with an MD5-derived key (RFC 9580 §3.7.2.1)"
-                ));
+            S2kParams::LegacyCfb { sym_alg, iv } => {
+                // RFC 9580 §3.7.2.1: the key is MD5 of the passphrase.
+                let s2k = StringToKey::Simple {
+                    hash_alg: HashAlgorithm::Md5,
+                };
+                let key = s2k.derive_key(&passphrase, sym_alg.key_size())?;
+                if matches!(version, KeyVersion::V2 | KeyVersion::V3) {
+                    unlock_v3(*sym_alg, key.as_ref(), iv, &self.data)?
+                } else {
+                    unlock_cfb(*sym_alg, key.as_ref(), iv, &self.data, false)?
+                }
             }
             S2kParams::Cfb { sym_alg, s2k, iv } | S2kParams::MalleableCfb { sym_alg, s2k, iv } => {
                 ensure_usable(s2k)?;
                 let key = s2k.derive_key(&passphrase, sym_alg.key_size())?;
-                let mut plain = Zeroizing::new(self.data.to_vec());
-                sym_alg.decrypt_with_iv_regular(key.as_ref(), iv, &mut plain)?;
                 let sha1 = matches!(self.s2k_params, S2kParams::Cfb { .. });
-                let check_len = if sha1 { 20 } else { 2 };
-                let split = plain
-                    .len()
-                    .checked_sub(check_len)
-                    .ok_or_else(|| format_err!("secret key too short"))?;
-                let (material, check) = plain.split_at(split);
-                let ok = if sha1 {
-                    let expected = checksum::calculate_sha1([material])?;
-                    glomar::constant_time::verify_slices_are_equal(&expected, check).is_ok()
-                } else {
-                    let sum: [u8; 2] = check.try_into().map_err(|_| Error::InvalidChecksum)?;
-                    checksum::simple(sum, material).is_ok()
-                };
-                ensure!(ok, "wrong passphrase or corrupt key");
-                Zeroizing::new(material.to_vec())
+                unlock_cfb(*sym_alg, key.as_ref(), iv, &self.data, sha1)?
             }
             S2kParams::Aead {
                 sym_alg,
@@ -195,6 +187,73 @@ impl EncryptedSecretParams {
             .write_len(version)
             .saturating_add(self.data.len())
     }
+}
+
+/// CFB-decrypts `data` and checks its trailing SHA-1 or two-octet sum.
+fn unlock_cfb(
+    sym_alg: SymmetricKeyAlgorithm,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+    sha1: bool,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut plain = Zeroizing::new(data.to_vec());
+    sym_alg.decrypt_with_iv_regular(key, iv, &mut plain)?;
+    let check_len = if sha1 { 20 } else { 2 };
+    let split = plain
+        .len()
+        .checked_sub(check_len)
+        .ok_or_else(|| format_err!("secret key too short"))?;
+    let (material, check) = plain.split_at(split);
+    let ok = if sha1 {
+        let expected = checksum::calculate_sha1([material])?;
+        glomar::constant_time::verify_slices_are_equal(&expected, check).is_ok()
+    } else {
+        let sum: [u8; 2] = check.try_into().map_err(|_| Error::InvalidChecksum)?;
+        checksum::simple(sum, material).is_ok()
+    };
+    ensure!(ok, "wrong passphrase or corrupt key");
+    Ok(Zeroizing::new(material.to_vec()))
+}
+
+/// PGP 2's protection of v3 keys (RFC 4880 §5.5.3): only each MPI's body
+/// is encrypted, with CFB resynchronized at its start, and the sum of the
+/// plaintext MPIs follows in the clear.
+fn unlock_v3(
+    sym_alg: SymmetricKeyAlgorithm,
+    key: &[u8],
+    iv: &[u8],
+    data: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let split = data
+        .len()
+        .checked_sub(2)
+        .ok_or_else(|| format_err!("secret key too short"))?;
+    let (mpis, sum) = data.split_at(split);
+    let mut plain = Zeroizing::new(mpis.to_vec());
+    // Resynchronizing makes the last block of ciphertext so far the IV.
+    let mut register = iv.to_vec();
+    let mut rest = plain.as_mut_slice();
+    while !rest.is_empty() {
+        let (prefix, tail) = rest
+            .split_at_mut_checked(2)
+            .ok_or_else(|| format_err!("truncated MPI"))?;
+        let bits = u16::from_be_bytes(prefix.try_into().map_err(|_| Error::InvalidChecksum)?);
+        let (body, tail) = tail
+            .split_at_mut_checked(usize::from(bits).div_ceil(8))
+            .ok_or_else(|| format_err!("truncated MPI"))?;
+        let mut next = [register.as_slice(), body].concat();
+        next.drain(..next.len().saturating_sub(sym_alg.block_size()));
+        sym_alg.decrypt_with_iv_regular(key, &register, body)?;
+        register = next;
+        rest = tail;
+    }
+    let sum: [u8; 2] = sum.try_into().map_err(|_| Error::InvalidChecksum)?;
+    ensure!(
+        checksum::simple(sum, &plain).is_ok(),
+        "wrong passphrase or corrupt key"
+    );
+    Ok(plain)
 }
 
 /// RFC 9580 §3.7.2.1: Simple S2K only with high-entropy secrets, which a

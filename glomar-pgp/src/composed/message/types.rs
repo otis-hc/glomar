@@ -9,6 +9,7 @@ use super::reader::{
 };
 use crate::armor;
 use crate::composed::{PlainSessionKey, SignedSecretKey};
+use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::errors::{Error, Result};
 use crate::packet::{
@@ -18,7 +19,7 @@ use crate::packet::{
 use crate::ser::Serialize;
 use crate::types::{
     DecryptionKey, EskType, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
-    SkeskVersion, Tag, VerifyingKey,
+    SkeskVersion, StringToKey, Tag, VerifyingKey,
 };
 
 /// A `BufRead` that is `Debug` and `Send`.
@@ -664,7 +665,8 @@ impl<'a> Message<'a> {
                 is_nested,
             } => {
                 let options = ring.decrypt_options;
-                let (session_key, result) = ring.find_session_key(&esk, abort_early)?;
+                let bare_sed = esk.is_empty() && matches!(edata, Edata::SymEncryptedData { .. });
+                let (session_key, result) = ring.find_session_key(&esk, bare_sed, abort_early)?;
                 let session_key = session_key.ok_or(Error::MissingKey)?;
                 edata.decrypt_with_options(&session_key, options)?;
                 Ok((Self::from_edata(edata, is_nested)?, result))
@@ -887,9 +889,12 @@ fn consistent<T: PartialEq>(mut keys: Vec<T>) -> Result<Option<T>> {
 }
 
 impl TheRing<'_> {
+    /// With `bare_sed`, an SED packet with no session key packets, the
+    /// first passphrase is PGP 2's: IDEA keyed with its MD5 (RFC 4880 §5.7).
     fn find_session_key(
         mut self,
         esk: &[Esk],
+        bare_sed: bool,
         abort_early: bool,
     ) -> Result<(Option<PlainSessionKey>, RingResult)> {
         let mut result = RingResult {
@@ -916,7 +921,12 @@ impl TheRing<'_> {
             };
             let values = pkesk.values()?;
             for (key, key_result) in self.secret_keys.iter().zip(&mut result.secret_keys) {
-                *key_result = InnerRingResult::NoMatch;
+                // An earlier PKESK may have matched this key already.
+                match key_result {
+                    InnerRingResult::Ok => continue,
+                    InnerRingResult::Unchecked => *key_result = InnerRingResult::NoMatch,
+                    _ => {}
+                }
                 if pkesk.match_identity(key.primary_key.public_key()) {
                     let (res, sk) = self.try_decrypt(
                         values,
@@ -950,7 +960,22 @@ impl TheRing<'_> {
             }
         }
 
-        let mut skesk_keys = Vec::new();
+        let skesk_keys = self.skesk_keys(esk, bare_sed, &mut result.message_password)?;
+
+        let pkesk_key = consistent(pkesk_keys)?;
+        let skesk_key = consistent(skesk_keys)?;
+        let given_key = consistent(std::mem::take(&mut self.session_keys))?;
+        Ok((pkesk_key.or(skesk_key).or(given_key), result))
+    }
+
+    /// The session keys the passphrases decrypt; see [`Self::find_session_key`].
+    fn skesk_keys(
+        &self,
+        esk: &[Esk],
+        bare_sed: bool,
+        results: &mut [InnerRingResult],
+    ) -> Result<Vec<PlainSessionKey>> {
+        let mut keys = Vec::new();
         for skesk in esk.iter().filter_map(|e| match e {
             Esk::SymKeyEncryptedSessionKey(k) => Some(k),
             Esk::PublicKeyEncryptedSessionKey(_) => None,
@@ -965,26 +990,28 @@ impl TheRing<'_> {
             if !self.decrypt_options.gnupg_aead && skesk.version() == SkeskVersion::V5 {
                 continue;
             }
-            for (pw, pw_result) in self
-                .message_password
-                .iter()
-                .zip(&mut result.message_password)
-            {
+            for (pw, pw_result) in self.message_password.iter().zip(&mut *results) {
                 match decrypt_session_key_with_password(skesk, pw) {
                     Ok(sk) => {
-                        skesk_keys.push(sk);
+                        keys.push(sk);
                         *pw_result = InnerRingResult::Ok;
                         break;
                     }
-                    Err(_) => *pw_result = InnerRingResult::Invalid,
+                    // It may have decrypted an earlier SKESK.
+                    Err(_) if *pw_result != InnerRingResult::Ok => {
+                        *pw_result = InnerRingResult::Invalid;
+                    }
+                    Err(_) => {}
                 }
             }
         }
-
-        let pkesk_key = consistent(pkesk_keys)?;
-        let skesk_key = consistent(skesk_keys)?;
-        let given_key = consistent(std::mem::take(&mut self.session_keys))?;
-        Ok((pkesk_key.or(skesk_key).or(given_key), result))
+        if let (true, Some(pw), Some(pw_result)) =
+            (bare_sed, self.message_password.first(), results.first_mut())
+        {
+            keys.push(pgp2_session_key(pw)?);
+            *pw_result = InnerRingResult::Ok;
+        }
+        Ok(keys)
     }
 
     fn try_decrypt(
@@ -1010,6 +1037,17 @@ impl TheRing<'_> {
         }
         (res, None)
     }
+}
+
+/// PGP 2's session key for a bare SED packet: IDEA keyed with MD5 of the
+/// passphrase (RFC 4880 §5.7).
+fn pgp2_session_key(pw: &Password) -> Result<PlainSessionKey> {
+    let md5 = StringToKey::Simple {
+        hash_alg: HashAlgorithm::Md5,
+    };
+    let sym_alg = SymmetricKeyAlgorithm::IDEA;
+    let key = md5.derive_key(&pw.read(), sym_alg.key_size())?;
+    Ok(PlainSessionKey::V3_4 { sym_alg, key })
 }
 
 /// Whether `key` decrypts forwarded messages only.

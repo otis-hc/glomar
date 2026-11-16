@@ -67,6 +67,9 @@ pub static HKDF_SHA3_256: Algorithm = Algorithm::new(&digest::SHA3_256);
 pub static HKDF_SHA3_384: Algorithm = Algorithm::new(&digest::SHA3_384);
 /// HKDF-SHA3-512. Not in `ring` or `aws-lc-rs`.
 pub static HKDF_SHA3_512: Algorithm = Algorithm::new(&digest::SHA3_512);
+/// HKDF-SM3, as RFC 8998's TLS 1.3 suites use it. Not in `ring` or
+/// `aws-lc-rs`.
+pub static HKDF_SM3: Algorithm = Algorithm::new(&digest::SM3);
 
 /// The type of key [`Prk::expand`] derives, which fixes its length.
 #[allow(

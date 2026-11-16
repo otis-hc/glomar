@@ -53,11 +53,14 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_rsa();
     asymmetric::exercise_rsa_encryption();
     asymmetric::exercise_ffc();
+    asymmetric::exercise_dhe();
+    asymmetric::exercise_sm2();
     aead_keys::exercise_aead();
     aead_keys::exercise_randomized_nonce_key();
     aead_keys::exercise_chacha_poly1305();
     symmetric::exercise_cipher();
     symmetric::exercise_mac_and_wrap();
+    symmetric::exercise_umac_tls_cbc();
     symmetric::exercise_threefish();
     symmetric::exercise_key_wrap();
     symmetric::exercise_hmac_hkdf();
@@ -276,4 +279,5 @@ fn exercise_cpu() {
         cpu::ntru_prime(),
         cpu::blake2(),
     ));
+    black_box((cpu::sm3(), cpu::sm4(), cpu::curves()));
 }

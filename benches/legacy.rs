@@ -1,9 +1,10 @@
 //! The legacy algorithms against `RustCrypto` (`md-5`, `ripemd`, `camellia`,
-//! `twofish`, `dsa`); ring and aws-lc-rs have none of them. MD5 and
-//! RIPEMD-160 one-shot, Camellia-256 and Twofish-256 in CFB128 (OpenPGP's
-//! mode), DSA with RFC 6979 §A.2.2's 2048-bit key and SHA-256, and ElGamal
-//! (glomar only, no `RustCrypto` crate) with that key, which is an ElGamal
-//! key too.
+//! `twofish`, `des`, `cast5`, `idea`, `blowfish`, `dsa`); ring and aws-lc-rs
+//! have none of them. MD5 and RIPEMD-160 one-shot, Camellia-256 and
+//! Twofish-256 in CFB128 and 3DES, CAST5, IDEA and Blowfish in CFB64
+//! (OpenPGP's mode), Blowfish's key setup, DSA with RFC 6979 §A.2.2's
+//! 2048-bit key and SHA-256, and ElGamal (glomar only, no `RustCrypto`
+//! crate) with that key, which is an ElGamal key too.
 
 #![allow(
     clippy::unwrap_used,
@@ -88,6 +89,7 @@ fn ciphers(c: &mut Criterion) {
     let mut group = common::group(c, "Legacy ciphers");
     let key = random::<32>();
     let iv = random::<16>();
+    let iv64 = random::<8>();
     for size in SIZES {
         let mut buf = random_vec(size);
         group.throughput(bytes(size));
@@ -105,6 +107,34 @@ fn ciphers(c: &mut Criterion) {
                     });
                 });
             }
+            for (name, algorithm) in [
+                (
+                    "3DES-CFB/Glomar",
+                    &glomar::cipher::DES_EDE3_FOR_LEGACY_USE_ONLY,
+                ),
+                (
+                    "CAST5-CFB/Glomar",
+                    &glomar::cipher::CAST5_128_FOR_LEGACY_USE_ONLY,
+                ),
+                (
+                    "IDEA-CFB/Glomar",
+                    &glomar::cipher::IDEA_128_FOR_LEGACY_USE_ONLY,
+                ),
+                (
+                    "Blowfish-CFB/Glomar",
+                    &glomar::cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+                ),
+            ] {
+                let unbound =
+                    UnboundCipherKey::new(algorithm, key.get(..algorithm.key_len()).unwrap());
+                let encrypting = EncryptingKey::cfb64(unbound.unwrap()).unwrap();
+                group.bench_function(BenchmarkId::new(name, size), |b| {
+                    b.iter(|| {
+                        let context = EncryptionContext::Iv64(iv64.into());
+                        encrypting.less_safe_encrypt(black_box(&mut buf), context)
+                    });
+                });
+            }
         }
         if should_run("rustcrypto") {
             rustcrypto_cfb::<camellia::Camellia256>(
@@ -115,17 +145,51 @@ fn ciphers(c: &mut Criterion) {
                 &mut buf,
             );
             rustcrypto_cfb::<twofish::Twofish>(&mut group, "Twofish-256", &key, &iv, &mut buf);
+            let key64 = |len| key.get(..len).unwrap();
+            rustcrypto_cfb::<des::TdesEde3>(&mut group, "3DES", key64(24), &iv64, &mut buf);
+            rustcrypto_cfb::<cast5::Cast5>(&mut group, "CAST5", key64(16), &iv64, &mut buf);
+            rustcrypto_cfb::<idea::Idea>(&mut group, "IDEA", key64(16), &iv64, &mut buf);
+            rustcrypto_cfb::<blowfish::Blowfish>(
+                &mut group,
+                "Blowfish",
+                key64(16),
+                &iv64,
+                &mut buf,
+            );
         }
     }
     group.finish();
 }
 
-/// CFB128 encryption with `C`, keyed once: only the IV is set per run.
+/// Blowfish's key setup: 521 encryptions, its S-boxes read in constant time.
+fn blowfish_key(c: &mut Criterion) {
+    let mut group = common::group(c, "Blowfish key setup");
+    let key = random::<16>();
+    if should_run("glomar") {
+        group.bench_function("Glomar", |b| {
+            b.iter(|| {
+                UnboundCipherKey::new(
+                    &glomar::cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+                    black_box(&key),
+                )
+            });
+        });
+    }
+    if should_run("rustcrypto") {
+        group.bench_function("RustCrypto", |b| {
+            b.iter(|| <blowfish::Blowfish as KeyInit>::new_from_slice(black_box(&key)));
+        });
+    }
+    group.finish();
+}
+
+/// Full-block CFB encryption with `C`, keyed once: only the IV is set per
+/// run.
 fn rustcrypto_cfb<C: BlockCipherEncrypt + KeyInit + Clone>(
     group: &mut Group<'_>,
     name: &str,
     key: &[u8],
-    iv: &[u8; 16],
+    iv: &[u8],
     buf: &mut [u8],
 ) {
     let cipher = C::new_from_slice(key).unwrap();
@@ -203,5 +267,5 @@ fn elgamal(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, hashes, ciphers, dsa, elgamal);
+criterion_group!(benches, hashes, ciphers, blowfish_key, dsa, elgamal);
 criterion_main!(benches);

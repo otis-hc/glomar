@@ -12,12 +12,13 @@ use crate::curve448::{
     self, edwards::Point as Point448, field::Fe as Fe448, scalar::Scalar as Scalar448,
 };
 use crate::curve25519::ed25519::{ExpandedSecret, halves};
-use crate::curve25519::edwards::{self, Point};
+use crate::curve25519::edwards::{self, Niels, Point};
 use crate::curve25519::field::Fe;
 use crate::curve25519::scalar::Scalar;
 use crate::curve25519::{x25519, x25519_base};
 use crate::digest::{
-    self, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
+    self, AsconXofContext, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256,
+    XofContext,
 };
 use crate::field::{Field, Scalar as _, words_from_be, words_to_be};
 use crate::montgomery::{cswap, ladder_step};
@@ -35,20 +36,38 @@ use crate::weierstrass::p384::P384;
 use crate::weierstrass::p521::{self, P521};
 use crate::weierstrass::point::Point as WPoint;
 use crate::weierstrass::secp256k1::Secp256k1;
+use crate::weierstrass::sm2::{self, Sm2};
 use crate::weierstrass::{Curve, shared_point};
-use crate::{aead, aes, chacha, cipher, cmac, gmac, hkdf, hmac, key_wrap, kmac, poly1305, polyval};
+use crate::{
+    aead, aes, chacha, cipher, cmac, gmac, hkdf, hmac, key_wrap, kmac, poly1305, polyval, umac,
+};
 use crate::{argon2, blake2};
-use crate::{mldsa, mlkem, ntruprime, slhdsa};
+use crate::{hqc, mldsa, mlkem, ntruprime, slhdsa};
 
 /// The bytes of [`run`]'s scratch buffer: SLH-DSA's largest signature here,
 /// too large for the stack.
 pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
 
+/// Two P-521 and two p448 field elements from `secret`.
+fn wide_fields(secret: &[u8; 64]) -> ((p521::Fe, p521::Fe), (Fe448, Fe448)) {
+    let [_, s1] = halves(secret);
+    (
+        (
+            p521::Fe::from_be_ct(&cycled::<66>(secret)).0,
+            p521::Fe::from_be_ct(&cycled::<66>(&s1)).0,
+        ),
+        (
+            Fe448::from_le(&cycled(secret)),
+            Fe448::from_le(&cycled(&s1)),
+        ),
+    )
+}
+
 /// Runs every kernel and operation on `secret`, with `public` for the
 /// non-secret operands, and returns outputs that are meant to be revealed.
 /// `scratch` holds at least [`SCRATCH_LEN`] bytes.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 53] {
+pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 58] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -59,21 +78,14 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
     let (p0, p1) = (Point::mul_base(k0), Point::mul_base(k1));
     let ((x2, z2), _) = kernel_ladder_step(fe0, (fe1, fe0), (fe0, fe1));
     let (p256_a, p256_b) = (p256::Fe::from_be_ct(&s0).0, p256::Fe::from_be_ct(&s1).0);
-    let (p521_a, p521_b) = (
-        p521::Fe::from_be_ct(&cycled::<66>(secret)).0,
-        p521::Fe::from_be_ct(&cycled::<66>(&s1)).0,
-    );
-    let (p448_a, p448_b) = (
-        Fe448::from_le(&cycled(secret)),
-        Fe448::from_le(&cycled(&s1)),
-    );
+    let ((p521_a, p521_b), (p448_a, p448_b)) = wide_fields(secret);
     let (k256, k448) = (
         p256::Scalar::from_be_ct(&s0).0,
         curve448::scalar::from_wide_le(&cycled(secret)),
     );
     let (ed448_a, ed448_b) = (
-        Point448::BASE.mul(&k448),
-        Point448::BASE.mul(&k448.square()),
+        Point448::mul_base(&k448),
+        Point448::mul_base(&k448.square()),
     );
     let g256 = WPoint::<P256>::from_affine(&P256::G);
     let (wp, wq) = (g256.mul(&k256), g256.mul(&k256.square()));
@@ -92,7 +104,12 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         kernel_scalar_reduce(secret).to_bytes(),
         kernel_point_add_double(p0, p1).encode(),
         kernel_point_select(p0, p1, bit).encode(),
-        op_select_signed(&[p0, p1, p0, p1, p0, p1, p0, p1], digit(s0[1])).encode(),
+        Point::IDENTITY
+            .add_affine(&op_select_signed(
+                &[p0, p1, p0, p1, p0, p1, p0, p1].map(|p| Niels::from_point_slow(&p)),
+                digit(s0[1]),
+            ))
+            .encode(),
         op_point_mul(k0).encode(),
         op_x25519(&s0, public),
         op_x25519_base(&s1),
@@ -111,6 +128,8 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_key_wrap(secret),
         op_kwp(secret),
         op_gmac(secret, public),
+        op_umac(secret, public),
+        op_tls_cbc(secret, public),
         op_kmac_cshake(secret),
         be_bytes(&kernel_p256_fe(p256_a, p256_b)),
         be_bytes(&kernel_p521_fe(p521_a, p521_b)),
@@ -134,6 +153,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         ))),
         op_ecdh(secret),
         op_ecdsa(secret, public),
+        op_sm2(secret, public),
         op_x448(secret, public),
         op_ed448(secret, public),
         op_mac_kdf(secret, public),
@@ -141,8 +161,10 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_rsa(secret, public),
         op_rsa_padding(secret),
         op_ffc(secret, public),
+        op_dhe(secret, public),
         op_ml_kem(secret, public),
         op_ntru_prime(secret, public),
+        op_hqc(secret, public),
         op_ml_dsa(secret, public),
         op_slh_dsa(secret, public, scratch),
         op_drbg(secret),
@@ -247,6 +269,9 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let mut out = [0; 32];
     for algorithm in [
         &aead::AES_256_GCM,
+        &aead::CAMELLIA_128_GCM,
+        &aead::SM4_GCM,
+        &aead::SM4_CCM,
         &aead::AES_128_GCM_SIV,
         &aead::AES_128_CCM_13_8,
         &aead::AES_192_OCB,
@@ -254,6 +279,10 @@ fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &aead::AES_128_EAX,
         &aead::CHACHA20_POLY1305,
         &aead::XCHACHA20_POLY1305,
+        &aead::AEGIS_128L,
+        &aead::AEGIS_256,
+        &aead::ASCON_AEAD128,
+        &aead::ASCON_AEAD128_NONCE_MASKING_TAGLEN64,
     ] {
         let Ok(key) = aead::UnboundKey::new(
             algorithm,
@@ -333,7 +362,49 @@ fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB both ways, then XTS and PKCS#7
+/// `algorithm` in CBC and in CFB of its block size, both ways over 48 bytes.
+fn cbc_and_cfb(
+    algorithm: &'static cipher::Algorithm,
+    secret: &[u8; 64],
+    public: &[u8; 32],
+    data: &mut [u8],
+    out: &mut [u8; 32],
+) {
+    use cipher::{DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
+    let wide = algorithm.block_len() == 16;
+    let iv = || {
+        if wide {
+            EncryptionContext::Iv128(crate::iv::FixedLength::from(
+                public.first_chunk::<16>().unwrap_or(&[0; 16]),
+            ))
+        } else {
+            EncryptionContext::Iv64(crate::iv::FixedLength::from(
+                public.first_chunk::<8>().unwrap_or(&[0; 8]),
+            ))
+        }
+    };
+    let raw = secret.get(..algorithm.key_len()).unwrap_or_default();
+    let key = || UnboundCipherKey::new(algorithm, raw);
+    for cbc in [true, false] {
+        let (Ok(k1), Ok(k2)) = (key(), key()) else {
+            continue;
+        };
+        let (Ok(e), Ok(d)) = (match (cbc, wide) {
+            (true, _) => (EncryptingKey::cbc(k1), DecryptingKey::cbc(k2)),
+            (false, true) => (EncryptingKey::cfb128(k1), DecryptingKey::cfb128(k2)),
+            (false, false) => (EncryptingKey::cfb64(k1), DecryptingKey::cfb64(k2)),
+        }) else {
+            continue;
+        };
+        let blocks = data.get_mut(..48).unwrap_or_default();
+        let _ = e.less_safe_encrypt(blocks, iv());
+        fold(out, blocks);
+        let _ = d.decrypt(blocks, iv().into());
+    }
+}
+
+/// CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB both ways, the legacy ciphers
+/// (the 64-bit ones in CFB64 and with 8-byte PKCS#7), then XTS and PKCS#7
 /// unpadding. Modes are picked by `match`, not function pointers, which
 /// asm-audit cannot follow.
 #[inline(never)]
@@ -380,8 +451,9 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             let _ = d.decrypt(data.get_mut(..len).unwrap_or_default(), context().into());
         }
     }
-    // The legacy ciphers, every key size, in a block mode and a stream mode.
+    // The other 128-bit ciphers, every key size, in a block and a stream mode.
     for algorithm in [
+        &cipher::SM4,
         &cipher::CAMELLIA_128,
         &cipher::CAMELLIA_192,
         &cipher::CAMELLIA_256,
@@ -389,23 +461,29 @@ fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &cipher::TWOFISH_192,
         &cipher::TWOFISH_256,
     ] {
+        cbc_and_cfb(algorithm, secret, public, &mut data, &mut out);
+    }
+    // The 64-bit ciphers, whose key schedules read S-boxes by secrets too.
+    let iv64 = || {
+        EncryptionContext::Iv64(crate::iv::FixedLength::from(
+            public.first_chunk::<8>().unwrap_or(&[0; 8]),
+        ))
+    };
+    for algorithm in [
+        &cipher::DES_EDE3_FOR_LEGACY_USE_ONLY,
+        &cipher::CAST5_128_FOR_LEGACY_USE_ONLY,
+        &cipher::IDEA_128_FOR_LEGACY_USE_ONLY,
+        &cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+    ] {
+        cbc_and_cfb(algorithm, secret, public, &mut data, &mut out);
         let raw = secret.get(..algorithm.key_len()).unwrap_or_default();
         let key = || UnboundCipherKey::new(algorithm, raw);
-        for cbc in [true, false] {
-            let (Ok(k1), Ok(k2)) = (key(), key()) else {
-                continue;
-            };
-            let (Ok(e), Ok(d)) = (if cbc {
-                (EncryptingKey::cbc(k1), DecryptingKey::cbc(k2))
-            } else {
-                (EncryptingKey::cfb128(k1), DecryptingKey::cfb128(k2))
-            }) else {
-                continue;
-            };
-            let blocks = data.get_mut(..48).unwrap_or_default();
-            let _ = e.less_safe_encrypt(blocks, iv());
-            fold(&mut out, blocks);
-            let _ = d.decrypt(blocks, iv().into());
+        if let Ok(padded) = key().and_then(cipher::PaddedBlockDecryptingKey::cbc_pkcs7) {
+            let ok = padded
+                .decrypt(data.get_mut(..40).unwrap_or_default(), iv64().into())
+                .is_ok();
+            fold(&mut out, &data);
+            fold(&mut out, &[u8::from(ok)]);
         }
     }
     let tweak = public.first_chunk::<16>().unwrap_or(&[0; 16]);
@@ -493,7 +571,7 @@ fn in_two_pieces(
 /// Threefish at every width, both ways, keyed and tweaked by `secret`.
 #[inline(never)]
 fn op_threefish(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
-    use crate::threefish::{Threefish256, Threefish512, Threefish1024};
+    use crate::hazmat::threefish::{Threefish256, Threefish512, Threefish1024};
     let mut out = [0; 32];
     let tweak = secret.first_chunk::<16>().unwrap_or(&[0; 16]);
     let mut wide = [0u8; 128];
@@ -573,6 +651,69 @@ fn op_gmac(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
+/// UMAC key setup, signing and verification over a secret key and message;
+/// the nonce is public.
+#[inline(never)]
+fn op_umac(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let nonce = public.get(..8).unwrap_or_default();
+    for (algorithm, len) in [(&umac::UMAC_64, 0), (&umac::UMAC_128, 33)] {
+        if let Ok(key) = umac::Key::new(algorithm, &secret[..umac::KEY_LEN]) {
+            let msg = secret[16..].get(..len).unwrap_or_default();
+            if let Ok(tag) = umac::sign(&key, nonce, msg) {
+                fold(&mut out, tag.as_ref());
+            }
+            let ok = umac::verify(&key, nonce, msg, &secret[48..]).is_ok();
+            fold(&mut out, &[u8::from(ok)]);
+        }
+    }
+    out
+}
+
+/// TLS 1.2 CBC records opened under secret keys: the plaintext, padding and
+/// MAC are secret, the record's length public. Both block sizes and every
+/// MAC; a random record exercises the same path as a valid one.
+#[inline(never)]
+fn op_tls_cbc(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use crate::tls_cbc::{self, Header, OpeningKey};
+    let mut out = [0; 32];
+    let header = Header {
+        seq: u64::from_le_bytes(cycled(public)),
+        content_type: 23,
+        version: 0x0303,
+    };
+    for (algorithm, body_len) in [
+        (&tls_cbc::AES_128_CBC_SHA, 32),
+        (&tls_cbc::AES_256_CBC_SHA256, 304),
+        (&tls_cbc::AES_256_CBC_SHA384, 64),
+        (&tls_cbc::DES_EDE3_CBC_SHA, 280),
+    ] {
+        let mac_key = cycled::<48>(secret);
+        let mac_key = mac_key.get(..algorithm.mac_key_len()).unwrap_or_default();
+        let enc_key = cycled::<32>(&secret[16..]);
+        let enc_key = enc_key.get(..algorithm.enc_key_len()).unwrap_or_default();
+        let Ok(key) = OpeningKey::new(algorithm, mac_key, enc_key) else {
+            continue;
+        };
+        let iv_len = algorithm.record_iv_len();
+        let mut record = [0; 320];
+        for (i, r) in record.iter_mut().enumerate() {
+            *r = if i < iv_len {
+                public.get(i).copied().unwrap_or_default()
+            } else {
+                secret.get(i & 63).copied().unwrap_or_default()
+            };
+        }
+        let record = record
+            .get_mut(..iv_len.wrapping_add(body_len))
+            .unwrap_or_default();
+        if let Ok(fragment) = key.open_in_place(header, record) {
+            fold(&mut out, fragment);
+        }
+    }
+    out
+}
+
 /// KMAC over a secret key and message, and cSHAKE over a secret input.
 #[inline(never)]
 fn op_kmac_cshake(secret: &[u8; 64]) -> [u8; 32] {
@@ -601,7 +742,7 @@ const fn kernel_fe_square(a: Fe) -> Fe {
 
 #[inline(never)]
 fn kernel_fe_add_sub(a: Fe, b: Fe) -> Fe {
-    (a + b - a.negate()).mul_121666()
+    (a + b - a.negate()).relax().mul_121666()
 }
 
 /// The ladder's conditional swap of two `(X : Z)` pairs.
@@ -643,7 +784,7 @@ fn kernel_point_select(p: Point, q: Point, choice: Choice) -> Point {
 }
 
 #[inline(never)]
-fn op_select_signed(row: &[Point; 8], digit: i8) -> Point {
+fn op_select_signed(row: &[Niels; 8], digit: i8) -> Niels {
     edwards::select_signed(row, digit)
 }
 
@@ -680,6 +821,12 @@ fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
     out.iter_mut()
         .zip(r.iter().zip(&s))
         .for_each(|(o, (r, s))| *o ^= r ^ s);
+    // Verification's variable-time double-base multiplication, on public
+    // operands, so asm-audit sees its code.
+    let scalar = Scalar::from_bytes_mod_order(msg);
+    let point = Point::mul_base_affine(scalar);
+    let sum = Point::vartime_mul_double_base(scalar, scalar, point);
+    out[0] ^= edwards::encode_affine(sum)[0];
     out
 }
 
@@ -696,6 +843,8 @@ fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
         &SHA3_256,
         &digest::BLAKE2B_512,
         &digest::BLAKE2S_256,
+        &digest::ASCON_HASH256,
+        &digest::SM3,
     ] {
         let digest = digest::digest(algorithm, msg);
         out.iter_mut()
@@ -707,6 +856,13 @@ fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
     let mut stream = [0; 32];
     xof.finish().squeeze(&mut stream);
     out.iter_mut().zip(stream).for_each(|(o, d)| *o ^= d);
+    for mut xof in core::iter::once(AsconXofContext::new_xof128())
+        .chain(AsconXofContext::new_cxof128(&msg[..16]))
+    {
+        xof.update(msg);
+        xof.finish().squeeze(&mut stream);
+        out.iter_mut().zip(stream).for_each(|(o, d)| *o ^= d);
+    }
 
     // Four and eight states at once, across a block boundary.
     let mut four = ParallelXofContext::<4>::new(&SHAKE128);
@@ -822,6 +978,7 @@ fn op_ecdh(secret: &[u8; 64]) -> [u8; 32] {
     on::<BrainpoolP256R1>(secret, &mut out);
     on::<BrainpoolP384R1>(secret, &mut out);
     on::<BrainpoolP512R1>(secret, &mut out);
+    on::<Sm2>(secret, &mut out);
     out
 }
 
@@ -849,6 +1006,43 @@ fn op_ecdsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     on::<BrainpoolP256R1>(secret, public, &mut out);
     on::<BrainpoolP384R1>(secret, public, &mut out);
     on::<BrainpoolP512R1>(secret, public, &mut out);
+    out
+}
+
+/// SM2 signing with a secret key and hedge over a public digest; encryption
+/// of a secret message with a secret `k` to `G`; then decryption with `k`
+/// as the private key and `G` as `C1`, which gives the same shared point,
+/// of that ciphertext, public once sent, and of a forgery. Decoding `C1` is
+/// variable time on public bytes, so it stays out.
+#[inline(never)]
+fn op_sm2(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let dit = dit::enable();
+    let (key, k) = secret.split_at(32);
+    let mut out = [0; 32];
+    let e = digest::digest(&digest::SM3, public);
+    let mut sig = [[0; 32]; 2];
+    let [r, s] = &mut sig;
+    let signed = sm2::dsa::sign(key, &e, Some(k), r, s, &dit).is_some();
+    fold(&mut out, sig.as_flattened());
+    fold(&mut out, &[u8::from(signed)]);
+
+    let msg = &secret[7..47];
+    let mut ciphertext = [0; sm2::pke::OVERHEAD + 40];
+    if let Ok(zero) = sm2::pke::encrypt_with(k, &Sm2::G, msg, &mut ciphertext, &dit) {
+        fold(&mut out, &[zero.bit()]);
+    }
+    fold(&mut out, &ciphertext);
+    unpoison(&mut ciphertext);
+    let mut plaintext = [0; 40];
+    for forge in [0, 1] {
+        if let Some(last) = ciphertext.last_mut() {
+            *last ^= forge;
+        }
+        let (c3, c2) = ciphertext[65..].split_at(32);
+        let opened = sm2::pke::decrypt_with(k, &Sm2::G, c3, c2, &mut plaintext, &dit).is_ok();
+        fold(&mut out, &plaintext);
+        fold(&mut out, &[u8::from(opened)]);
+    }
     out
 }
 
@@ -891,6 +1085,7 @@ fn op_mac_kdf(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         hmac::HMAC_SHA256,
         hmac::HMAC_SHA3_256,
+        hmac::HMAC_SM3,
     ] {
         let key = hmac::Key::new(algorithm, &secret[..32]);
         fold(&mut out, hmac::sign(&key, &secret[32..]).as_ref());
@@ -1016,6 +1211,30 @@ fn op_ffc(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
+/// Finite-field DH in `ffdhe2048`: key import (its range check's verdict
+/// is revealed), `g^x` and `y^x` with a secret short exponent. The peer key
+/// is public.
+#[inline(never)]
+fn op_dhe(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    // Below `q`: 29 bytes, ffdhe2048's exponent length.
+    let x = secret.get(..29).unwrap_or_default();
+    if let Ok(key) = crate::dhe::PrivateKey::from_private_key(&crate::dhe::FFDHE2048, x) {
+        if let Ok(y) = key.compute_public_key() {
+            fold(&mut out, y.as_ref());
+        }
+        let peer = cycled::<255>(public);
+        if let Ok(z) = key.agree(&peer, |z| {
+            let mut folded = [0; 32];
+            fold(&mut folded, z);
+            folded
+        }) {
+            fold(&mut out, &z);
+        }
+    }
+    out
+}
+
 /// RSA decryption's padding checks (RFC 8017 §7.1.2 step 3, §7.2.2 step 3)
 /// on a secret block that starts as both schemes require, so the scans run
 /// past their first checks. Only the verdict and the message's offset are
@@ -1116,6 +1335,37 @@ fn op_ntru_prime(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             *first ^= public[0] | 1;
         }
         fold(&mut out, &params.decap(sk, c));
+    }
+    out
+}
+
+/// HQC key generation from a secret seed, encapsulation of secret `m` and
+/// salt, and decapsulation of that ciphertext and of a forged one (implicit
+/// rejection), on every parameter set. Keys and ciphertexts are public.
+#[inline(never)]
+fn op_hqc(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let [seed, _] = halves(secret);
+    let randomness = cycled::<{ hqc::MAX_K + hqc::SALT_LEN }>(&secret[32..]);
+    let mut out = [0; 32];
+    for set in hqc::ParameterSet::ALL {
+        let params = set.params();
+        let mut ek = [0; hqc::MAX_EK_LEN];
+        let ek = ek.get_mut(..params.ek_len()).unwrap_or_default();
+        let mut key = hqc::Secret::EMPTY;
+        params.keygen(&seed, ek, &mut key);
+        declassify(ek);
+        let ek_hash = hqc::hash_ek(ek);
+        let (m, salt) = randomness.split_at(params.k());
+        let salt = salt.get(..hqc::SALT_LEN).unwrap_or_default();
+        let mut c = [0; hqc::MAX_CT_LEN];
+        let c = c.get_mut(..params.ct_len()).unwrap_or_default();
+        fold(&mut out, &params.encaps(ek, &ek_hash, m, salt, c));
+        declassify(c);
+        fold(&mut out, &params.decaps(ek, &ek_hash, &key, c));
+        if let Some(first) = c.first_mut() {
+            *first ^= public[0] | 1;
+        }
+        fold(&mut out, &params.decaps(ek, &ek_hash, &key, c));
     }
     out
 }
@@ -1222,4 +1472,27 @@ pub const JITTER_SAMPLES_PER_BIT: u32 = jitter::SAMPLES_PER_BIT;
 pub fn jitter_entropy() -> bool {
     let mut out = [0; jitter::OUTPUT_LEN];
     jitter::entropy(&mut out).is_ok()
+}
+
+#[cfg(all(debug_assertions, feature = "std"))]
+static DECLASSIFIED: std::sync::Mutex<std::collections::BTreeSet<(&str, u32)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Notes a `declassify` call site as run, for `scripts/ct.sh`'s check of
+/// which sites the audit reaches.
+#[cfg(all(debug_assertions, feature = "std"))]
+pub(crate) fn record_declassify(site: &'static core::panic::Location<'static>) {
+    if let Ok(mut sites) = DECLASSIFIED.lock() {
+        sites.insert((site.file(), site.line()));
+    }
+}
+
+/// The `declassify` call sites run so far, as file and line.
+#[cfg(all(debug_assertions, feature = "std"))]
+#[must_use]
+pub fn declassified() -> std::vec::Vec<(&'static str, u32)> {
+    DECLASSIFIED
+        .lock()
+        .map(|sites| sites.iter().copied().collect())
+        .unwrap_or_default()
 }

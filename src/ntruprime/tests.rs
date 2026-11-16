@@ -21,13 +21,13 @@ const SETS: [(ParameterSet, &str, [usize; 3]); 12] = [
 ];
 
 /// The NIST PQC AES-256 `CTR_DRBG` (`rng.c`) the known answers come from.
-struct Drbg {
+pub(crate) struct Drbg {
     key: [u8; 32],
     v: [u8; 16],
 }
 
 impl Drbg {
-    fn new(entropy: &[u8; 48]) -> Self {
+    pub(crate) fn new(entropy: &[u8; 48]) -> Self {
         let mut drbg = Self {
             key: [0; 32],
             v: [0; 16],
@@ -65,7 +65,7 @@ impl Randomness for Drbg {
     }
 }
 
-fn upper_hex(bytes: &[u8]) -> String {
+pub(crate) fn upper_hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         write!(s, "{b:02X}").unwrap();
         s

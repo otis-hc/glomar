@@ -1,18 +1,19 @@
-//! Streaming DEFLATE (RFC 1951) and zlib (RFC 1950) over `miniz_oxide`.
+//! Streaming DEFLATE (RFC 1951) and zlib (RFC 1950) over deflate-turbo.
 
 use std::io::{self, BufRead, Read};
 
-use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
-use miniz_oxide::deflate::stream::deflate;
-use miniz_oxide::inflate::stream::{InflateState, inflate};
-use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+use deflate_turbo::{CompressStream, DecompressStream, Flush, Format, Level, Status};
 
 const BUF_LEN: usize = 32 * 1024;
+
+const fn format(zlib: bool) -> Format {
+    if zlib { Format::Zlib } else { Format::Deflate }
+}
 
 /// Inflates a raw DEFLATE or zlib stream from a `BufRead`.
 pub struct Inflater<R> {
     source: R,
-    state: Box<InflateState>,
+    state: Box<DecompressStream>,
     out: Box<[u8]>,
     pos: usize,
     len: usize,
@@ -29,14 +30,9 @@ impl<R> std::fmt::Debug for Inflater<R> {
 
 impl<R: BufRead> Inflater<R> {
     pub(crate) fn new(source: R, zlib: bool) -> Self {
-        let format = if zlib {
-            DataFormat::Zlib
-        } else {
-            DataFormat::Raw
-        };
         Self {
             source,
-            state: InflateState::new_boxed(format),
+            state: Box::new(DecompressStream::new(format(zlib))),
             out: vec![0; BUF_LEN].into_boxed_slice(),
             pos: 0,
             len: 0,
@@ -65,26 +61,21 @@ impl<R: BufRead> BufRead for Inflater<R> {
         while self.pos >= self.len && !self.done {
             let input = self.source.fill_buf()?;
             let eof = input.is_empty();
-            let flush = if eof { MZFlush::Finish } else { MZFlush::None };
-            let step = inflate(&mut self.state, input, &mut self.out, flush);
-            self.source.consume(step.bytes_consumed);
+            let step = self.state.decompress(input, &mut self.out).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid compressed data")
+            })?;
+            self.source.consume(step.consumed);
             self.pos = 0;
-            self.len = step.bytes_written;
+            self.len = step.written;
             match step.status {
-                Ok(MZStatus::StreamEnd) => self.done = true,
-                Err(MZError::Buf) if eof && step.bytes_written == 0 => {
+                Status::StreamEnd => self.done = true,
+                Status::Ok if eof && step.written == 0 => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "truncated compressed data",
                     ));
                 }
-                Ok(_) | Err(MZError::Buf) => {}
-                Err(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid compressed data",
-                    ));
-                }
+                Status::Ok => {}
             }
         }
         Ok(self.out.get(self.pos..self.len).unwrap_or_default())
@@ -110,7 +101,7 @@ impl<R: BufRead> Read for Inflater<R> {
 /// Deflates a `Read` into a raw DEFLATE or zlib stream.
 pub(crate) struct Deflater<R> {
     source: R,
-    state: Box<CompressorOxide>,
+    state: Box<CompressStream>,
     input: Box<[u8]>,
     pos: usize,
     len: usize,
@@ -120,11 +111,9 @@ pub(crate) struct Deflater<R> {
 
 impl<R: Read> Deflater<R> {
     pub(crate) fn new(source: R, zlib: bool) -> Self {
-        let window_bits = if zlib { 15 } else { -15 };
-        let flags = create_comp_flags_from_zip_params(6, window_bits, 0);
         Self {
             source,
-            state: Box::new(CompressorOxide::new(flags)),
+            state: Box::new(CompressStream::new(Level::DEFAULT, format(zlib))),
             input: vec![0; BUF_LEN].into_boxed_slice(),
             pos: 0,
             len: 0,
@@ -145,21 +134,13 @@ impl<R: Read> Read for Deflater<R> {
                 self.pos = 0;
                 self.eof = self.len == 0;
             }
-            let flush = if self.eof {
-                MZFlush::Finish
-            } else {
-                MZFlush::None
-            };
+            let flush = if self.eof { Flush::Finish } else { Flush::None };
             let input = self.input.get(self.pos..self.len).unwrap_or_default();
-            let step = deflate(&mut self.state, input, buf, flush);
-            self.pos = self.pos.saturating_add(step.bytes_consumed);
-            match step.status {
-                Ok(MZStatus::StreamEnd) => self.done = true,
-                Ok(_) | Err(MZError::Buf) => {}
-                Err(_) => return Err(io::Error::other("compression failed")),
-            }
-            if step.bytes_written > 0 {
-                return Ok(step.bytes_written);
+            let step = self.state.compress(input, buf, flush);
+            self.pos = self.pos.saturating_add(step.consumed);
+            self.done = step.status == Status::StreamEnd;
+            if step.written > 0 {
+                return Ok(step.written);
             }
         }
         Ok(0)

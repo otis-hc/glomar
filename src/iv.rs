@@ -6,6 +6,10 @@ use core::fmt;
 /// The length of a 128-bit IV, in bytes.
 pub const IV_LEN_128_BIT: usize = 16;
 
+/// The length of a 64-bit IV, in bytes, for the legacy 64-bit block
+/// ciphers. Not in `aws-lc-rs`.
+pub const IV_LEN_64_BIT: usize = 8;
+
 /// An IV of `L` bytes.
 #[derive(Clone, Copy)]
 pub struct FixedLength<const L: usize>([u8; L]);

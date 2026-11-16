@@ -1,10 +1,13 @@
 use super::*;
 use std::vec::Vec;
 
-/// Whether the decapsulation key is the seed: every hybrid's is. ML-KEM's
-/// `dk` and NTRU Prime's secret key are not.
-fn is_hybrid(alg: &Algorithm) -> bool {
-    matches!(alg.scheme, Scheme::XWing(_) | Scheme::MlKemEcdh(_))
+/// Whether the decapsulation key is the seed: every hybrid's and HQC's
+/// are. ML-KEM's `dk` and NTRU Prime's secret key are not.
+fn dk_is_seed(alg: &Algorithm) -> bool {
+    matches!(
+        alg.scheme,
+        Scheme::XWing(_) | Scheme::MlKemEcdh(_) | Scheme::Hqc(_)
+    )
 }
 
 /// Every algorithm's keys serialize: the encoding buffers are sized from
@@ -26,7 +29,7 @@ fn round_trip_and_serialization() {
     for alg in ALL {
         let dk = DecapsulationKey::generate(alg).unwrap();
         let restored = DecapsulationKey::new(alg, dk.key_bytes().unwrap().as_ref()).unwrap();
-        assert_eq!(restored.seed_bytes().is_ok(), is_hybrid(alg));
+        assert_eq!(restored.seed_bytes().is_ok(), dk_is_seed(alg));
         let reseeded = DecapsulationKey::from_seed(alg, &dk.seed_bytes().unwrap()).unwrap();
         assert_eq!(
             reseeded.key_bytes().unwrap().as_ref(),
@@ -187,4 +190,7 @@ fn rejects_bad_keys() {
     sk[382 + rand::random_range(0..1158)] ^= 1;
     assert!(DecapsulationKey::new(&SNTRUP_761, &sk).is_err());
     assert!(EncapsulationKey::new(&SNTRUP_761, &[0xff; 1158]).is_err());
+
+    // HQC: `s`'s bits past `n` must be clear.
+    assert!(EncapsulationKey::new(&HQC_1, &[0xff; 2241]).is_err());
 }

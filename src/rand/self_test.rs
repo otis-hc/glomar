@@ -29,22 +29,29 @@ pub(super) fn run() -> Result<(), Unspecified> {
     if PASSED.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mut out = [0; 32];
+    verdict(&answers())?;
+    PASSED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Both mechanisms' outputs, `HMAC_DRBG` first.
+fn answers() -> [[u8; 32]; 2] {
+    let mut out = [[0; 32]; 2];
 
     let mut hmac = HmacDrbg::instantiate(&digest::SHA512, &[&pattern::<0x60>(0x00)]);
     hmac.reseed(&pattern::<0x40>(0x80), &pattern::<0x10>(0xc0));
-    hmac.generate(&mut out, &[]);
-    let hmac_ok = out == HMAC_SHA512;
+    hmac.generate(&mut out[0], &[]);
 
     let mut ctr = CtrDrbg::instantiate(&pattern::<SEED_LEN>(0x10));
     ctr.reseed(&pattern::<SEED_LEN>(0x40));
-    ctr.generate(&mut out, None);
-    let ctr_ok = out == CTR_AES256;
+    ctr.generate(&mut out[1], None);
+    out
+}
 
-    if !(hmac_ok && ctr_ok) {
+fn verdict(answers: &[[u8; 32]; 2]) -> Result<(), Unspecified> {
+    if *answers != [HMAC_SHA512, CTR_AES256] {
         return Err(Unspecified);
     }
-    PASSED.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -65,5 +72,13 @@ mod tests {
     fn passes() {
         super::run().unwrap();
         assert!(super::PASSED.load(super::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_wrong_answer_fails() {
+        let mut answers = super::answers();
+        let bit = rand::random_range(0..2 * 32 * 8);
+        answers.as_flattened_mut()[bit >> 3] ^= 1 << (bit & 7);
+        assert!(super::verdict(&answers).is_err());
     }
 }

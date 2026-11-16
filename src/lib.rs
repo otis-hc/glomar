@@ -1,5 +1,7 @@
 //! Constant-time cryptography in pure Rust, behind the API of [`ring`] and
-//! [`aws-lc-rs`].
+//! [`aws-lc-rs`]: no C, no assembly but formally proven curve code, no
+//! build script and no allocator. Post-quantum (ML-KEM, ML-DSA, SLH-DSA, hybrid KEMs, HPKE),
+//! modern and legacy algorithms in one crate.
 //!
 //! **Nobody independent has audited this code yet, and while it's on 0.x any
 //! release may break the API.** [`SECURITY.md`] says what is guaranteed, what
@@ -9,10 +11,13 @@
 //! so existing code can switch with a dependency rename:
 //!
 //! ```toml
-//! ring = { package = "glomar", version = "0.1.0" }
+//! ring = { package = "glomar", version = "0.4" }
 //! # or
-//! aws-lc-rs = { package = "glomar", version = "0.1.0" }
+//! aws-lc-rs = { package = "glomar", version = "0.4" }
 //! ```
+//!
+//! [`glomar-rustls`], [`glomar-ssh`] and [`glomar-pgp`] do the same for
+//! rustls's provider, `russh` and rPGP.
 //!
 //! # Example
 //!
@@ -38,36 +43,46 @@
 //! | Need | Module |
 //! |---|---|
 //! | Encrypt and authenticate | [`aead`], or [`hpke`] to a public key |
-//! | Encrypt without authenticating | [`cipher`], [`chacha`] |
+//! | Encrypt without authenticating | [`cipher`], [`hazmat::chacha`] |
 //! | Hash, or stretch output with an XOF | [`digest`], [`blake2`] |
-//! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`blake2`], [`poly1305`] |
-//! | Keyed short-input hash (`SipHash`) | [`siphash`] |
+//! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`blake2`] |
+//! | Keyed short-input hash (`SipHash`) | [`hazmat::siphash`] |
 //! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`] |
 //! | Hash passwords | [`argon2`], [`pbkdf2`] |
 //! | Wrap keys | [`key_wrap`] |
-//! | Agree on a secret | [`agreement`], [`kem`] for post-quantum |
-//! | Hide X25519 keys as random bytes | [`elligator2`] |
+//! | Agree on a secret | [`agreement`], [`kem`] for post-quantum, [`dhe`] for finite-field groups |
+//! | Hide X25519 keys as random bytes | [`hazmat::elligator2`] |
 //! | Sign and verify | [`signature`], [`rsa`] |
-//! | Encrypt with RSA | [`rsa`] |
+//! | Encrypt to a public key | [`rsa`], [`sm2`] |
 //! | Read and write legacy OpenPGP data | [`elgamal`], and see [Legacy algorithms](#legacy-algorithms) |
 //! | Get random bytes | [`rand`] |
 //! | See which CPU paths are in use | [`cpu`] |
+//! | Raw primitives: `ChaCha20`, Poly1305, Threefish, ... | [`hazmat`] |
 //!
 //! Most of this follows both crates. Some modules have only one model:
 //! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
-//! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`chacha`],
-//! [`elgamal`], [`elligator2`], [`gmac`], [`hpke`], [`kmac`], [`poly1305`],
-//! [`siphash`] or [`threefish`]. Inside the shared modules, the additions
-//! are AES-EAX, XChaCha20-Poly1305, BLAKE2, cSHAKE, `TurboSHAKE`, parallel
-//! SHAKE, SHA-1 with collision detection, X448, ECDH on secp256k1, ECDSA and
-//! ECDH on the Brainpool curves, Ed448, Red25519, SLH-DSA, the hybrid KEMs,
-//! NTRU Prime, and the legacy algorithms below.
+//! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`dhe`], [`elgamal`],
+//! [`gmac`], [`hazmat`], [`hpke`], [`kmac`] or [`sm2`]. Inside the shared modules, the additions
+//! are AES-EAX, AEGIS, Ascon (SP 800-232), XChaCha20-Poly1305, BLAKE2,
+//! cSHAKE, `TurboSHAKE`, parallel SHAKE, SHA-1 with collision detection,
+//! X448, ECDH on secp256k1, ECDSA and ECDH on the Brainpool curves, the
+//! Chinese national algorithms (SM2 signatures and ECDH, SM3, SM4 and its
+//! AEADs), Ed448, Red25519, SLH-DSA, the hybrid KEMs, NTRU Prime, and the legacy algorithms
+//! below.
 //!
 //! # Legacy algorithms
 //!
 //! For reading and writing what older protocols require (OpenPGP's RFC 4880
 //! and LibrePGP keys and messages, X.509, TLS 1.2 suites), never for new
-//! designs. Each carries a `# Security` warning that says how weak it is:
+//! designs. Each carries a `# Security` warning that says how weak it is.
+//!
+//! As in `ring`, a `_FOR_LEGACY_USE_ONLY` suffix marks an algorithm that is
+//! broken, or withdrawn or disallowed by NIST: MD5, SHA-1, DES, 3DES, and
+//! the 64-bit block ciphers, whose blocks wear out after about 32 GiB under one
+//! key (Sweet32, CVE-2016-2183). Weak but unbroken ones, RIPEMD-160,
+//! Camellia and Twofish, carry no suffix, nor does Brainpool. DSA and
+//! ElGamal have no algorithm statics to carry one.
+//!
 //!
 //! | Algorithm | Where | Status |
 //! |---|---|---|
@@ -76,6 +91,8 @@
 //! | DSA | [`signature::DsaKeyPair`], [`signature::DsaPublicKey`] | Withdrawn by FIPS 186-5 |
 //! | ElGamal | [`elgamal`] | Deprecated by RFC 9580 |
 //! | Camellia, Twofish | [`cipher::CAMELLIA_128`], [`cipher::TWOFISH_256`], ... | Sound, but little analysed and slow here |
+//! | DES, 3DES | [`cipher::DES_EDE3_FOR_LEGACY_USE_ONLY`], [`cipher::DES_FOR_LEGACY_USE_ONLY`], [`cmac::DES_EDE3_FOR_LEGACY_USE_ONLY`], ... | DES broken; 3DES withdrawn by SP 800-131A Rev. 2; 64-bit blocks (Sweet32) |
+//! | CAST5, IDEA, Blowfish | [`cipher::CAST5_128_FOR_LEGACY_USE_ONLY`], [`cipher::IDEA_128_FOR_LEGACY_USE_ONLY`], [`cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY`] | 64-bit blocks (Sweet32); slow here |
 //!
 //! Brainpool (RFC 5639, [`signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1`],
 //! [`agreement::ECDH_BRAINPOOLP256R1`], ...) is not legacy: use it where a
@@ -90,6 +107,7 @@
 //! | SHA-256, SHA-384, SHA-512 | ✓ | ✓ | ✓ | ✓ |
 //! | SHA-512/224, SHA-512/256 | ✓ | ✓ | ✓ | ✓ |
 //! | SHA3-224, SHA3-256, SHA3-384, SHA3-512 | ✓ | ✓ | ✓ | ✓ |
+//! | SM3 | ✓ | ✓ | | |
 //!
 //! # Differences from `ring` and `aws-lc-rs`
 //!
@@ -139,7 +157,6 @@
 //!
 //! # Left out on purpose
 //!
-//! - 3DES: it's withdrawn, and not constant time without bitslicing.
 //! - `untrusted` types in any signature.
 //! - AWS-LC and FIPS introspection (`awslc_version`, `fips_version`, NIDs),
 //!   which glomar could only answer falsely. `try_fips_mode`,
@@ -162,7 +179,8 @@
 //! # Feature flags
 //!
 //! - `std` (default): a per-thread [`rand::Drbg`], seeded from one process-wide
-//!   root, behind `SystemRandom`. Turn it off for `no_std`.
+//!   root, behind `SystemRandom`. Turn it off for `no_std`. Nothing allocates
+//!   either way.
 //! - `wasm-js`: Web Crypto randomness on `wasm32-unknown-unknown`.
 //!
 //! Two `--cfg` options stay out of Cargo's reach, so no dependency can set them
@@ -178,6 +196,9 @@
 //! [`ring`]: https://docs.rs/ring
 //! [`aws-lc-rs`]: https://docs.rs/aws-lc-rs
 //! [`SECURITY.md`]: https://docs.rs/crate/glomar/latest/source/SECURITY.md
+//! [`glomar-rustls`]: https://docs.rs/glomar-rustls
+//! [`glomar-ssh`]: https://docs.rs/glomar-ssh
+//! [`glomar-pgp`]: https://docs.rs/glomar-pgp
 
 #![no_std]
 #![cfg_attr(
@@ -200,17 +221,17 @@ pub mod aead;
 pub mod agreement;
 pub mod argon2;
 pub mod blake2;
-pub mod chacha;
 pub mod cipher;
 pub mod cmac;
 pub mod constant_time;
 pub mod cpu;
+pub mod dhe;
 pub mod digest;
 pub mod elgamal;
-pub mod elligator2;
 pub mod encoding;
 pub mod error;
 pub mod gmac;
+pub mod hazmat;
 pub mod hkdf;
 pub mod hmac;
 pub mod hpke;
@@ -222,26 +243,35 @@ pub mod key_wrap;
 pub mod kmac;
 pub mod pbkdf2;
 pub mod pkcs8;
-pub mod poly1305;
 pub mod rand;
 pub mod rsa;
 pub mod signature;
-pub mod siphash;
-pub mod threefish;
+pub mod sm2;
+pub mod tls_cbc;
 pub mod tls_prf;
+pub mod umac;
+
+// Internal paths predate `hazmat`.
+use hazmat::{chacha, poly1305};
 
 // The primitives behind them.
 mod aes;
+mod ascon;
 mod bignum;
 mod bits;
 mod block;
+mod blowfish;
 mod camellia;
+mod cast5;
 mod curve25519;
 mod curve448;
 mod der;
+mod des;
 mod ffc;
 mod fiat;
 mod field;
+mod hqc;
+mod idea;
 mod keccak;
 mod md5;
 mod mldsa;
@@ -255,6 +285,8 @@ mod ripemd160;
 mod sha1;
 mod sha2;
 mod slhdsa;
+mod sm3;
+mod sm4;
 mod twofish;
 mod weierstrass;
 

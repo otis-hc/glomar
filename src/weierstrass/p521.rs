@@ -1,6 +1,6 @@
 //! NIST P-521 (SP 800-186 §3.2.1.5), also SEC 2's secp521r1.
 
-use super::{Affine, CoefficientA, Curve};
+use super::{Affine, CoefficientA, Comb, Curve};
 use crate::field::{hex, montgomery};
 
 mod fe {
@@ -10,7 +10,7 @@ mod fe {
         fiat_p521_relax, fiat_p521_selectznz, fiat_p521_sub,
         fiat_p521_tight_field_element as Tight, fiat_p521_to_bytes,
     };
-    use crate::field::{Field, pow, reversed};
+    use crate::field::{Field, reversed};
     use crate::platform::ct::{Choice, Select, bytes_equal};
     use crate::platform::zeroize::{Zeroize, overwrite};
 
@@ -20,25 +20,16 @@ mod fe {
     #[derive(Clone, Copy)]
     pub(crate) struct Fe(Tight);
 
-    /// `p - 2 = 2^521 - 3`, little-endian.
-    const P_MINUS_2: [u64; 9] = [
-        0xffff_ffff_ffff_fffd,
-        u64::MAX,
-        u64::MAX,
-        u64::MAX,
-        u64::MAX,
-        u64::MAX,
-        u64::MAX,
-        u64::MAX,
-        0x1ff,
-    ];
-
     impl Fe {
         /// `be` must encode a value below `p`.
         pub(crate) const fn from_be_unchecked(be: &[u8; 66]) -> Self {
             let mut out = Tight([0; 9]);
             fiat_p521_from_bytes(&mut out, &reversed(be));
             Self(out)
+        }
+
+        fn pow2k(&self, k: u32) -> Self {
+            (0..k).fold(*self, |x, _| x.square())
         }
 
         /// The canonical little-endian encoding.
@@ -132,8 +123,22 @@ mod fe {
             Some(())
         }
 
+        /// `p - 2 = 4 (2^519 - 1) + 1`; `xN` is `self^(2^N - 1)`.
         fn invert(&self) -> Self {
-            pow(self, &P_MINUS_2)
+            let ones = |run: &Self, k: u32, low: &Self| run.pow2k(k).mul(low);
+            let x2 = ones(self, 1, self);
+            let x3 = ones(&x2, 1, self);
+            let x4 = ones(&x2, 2, &x2);
+            let x7 = ones(&x4, 3, &x3);
+            let x8 = ones(&x4, 4, &x4);
+            let x16 = ones(&x8, 8, &x8);
+            let x32 = ones(&x16, 16, &x16);
+            let x64 = ones(&x32, 32, &x32);
+            let x128 = ones(&x64, 64, &x64);
+            let x256 = ones(&x128, 128, &x128);
+            let x512 = ones(&x256, 256, &x256);
+            let x519 = ones(&x512, 7, &x7);
+            ones(&x519, 2, self)
         }
     }
 
@@ -188,34 +193,11 @@ impl Curve for P521 {
             "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650",
         )),
     };
-    const COMB: [Affine<Self>; 3] = [
-        Affine {
-            x: Fe::from_be_unchecked(&hex(
-                "00c21ccfbf17e32a93cbd0ac2f8d6daf7c23b6f992cc8ceb431338b4cfe4a4005eea889980bf73d92d11512e973ed3e0c2706ca52cc16b7fb4901036eb9b66fd07ca",
-            )),
-            y: Fe::from_be_unchecked(&hex(
-                "0014db813b03625350cfe1fda62beccb07fe9f3b73e7d4d98b5d25e6b77f9a1237f4efc1de8b8cf39fbc25d0297697512873e82d7171595a72af7bd9d6f12f508cca",
-            )),
-        },
-        Affine {
-            x: Fe::from_be_unchecked(&hex(
-                "003999c13124479115ce7fde007761f54643554a9d1cdb699aeec305e12b71c3c5204a92d9bf09919ef9d0ac68b58a5b7c7f6cdd6bb564fd36f55f56b5a41bc0fa77",
-            )),
-            y: Fe::from_be_unchecked(&hex(
-                "01590ff53eb11534ea4d07190a204ab3b12b1945580a305505f9a8489b5c06c4e3cd9ccd7687be378127c7b5adf6744d40111353ccd394b370ac25f890e1c271ac2d",
-            )),
-        },
-        Affine {
-            x: Fe::from_be_unchecked(&hex(
-                "008850730ca1ff01f6a9882e9886e70ce5c4806c7003509ed794a519395fd5ed6b044c892ea6105a5effe0b239d40ce7c62d647089fb989edd8c05a704cc2934ed82",
-            )),
-            y: Fe::from_be_unchecked(&hex(
-                "0017cd02ae3d561553f86bdc8428777b2bceb47f6b9536bb770a16b10da1a67bf59cdd663f53e19b2ed76f488252cb09e525c1ab078cfd454b5090a78a16dbcc5484",
-            )),
-        },
-    ];
+    const COMB: &'static Comb<Self> = &include!("comb/p521.rs");
     const N_BITS: u32 = 521;
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
     /// `(p + 1) / 4 = 2^519`.
     const SQRT_EXP: &'static [u64] = &[0, 0, 0, 0, 0, 0, 0, 0, 0x80];
+
+    super::s2n::nist_mul!(9, p521_jscalarmul);
 }

@@ -117,7 +117,7 @@ impl AeadAlgorithm {
     }
 
     fn glomar(self, sym: SymmetricKeyAlgorithm) -> Result<&'static gaead::Algorithm, Error> {
-        use SymmetricKeyAlgorithm::{AES128, AES192, AES256};
+        use SymmetricKeyAlgorithm::{AES128, AES192, AES256, Camellia128, Camellia256};
         Ok(match (self, sym) {
             (Self::Ocb, AES128) => &gaead::AES_128_OCB,
             (Self::Ocb, AES192) => &gaead::AES_192_OCB,
@@ -128,6 +128,8 @@ impl AeadAlgorithm {
             (Self::Gcm, AES128) => &gaead::AES_128_GCM,
             (Self::Gcm, AES192) => &gaead::AES_192_GCM,
             (Self::Gcm, AES256) => &gaead::AES_256_GCM,
+            (Self::Gcm, Camellia128) => &gaead::CAMELLIA_128_GCM,
+            (Self::Gcm, Camellia256) => &gaead::CAMELLIA_256_GCM,
             _ => return Err(Error::UnsupporedAlgorithm { alg: self }),
         })
     }

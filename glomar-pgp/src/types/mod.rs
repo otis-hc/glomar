@@ -26,7 +26,7 @@ pub use params::*;
 pub use password::Password;
 pub use pkesk::{EskType, PkeskBytes};
 pub use revocation_key::{RevocationKey, RevocationKeyClass};
-pub use s2k::{S2kParams, S2kUsage, StringToKey};
+pub use s2k::{Argon2Limits, S2kParams, S2kUsage, StringToKey};
 pub use signature::SignatureBytes;
 pub use timestamp::{Duration, DurationError, Timestamp, TimestampError};
 pub use user::{SignedUser, SignedUserAttribute};

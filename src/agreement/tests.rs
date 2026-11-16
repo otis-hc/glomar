@@ -1,9 +1,9 @@
 use super::*;
 use crate::rand::SystemRandom;
-use crate::test_vectors::wycheproof;
+use crate::test_vectors::{damaged, wycheproof};
 use crate::weierstrass::tests::fixed;
 
-const ALL: [&Algorithm; 9] = [
+const ALL: [&Algorithm; 10] = [
     &X25519,
     &X448,
     &ECDH_P256,
@@ -13,6 +13,7 @@ const ALL: [&Algorithm; 9] = [
     &ECDH_BRAINPOOLP256R1,
     &ECDH_BRAINPOOLP384R1,
     &ECDH_BRAINPOOLP512R1,
+    &ECDH_SM2,
 ];
 
 fn key_from(scalar: &[u8], algorithm: &'static Algorithm) -> EphemeralPrivateKey {
@@ -223,6 +224,30 @@ fn wycheproof_agree() {
                 "invalid" => assert_eq!(secret, None, "{file} tcId {id}"),
                 _ if compressed => assert_eq!(secret, expected, "{file} tcId {id}"),
                 _ => assert!(secret.is_none() || secret == expected, "{file} tcId {id}"),
+            }
+        }
+    }
+}
+
+/// A damaged RFC 5915 or PKCS#8 private key never yields another key: it
+/// is rejected, or loads the same one.
+#[test]
+fn damaged_private_keys_are_rejected() {
+    use crate::encoding::{AsDer, EcPrivateKeyRfc5915Der, Pkcs8V1Der};
+    for algorithm in ALL.into_iter().filter(|a| a.id.is_ecdh()) {
+        let key = PrivateKey::generate(algorithm).unwrap();
+        let public = key.compute_public_key().unwrap();
+        let rfc5915: EcPrivateKeyRfc5915Der<'_> = key.as_der().unwrap();
+        let pkcs8: Pkcs8V1Der<'_> = key.as_der().unwrap();
+        for der in [rfc5915.as_ref(), pkcs8.as_ref()] {
+            for bad in damaged(der, 150) {
+                if let Ok(loaded) = PrivateKey::from_private_key_der(algorithm, &bad) {
+                    assert_eq!(
+                        loaded.compute_public_key().unwrap().as_ref(),
+                        public.as_ref(),
+                        "{algorithm:?}: {bad:02x?} loaded as another key"
+                    );
+                }
             }
         }
     }

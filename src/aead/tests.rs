@@ -230,6 +230,47 @@ fn rfc7253_ocb() {
     }
 }
 
+/// RFC 8998 Appendix A: `AEAD_SM4_GCM` and `AEAD_SM4_CCM`.
+#[test]
+fn rfc8998() {
+    let msg = hex(concat!(
+        "AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCDDDDDDDDDDDDDDDD",
+        "EEEEEEEEEEEEEEEEFFFFFFFFFFFFFFFFEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAA",
+    ));
+    for (algorithm, ct, tag) in [
+        (
+            &SM4_GCM,
+            concat!(
+                "17F399F08C67D5EE19D0DC9969C4BB7D5FD46FD3756489069157B282BB200735",
+                "D82710CA5C22F0CCFA7CBF93D496AC15A56834CBCF98C397B4024A2691233B8D",
+            ),
+            "83DE3541E4C2B58177E065A9BF7B62EC",
+        ),
+        (
+            &SM4_CCM,
+            concat!(
+                "48AF93501FA62ADBCD414CCE6034D895DDA1BF8F132F042098661572E7483094",
+                "FD12E518CE062C98ACEE28D95DF4416BED31A2F04476C18BB40C84A74B97DC5B",
+            ),
+            "16842D4FA186F56AB33256971FA110F4",
+        ),
+    ] {
+        let key = UnboundKey::new(algorithm, &hex("0123456789ABCDEFFEDCBA9876543210")).unwrap();
+        let key = LessSafeKey::new(key);
+        let nonce = || Nonce::try_assume_unique_for_key(&hex("00001234567800000000ABCD")).unwrap();
+        let aad = hex("FEEDFACEDEADBEEFFEEDFACEDEADBEEFABADDAD2");
+        let mut in_out = msg.clone();
+        let got = key
+            .seal_in_place_separate_tag(nonce(), Aad::from(&aad), &mut in_out)
+            .unwrap();
+        assert_eq!(
+            (in_out, got.as_ref().to_vec()),
+            (hex(ct), hex(tag)),
+            "{algorithm:?}"
+        );
+    }
+}
+
 /// Seals with `RustCrypto`'s implementation.
 fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
     key: &[u8],
@@ -255,8 +296,40 @@ fn eax_mode(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u
         .seal(nonce, aad, msg, 16)
 }
 
+/// AEGIS has no audited pure-Rust oracle, so likewise its mode, which the
+/// draft's vectors check, stands in.
+fn aegis_mode<const K: usize>(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    msg: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    use crate::modes::Aead as _;
+    let mut ct = msg.to_vec();
+    let tag = aegis::Key::<K>::new(key, 16)
+        .unwrap()
+        .seal(nonce, aad, &mut ct)
+        .unwrap();
+    (ct, tag.to_vec())
+}
+
+/// `ascon-aead` has no nonce masking, which is (52): Ascon-AEAD128 under
+/// `K1` with nonce `N ⊕ K2`, its tag cut to `T` bytes.
+fn ascon_masked<const T: usize>(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    msg: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let (k1, k2) = key.split_at(16);
+    let masked: Vec<u8> = nonce.iter().zip(k2).map(|(n, k)| n ^ k).collect();
+    let (ct, mut tag) = rustcrypto::<::ascon_aead::AsconAead128>(k1, &masked, aad, msg);
+    tag.truncate(T);
+    (ct, tag)
+}
+
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 29] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 43] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
     type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
@@ -265,11 +338,24 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 29] {
     type Ocb<C, T> = ::ocb3::Ocb3<C, U12, T>;
     use ::aes_siv::{Aes128SivAead, Aes256SivAead};
     use ::chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305};
+    type Ascon<T> = ::ascon_aead::TruncatedAsconAead128<T>;
 
     [
         (&AES_128_GCM, 12, rustcrypto::<Gcm<A128>>),
         (&AES_192_GCM, 12, rustcrypto::<Gcm<A192>>),
         (&AES_256_GCM, 12, rustcrypto::<Gcm<A256>>),
+        (
+            &CAMELLIA_128_GCM,
+            12,
+            rustcrypto::<Gcm<::camellia::Camellia128>>,
+        ),
+        (
+            &CAMELLIA_256_GCM,
+            12,
+            rustcrypto::<Gcm<::camellia::Camellia256>>,
+        ),
+        (&SM4_GCM, 12, rustcrypto::<Gcm<::sm4::Sm4>>),
+        (&SM4_CCM, 12, rustcrypto::<Ccm<::sm4::Sm4, U16, U12>>),
         (&AES_128_GCM_SIV, 12, rustcrypto::<GcmSiv<A128>>),
         (&AES_256_GCM_SIV, 12, rustcrypto::<GcmSiv<A256>>),
         (&AES_128_CCM, 12, rustcrypto::<Ccm<A128, U16, U12>>),
@@ -296,6 +382,20 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 29] {
         (&AES_256_EAX, 16, eax_mode),
         (&CHACHA20_POLY1305, 12, rustcrypto::<ChaCha20Poly1305>),
         (&XCHACHA20_POLY1305, 24, rustcrypto::<XChaCha20Poly1305>),
+        (&AEGIS_128L, 16, aegis_mode::<16>),
+        (&AEGIS_256, 32, aegis_mode::<32>),
+        (&ASCON_AEAD128, 16, rustcrypto::<::ascon_aead::AsconAead128>),
+        (&ASCON_AEAD128_TAGLEN96, 16, rustcrypto::<Ascon<U12>>),
+        (&ASCON_AEAD128_TAGLEN64, 16, rustcrypto::<Ascon<U8>>),
+        (&ASCON_AEAD128_TAGLEN32, 16, rustcrypto::<Ascon<U4>>),
+        (&ASCON_AEAD128_NONCE_MASKING, 16, ascon_masked::<16>),
+        (
+            &ASCON_AEAD128_NONCE_MASKING_TAGLEN96,
+            16,
+            ascon_masked::<12>,
+        ),
+        (&ASCON_AEAD128_NONCE_MASKING_TAGLEN64, 16, ascon_masked::<8>),
+        (&ASCON_AEAD128_NONCE_MASKING_TAGLEN32, 16, ascon_masked::<4>),
     ]
 }
 
@@ -314,9 +414,7 @@ fn matches_rustcrypto() {
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     for (algorithm, nonce_len, oracle) in algorithms {
         let (key_bytes, nonce) = (random(algorithm.key_len()), random(nonce_len));
-        // The AES and POLYVAL bulk paths have their own tests; under Miri,
-        // short inputs cover the mode logic.
-        let max = if cfg!(miri) { 80 } else { 700 };
+        let max = 700;
         let (aad, msg) = (
             random(rand::random_range(0..40)),
             random(rand::random_range(0..max)),

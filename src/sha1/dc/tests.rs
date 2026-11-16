@@ -32,6 +32,9 @@ fn shattered() {
         assert_eq!(sha1dc(msg), (plain(msg), true));
         let longer = [&msg[..], b"and more"].concat();
         assert!(sha1dc(&longer).1);
+        // What the public API makes of the verdict.
+        assert!(crate::digest::sha1_checked(msg).is_err());
+        assert!(crate::digest::sha1_checked(&msg[..64]).is_ok());
     }
 }
 

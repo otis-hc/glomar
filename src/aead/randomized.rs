@@ -106,7 +106,8 @@ impl RandomizedNonceKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails; `in_out` is then zeroed.
+    /// [`Unspecified`] if authentication fails; `in_out` but the tag is
+    /// then zeroed.
     pub fn open_in_place<'in_out, A: AsRef<[u8]>>(
         &self,
         nonce: Nonce,

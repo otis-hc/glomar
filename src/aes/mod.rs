@@ -8,9 +8,7 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(all(target_arch = "aarch64", miri))]
-mod aarch64_miri;
-mod soft;
+pub(crate) mod soft;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
@@ -277,6 +275,28 @@ impl Aes {
 pub(crate) const fn sbox(mut planes: [u64; 8]) -> [u64; 8] {
     soft::sub_bytes(&mut planes);
     planes
+}
+
+/// `AESRound(blocks[i], keys[i])` for each `i`, bitsliced four at a
+/// time: AEGIS's round function without AES instructions.
+pub(crate) fn soft_rounds<const N: usize>(blocks: &mut [Block; N], keys: &[Block; N]) {
+    let (fours, rest) = blocks.as_chunks_mut::<4>();
+    let (key_fours, key_rest) = keys.as_chunks::<4>();
+    for (four, keys) in fours.iter_mut().zip(key_fours) {
+        soft::round4(four, keys);
+    }
+    if !rest.is_empty() {
+        let (mut four, mut four_keys) = ([[0; 16]; 4], [[0; 16]; 4]);
+        four.iter_mut().zip(rest.iter()).for_each(|(d, s)| *d = *s);
+        four_keys
+            .iter_mut()
+            .zip(key_rest)
+            .for_each(|(d, s)| *d = *s);
+        soft::round4(&mut four, &four_keys);
+        rest.iter_mut().zip(four).for_each(|(d, s)| *d = s);
+        overwrite(&mut four, [[0; 16]; 4]);
+        overwrite(&mut four_keys, [[0; 16]; 4]);
+    }
 }
 
 /// `Nr` for a key of `len` bytes.

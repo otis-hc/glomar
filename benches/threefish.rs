@@ -26,7 +26,7 @@ macro_rules! width {
         let mut buf = random_vec(LEN);
         let name = stringify!($name);
         if should_run("glomar") {
-            let cipher = glomar::threefish::$name::new(&key);
+            let cipher = glomar::hazmat::threefish::$name::new(&key);
             $group.bench_function(format!("{name}/Glomar"), |b| {
                 b.iter(|| {
                     let blocks = black_box(&mut buf).as_chunks_mut::<$bytes>().0;

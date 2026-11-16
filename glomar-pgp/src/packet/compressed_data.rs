@@ -31,7 +31,7 @@ impl std::fmt::Debug for CompressedData {
 }
 
 /// A decompressing reader (glomar: ZIP and ZLIB inflate through
-/// `miniz_oxide`; BZip2 is refused).
+/// deflate-turbo; BZip2 is refused).
 #[derive(Debug)]
 pub enum Decompressor<R> {
     /// Stored.

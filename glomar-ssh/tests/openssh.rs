@@ -96,6 +96,61 @@ const SUITES: &[(&str, &str, &str, &str)] = &[
         "hmac-sha1-etm@openssh.com",
         "ecdsa-sha2-nistp521",
     ),
+    // The legacy ones, in `ALL_*` only.
+    (
+        "curve25519-sha256",
+        "aes128-cbc",
+        "umac-64-etm@openssh.com",
+        "ssh-ed25519",
+    ),
+    (
+        "ecdh-sha2-nistp256",
+        "3des-cbc",
+        "umac-128@openssh.com",
+        "ecdsa-sha2-nistp256",
+    ),
+    (
+        "mlkem768x25519-sha256",
+        "aes256-cbc",
+        "hmac-md5-96-etm@openssh.com",
+        "rsa-sha2-256",
+    ),
+    (
+        "curve25519-sha256",
+        "aes192-cbc",
+        "hmac-sha1-96",
+        "ecdsa-sha2-nistp384",
+    ),
+    (
+        "ecdh-sha2-nistp384",
+        "aes128-ctr",
+        "umac-64@openssh.com",
+        "rsa-sha2-512",
+    ),
+    (
+        "curve25519-sha256",
+        "aes256-gcm@openssh.com",
+        "umac-128-etm@openssh.com",
+        "ssh-ed25519",
+    ),
+    (
+        "sntrup761x25519-sha512",
+        "aes192-ctr",
+        "hmac-md5",
+        "ecdsa-sha2-nistp521",
+    ),
+    (
+        "curve25519-sha256",
+        "aes128-ctr",
+        "hmac-sha1-96-etm@openssh.com",
+        "ssh-ed25519",
+    ),
+    (
+        "ecdh-sha2-nistp521",
+        "3des-cbc",
+        "hmac-md5-etm@openssh.com",
+        "rsa-sha2-512",
+    ),
 ];
 
 struct TempDir(PathBuf);
@@ -447,6 +502,25 @@ const fn compressed(i: usize) -> bool {
     cfg!(feature = "zlib") && i.is_multiple_of(2)
 }
 
+/// Plain and compressed server configs that accept every cipher and MAC.
+fn server_configs(keys: Vec<PrivateKey>) -> [Arc<server::Config>; 2] {
+    let config = server::Config {
+        keys,
+        auth_rejection_time: std::time::Duration::ZERO,
+        ..Default::default()
+    };
+    [Preferred::DEFAULT, Preferred::COMPRESSED].map(|preferred| {
+        Arc::new(server::Config {
+            preferred: Preferred {
+                cipher: cipher::ALL_CIPHERS.iter().map(|&&n| n).collect(),
+                mac: mac::ALL_MAC_ALGORITHMS.iter().map(|&&n| n).collect(),
+                ..preferred
+            },
+            ..config.clone()
+        })
+    })
+}
+
 #[test]
 fn openssh_client_against_glomar_server() {
     runtime().block_on(async {
@@ -467,17 +541,7 @@ fn openssh_client_against_glomar_server() {
         let identity = dir.0.join("identity");
         write_private(&identity, &user);
 
-        let config = server::Config {
-            keys: host_keys,
-            auth_rejection_time: std::time::Duration::ZERO,
-            ..Default::default()
-        };
-        let configs = [Preferred::DEFAULT, Preferred::COMPRESSED].map(|preferred| {
-            Arc::new(server::Config {
-                preferred,
-                ..config.clone()
-            })
-        });
+        let configs = server_configs(host_keys);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
 
@@ -612,6 +676,9 @@ fn write_sshd_config(
         }
     }
     config += "StrictModes no\nPidFile none\nUsePAM no\nLogLevel ERROR\nKexAlgorithms +ecdh-sha2-nistp521\n";
+    // The legacy ones SUITES tries, off in sshd by default.
+    config += "Ciphers +3des-cbc,aes128-cbc,aes192-cbc,aes256-cbc\n";
+    config += "MACs +hmac-md5,hmac-md5-96,hmac-sha1-96,hmac-md5-etm@openssh.com,hmac-md5-96-etm@openssh.com,hmac-sha1-96-etm@openssh.com\n";
     let path = dir.join("sshd_config");
     std::fs::write(&path, config).unwrap();
     path

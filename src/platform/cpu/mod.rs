@@ -13,18 +13,18 @@
 //! - `--cfg glomar_static_dispatch` turns runtime detection off: only what
 //!   the target enables is used, and the detection code is not compiled in.
 //!
-//! Miri cannot run CPUID or read the auxiliary vector, so under Miri only
-//! target features count.
-//!
-//! [`families!`] lists every tier once: its architecture, its target
+//! `families!` lists every tier once: its architecture, its target
 //! features, what `crate::cpu` reports and the tiers it implies. Everything
 //! else is derived from that list: a tier is possible unless a better one is
 //! guaranteed, the fallback is the best guaranteed tier (else software),
 //! detection asks for exactly the listed features, and [`kernel!`] enables
 //! exactly those on the functions it guards. The compiler checks each
-//! `implies`, and a test checks each detection against `std`'s.
+//! `implies`, a test checks each detection against `std`'s, and Kani proves
+//! each tier's detection for any CPUID, XCR0 or `AT_HWCAP` (`verify.rs`).
 
 mod detect;
+#[cfg(any(kani, all(test, target_arch = "x86_64", not(glomar_static_dispatch))))]
+mod verify;
 
 use crate::cpu::{Accel, Backend};
 
@@ -32,26 +32,29 @@ use crate::cpu::{Accel, Backend};
     target_arch = "aarch64",
     any(target_os = "linux", target_os = "android"),
     not(glomar_static_dispatch),
-    not(miri)
 ))]
 use detect::detected;
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     not(glomar_static_dispatch),
-    not(miri)
 ))]
 use detect::detected;
 #[cfg(all(
     target_arch = "aarch64",
-    any(target_os = "linux", target_os = "android"),
-    not(miri)
+    any(target_os = "linux", target_os = "android")
 ))]
 pub(crate) use detect::hwcap;
+
+/// Implemented here only: no other module can make a type prove a tier.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+mod sealed {
+    pub(crate) trait Sealed {}
+}
 
 /// A value whose existence proves the target features of tier `T` usable:
 /// `T` itself, a tier that implies `T`, or a [`Proof`] of either.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-pub(crate) trait Proves<T>: Copy {}
+pub(crate) trait Proves<T>: sealed::Sealed + Copy {}
 
 /// A proof of tier `T` that outlives the choice of tier, e.g. a narrower
 /// tier kept by a wider one, whose own token may not exist in this build.
@@ -76,10 +79,16 @@ impl<T> Clone for Proof<T> {
 impl<T> Copy for Proof<T> {}
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl<T> sealed::Sealed for Proof<T> {}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 impl<T: Proves<U>, U> Proves<U> for Proof<T> {}
 
 /// By reference: a token matched out of a borrow, which may be uninhabited
 /// and so is never dereferenced.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+impl<P: sealed::Sealed> sealed::Sealed for &P {}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 impl<P: Proves<T>, T> Proves<T> for &P {}
 
@@ -236,6 +245,21 @@ macro_rules! families {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
         pub(crate) use kernel;
 
+        /// Each tier's detection against what its features need: see `verify`.
+        #[cfg(kani)]
+        mod proofs {
+            $($(
+                #[kani::proof]
+                #[allow(non_snake_case, reason = "named after its tier")]
+                fn $tier() {
+                    super::verify::$arch(
+                        0 $(| super::detect::feature_bit!($arch $feature))+,
+                        &[$($feature),+],
+                    );
+                }
+            )+)+
+        }
+
         #[cfg(test)]
         mod tests {
             use super::*;
@@ -256,6 +280,8 @@ macro_rules! families {
                     let on = false;
                     on
                 }};
+                (x64 $d feature:tt) => { has!(x86 $d feature) };
+                (a64 $d feature:tt) => { has!(arm $d feature) };
             }
 
             /// A tier detected here has every feature its kernels enable.
@@ -271,14 +297,17 @@ macro_rules! families {
     };
 }
 
-/// One family's tier tokens, `get` and fallback, for [`families!`].
+/// One family's tier tokens, `get` and fallback, for `families!`.
 macro_rules! family {
     // `get` runs detection where one of the family's architectures does.
     (@get $family:ident [x86] { $($body:tt)* }) => {
-        family!(@get $family (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri))) { $($body)* });
+        family!(@get $family (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch))) { $($body)* });
     };
     (@get $family:ident [x86, arm] { $($body:tt)* }) => {
-        family!(@get $family (any(all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri)), all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch), not(miri)))) { $($body)* });
+        family!(@get $family (any(all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch)), all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch)))) { $($body)* });
+    };
+    (@get $family:ident [x64, a64] { $($body:tt)* }) => {
+        family!(@get $family (any(all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64", not(kani), not(glomar_static_dispatch)), all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", any(target_os = "linux", target_os = "android"), not(kani), not(glomar_static_dispatch)))) { $($body)* });
     };
     (@get $family:ident ($($rt:tt)*) { $($body:tt)* }) => {
         impl $family {
@@ -300,15 +329,31 @@ macro_rules! family {
     // what its target features are predicated on.
     (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident x86 $($spec:tt)* } $($rest:tt)*) => {
         family!(@tier $family $soft [$($better)*]
-            (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch), not(miri)))
+            (all(any(target_arch = "x86", target_arch = "x86_64"), not(glomar_static_dispatch)))
             (any(target_arch = "x86", target_arch = "x86_64"))
             { $(#[$doc])* $tier x86 $($spec)* } $($rest)*);
     };
     (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident arm $($spec:tt)* } $($rest:tt)*) => {
         family!(@tier $family $soft [$($better)*]
-            (all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch), not(miri)))
+            (all(target_arch = "aarch64", any(target_os = "linux", target_os = "android"), not(glomar_static_dispatch)))
             (target_arch = "aarch64")
             { $(#[$doc])* $tier arm $($spec)* } $($rest)*);
+    };
+    // x86-64 and little-endian `AArch64` with 64-bit pointers on Unix other
+    // than Apple's (ELF: Mach-O lacks the table relocations), but not under
+    // Kani, which cannot run assembly: s2n-bignum's (System V and AAPCS64,
+    // whose stack below the stack pointer holds nothing live).
+    (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident x64 $($spec:tt)* } $($rest:tt)*) => {
+        family!(@tier $family $soft [$($better)*]
+            (all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64", not(kani), not(glomar_static_dispatch)))
+            (all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64", not(kani)))
+            { $(#[$doc])* $tier x64 $($spec)* } $($rest)*);
+    };
+    (@tiers $family:ident $soft:ident [$($better:tt)*] { $(#[$doc:meta])* $tier:ident a64 $($spec:tt)* } $($rest:tt)*) => {
+        family!(@tier $family $soft [$($better)*]
+            (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", any(target_os = "linux", target_os = "android"), not(kani), not(glomar_static_dispatch)))
+            (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", unix, not(target_vendor = "apple"), not(kani)))
+            { $(#[$doc])* $tier a64 $($spec)* } $($rest)*);
     };
     (@tier $family:ident $soft:ident [$($better:tt)*] ($($rt:tt)*) ($($arch:tt)*)
         { $(#[$doc:meta])* $tier:ident $arch_name:ident [$($feature:tt),+] [$($lower:ident),*] }
@@ -348,6 +393,7 @@ macro_rules! family {
 
         #[cfg($($arch)*)]
         const _: () = {
+            impl sealed::Sealed for $tier {}
             impl Proves<$tier> for $tier {}
             $(impl Proves<$lower> for $tier {})*
         };
@@ -480,14 +526,48 @@ families!($
 
     /// SHA-384, SHA-512 and SHA-512/256.
     Sha512Tier sha512 "SHA-512" [x86, arm] {
-        /// The SHA512 extension (VSHA512RNDS2, VSHA512MSG1, VSHA512MSG2).
-        Sha512Ni: x86 ["sha512", "avx2"] "SHA512 extension" Hardware;
         /// As `Sha256Avx2`.
         Sha512Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
         /// `FEAT_SHA512`: SHA512H, SHA512H2, SHA512SU0, SHA512SU1.
         ArmSha512: arm ["sha3"] "Armv8 SHA-512" Hardware;
         // Portable compression.
         _ => SoftSha512 "portable";
+    }
+
+    /// SM3.
+    Sm3Tier sm3 "SM3" [x86, arm] {
+        /// The portable rounds with BMI2's RORX and BMI1's ANDN.
+        Sm3Bmi2: x86 ["bmi1", "bmi2"] "BMI2" Extension;
+        /// SM3SS1, SM3TT1A/B, SM3TT2A/B, SM3PARTW1/2.
+        ArmSm3: arm ["sm4"] "Armv8 SM3" Hardware;
+        // Portable compression.
+        _ => SoftSm3 "portable";
+    }
+
+    /// SM4: the S-box is AES's inversion between two affine maps, so the
+    /// AES and GFNI instructions compute it.
+    Sm4Tier sm4 "SM4" [x86, arm] {
+        /// Sixteen blocks in 512-bit registers, the S-box as two GF2P8AFFINE.
+        Sm4Gfni512: x86 ["gfni", "avx512f", "avx512bw"] "GFNI (512-bit)" Hardware,
+            implies(Sm4Gfni256);
+        /// Eight blocks in 256-bit registers, the S-box as two GF2P8AFFINE.
+        Sm4Gfni256: x86 ["gfni", "avx2"] "GFNI (256-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, the S-box through VAES's
+        /// AESENCLAST.
+        Sm4VaesAvx2: x86 ["aes", "avx2", "vaes"] "VAES (256-bit)" Hardware,
+            implies(Sm4AesNiAvx2, Sm4AesNi);
+        /// Eight blocks in 256-bit registers, the S-box through AESENCLAST
+        /// on each half.
+        Sm4AesNiAvx2: x86 ["aes", "avx2"] "AES-NI + AVX2" Hardware, implies(Sm4AesNi);
+        /// Four blocks in 128-bit registers, the S-box through AESENCLAST.
+        Sm4AesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
+        /// SM4E and SM4EKEY.
+        ArmSm4: arm ["sm4"] "Armv8 SM4" Hardware;
+        /// Eight blocks in four NEON registers per four, the S-box through
+        /// AESE between TBL lookups.
+        ArmAesSm4: arm ["aes"] "NEON + AES" Hardware;
+        // Bitsliced, through AES's S-box circuit.
+        _ => SoftSm4 "bitsliced";
     }
 
     /// `BLAKE2b`, `BLAKE2s`, and Argon2's compression `G`.
@@ -546,25 +626,45 @@ families!($
         // Portable coefficients.
         _ => SoftNtruPrime "portable";
     }
+
+    /// Scalar multiplication on P-256, P-384, P-521, X25519 and Ed25519.
+    ///
+    /// ECDH, ECDSA signing and key generation on the NIST curves, X25519
+    /// agreement and key generation, and Ed25519 signing, key generation and
+    /// verification: s2n-bignum's assembly, whose machine code is proven
+    /// correct, constant time and memory safe (`platform::asm::s2n`).
+    CurveTier curves "P-256, P-384, P-521, X25519, Ed25519" [x64, a64] {
+        /// MULX and ADCX/ADOX.
+        S2nAdx: x64 ["bmi2", "adx"] "s2n-bignum (BMI2 + ADX)" Extension;
+        S2nArm: a64 ["neon"] "s2n-bignum" Extension;
+        // fiat-crypto's field arithmetic.
+        _ => FiatCurve "fiat-crypto";
+    }
 );
 
 /// The widest x86 vector registers any tier may have written, for
-/// [`crate::platform::registers`] to clear.
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
+/// [`crate::platform::asm::clear_vector_registers`] to clear.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Clone, Copy)]
 pub(crate) enum VectorRegisters {
     Sse,
     Avx,
+    /// AVX-512F without VL (Xeon Phi, or a VM that hides VL).
     Avx512,
+    Avx512Vl,
 }
 
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) fn vector_registers() -> VectorRegisters {
     #[cfg(not(glomar_static_dispatch))]
     let has = detected;
     #[cfg(glomar_static_dispatch)]
     let has = |_: u32| false;
-    if cfg!(target_feature = "avx512f") || has(detect::feature_bit!(x86 "avx512f")) {
+    let f = detect::feature_bit!(x86 "avx512f");
+    let vl = f | detect::feature_bit!(x86 "avx512vl");
+    if cfg!(all(target_feature = "avx512f", target_feature = "avx512vl")) || has(vl) {
+        VectorRegisters::Avx512Vl
+    } else if cfg!(target_feature = "avx512f") || has(f) {
         VectorRegisters::Avx512
     } else if cfg!(target_feature = "avx") || has(detect::feature_bit!(x86 "avx")) {
         VectorRegisters::Avx

@@ -4,11 +4,13 @@
 //!
 //! | Format | Key types |
 //! |---|---|
-//! | PKCS #8 | RSA, ECDSA (P-256, P-384, P-521), Ed25519, Ed448, ML-DSA, SLH-DSA |
+//! | PKCS #8 | RSA, ECDSA (P-256, P-384, P-521, brainpoolP256r1, P384r1, P512r1), SM2, Ed25519, Ed448, ML-DSA, SLH-DSA |
 //! | PKCS #1 | RSA |
-//! | SEC 1 (RFC 5915 `ECPrivateKey`) | ECDSA |
+//! | SEC 1 (RFC 5915 `ECPrivateKey`) | ECDSA, SM2 |
 //!
-//! The key's DER encoding is wiped once parsed.
+//! The key's DER encoding is wiped once parsed. Brainpool keys sign with RFC
+//! 8734's schemes and SM2 keys with RFC 8998's `sm2sig_sm3`, so in TLS 1.3
+//! only.
 
 use std::fmt;
 use std::slice;
@@ -25,9 +27,9 @@ use rustls::pki_types::{
 use rustls::sign::{Signer, SigningKey, public_key_to_spki};
 use rustls::{Error, SignatureAlgorithm, SignatureScheme};
 
-use crate::verify::{alg_id, scheme};
+use crate::verify::{SM2_TLS13_ID, alg_id, scheme};
 
-/// Loads an RSA, ECDSA, `EdDSA`, ML-DSA or SLH-DSA private key, as
+/// Loads an RSA, ECDSA, SM2, `EdDSA`, ML-DSA or SLH-DSA private key, as
 /// [`rustls::crypto::KeyProvider::load_private_key`] does.
 ///
 /// # Errors
@@ -50,11 +52,14 @@ use crate::verify::{alg_id, scheme};
 pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
     let key = match der {
         PrivateKeyDer::Pkcs1(der) => rsa(RsaKeyPair::from_der(der.secret_pkcs1_der()).ok()),
-        PrivateKeyDer::Sec1(der) => ecdsa(der.secret_sec1_der()),
+        PrivateKeyDer::Sec1(der) => {
+            ecdsa(der.secret_sec1_der()).or_else(|| sm2(der.secret_sec1_der()))
+        }
         PrivateKeyDer::Pkcs8(der) => {
             let der = der.secret_pkcs8_der();
             rsa(RsaKeyPair::from_pkcs8(der).ok())
                 .or_else(|| ecdsa(der))
+                .or_else(|| sm2(der))
                 .or_else(|| ed25519(der))
                 .or_else(|| ed448(der))
                 .or_else(|| pqdsa(der))
@@ -62,12 +67,15 @@ pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>
         _ => None,
     };
     let key = key.ok_or_else(|| {
-        Error::General("failed to parse private key as RSA, ECDSA, EdDSA, ML-DSA or SLH-DSA".into())
+        Error::General(
+            "failed to parse private key as RSA, ECDSA, SM2, EdDSA, ML-DSA or SLH-DSA".into(),
+        )
     })?;
     Ok(Arc::new(key))
 }
 
-/// Loads an ECDSA private key on P-256, P-384 or P-521: SEC1 or PKCS #8.
+/// Loads an ECDSA private key on P-256, P-384, P-521 or a Brainpool curve:
+/// SEC1 or PKCS #8.
 ///
 /// # Errors
 ///
@@ -146,44 +154,61 @@ fn rsa(pair: Option<RsaKeyPair>) -> Option<Key> {
     })
 }
 
-/// A bare RFC 5915 `ECPrivateKey`, or one in PKCS #8.
+/// A bare RFC 5915 `ECPrivateKey`, or one in PKCS #8; its curve names the
+/// scheme.
 fn ecdsa(der: &[u8]) -> Option<Key> {
-    ecdsa_on(
-        der,
-        &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-        &[SignatureScheme::ECDSA_NISTP256_SHA256],
-        alg_id::ECDSA_P256,
-    )
-    .or_else(|| {
-        ecdsa_on(
-            der,
-            &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
-            &[SignatureScheme::ECDSA_NISTP384_SHA384],
-            alg_id::ECDSA_P384,
-        )
-    })
-    .or_else(|| {
-        ecdsa_on(
-            der,
-            &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
-            &[SignatureScheme::ECDSA_NISTP521_SHA512],
-            alg_id::ECDSA_P521,
-        )
+    ECDSA.iter().find_map(|(alg, scheme, spki_alg)| {
+        Some(Key {
+            pair: Arc::new(Pair::Ecdsa(
+                EcdsaKeyPair::from_private_key_der(alg, der).ok()?,
+            )),
+            schemes: slice::from_ref(scheme),
+            spki_alg: *spki_alg,
+        })
     })
 }
 
-fn ecdsa_on(
-    der: &[u8],
-    alg: &'static EcdsaSigningAlgorithm,
-    schemes: &'static [SignatureScheme],
-    spki_alg: AlgorithmIdentifier,
-) -> Option<Key> {
+static ECDSA: [(&EcdsaSigningAlgorithm, SignatureScheme, AlgorithmIdentifier); 6] = [
+    (
+        &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        SignatureScheme::ECDSA_NISTP256_SHA256,
+        alg_id::ECDSA_P256,
+    ),
+    (
+        &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
+        SignatureScheme::ECDSA_NISTP384_SHA384,
+        alg_id::ECDSA_P384,
+    ),
+    (
+        &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
+        SignatureScheme::ECDSA_NISTP521_SHA512,
+        alg_id::ECDSA_P521,
+    ),
+    (
+        &signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING,
+        scheme::ECDSA_BRAINPOOLP256R1_SHA256,
+        alg_id::ECDSA_BRAINPOOLP256R1,
+    ),
+    (
+        &signature::ECDSA_BRAINPOOLP384R1_SHA384_ASN1_SIGNING,
+        scheme::ECDSA_BRAINPOOLP384R1_SHA384,
+        alg_id::ECDSA_BRAINPOOLP384R1,
+    ),
+    (
+        &signature::ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING,
+        scheme::ECDSA_BRAINPOOLP512R1_SHA512,
+        alg_id::ECDSA_BRAINPOOLP512R1,
+    ),
+];
+
+/// An SM2 key, SEC 1 or PKCS #8, for `sm2sig_sm3`.
+fn sm2(der: &[u8]) -> Option<Key> {
     Some(Key {
-        pair: Arc::new(Pair::Ecdsa(
-            EcdsaKeyPair::from_private_key_der(alg, der).ok()?,
+        pair: Arc::new(Pair::Sm2(
+            EcdsaKeyPair::from_private_key_der(&signature::SM2_SM3_ASN1_SIGNING, der).ok()?,
         )),
-        schemes,
-        spki_alg,
+        schemes: &[scheme::SM2SIG_SM3],
+        spki_alg: alg_id::SM2,
     })
 }
 
@@ -301,6 +326,7 @@ static PQDSA: [(&PqdsaSigningAlgorithm, SignatureScheme, AlgorithmIdentifier); 1
 enum Pair {
     Rsa(Box<RsaKeyPair>),
     Ecdsa(EcdsaKeyPair),
+    Sm2(EcdsaKeyPair),
     Ed25519(Ed25519KeyPair),
     Ed448(Ed448KeyPair),
     Pqdsa(Box<PqdsaKeyPair>),
@@ -328,7 +354,7 @@ impl SigningKey for Key {
     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
         let key = match &*self.pair {
             Pair::Rsa(pair) => pair.public_key().as_ref(),
-            Pair::Ecdsa(pair) => pair.public_key().as_ref(),
+            Pair::Ecdsa(pair) | Pair::Sm2(pair) => pair.public_key().as_ref(),
             Pair::Ed25519(pair) => pair.public_key().as_ref(),
             Pair::Ed448(pair) => pair.public_key().as_ref(),
             Pair::Pqdsa(pair) => pair.public_key().as_ref(),
@@ -342,8 +368,8 @@ impl SigningKey for Key {
             Pair::Ecdsa(_) => SignatureAlgorithm::ECDSA,
             Pair::Ed25519(_) => SignatureAlgorithm::ED25519,
             Pair::Ed448(_) => SignatureAlgorithm::ED448,
-            // TLS 1.2's signature algorithms predate ML-DSA and SLH-DSA.
-            Pair::Pqdsa(_) => SignatureAlgorithm::Unknown(0),
+            // TLS 1.2's signature algorithms predate these.
+            Pair::Sm2(_) | Pair::Pqdsa(_) => SignatureAlgorithm::Unknown(0),
         }
     }
 }
@@ -375,6 +401,13 @@ impl Signer for KeySigner {
                 .sign(&rng, message)
                 .ok()
                 .map(|sig| sig.as_ref().to_vec()),
+            // RFC 8998 section 3.2.1's identifier, not the certificates' one.
+            Pair::Sm2(pair) => {
+                signature::sm2_digest(pair.public_key().as_ref(), SM2_TLS13_ID, message)
+                    .and_then(|digest| pair.sign_digest(&digest))
+                    .ok()
+                    .map(|sig| sig.as_ref().to_vec())
+            }
             Pair::Ed25519(pair) => Some(pair.sign(message).as_ref().to_vec()),
             Pair::Ed448(pair) => Some(pair.sign(message).as_ref().to_vec()),
             Pair::Pqdsa(pair) => {

@@ -15,8 +15,8 @@ use crate::types::Seipdv1ReadMode;
 enum Decryption {
     /// Not decrypting; reads return the ciphertext.
     None,
-    Cfb(CfbDecryption),
-    Aead(AeadDecryption),
+    Cfb(Box<CfbDecryption>),
+    Aead(Box<AeadDecryption>),
 }
 
 impl std::fmt::Debug for Decryption {
@@ -90,12 +90,12 @@ impl<R: DebugBufRead> SymEncryptedProtectedDataReader<R> {
             (
                 ProtectedDataConfig::Seipd(SymEncryptedProtectedDataConfig::V1),
                 PlainSessionKey::V3_4 { sym_alg, key },
-            ) => Decryption::Cfb(CfbDecryption::new(
+            ) => Decryption::Cfb(Box::new(CfbDecryption::new(
                 *sym_alg,
                 true,
                 seipdv1_read_mode,
                 key.as_ref(),
-            )?),
+            )?)),
             (
                 ProtectedDataConfig::Seipd(SymEncryptedProtectedDataConfig::V1),
                 PlainSessionKey::V5 { .. },
@@ -126,13 +126,13 @@ impl<R: DebugBufRead> SymEncryptedProtectedDataReader<R> {
                     key.len() == sym_alg.key_size(),
                     "Unexpected session key length for {sym_alg:?}"
                 );
-                Decryption::Aead(AeadDecryption::rfc9580(
+                Decryption::Aead(Box::new(AeadDecryption::rfc9580(
                     *sym_alg,
                     *aead,
                     *chunk_size,
                     salt,
                     key.as_ref(),
-                )?)
+                )?))
             }
             (
                 ProtectedDataConfig::GnupgAead(GnupgAeadDataConfig {
@@ -157,13 +157,13 @@ impl<R: DebugBufRead> SymEncryptedProtectedDataReader<R> {
                     key.len() == sym_alg.key_size(),
                     "Unexpected session key length for {sym_alg:?}"
                 );
-                Decryption::Aead(AeadDecryption::gnupg(
+                Decryption::Aead(Box::new(AeadDecryption::gnupg(
                     *sym_alg,
                     *aead,
                     *chunk_size,
                     iv,
                     key.as_ref(),
-                )?)
+                )?))
             }
         };
         Ok(())

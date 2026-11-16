@@ -11,13 +11,14 @@
 An SSH client and server with [russh]'s API, on tokio, backed by [glomar].
 All of the cryptography comes from glomar: key exchange, signatures, packet
 ciphers, MACs and randomness. It interoperates with OpenSSH, and reads and
-writes OpenSSH's key formats.
+writes OpenSSH's key formats. It's pure Rust: no C, no assembly
+but glomar's formally proven curve code, and no build script.
 
 Code written for russh 0.65 ports with a dependency rename, within the limits
 below:
 
 ```toml
-russh = { package = "glomar-ssh", version = "0.3" }
+russh = { package = "glomar-ssh", version = "0.4" }
 ```
 
 The protocol core is a state machine without I/O; the tokio session tasks
@@ -52,13 +53,25 @@ every host key by default. Servers implement `server::Handler` and run with
 
 ## Algorithms
 
+`Preferred::DEFAULT` offers these, in this order:
+
 | Kind | Algorithms |
 |---|---|
 | Key exchange | `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256`, `sntrup761x25519-sha512`, `curve25519-sha256`, `curve448-sha512`, `ecdh-sha2-nistp256/384/521` |
 | Keys | `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, `rsa-sha2-512`, `rsa-sha2-256` |
 | Ciphers | `chacha20-poly1305@openssh.com`, `aes256/128-gcm@openssh.com`, `aes256/192/128-ctr` |
 | MACs | `hmac-sha2-512/256-etm@openssh.com`, `hmac-sha2-512/256`, `hmac-sha1(-etm)` |
-| Compression | `none`; `zlib@openssh.com` and `zlib` with the `zlib` feature |
+| Compression | `none` |
+
+These negotiate only when listed in `Preferred`, for peers that offer nothing
+better (`cipher::ALL_CIPHERS` and `mac::ALL_MAC_ALGORITHMS` have them all):
+
+| Kind | Algorithms |
+|---|---|
+| Keys | `ssh-dss`, verification only |
+| Ciphers | `AEAD_AES_256/128_GCM`; `aes256/192/128-cbc`; Twofish, 3DES, Blowfish, CAST-128 and IDEA in CTR and CBC; `des-cbc` |
+| MACs | `umac-128/64(-etm)@openssh.com`; `hmac-sha1-96`, `hmac-md5(-96)`, `hmac-ripemd160`, each also `-etm@openssh.com` |
+| Compression | `zlib@openssh.com` and `zlib`, with the `zlib` feature |
 
 Strict key exchange (against the Terrapin attack) is used whenever the peer
 offers it. Servers announce `server-sig-algs` (RFC 8308).
@@ -76,29 +89,33 @@ peers never reach the decompressor; it's the only one OpenSSH still offers.
 
 Left out on purpose:
 
-- SHA-1 RSA signatures (`ssh-rsa`), CBC packet ciphers and 3DES. An RSA key
-  with no hash signs with `rsa-sha2-256`, where russh falls back to SHA-1.
-- DSA signing: `ssh-dss` (1024-bit DSA with SHA-1) verifies peers' host and
-  user keys when `Preferred::key` lists `Algorithm::Dsa`, which the defaults
-  don't; DSA private keys are refused.
+- Signing with SHA-1 (`ssh-rsa`) or DSA (`ssh-dss`). An RSA key with no hash
+  signs with `rsa-sha2-256`, where russh falls back to SHA-1. Peers'
+  `ssh-dss` host and user keys verify when `Preferred::key` lists
+  `Algorithm::Dsa`, which the defaults don't; DSA private keys are refused.
 - Compression by default: `Preferred::DEFAULT` offers only `none`, where
   russh's accepts zlib from a peer that asks. The feature is `zlib`, not
   `flate2`, and isn't on by default.
 - The shared secret: `kex_done` always gets `None`.
 - Caller-supplied randomness: `PrivateKey::random` takes only
   `ssh_key::rand_core::OsRng`, standing for glomar's system RNG.
-- Names that would only be ignored: the CBC, 3DES and finite-field DH names,
+- Names that would only be ignored: the finite-field DH key exchange names,
   `client::Config::anonymous`, and `query_extension`'s contents. Code using
   them fails to compile.
 - Types of other crates (ssh-key, ssh-encoding, flate2, pkcs8 and such) in the
   API, and the internals behind them: `client::Msg` and `server::Msg` are
   opaque, and one `ChannelOpenHandle` serves both sides.
+
+Not supported:
+
 - Finite-field Diffie-Hellman and group exchange.
 - OpenSSL's legacy PKCS#5 key encryption (its key derivation is MD5),
   `chacha20-poly1305@openssh.com`-encrypted OpenSSH keys, and PuTTY keys.
 
 Beyond russh: `sntrup761x25519-sha512`, `mlkem768nistp256-sha256`,
-`mlkem1024nistp384-sha384`, `curve448-sha512`, and writing encrypted OpenSSH keys
+`mlkem1024nistp384-sha384`, `curve448-sha512`, UMAC, RFC 5647's
+`AEAD_AES_*_GCM`, the Twofish, Blowfish, CAST-128, IDEA and DES ciphers, the
+truncated, MD5 and RIPEMD-160 MACs, and writing encrypted OpenSSH keys
 (`PrivateKey::to_openssh_encrypted`). Private keys are read in OpenSSH's
 format (encrypted as `ssh-keygen` does), PKCS#8 (plain or PBES2), PKCS#1
 and RFC 5915.
@@ -106,7 +123,9 @@ and RFC 5915.
 ## Testing against OpenSSH
 
 `tests/openssh.rs` runs OpenSSH's `ssh` against our server and our client
-against `sshd -i`, over every key exchange, cipher family and host key type.
+against `sshd -i`, over every key exchange, cipher family and host key type,
+and the legacy ciphers and MACs OpenSSH still builds (CBC, 3DES, UMAC, the
+truncated and MD5 HMACs).
 With `--features zlib`, every other run is compressed (`zlib@openssh.com`).
 It also trades encrypted keys with `ssh-keygen` and PKCS#8 keys with
 `openssl`, and skips what isn't installed. `sshd` is looked up under `$GLOMAR_SSHD_ROOT`
@@ -117,6 +136,12 @@ apt-get download openssh-server libwtmpdb0
 for deb in *.deb; do dpkg -x "$deb" root; done
 GLOMAR_SSHD_ROOT=$PWD/root cargo test -p glomar-ssh --features zlib
 ```
+
+## See also
+
+- [`glomar`](https://crates.io/crates/glomar): the cryptography underneath, with the `ring` and `aws-lc-rs` APIs
+- [`glomar-rustls`](https://crates.io/crates/glomar-rustls): a rustls provider
+- [`glomar-pgp`](https://crates.io/crates/glomar-pgp): OpenPGP with rPGP's API
 
 ## License
 

@@ -1,7 +1,7 @@
-use super::edwards::{D, Point, SQRT_M1, decode_affine};
+use super::edwards::{D, Point, SQRT_M1, decode_affine, encode_affine};
 use super::field::Fe;
 use super::scalar::Scalar;
-use super::{x25519, x25519_base};
+use super::{fiat_x25519, fiat_x25519_base, x25519, x25519_base};
 use crate::platform::dit;
 use crate::test_vectors::{hex_array as hex, wycheproof};
 
@@ -34,7 +34,8 @@ fn curve_constants() {
 /// The hand-written group code against the group laws, on random multiples
 /// of B: `[a]B + [b]B = [a + b]B`, `[a]([b]B) = [ab]B`, `2P = P + P`, and
 /// the variable-time double multiplication against the constant-time base
-/// multiplication, two independent algorithms.
+/// multiplication, two independent algorithms. The dispatched paths
+/// (s2n-bignum's where linked) against fiat's.
 #[test]
 fn group_laws() {
     let eq = |p: Point, q: Point| assert_eq!(p.encode(), q.encode());
@@ -42,17 +43,21 @@ fn group_laws() {
     for _ in 0..16 {
         let (a, b) = (random_scalar(), random_scalar());
         let (pa, pb) = (Point::mul_base(a), Point::mul_base(b));
+        eq(pa, Point::fiat_mul_base(a));
+        assert_eq!(encode_affine(Point::mul_base_affine(a)), pa.encode());
         eq(pa + pb, Point::mul_base(a + b));
-        eq(
-            Point::vartime_mul_double_base(zero, a, &pb),
-            Point::mul_base(a * b),
-        );
-        eq(
-            Point::vartime_mul_double_base(a, b, &pb),
-            Point::mul_base(a + b * b),
-        );
         eq(pa.double(), pa + pa);
         eq(pa + pa.negate(), Point::IDENTITY);
+
+        let qb = decode_affine(&pb.encode()).unwrap();
+        for (x, y, expected) in [(zero, a, a * b), (a, b, a + b * b)] {
+            let double = encode_affine(Point::vartime_mul_double_base(x, y, qb));
+            assert_eq!(double, Point::mul_base(expected).encode());
+            assert_eq!(
+                double,
+                Point::fiat_vartime_mul_double_base(x, y, &pb).encode()
+            );
+        }
     }
 }
 
@@ -125,18 +130,17 @@ fn rfc7748_iterated_million() {
     assert_eq!(iterate(1_000_000), after_1m);
 }
 
-/// Agrees with x25519-dalek, an independent implementation, on random inputs.
+/// Agrees with x25519-dalek, an independent implementation, on random inputs,
+/// on the dispatched path and on fiat-crypto's.
 #[test]
 fn matches_x25519_dalek() {
     for _ in 0..64 {
         let (scalar, u): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
-        assert_eq!(
-            x25519(&scalar, &u, &dit::enable()),
-            x25519_dalek::x25519(scalar, u)
-        );
-        assert_eq!(
-            x25519_base(&scalar, &dit::enable()),
-            x25519_dalek::x25519(scalar, x25519_dalek::X25519_BASEPOINT_BYTES)
-        );
+        let expected = x25519_dalek::x25519(scalar, u);
+        assert_eq!(x25519(&scalar, &u, &dit::enable()), expected);
+        assert_eq!(fiat_x25519(&scalar, &u), expected);
+        let base = x25519_dalek::x25519(scalar, x25519_dalek::X25519_BASEPOINT_BYTES);
+        assert_eq!(x25519_base(&scalar, &dit::enable()), base);
+        assert_eq!(fiat_x25519_base(&scalar), base);
     }
 }

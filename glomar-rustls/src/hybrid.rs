@@ -54,6 +54,14 @@ pub static MLKEM1024X448: &dyn SupportedKxGroup = &Hybrid {
     post_quantum_first: true,
 };
 
+/// SM2's curve with ML-KEM-768 (draft-yang-tls-hybrid-sm2-mlkem).
+pub static CURVESM2MLKEM768: &dyn SupportedKxGroup = &Hybrid {
+    name: NamedGroup::Unknown(0x11ee),
+    classical: &kx::CURVESM2_GROUP,
+    post_quantum: mlkem::MLKEM768,
+    post_quantum_first: false,
+};
+
 /// Shares and secrets are the two components' concatenated in the same
 /// order (draft-ietf-tls-hybrid-design section 3.2); each component checks
 /// its own part.
@@ -208,6 +216,7 @@ mod tests {
             super::SECP256R1MLKEM512,
             super::MLKEM512X25519,
             super::MLKEM1024X448,
+            super::CURVESM2MLKEM768,
         ] {
             let client = group.start()?;
             let share = client.pub_key().to_vec();

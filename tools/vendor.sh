@@ -42,6 +42,8 @@ OPENPGP_PQC_SHA256=3d2b30bdaecaf28bfde85545bd24e661a97f1e7b371a963778d4314a678c9
 OPENPGP_FORWARDING=draft-wussler-openpgp-forwarding-00
 OPENPGP_FORWARDING_SHA256=80504759a88214e6c1ad8f33893fdd1e6508464a7e7e956b542afe952bda98a6
 RPGP_COMMIT=56a40045e1d7516e5ec02244ea2884c92bece45f
+# A PGP 2.6.3i v3 RSA key (passphrase "password"), from RNP's test data.
+RNP_COMMIT=75190f6f16d11b8b804b03565ac577de3566403f
 # The Twofish team's known answers from their AES submission (1998): variable
 # key, variable text and the table test. The Monte Carlo files are left out.
 TWOFISH_KAT_SHA256=b2d05566e5651585a45b06648b4bede3cd0703e05316db2c047f1e2d188875e5
@@ -55,19 +57,43 @@ SKEIN_SHA256=121b73a4d5300b4977d3757064a29ba5e11c0fb01786171b2bc729ef099b89ad
 # parameter set's kat_kem.rsp (the full files are 100 entries, ~10 MB).
 NTRUPRIME=ntruprime-20201007
 NTRUPRIME_SHA256=280e5dad090144446a49cc0e283163b8167a7961f5ccb183817501fcc3b695ce
+# HQC's reference implementation (public domain): the first two entries of
+# each parameter set's PQCkemKAT_32.rsp (100 entries, up to 4 MB).
+HQC_TAG=v5.1.0
+HQC1_KAT_SHA256=c3f6ce304a00685e3aa356ef7cd81dbb35d985a1ff7123610bed9582e3638c1e
+HQC3_KAT_SHA256=7dcb2b670d1e108c0d7dc0c88b466c63c121de5ac4f96fd2e868c7040065a4ff
+HQC5_KAT_SHA256=e5066df4ec3dbe012d60a4a66ce5e0c2f1996d11af8a8eb66333f15b51095edb
 # Elligator 2 map and inverse vectors, from Monocypher's test suite.
 MONOCYPHER_COMMIT=ee7f34bee15e8fd29846f81d46debfaf7899827e
 # The BLAKE2 team's known answers; only BLAKE2b's and BLAKE2s's are kept.
 BLAKE2_COMMIT=ed1974ea83433eba7b2d95c5dcd9ac33cb847913
+# The Ascon team's known answers (ascon-c, CC0) for Ascon-AEAD128 and
+# Ascon-Hash256 as SP 800-232 specifies them.
+ASCON_C_COMMIT=446347f21b209f3921c65ece70027c366cbe1693
 # SHA-1 collision detection: tools/sha1dc-gen.py turns lib/ubc_check.c into
 # Rust, and the first 320 bytes of SHAttered's PDFs (its colliding blocks)
 # are the test vectors.
 SHA1DC_COMMIT=a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988
+# s2n-bignum's scalar multiplications for x86-64 and AArch64: the machine
+# code its HOL Light proofs are about, taken from each proof by
+# tools/s2n-asm.py, which refuses a function without a constant-time and
+# memory-safety theorem in the form the binding relies on. Each is
+# <arch>/<directory>/<function>: X25519's AArch64 proofs are of its byte
+# forms. The `.S` is read for a constant table only, which the proof takes
+# from the object assembled from it.
+S2N_COMMIT=421518da1a826fff2e412254ae2be79ab61ac1cc
+S2N_FUNCTIONS=(
+    {x86,arm}/p256/p256_montjscalarmul {x86,arm}/p384/p384_montjscalarmul {x86,arm}/p521/p521_jscalarmul
+    x86/curve25519/curve25519_x25519 arm/curve25519/curve25519_x25519_byte
+    x86/curve25519/curve25519_x25519base arm/curve25519/curve25519_x25519base_byte
+    {x86,arm}/curve25519/edwards25519_scalarmulbase {x86,arm}/curve25519/edwards25519_scalarmuldouble
+)
 
 FIAT_FILES=(
     curve25519_64 curve25519_scalar_64 p448_solinas_64
     p256_64 p256_scalar_64 p384_64 p384_scalar_64 p521_64
     secp256k1_montgomery_64 secp256k1_montgomery_scalar_64 poly1305_64
+    sm2_64 sm2_scalar_64
 )
 FIAT_RUN=39253469796
 FIAT_GENERATOR_SHA256=ae8f0329f551f56bcbb3f765e2f2c5a00a9f91ed493fd29bf94d5e4c1407d825
@@ -87,6 +113,14 @@ FIAT_GENERATED=(
     "brainpool_p384r1_scalar_64 brainpool_p384r1_scalar 64 21659270770119316173069236842332604979796116387017648600075645274821611501358515537962695117368903252229601718723941"
     "brainpool_p512r1_64 brainpool_p512r1 64 8948962207650232551656602815159153422162609644098354511344597187200057010413552439917934304191956942765446530386427345937963894309923928536070534607816947"
     "brainpool_p512r1_scalar_64 brainpool_p512r1_scalar 64 8948962207650232551656602815159153422162609644098354511344597187200057010413418528378981730643524959857451398370029280583094215613882043973354392115544169"
+)
+# UMAC's primes (RFC 4418 §5.3, §5.4), with only what src/umac/field.rs uses:
+# fiat can't synthesize sub or opp for a one-word modulus.
+FIAT_UMAC_OPS="mul add to_montgomery"
+FIAT_UMAC=(
+    "umac_p36_64 umac_p36 64 '2^36 - 5'"
+    "umac_p64_64 umac_p64 64 '2^64 - 59'"
+    "umac_p128_64 umac_p128 64 '2^128 - 159'"
 )
 FIAT_LICENSES=(COPYRIGHT AUTHORS LICENSE-MIT LICENSE-APACHE LICENSE-BSD-1)
 WYCHEPROOF_FILES=(
@@ -133,8 +167,10 @@ ACVP_DIRS=(
     SHAKE-128-1.0 SHAKE-256-1.0 cSHAKE-128-1.0 cSHAKE-256-1.0 KMAC-128-1.0 KMAC-256-1.0
     EDDSA-KeyGen-1.0 EDDSA-SigGen-1.0 EDDSA-SigVer-1.0
     ACVP-AES-ECB-1.0 ACVP-AES-CBC-1.0 ACVP-AES-CFB128-1.0 ACVP-AES-CTR-1.0 ACVP-AES-XTS-2.0
-    ACVP-AES-GCM-1.0 ACVP-AES-GCM-SIV-1.0 ACVP-AES-CCM-1.0 CMAC-AES-1.0 ACVP-AES-KW-1.0
-    ACVP-AES-KWP-1.0 ACVP-AES-GMAC-1.0
+    ACVP-AES-GCM-1.0 ACVP-AES-GCM-SIV-1.0 ACVP-AES-CCM-1.0 CMAC-AES-1.0 CMAC-TDES-1.0
+    ACVP-AES-KW-1.0 ACVP-AES-KWP-1.0 ACVP-AES-GMAC-1.0
+    ACVP-TDES-ECB-1.0 ACVP-TDES-CBC-1.0 ACVP-TDES-CFB64-1.0 ACVP-TDES-CFB8-1.0
+    ACVP-TDES-CFB1-1.0 ACVP-TDES-OFB-1.0 ACVP-TDES-CTR-1.0
     RSA-SigVer-FIPS186-5 RSA-SigGen-FIPS186-5 RSA-SignaturePrimitive-2.0
     RSA-DecryptionPrimitive-Sp800-56Br2
     HMAC-SHA-1-2.0 HMAC-SHA2-224-2.0 HMAC-SHA2-256-2.0 HMAC-SHA2-384-2.0 HMAC-SHA2-512-2.0
@@ -144,6 +180,7 @@ ACVP_DIRS=(
     ML-KEM-keyGen-FIPS203 ML-KEM-encapDecap-FIPS203
     ML-DSA-keyGen-FIPS204 ML-DSA-sigGen-FIPS204 ML-DSA-sigVer-FIPS204
     SLH-DSA-keyGen-FIPS205 SLH-DSA-sigGen-FIPS205 SLH-DSA-sigVer-FIPS205
+    Ascon-AEAD128-SP800-232 Ascon-Hash256-SP800-232 Ascon-XOF128-SP800-232 Ascon-CXOF128-SP800-232
 )
 
 work="$(mktemp -d)"
@@ -161,7 +198,7 @@ fetch() {
 }
 
 out="$work/out"
-mkdir -p "$out"/vendor/{fiat-crypto,sha1dc} "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq,blake2,sha1dc}
+mkdir -p "$out"/vendor/{fiat-crypto,sha1dc,s2n-bignum/x86_64,s2n-bignum/aarch64} "$out"/vectors/{wycheproof,acvp,cfrg-hpke,hpke-pq,blake2,sha1dc}
 
 : "${FIAT_GENERATOR:?set it to standalone-sid.zip from https://github.com/mit-plv/fiat-crypto/actions/runs/$FIAT_RUN}"
 echo "$FIAT_GENERATOR_SHA256  $FIAT_GENERATOR" | sha256sum --quiet -c
@@ -199,10 +236,9 @@ for f in "${FIAT_FILES[@]}"; do
     fi
 done
 mkdir "$work/generated"
-for entry in "${FIAT_GENERATED[@]}"; do
+for entry in "${FIAT_GENERATED[@]/%/ $FIAT_MONTGOMERY_OPS}" "${FIAT_UMAC[@]/%/ $FIAT_UMAC_OPS}"; do
     f=${entry%% *}
-    fiat_gen word-by-word-montgomery "--lang Rust --inline ${entry#* } $FIAT_MONTGOMERY_OPS" \
-        "$work/generated/$f.rs"
+    fiat_gen word-by-word-montgomery "--lang Rust --inline ${entry#* }" "$work/generated/$f.rs"
     (cd "$work" && sha256sum "generated/$f.rs") >>"$out/vendor/UPSTREAM.sha256"
     adapt "$work/generated/$f.rs" "$out/vendor/fiat-crypto/$f.rs"
 done
@@ -219,6 +255,27 @@ for i in 1 2; do
     head -c 320 "$work/src/sha1dc/test/shattered-$i.pdf" >"$out/vectors/sha1dc/shattered-$i.prefix"
 done
 cp "$work/src/sha1dc/LICENSE.txt" "$out/vectors/sha1dc/"
+
+declare -A s2n_dirs=([x86]=x86_64 [arm]=aarch64)
+fetch awslabs/s2n-bignum "$S2N_COMMIT" s2n /LICENSE /NOTICE /non_ct_functions.txt \
+    $(for f in "${S2N_FUNCTIONS[@]}"; do echo "/${f%%/*}/proofs/${f##*/}.ml /$f.S"; done)
+for f in "${S2N_FUNCTIONS[@]}"; do
+    arch=${f%%/*} name=${f##*/}
+    if rg -q "^${f#*/}o:" "$work/src/s2n/non_ct_functions.txt"; then
+        echo "vendor: s2n-bignum lists ${f#*/} as not constant time" >&2
+        exit 1
+    fi
+    proof="$arch/proofs/$name.ml"
+    (cd "$work/src/s2n" && sha256sum "$proof") >>"$out/vendor/UPSTREAM.sha256"
+    vendored="$out/vendor/s2n-bignum/${s2n_dirs[$arch]}/$name"
+    header="s2n-bignum $proof at $S2N_COMMIT, by tools/s2n-asm.py"
+    python3 -I tools/s2n-asm.py "$arch" "$work/src/s2n/$proof" "$work/src/s2n/$f.S" "$name" "$vendored" \
+        "$header"
+    if [[ -e $vendored.table ]]; then
+        (cd "$work/src/s2n" && sha256sum "$f.S") >>"$out/vendor/UPSTREAM.sha256"
+    fi
+done
+cp "$work/src/s2n"/{LICENSE,NOTICE} "$out/vendor/s2n-bignum/"
 
 fetch C2SP/wycheproof "$WYCHEPROOF_COMMIT" wycheproof \
     $(printf "/testvectors_v1/%s.json " "${WYCHEPROOF_FILES[@]}") '/LICENSE'
@@ -318,6 +375,21 @@ https://ntruprime.cr.yp.to/nist/$NTRUPRIME.tar.gz (KAT/kem/*/kat_kem.rsp),
 cut to their first two entries.
 EOF
 
+mkdir -p "$out/vectors/hqc"
+for level in 1 3 5; do
+    kat="$work/hqc-$level.rsp"
+    sha256="HQC${level}_KAT_SHA256"
+    curl -sfL --proto '=https' -o "$kat" \
+        "https://gitlab.com/pqc-hqc/hqc/-/raw/$HQC_TAG/kats/ref/hqc-$level/PQCkemKAT_32.rsp"
+    echo "${!sha256}  $kat" | sha256sum --quiet -c
+    awk '/^count = 2$/ { exit } { print }' "$kat" >"$out/vectors/hqc/hqc-$level.rsp"
+done
+cat >"$out/vectors/hqc/NOTICE.md" <<EOF
+From the HQC team's reference implementation, released into the public domain,
+https://gitlab.com/pqc-hqc/hqc/-/tree/$HQC_TAG/kats/ref (hqc-*/PQCkemKAT_32.rsp),
+cut to their first two entries.
+EOF
+
 mkdir -p "$out/vectors/openpgp"
 # openpgp <document> <sha256> <url> <first line> <line after> <page break regex>
 openpgp() {
@@ -342,6 +414,10 @@ openpgp "$OPENPGP_FORWARDING" "$OPENPGP_FORWARDING_SHA256" \
 fetch rpgp/rpgp "$RPGP_COMMIT" rpgp /tests/rfc9580 /LICENSE-MIT /LICENSE-APACHE
 mkdir -p "$out/vectors/rpgp"
 cp -r "$work/src/rpgp/tests/rfc9580" "$work/src/rpgp"/LICENSE-{MIT,APACHE} "$out/vectors/rpgp/"
+fetch rnpgp/rnp "$RNP_COMMIT" rnp /src/tests/data/keyrings/4 /LICENSE.md
+mkdir -p "$out/vectors/rnp"
+cp "$work/src/rnp"/{src/tests/data/keyrings/4/rsav3-s.asc,src/tests/data/keyrings/4/info.txt,LICENSE.md} \
+    "$out/vectors/rnp/"
 
 fetch LoupVaillant/Monocypher "$MONOCYPHER_COMMIT" monocypher \
     /tests/gen/vectors/elligator_dir /tests/gen/vectors/elligator_inv /LICENCE.md
@@ -357,6 +433,16 @@ with open(sys.argv[2], "w") as f:
     json.dump([k for k in kats if k["hash"] in ("blake2b", "blake2s")], f, indent=1)
     f.write("\n")' "$work/src/blake2/testvectors/blake2-kat.json" "$out/vectors/blake2/blake2-kat.json"
 cp "$work/src/blake2/COPYING" "$out/vectors/blake2/"
+
+fetch ascon/ascon-c "$ASCON_C_COMMIT" ascon \
+    /crypto_aead/asconaead128/LWC_AEAD_KAT_128_128.txt \
+    /crypto_hash/asconhash256/LWC_HASH_KAT_128_256.txt \
+    /crypto_hash/asconxof128/LWC_XOF_KAT_128_512.txt \
+    /crypto_cxof/asconcxof128/LWC_CXOF_KAT_128_512.txt /LICENSE
+mkdir -p "$out/vectors/ascon"
+cp "$work/src/ascon"/{crypto_aead/asconaead128/LWC_AEAD_KAT_128_128.txt,crypto_hash/asconhash256/LWC_HASH_KAT_128_256.txt} \
+    "$work/src/ascon"/{crypto_hash/asconxof128/LWC_XOF_KAT_128_512.txt,crypto_cxof/asconcxof128/LWC_CXOF_KAT_128_512.txt,LICENSE} \
+    "$out/vectors/ascon/"
 
 # The NIST software notice asks to be kept intact with every copy.
 sed -n '/^## License/,/^## Contributions/p' "$work/src/acvp/README.md" | sed '$d' \

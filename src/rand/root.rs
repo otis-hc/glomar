@@ -100,7 +100,7 @@ fn machine(stack: usize) -> [u8; MACHINE_LEN] {
 
 /// CPUID leaf 1's signature and initial APIC ID (`EAX`, `EBX`), and the
 /// brand string (leaves `0x8000_0002` to `0x8000_0004`) where reported.
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri)))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn cpu_id(out: &mut [u8]) {
     use crate::platform::simd::arch::__cpuid;
 
@@ -120,5 +120,5 @@ fn cpu_id(out: &mut [u8]) {
     }
 }
 
-#[cfg(not(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri))))]
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 const fn cpu_id(_: &mut [u8]) {}

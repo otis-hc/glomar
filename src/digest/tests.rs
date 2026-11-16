@@ -196,8 +196,7 @@ fn matches_rustcrypto_incrementally() {
     use ::sha2::Digest as _;
     use ::shake::digest::{ExtendableOutput, Update, XofReader as _};
 
-    // Miri interprets every step: a few runs still cross every block boundary.
-    for _ in 0..if cfg!(miri) { 3 } else { 64 } {
+    for _ in 0..64 {
         let len = rand::random_range(0..600);
         let msg: Vec<u8> = (0..len).map(|_| rand::random()).collect();
         let cut = rand::random_range(0..=len);
@@ -437,48 +436,5 @@ fn lengths_match_ring_and_digests_import() {
         let imported = Digest::import_less_safe(computed.as_ref(), ours).unwrap();
         assert_eq!(imported.as_ref(), computed.as_ref());
         assert!(Digest::import_less_safe(&computed.as_ref()[1..], ours).is_err());
-    }
-}
-
-/// Every byte of a hash state is initialised, so a move carries no stale
-/// stack into it. Only Miri can tell: reading an uninitialised byte is UB
-/// there.
-#[test]
-fn states_have_no_uninit_bytes() {
-    fn read_all<T>(value: &T) {
-        let base = core::ptr::from_ref(value).cast::<u8>();
-        for i in 0..size_of::<T>() {
-            #[allow(unsafe_code, reason = "reads padding and tails too")]
-            // SAFETY: `i < size_of::<T>()`, so the byte lies within `value`.
-            core::hint::black_box(unsafe { base.wrapping_add(i).read() });
-        }
-    }
-
-    let msg: Vec<u8> = (0..rand::random_range(0..300))
-        .map(|_| rand::random())
-        .collect();
-    for algorithm in [
-        &SHA1_FOR_LEGACY_USE_ONLY,
-        &SHA224,
-        &SHA256,
-        &SHA384,
-        &SHA512,
-        &SHA512_224,
-        &SHA512_256,
-        &SHA3_224,
-        &SHA3_256,
-        &SHA3_384,
-        &SHA3_512,
-        &KECCAK224,
-        &KECCAK256,
-        &KECCAK384,
-        &KECCAK512,
-    ] {
-        let mut ctx = Context::new(algorithm);
-        ctx.update(&msg);
-        read_all(&ctx.clone());
-    }
-    for algorithm in [&crate::kmac::KMAC128, &crate::kmac::KMAC256] {
-        read_all(&crate::kmac::Key::new(algorithm, &msg, b""));
     }
 }

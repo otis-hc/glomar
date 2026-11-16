@@ -25,7 +25,7 @@
 //! # Example
 //!
 //! ```
-//! use glomar::{agreement, elligator2};
+//! use glomar::{agreement, hazmat::elligator2};
 //!
 //! let alice = elligator2::KeyPair::generate()?;
 //! // Alice sends `alice.representative`; Bob recovers her key from it.

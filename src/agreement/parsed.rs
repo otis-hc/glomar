@@ -6,6 +6,7 @@ use crate::error::KeyRejected;
 use crate::pkcs8;
 use crate::platform::hex::Hex;
 use crate::weierstrass::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
+use crate::weierstrass::sm2::Sm2;
 use crate::weierstrass::{
     Affine, Curve, MAX_POINT_LEN, p256::P256, p384::P384, p521::P521, point_len,
     secp256k1::Secp256k1,
@@ -104,6 +105,7 @@ impl ParsedPublicKey {
             Id::BrainpoolP256R1 => uncompressed::<BrainpoolP256R1>(key, out),
             Id::BrainpoolP384R1 => uncompressed::<BrainpoolP384R1>(key, out),
             Id::BrainpoolP512R1 => uncompressed::<BrainpoolP512R1>(key, out),
+            Id::Sm2 => uncompressed::<Sm2>(key, out),
         }
         .ok_or_else(bad)?;
         Ok(parsed)

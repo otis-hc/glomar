@@ -1,4 +1,4 @@
-//! Keccak-f[1600] on four states in AVX2 registers and eight in AVX-512
+//! Keccak-f\[1600\] on four states in AVX2 registers and eight in AVX-512
 //! ones, a state per 64-bit lane (Intel Intrinsics Guide). The lane
 //! operations are plain shifts, AND-NOT and XOR; LLVM fuses them into
 //! VPROLQ and VPTERNLOGQ where AVX-512 has them. The one-state permutation

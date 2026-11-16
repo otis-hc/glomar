@@ -89,6 +89,41 @@ pub(crate) fn pow<F: Field>(x: &F, e: &[u64]) -> F {
     acc.unwrap_or(F::ONE)
 }
 
+/// `x^(2^k) y`: one step of an addition chain.
+pub(crate) fn square_mul<F: Field>(x: &F, k: u32, y: &F) -> F {
+    (0..k).fold(*x, |x, _| x.square()).mul(y)
+}
+
+/// The width-`w` NAF of the scalar whose bit `i` is `bit(i)` (zero past its
+/// end), little-endian: each digit zero or odd in `(-2^(w-1), 2^(w-1))`, and
+/// any nonzero one followed by `w - 1` zeros. `N` must exceed the bit length;
+/// `2 <= w <= 7`. Variable time.
+pub(crate) fn wnaf<const N: usize>(w: u32, bit: impl Fn(u32) -> u8) -> [i8; N] {
+    let (half, full) = (1u8 << (w.wrapping_sub(1) & 7), 1u8 << (w & 7));
+    let mut naf = [0; N];
+    let (mut i, mut carry) = (0u32, 0);
+    while let Some(slot) = naf.get_mut(usize::try_from(i).unwrap_or(usize::MAX)) {
+        let bits = (0..w)
+            .rev()
+            .fold(0u8, |window, j| (window << 1) | bit(i.wrapping_add(j)));
+        let window = bits.wrapping_add(carry);
+        if window & 1 == 0 {
+            i = i.wrapping_add(1);
+            continue;
+        }
+        carry = u8::from(window > half);
+        *slot = i8::try_from(window).map_or(0, |d| {
+            if window < half {
+                d
+            } else {
+                d.wrapping_sub_unsigned(full)
+            }
+        });
+        i = i.wrapping_add(w);
+    }
+    naf
+}
+
 /// Big-endian bytes, at most `8 * W` of them, as little-endian words.
 ///
 /// Splits eight bytes at a time off the end: `rchunks` divides the length
@@ -210,9 +245,22 @@ pub(crate) const fn reversed<const N: usize>(bytes: &[u8; N]) -> [u8; N] {
 /// A [`Field`] (and, with `scalar`, a [`Scalar`]) named `$name` on fiat's
 /// word-by-word Montgomery arithmetic, for `W` words and `$len`-byte
 /// encodings. Expects fiat's functions and types in scope under the short
-/// names `use`d by its callers.
+/// names `use`d by its callers. Inverts by [`pow`] unless given an
+/// `invert = f` for `f(&$name) -> $name`.
 macro_rules! montgomery {
+    ($name:ident, $words:literal, $len:literal, invert = $invert:path) => {
+        montgomery!(@field $name, $words, $len; ; $invert);
+    };
     ($name:ident, $words:literal, $len:literal $(, $scalar:ident)?) => {
+        montgomery!(@field $name, $words, $len; $($scalar)?;);
+    };
+    (@invert $x:expr) => {
+        $crate::field::pow($x, &$crate::field::minus_two(&Self::MODULUS))
+    };
+    (@invert $x:expr, $invert:path) => {
+        $invert($x)
+    };
+    (@field $name:ident, $words:literal, $len:literal; $($scalar:ident)?; $($invert:path)?) => {
         #[derive(Clone, Copy)]
         pub(crate) struct $name(Montgomery);
 
@@ -237,6 +285,18 @@ macro_rules! montgomery {
                 Self(out)
             }
 
+            /// The Montgomery form, as s2n-bignum takes it.
+            #[allow(dead_code, reason = "s2n-bignum's operands, on the targets it links on")]
+            pub(crate) const fn to_montgomery_words(self) -> [u64; $words] {
+                self.0.0
+            }
+
+            /// [`Self::to_montgomery_words`]'s inverse; `words` must be below `m`.
+            #[allow(dead_code, reason = "s2n-bignum's results, on the targets it links on")]
+            pub(crate) const fn from_montgomery_words(words: [u64; $words]) -> Self {
+                Self(Montgomery(words))
+            }
+
             /// `words` must be below `m`.
             fn from_words(mut words: [u64; $words]) -> Self {
                 let mut out = Montgomery([0; $words]);
@@ -255,24 +315,28 @@ macro_rules! montgomery {
             };
             const LEN: usize = $len;
 
+            #[inline(always)]
             fn add(&self, rhs: &Self) -> Self {
                 let mut out = Montgomery([0; $words]);
                 add(&mut out, &self.0, &rhs.0);
                 Self(out)
             }
 
+            #[inline(always)]
             fn sub(&self, rhs: &Self) -> Self {
                 let mut out = Montgomery([0; $words]);
                 sub(&mut out, &self.0, &rhs.0);
                 Self(out)
             }
 
+            #[inline(always)]
             fn mul(&self, rhs: &Self) -> Self {
                 let mut out = Montgomery([0; $words]);
                 mul(&mut out, &self.0, &rhs.0);
                 Self(out)
             }
 
+            #[inline(always)]
             fn square(&self) -> Self {
                 let mut out = Montgomery([0; $words]);
                 square(&mut out, &self.0);
@@ -315,7 +379,7 @@ macro_rules! montgomery {
             }
 
             fn invert(&self) -> Self {
-                $crate::field::pow(self, &$crate::field::minus_two(&Self::MODULUS))
+                montgomery!(@invert self $(, $invert)?)
             }
         }
 

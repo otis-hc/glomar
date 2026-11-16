@@ -1,4 +1,5 @@
-//! NIST P-256 ECDH and ECDSA against ring, aws-lc-rs and `RustCrypto`'s `p256`.
+//! NIST P-256 ECDH and ECDSA against ring, aws-lc-rs, `RustCrypto`'s `p256`
+//! and verified-garbage.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,6 +16,36 @@ mod weierstrass;
 
 use common::{group, random, should_run};
 use criterion::{Criterion, criterion_group, criterion_main};
+
+/// verified-garbage takes private keys only as bytes, so ephemeral keys come
+/// from `rand`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn vg(group: &mut common::Group<'_>, msg: &[u8]) {
+    use std::hint::black_box;
+    use verified_garbage::ec::{P256, PrivateKey};
+    use verified_garbage::hashes::sha256::Sha256;
+
+    let peer = PrivateKey::<P256>::from_bytes(&random())
+        .public_key()
+        .unwrap();
+    group.bench_function("ECDH/VerifiedGarbage", |b| {
+        b.iter(|| {
+            let key = PrivateKey::<P256>::from_bytes(&random());
+            (key.public_key().unwrap(), key.exchange(&peer).unwrap())
+        });
+    });
+
+    let key = PrivateKey::<P256>::from_bytes(&random());
+    let public = key.public_key().unwrap();
+    let sig = key.sign::<Sha256>(msg).unwrap();
+    public.verify::<Sha256>(msg, &sig).unwrap();
+    group.bench_function("ECDSA-Sign/VerifiedGarbage", |b| {
+        b.iter(|| key.sign::<Sha256>(black_box(msg)));
+    });
+    group.bench_function("ECDSA-Verify/VerifiedGarbage", |b| {
+        b.iter(|| public.verify::<Sha256>(black_box(msg), &sig));
+    });
+}
 
 fn bench(c: &mut Criterion) {
     let mut group = group(c, "P-256");
@@ -56,6 +87,10 @@ fn bench(c: &mut Criterion) {
     }
     if should_run("rustcrypto") {
         rustcrypto!(group, p256, msg);
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if should_run("verified-garbage") {
+        vg(&mut group, &msg);
     }
 
     group.finish();

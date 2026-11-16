@@ -57,8 +57,9 @@ use crate::weierstrass::MAX_POINT_LEN;
 use crate::{digest, field};
 use core::fmt;
 
-const MAX_PUBLIC_KEY_LEN: usize = crate::kem::MAX_EK_LEN;
-const MAX_ENC_LEN: usize = crate::kem::MAX_CT_LEN;
+/// HPKE's KEMs' largest, not every KEM's: HQC's are far larger.
+const MAX_PUBLIC_KEY_LEN: usize = Kem::max_lens().0;
+const MAX_ENC_LEN: usize = Kem::max_lens().1;
 /// A P-521 scalar; ML-KEM's seed is 64 bytes, the hybrids' 32.
 const MAX_PRIVATE_KEY_LEN: usize = field::MAX_LEN;
 /// `Nh`, and DHKEM's `Nsecret`.
@@ -451,8 +452,9 @@ impl RecipientContext {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if authentication fails (`in_out` is then zeroed),
-    /// for an export-only suite, or once the sequence numbers are spent.
+    /// [`Unspecified`] if authentication fails (`in_out` but the tag is then
+    /// zeroed), for an export-only suite, or once the sequence numbers are
+    /// spent.
     pub fn open_in_place<'in_out>(
         &mut self,
         aad: &[u8],

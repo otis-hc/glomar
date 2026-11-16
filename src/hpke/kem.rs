@@ -2,11 +2,12 @@
 //! (draft-ietf-hpke-pq-05 §3, §4), which are glomar's KEMs as they are.
 
 use super::key_schedule::{into_prk, labeled_expand, labeled_extract};
-use super::{Bytes, EncapsulatedKey, Kem, MAX_NH, PrivateKey, PublicKey};
+use super::{Bytes, EncapsulatedKey, Kem, MAX_ENC_LEN, MAX_NH, PrivateKey, PublicKey};
 use crate::agreement::{self, ParsedPublicKeyFormat};
 use crate::error::Unspecified;
 use crate::hkdf::{self, KeyType as _};
 use crate::kem::{self as pq, Ciphertext, DecapsulationKey, EncapsulationKey};
+use crate::weierstrass::MAX_POINT_LEN;
 
 /// The KEM's shared secret: `Nsecret` bytes.
 pub(super) type SharedSecret = Bytes<MAX_NH>;
@@ -20,6 +21,24 @@ enum Scheme {
 }
 
 impl Kem {
+    /// The largest public key and `enc`.
+    pub(super) const fn max_lens() -> (usize, usize) {
+        let (mut ek, mut ct) = (MAX_POINT_LEN, MAX_POINT_LEN);
+        let mut rest: &[Self] = &Self::ALL;
+        while let [kem, more @ ..] = rest {
+            if let Scheme::Pq(alg) = kem.scheme() {
+                if alg.ek_len() > ek {
+                    ek = alg.ek_len();
+                }
+                if alg.ct_len() > ct {
+                    ct = alg.ct_len();
+                }
+            }
+            rest = more;
+        }
+        (ek, ct)
+    }
+
     const fn scheme(self) -> Scheme {
         let (alg, kdf) = match self {
             Self::DhKemP256 => (&agreement::ECDH_P256, hkdf::HKDF_SHA256),
@@ -63,10 +82,12 @@ impl Kem {
         match self.scheme() {
             Scheme::Dh(kem) => kem.encap(recipient),
             Scheme::Pq(alg) => {
-                let (enc, shared_secret) = EncapsulationKey::new(alg, recipient)?.encapsulate()?;
+                let mut enc = [0; MAX_ENC_LEN];
+                let enc = enc.get_mut(..alg.ct_len()).ok_or(Unspecified)?;
+                let shared_secret = EncapsulationKey::new(alg, recipient)?.encapsulate_to(enc)?;
                 Ok((
                     Bytes::from_slice(shared_secret.as_ref())?,
-                    EncapsulatedKey(Bytes::from_slice(enc.as_ref())?),
+                    EncapsulatedKey(Bytes::from_slice(enc)?),
                 ))
             }
         }

@@ -10,7 +10,7 @@ use super::{Block, MAX_ROUNDS};
 use crate::platform::zeroize::overwrite;
 
 /// One bit plane per bit of a byte.
-pub(super) type Planes = [u64; 8];
+pub(crate) type Planes = [u64; 8];
 
 /// One block's lane of a plane.
 type Lane = u16;
@@ -121,6 +121,20 @@ fn decrypt4(keys: &RoundKeys, rounds: usize, blocks: &mut [Block; 4]) {
     *blocks = unpack(state);
 }
 
+/// `AESRound(blocks[i], keys[i])` for each `i` (`SubBytes`, `ShiftRows`,
+/// `MixColumns`, `AddRoundKey`), as AEGIS uses it.
+pub(super) fn round4(blocks: &mut [Block; 4], keys: &[Block; 4]) {
+    let mut state = pack(blocks);
+    sub_bytes(&mut state);
+    state = state.map(shift_rows);
+    mix_columns(&mut state);
+    for (s, k) in state.iter_mut().zip(pack(keys)) {
+        *s ^= k;
+    }
+    *blocks = unpack(state);
+    overwrite(&mut state, [0; 8]);
+}
+
 fn add_round_key(state: &mut Planes, key: &[Lane; 8]) {
     for (s, &k) in state.iter_mut().zip(key) {
         *s ^= u64::from(k).wrapping_mul(0x0001_0001_0001_0001);
@@ -223,7 +237,7 @@ const fn inv_sub_bytes(state: &mut Planes) {
 /// The AES S-box as Boyar and Peralta's 113-gate circuit ("A depth-16
 /// circuit for the AES S-box", 2011), in its three layers. `x0` is the most
 /// significant bit; names follow the paper.
-pub(super) const fn sub_bytes(state: &mut Planes) {
+pub(crate) const fn sub_bytes(state: &mut Planes) {
     *state = bottom_layer(middle_layer(top_layer(*state)));
 }
 
@@ -455,7 +469,7 @@ const fn transpose8(mut x: u64) -> u64 {
 /// Word `j` holds bytes `8j..8j + 8`, so bit `8k + i` of word `j` is bit `i`
 /// of byte `8j + k`. Swapping `j` with `i` puts it at bit `8k + j` of plane
 /// `i`; transposing each plane moves it to bit `8j + k`.
-fn pack(blocks: &[Block; 4]) -> Planes {
+pub(crate) fn pack(blocks: &[Block; 4]) -> Planes {
     let mut planes = [0; 8];
     for (plane, bytes) in planes
         .iter_mut()
@@ -468,7 +482,7 @@ fn pack(blocks: &[Block; 4]) -> Planes {
 }
 
 /// The inverse of [`pack`]: both steps are involutions.
-fn unpack(planes: Planes) -> [Block; 4] {
+pub(crate) fn unpack(planes: Planes) -> [Block; 4] {
     let mut words = planes.map(transpose8);
     swap_word_bits(&mut words);
     let mut blocks = [[0; 16]; 4];

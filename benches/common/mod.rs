@@ -18,7 +18,8 @@ pub(crate) type Group<'a> = BenchmarkGroup<'a, WallTime>;
 pub(crate) const SIZES: [usize; 4] = [64, 1024, 16 * 1024, 1024 * 1024];
 
 /// Whether `BENCH_TARGET` (comma-separated, default `glomar`) selects
-/// `provider`: `glomar`, `ring`, `aws-lc`, `rustcrypto`, `dalek` or `all`.
+/// `provider`: `glomar`, `ring`, `aws-lc`, `rustcrypto`, `dalek`, `aegis`,
+/// `verified-garbage` or `all`.
 /// A provider without the algorithm, or not built for this target, is
 /// skipped regardless.
 pub(crate) fn should_run(provider: &str) -> bool {

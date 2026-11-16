@@ -1,5 +1,6 @@
-//! ECDH (RFC 9580 §11.5, RFC 6637) on Curve25519, the NIST curves and
-//! Brainpool's: One-Pass Diffie-Hellman, the OpenPGP KDF and AES key wrap.
+//! ECDH (RFC 9580 §11.5, RFC 6637) on Curve25519, the NIST curves,
+//! Brainpool's, and GnuPG's secp256k1 and X448: One-Pass Diffie-Hellman, the
+//! OpenPGP KDF and AES key wrap.
 
 use std::io::Write;
 
@@ -13,9 +14,11 @@ use crate::crypto::ecc_curve::ECCCurve;
 use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::public_key::PublicKeyAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
+use crate::crypto::x448;
 use crate::errors::Result;
 use crate::ser::Serialize;
-use crate::types::{EcdhKdfType, EcdhPublicParams, Mpi, PkeskBytes};
+
+use crate::types::{EcdhKdfType, EcdhPublicParams, Mpi, PkeskBytes, native_448};
 
 /// The 20 octets of "Anonymous Sender" padded with spaces.
 const ANONYMOUS_SENDER: &[u8; 20] = b"Anonymous Sender    ";
@@ -72,24 +75,40 @@ impl Curve25519Legacy {
 #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
 pub enum SecretKey {
     Curve25519Legacy(Curve25519Legacy),
-    P256 { secret: Zeroizing<Vec<u8>> },
-    P384 { secret: Zeroizing<Vec<u8>> },
-    P521 { secret: Zeroizing<Vec<u8>> },
-    Brainpool256 { secret: Zeroizing<Vec<u8>> },
-    Brainpool384 { secret: Zeroizing<Vec<u8>> },
-    Brainpool512 { secret: Zeroizing<Vec<u8>> },
-    Unsupported { curve: ECCCurve, mpi_data: BytesMut },
+    P256 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    P384 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    P521 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    Brainpool256 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    Brainpool384 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    Brainpool512 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    /// GnuPG's. Not in rPGP.
+    Secp256k1 {
+        secret: Zeroizing<Vec<u8>>,
+    },
+    /// GnuPG's X448 (`cv448`), native. Not in rPGP.
+    Curve448Legacy(x448::SecretKey),
+    Unsupported {
+        curve: ECCCurve,
+        mpi_data: BytesMut,
+    },
 }
 
 impl std::fmt::Debug for SecretKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ecdh::SecretKey({})", self.curve())
     }
-}
-
-/// The curves of OpenPGP's ECDH with SEC1 points: secp256k1 is ECDSA's only.
-fn prime(curve: &ECCCurve) -> Option<Prime> {
-    Prime::from_curve(curve).filter(|p| *p != Prime::K256)
 }
 
 impl SecretKey {
@@ -102,23 +121,29 @@ impl SecretKey {
         mut rng: R,
         curve: &ECCCurve,
     ) -> Result<Self> {
-        if *curve == ECCCurve::Curve25519Legacy {
-            return Ok(Self::Curve25519Legacy(Curve25519Legacy::generate(rng)));
+        match curve {
+            ECCCurve::Curve25519Legacy => {
+                return Ok(Self::Curve25519Legacy(Curve25519Legacy::generate(rng)));
+            }
+            ECCCurve::Curve448Legacy => {
+                return Ok(Self::Curve448Legacy(x448::SecretKey::generate(rng)));
+            }
+            _ => {}
         }
-        let prime = prime(curve).ok_or_else(|| unsupported_err!("ECDH on {curve}"))?;
-        Self::from_scalar(prime, prime.generate(&mut rng)?)
+        let prime = Prime::from_curve(curve).ok_or_else(|| unsupported_err!("ECDH on {curve}"))?;
+        Ok(Self::from_scalar(prime, prime.generate(&mut rng)?))
     }
 
-    fn from_scalar(prime: Prime, secret: Zeroizing<Vec<u8>>) -> Result<Self> {
-        Ok(match prime {
+    const fn from_scalar(prime: Prime, secret: Zeroizing<Vec<u8>>) -> Self {
+        match prime {
             Prime::P256 => Self::P256 { secret },
             Prime::P384 => Self::P384 { secret },
             Prime::P521 => Self::P521 { secret },
             Prime::Bp256 => Self::Brainpool256 { secret },
             Prime::Bp384 => Self::Brainpool384 { secret },
             Prime::Bp512 => Self::Brainpool512 { secret },
-            Prime::K256 => return Err(unsupported_err!("ECDH on secp256k1")),
-        })
+            Prime::K256 => Self::Secp256k1 { secret },
+        }
     }
 
     fn scalar(&self) -> Option<(Prime, &[u8])> {
@@ -129,7 +154,10 @@ impl SecretKey {
             Self::Brainpool256 { secret } => (Prime::Bp256, secret.as_slice()),
             Self::Brainpool384 { secret } => (Prime::Bp384, secret.as_slice()),
             Self::Brainpool512 { secret } => (Prime::Bp512, secret.as_slice()),
-            Self::Curve25519Legacy(_) | Self::Unsupported { .. } => return None,
+            Self::Secp256k1 { secret } => (Prime::K256, secret.as_slice()),
+            Self::Curve25519Legacy(_) | Self::Curve448Legacy(_) | Self::Unsupported { .. } => {
+                return None;
+            }
         })
     }
 
@@ -138,6 +166,7 @@ impl SecretKey {
     pub fn curve(&self) -> ECCCurve {
         match (self, self.scalar()) {
             (Self::Curve25519Legacy(_), _) => ECCCurve::Curve25519Legacy,
+            (Self::Curve448Legacy(_), _) => ECCCurve::Curve448Legacy,
             (Self::Unsupported { curve, .. }, _) => curve.clone(),
             (_, Some((prime, _))) => prime.curve(),
             (_, None) => ECCCurve::Unknown(Vec::new()),
@@ -149,6 +178,7 @@ impl SecretKey {
     pub fn to_bytes(&self) -> Vec<u8> {
         match (self, self.scalar()) {
             (Self::Curve25519Legacy(k), _) => k.to_bytes_rev().to_vec(),
+            (Self::Curve448Legacy(k), _) => k.as_bytes().to_vec(),
             (Self::Unsupported { mpi_data, .. }, _) => mpi_data.to_vec(),
             (_, Some((_, secret))) => secret.to_vec(),
             (_, None) => Vec::new(),
@@ -158,12 +188,25 @@ impl SecretKey {
     /// The key from the MPI contents of `public`'s curve.
     pub(crate) fn from_mpi(public: &EcdhPublicParams, mpi: &[u8]) -> Result<Self> {
         let curve = public.curve();
-        if let EcdhPublicParams::Curve25519Legacy { .. } = public {
-            return Ok(Self::Curve25519Legacy(
-                Curve25519Legacy::try_from_bytes_rev(mpi)?,
-            ));
+        match public {
+            EcdhPublicParams::Curve25519Legacy { .. } => {
+                return Ok(Self::Curve25519Legacy(
+                    Curve25519Legacy::try_from_bytes_rev(mpi)?,
+                ));
+            }
+            // Unlike Curve25519's, GnuPG's X448 secret is native.
+            EcdhPublicParams::Curve448Legacy { .. } => {
+                let secret = crate::util::left_pad(mpi, x448::KEY_LEN)
+                    .and_then(|s| <[u8; x448::KEY_LEN]>::try_from(s.as_slice()).ok())
+                    .map(Zeroizing::new)
+                    .ok_or_else(|| format_err!("X448 secret too long"))?;
+                return Ok(Self::Curve448Legacy(x448::SecretKey::try_from_bytes(
+                    *secret,
+                )?));
+            }
+            _ => {}
         }
-        let Some(prime) = prime(&curve) else {
+        let Some(prime) = Prime::from_curve(&curve) else {
             return Ok(Self::Unsupported {
                 curve,
                 mpi_data: BytesMut::from(mpi),
@@ -172,7 +215,7 @@ impl SecretKey {
         let secret = crate::util::left_pad(mpi, prime.field_len())
             .map(Zeroizing::new)
             .ok_or_else(|| format_err!("ECDH secret too long"))?;
-        Self::from_scalar(prime, secret)
+        Ok(Self::from_scalar(prime, secret))
     }
 
     /// The public key, with the curve's default KDF parameters.
@@ -190,11 +233,18 @@ impl SecretKey {
                 ecdh_kdf_type: EcdhKdfType::Native,
             });
         }
+        if let Self::Curve448Legacy(k) = self {
+            return Ok(EcdhPublicParams::Curve448Legacy {
+                p: crate::types::X448PublicParams::from(k).key,
+                hash,
+                alg_sym,
+            });
+        }
         let (prime, secret) = self
             .scalar()
             .ok_or_else(|| unsupported_err!("ECDH on {curve}"))?;
         let p = Mpi::from_slice(&prime.public_point(secret)?);
-        EcdhPublicParams::from_point(prime, p, hash, alg_sym)
+        Ok(EcdhPublicParams::from_point(prime, p, hash, alg_sym))
     }
 
     /// The shared secret with the ephemeral point `point`.
@@ -204,6 +254,10 @@ impl SecretKey {
                 bail!("invalid Curve25519 ephemeral point");
             };
             return Montgomery::X25519.agree(k.as_bytes(), native);
+        }
+        if let Self::Curve448Legacy(k) = self {
+            let point = native_448::<{ x448::KEY_LEN }>(&Mpi::from_slice(point))?;
+            return k.agree(&point);
         }
         let (prime, secret) = self
             .scalar()
@@ -363,7 +417,8 @@ pub fn encrypt<R: rand_core::CryptoRng + rand_core::RngCore>(
             let (eph, shared) = Montgomery::X25519.encapsulate(p)?;
             ([&[0x40], eph.as_slice()].concat(), shared)
         }
-        other => prime(&other.curve())
+        EcdhPublicParams::Curve448Legacy { p, .. } => Montgomery::X448.encapsulate(p)?,
+        other => Prime::from_curve(&other.curve())
             .ok_or_else(|| unsupported_err!("ECDH on {}", other.curve()))?
             .encapsulate(other.point().as_bytes())?,
     };

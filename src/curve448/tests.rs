@@ -1,7 +1,7 @@
 use super::ed448::{DOM4, ExpandedSecret, shake256, verify};
 use super::edwards::Point;
 use super::scalar::{Scalar, from_le_mod_order, from_wide_le, to_le};
-use super::{field::Fe, x448};
+use super::{field::Fe, x448, x448_base};
 use crate::field::Field;
 use crate::platform::dit;
 use crate::test_vectors::{hex, hex_array, wycheproof};
@@ -11,28 +11,44 @@ fn random_scalar() -> Scalar {
 }
 
 /// `B` round-trips through RFC 8032's encoding, and the group laws hold on
-/// random multiples of it: `[a]B + [b]B = [a + b]B`, `2P = P + P`,
-/// `[L - 1]B = -B`, and the variable-time double multiplication agrees
-/// with the constant-time one.
+/// random multiples of `B`: `[a]B + [b]B = [a + b]B`, `2P = P + P`, `[0]B`
+/// is the identity, `[L - 1]B = -B`, and the variable-time double
+/// multiplication agrees with the comb.
 #[test]
 fn group_laws() {
     let eq = |p: Point, q: Point| assert_eq!(p.encode(), q.encode());
     let base = Point::BASE.encode();
     eq(Point::decode(&base).unwrap(), Point::BASE);
+    eq(Point::mul_base(&Scalar::ZERO), Point::IDENTITY);
     eq(
-        Point::BASE.mul(&Scalar::ZERO.sub(&Scalar::ONE)),
+        Point::mul_base(&Scalar::ZERO.sub(&Scalar::ONE)),
         Point::BASE.negate(),
     );
     for _ in 0..8 {
         let (a, b) = (random_scalar(), random_scalar());
-        let (pa, pb) = (Point::BASE.mul(&a), Point::BASE.mul(&b));
-        eq(pa.add(&pb), Point::BASE.mul(&a.add(&b)));
+        let (pa, pb) = (Point::mul_base(&a), Point::mul_base(&b));
+        eq(pa.add(&pb), Point::mul_base(&a.add(&b)));
         eq(pa.double(), pa.add(&pa));
         eq(pa.add(&pa.negate()), Point::IDENTITY);
         eq(
             Point::vartime_mul_double_base(&a, &b, &pb),
-            Point::BASE.mul(&a.add(&b.mul(&b))),
+            Point::mul_base(&a.add(&b.mul(&b))),
         );
+    }
+}
+
+/// Fixed-base X448, through edwards448, matches the ladder on `u = 5`, for
+/// random scalars and for `4L`, whose result is the identity's 0.
+#[test]
+fn x448_base_matches_ladder() {
+    let mut five = [0; 56];
+    five[0] = 5;
+    let four_l = hex_array::<56>(
+        "cc1361ad4a0ae38d543d1637ca09b38540da58bb266d3b11a78f28f3fdffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    );
+    for k in (0..8).map(|_| rand::random()).chain([four_l]) {
+        let dit = dit::enable();
+        assert_eq!(x448_base(&k, &dit), x448(&k, &five, &dit));
     }
 }
 
@@ -65,7 +81,7 @@ fn x448_iterated() {
     let (mut k, mut u) = ([0; 56], [0; 56]);
     k[0] = 5;
     u[0] = 5;
-    let iterations = if cfg!(miri) { 1 } else { 1000 };
+    let iterations = 1000;
     for i in 1..=iterations {
         (k, u) = (x448(&k, &u, &dit::enable()), k);
         if i == 1 {

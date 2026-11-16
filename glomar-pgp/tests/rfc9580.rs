@@ -15,7 +15,7 @@ use glomar_pgp::composed::{
     SignedSecretKey,
 };
 use glomar_pgp::crypto::hash::HashAlgorithm;
-use glomar_pgp::types::{KeyDetails, Password};
+use glomar_pgp::types::{Argon2Limits, KeyDetails, Password};
 
 const APPENDIX: &str = "rfc9580-appendix-a.txt";
 
@@ -115,6 +115,22 @@ fn argon2() {
 
     let a12 = with_password(&block("A.12.1."), "password");
     assert_eq!(a12.as_deref(), Some(&b"Hello, world!"[..]));
+
+    // A.12.1 asks for 1 pass over 2^21 KiB.
+    for limits in [
+        Argon2Limits {
+            max_m_enc: 20,
+            ..Argon2Limits::DEFAULT
+        },
+        Argon2Limits {
+            max_t: 0,
+            ..Argon2Limits::DEFAULT
+        },
+    ] {
+        limits.set();
+        assert_eq!(with_password(&block("A.12.1."), "password"), None);
+    }
+    Argon2Limits::DEFAULT.set();
 }
 
 fn with_password(armor: &str, pw: &str) -> Option<Vec<u8>> {

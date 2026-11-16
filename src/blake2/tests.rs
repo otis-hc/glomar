@@ -136,7 +136,7 @@ fn rejects_bad_lengths() {
 fn tiers_agree() {
     use super::engine::{Blake2b, Blake2s, compress_b, compress_s};
     use crate::platform::cpu::Blake2Tier;
-    for _ in 0..if cfg!(miri) { 2 } else { 32 } {
+    for _ in 0..32 {
         let (t, f) = (rand::random(), [0, u64::MAX][rand::random_range(0..2)]);
         let (h, block) = (rand::random::<[u64; 8]>(), rand::random::<[u8; 128]>());
         let mut expected = h;

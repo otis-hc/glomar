@@ -9,11 +9,12 @@ use glomar::cipher::{
     self, DecryptingKey, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey,
     PaddedBlockEncryptingKey, StreamingDecryptingKey, StreamingEncryptingKey, UnboundCipherKey,
 };
-use glomar::digest::{self, Context, ParallelXofContext, XofContext};
+use glomar::digest::{self, AsconXofContext, Context, ParallelXofContext, XofContext};
 use glomar::error::Unspecified;
+use glomar::hazmat::{siphash, threefish};
 use glomar::key_wrap::{self, AesKek, KeyWrap, KeyWrapPadded};
 use glomar::rand::SystemRandom;
-use glomar::{blake2, cmac, constant_time, gmac, iv, kmac, siphash, threefish};
+use glomar::{blake2, cmac, constant_time, gmac, iv, kmac};
 use glomar::{hkdf, hmac, pbkdf2};
 
 pub(super) fn exercise_digest() {
@@ -39,6 +40,8 @@ pub(super) fn exercise_digest() {
         &digest::BLAKE2B_256,
         &digest::BLAKE2B_512,
         &digest::BLAKE2S_256,
+        &digest::ASCON_HASH256,
+        &digest::SM3,
     ];
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);
@@ -83,6 +86,23 @@ pub(super) fn exercise_digest() {
             turbo.finish().squeeze(black_box(&mut out[..]));
             black_box(out);
         }
+    }
+    // Any customization length: past 256 bytes it must fail.
+    let customization = opaque_len(&data, 257);
+    for mut xof in core::iter::once(AsconXofContext::new_xof128())
+        .chain(AsconXofContext::new_cxof128(customization))
+    {
+        xof.update(opaque_slice(&data));
+        debug(&xof);
+        let mut reader = xof.finish();
+        debug(&reader);
+        let mut out = [0u8; 300];
+        reader.squeeze(
+            black_box(&mut out)
+                .get_mut(..black_box(211))
+                .unwrap_or_default(),
+        );
+        black_box(out);
     }
 }
 
@@ -174,6 +194,7 @@ pub(super) fn exercise_hmac_hkdf() {
         (hmac::HMAC_SHA3_256, hkdf::HKDF_SHA3_256),
         (hmac::HMAC_SHA3_384, hkdf::HKDF_SHA3_384),
         (hmac::HMAC_SHA3_512, hkdf::HKDF_SHA3_512),
+        (hmac::HMAC_SM3, hkdf::HKDF_SM3),
     ] {
         let (mac, kdf) = (black_box(mac), black_box(kdf));
         // Keys longer than any block are hashed.
@@ -321,27 +342,39 @@ pub(super) fn exercise_cipher() {
         &cipher::AES_256,
         &cipher::AES_128_XTS,
         &cipher::AES_256_XTS,
+        &cipher::SM4,
         &cipher::CAMELLIA_128,
         &cipher::CAMELLIA_192,
         &cipher::CAMELLIA_256,
         &cipher::TWOFISH_128,
         &cipher::TWOFISH_192,
         &cipher::TWOFISH_256,
+        &cipher::DES_FOR_LEGACY_USE_ONLY,
+        &cipher::DES_EDE_FOR_LEGACY_USE_ONLY,
+        &cipher::DES_EDE3_FOR_LEGACY_USE_ONLY,
+        &cipher::CAST5_128_FOR_LEGACY_USE_ONLY,
+        &cipher::IDEA_128_FOR_LEGACY_USE_ONLY,
+        &cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
     ];
     for algorithm in algorithms {
         let key = || UnboundCipherKey::new(black_box(algorithm), opaque_len(&data, 32));
+        // Either IV length, or none: each must fail where it doesn't fit.
         let context = || {
-            iv::FixedLength::try_from(opaque_len(&data, 16))
-                .map_or(EncryptionContext::None, EncryptionContext::Iv128)
+            let bytes = opaque_len(&data, 16);
+            iv::FixedLength::try_from(bytes)
+                .map(EncryptionContext::Iv128)
+                .or_else(|_| iv::FixedLength::try_from(bytes).map(EncryptionContext::Iv64))
+                .unwrap_or(EncryptionContext::None)
         };
         cipher_context(context());
         if let Ok(k) = key() {
             debug(&k);
             let _ = black_box(k.algorithm());
         }
-        let modes: [Pair; 8] = [
+        let modes: [Pair; 9] = [
             (EncryptingKey::ctr, DecryptingKey::ctr),
             (EncryptingKey::cfb128, DecryptingKey::cfb128),
+            (EncryptingKey::cfb64, DecryptingKey::cfb64),
             (EncryptingKey::cfb8, DecryptingKey::cfb8),
             (EncryptingKey::cfb1, DecryptingKey::cfb1),
             (EncryptingKey::ofb, DecryptingKey::ofb),
@@ -411,6 +444,7 @@ fn cipher_context(context: EncryptionContext) {
     }
     black_box(iv::FixedLength::from(black_box([0u8; 16])));
     black_box(iv::FixedLength::from(black_box(&[0u8; 16])));
+    black_box(iv::FixedLength::from(black_box([0u8; iv::IV_LEN_64_BIT])));
 }
 
 /// Every streaming mode, with pieces and output buffers of opaque lengths.
@@ -521,7 +555,12 @@ pub(super) fn exercise_mac_and_wrap() {
         ));
         let _ = black_box(tag.as_ref().len());
     }
-    for algorithm in [cmac::AES_128, cmac::AES_192, cmac::AES_256] {
+    for algorithm in [
+        cmac::AES_128,
+        cmac::AES_192,
+        cmac::AES_256,
+        cmac::DES_EDE3_FOR_LEGACY_USE_ONLY,
+    ] {
         if let Ok(key) = cmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
             debug(&key);
             let _ = black_box(key.algorithm());
@@ -750,6 +789,88 @@ pub(super) fn exercise_kdf() {
                 )
                 .map(|d| d.as_ref().len()),
             );
+        }
+    }
+}
+
+pub(super) fn exercise_umac_tls_cbc() {
+    use glomar::{tls_cbc, umac};
+    let data = [0x5au8; 300];
+    for algorithm in [
+        &umac::UMAC_32,
+        &umac::UMAC_64,
+        &umac::UMAC_96,
+        &umac::UMAC_128,
+    ] {
+        let _ = black_box((algorithm.tag_len(), algorithm.key_len()));
+        let _ = black_box(algorithm == black_box(&umac::UMAC_64));
+        debug(algorithm);
+        if let Ok(key) = umac::Key::new(black_box(algorithm), opaque_len(&data, umac::KEY_LEN)) {
+            let _ = black_box(key.algorithm());
+            debug(&key);
+            let nonce = opaque_len(&data, 8);
+            if let Ok(tag) = umac::sign(&key, nonce, opaque_slice(&data)) {
+                debug(&tag);
+                let _ = black_box(tag.as_ref().len());
+            }
+            let _ = black_box(umac::verify(
+                &key,
+                nonce,
+                opaque_slice(&data),
+                opaque_len(&data, 8),
+            ));
+        }
+    }
+
+    let rng = SystemRandom::new();
+    let header = tls_cbc::Header {
+        seq: black_box(7),
+        content_type: 23,
+        version: 0x0303,
+    };
+    for algorithm in [
+        &tls_cbc::AES_128_CBC_SHA,
+        &tls_cbc::AES_256_CBC_SHA,
+        &tls_cbc::AES_128_CBC_SHA256,
+        &tls_cbc::AES_256_CBC_SHA256,
+        &tls_cbc::CAMELLIA_128_CBC_SHA,
+        &tls_cbc::CAMELLIA_256_CBC_SHA,
+        &tls_cbc::CAMELLIA_128_CBC_SHA256,
+        &tls_cbc::CAMELLIA_256_CBC_SHA256,
+        &tls_cbc::AES_256_CBC_SHA384,
+        &tls_cbc::CAMELLIA_256_CBC_SHA384,
+        &tls_cbc::DES_EDE3_CBC_SHA,
+    ] {
+        let algorithm = black_box(algorithm);
+        debug(algorithm);
+        let (mac_len, enc_len) = (algorithm.mac_key_len(), algorithm.enc_key_len());
+        let _ = black_box(algorithm.record_iv_len());
+        let mut record = [0u8; 300];
+        if let Ok(key) = tls_cbc::SealingKey::new(
+            algorithm,
+            opaque_len(&data, mac_len),
+            opaque_len(&data, enc_len),
+        ) {
+            let _ = black_box(key.algorithm());
+            debug(&key);
+            let len = key.sealed_len(black_box(100));
+            if let Some(out) = black_box(&mut record[..]).get_mut(..len) {
+                let _ = black_box(key.seal(&rng, header, opaque_len(&data, 100), out));
+            }
+        }
+        if let Ok(key) = tls_cbc::OpeningKey::new(
+            algorithm,
+            opaque_len(&data, mac_len),
+            opaque_len(&data, enc_len),
+        ) {
+            let _ = black_box(key.algorithm());
+            debug(&key);
+            let record = black_box(&mut record[..])
+                .get_mut(..black_box(160))
+                .unwrap_or_default();
+            if let Ok(fragment) = key.open_in_place(header, record) {
+                let _ = black_box(fragment.len());
+            }
         }
     }
 }

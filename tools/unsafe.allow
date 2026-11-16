@@ -1,0 +1,33 @@
+# Every `allow`, `expect` or `warn` of `unsafe_code` in the workspace,
+# counted per file and checked by scripts/check.sh. `unsafe_code` is denied
+# workspace-wide, so these are all of its unsafe blocks, `unsafe extern`
+# declarations and inline asm. A changed count fails until the site is
+# reviewed here.
+#   <file> <sites> <what they are; what checks them>
+
+# Entering SIMD code and moving vectors: proven by Kani (`cargo kani`).
+src/platform/cpu/mod.rs 1 kernel!: enters a tier's target features with a proof of the tier; cpu::verify proves every tier's detection
+src/platform/cpu/detect.rs 2 XGETBV, only after CPUID reports XSAVE and OSXSAVE; cpu::verify proves it against the SDM's #UD conditions
+src/platform/simd.rs 4 moves!: an x86 vector load or store of exactly one array, and its proofs entering it
+src/platform/neon.rs 4 moves!: an Advanced SIMD load or store of exactly one array, and its proofs entering it (Kani on AArch64)
+src/platform/zeroize.rs 1 overwrite: one volatile store through `&mut T`
+src/platform/kani.rs 2 byte views of arrays and vectors, for the proofs only
+src/platform/cpu/verify.rs 1 test only: reads XCR0 to model the host CPU
+
+# Inline asm: no memory access but the stack wipe's; checked by asm-audit and
+# the residue test (src/platform/stack/tests.rs).
+src/platform/asm/mod.rs 6 the stack pointer; empty barrier asm; volatile reads where there is no asm
+src/platform/asm/x86.rs 13 vector barriers; vector and mask register clears, entered by detected width; the stack wipe; RDTSC
+src/platform/asm/aarch64.rs 7 vector and SVE predicate register clear; the stack wipe; PSTATE.DIT read and write; CNTVCT_EL0; the SM3 and SM4 instructions, whose intrinsics are unstable
+
+# Machine code proven memory safe and constant time (HOL Light): bound as is.
+src/platform/asm/s2n.rs 1 s2n-bignum's P-256/P-384/P-521, X25519 and Ed25519 scalar multiplications, the bytes and tables of their `_SUBROUTINE_SAFE` theorems (tools/s2n-asm.py); asm-audit checks the binary holds them
+
+# Calls out of the binary.
+src/platform/auxv.rs 1 declares getauxval (Linux, Android)
+src/platform/dit.rs 2 declares and calls sysctlbyname for FEAT_DIT (Apple)
+
+# Audit and test builds only.
+src/platform/valgrind.rs 2 Valgrind client requests (`--cfg glomar_audit`)
+src/platform/stack/tests.rs 7 reads and paints dead stack, reads the vector registers
+tools/panic-audit/src/main.rs 4 the undefined sentinel symbol the panic handler calls, so a reachable panic fails the link; the bare C entry points

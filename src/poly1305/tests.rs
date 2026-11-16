@@ -24,7 +24,7 @@ fn rfc8439() {
 #[test]
 fn matches_rustcrypto() {
     let tiers = Poly1305Tier::available();
-    for _ in 0..if cfg!(miri) { 4 } else { 64 } {
+    for _ in 0..64 {
         let key: [u8; KEY_LEN] = rand::random();
         let msg: Vec<u8> = (0..rand::random_range(0..1200))
             .map(|_| rand::random())

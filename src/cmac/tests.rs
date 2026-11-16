@@ -11,33 +11,48 @@ fn algorithm(key_len: usize) -> Option<Algorithm> {
     }
 }
 
-/// NIST ACVP CMAC-AES (tags truncated to `macLen`) and Wycheproof; only
-/// full tags are accepted by `verify`.
+/// NIST ACVP CMAC-AES and CMAC-TDES (tags truncated to `macLen`) and
+/// Wycheproof; only full tags are accepted by `verify`. The TDES keys
+/// refused are exactly keying option 2's, `K1 = K3`.
 #[test]
 fn vectors() {
     let mut checked = 0;
-    let set = Acvp::load("CMAC-AES-1.0");
-    for case in set.cases() {
-        let (g, t, e) = (case.group, case.test, case.expected);
-        let mac_len = usize::try_from(g["macLen"].as_u64().unwrap() >> 3).unwrap();
-        let k = Key::new(
-            algorithm(hex(t["key"].as_str().unwrap()).len()).unwrap(),
-            &hex(t["key"].as_str().unwrap()),
-        )
-        .unwrap();
-        let msg = hex(t["message"].as_str().unwrap());
-        if g["direction"] == "gen" {
-            assert_eq!(
-                &sign(&k, &msg).unwrap().as_ref()[..mac_len],
-                hex(e["mac"].as_str().unwrap()),
-                "tcId {}",
-                t["tcId"]
-            );
-        } else if mac_len == TAG_LEN {
-            let ok = verify(&k, &msg, &hex(t["mac"].as_str().unwrap())).is_ok();
-            assert_eq!(ok, e["testPassed"].as_bool().unwrap(), "tcId {}", t["tcId"]);
+    for dir in ["CMAC-AES-1.0", "CMAC-TDES-1.0"] {
+        let set = Acvp::load(dir);
+        let mut checked_here = 0;
+        for case in set.cases() {
+            let (g, t, e) = (case.group, case.test, case.expected);
+            let mac_len = usize::try_from(g["macLen"].as_u64().unwrap() >> 3).unwrap();
+            let raw_key = hex(t["key"].as_str().unwrap());
+            let alg = if dir == "CMAC-TDES-1.0" {
+                DES_EDE3_FOR_LEGACY_USE_ONLY
+            } else {
+                algorithm(raw_key.len()).unwrap()
+            };
+            let Ok(k) = Key::new(alg, &raw_key) else {
+                assert_eq!(g["keyingOption"], 2, "{dir} tcId {}", t["tcId"]);
+                continue;
+            };
+            let msg = hex(t["message"].as_str().unwrap());
+            if g["direction"] == "gen" {
+                assert_eq!(
+                    &sign(&k, &msg).unwrap().as_ref()[..mac_len],
+                    hex(e["mac"].as_str().unwrap()),
+                    "{dir} tcId {}",
+                    t["tcId"]
+                );
+            } else if mac_len == alg.tag_len() {
+                let ok = verify(&k, &msg, &hex(t["mac"].as_str().unwrap())).is_ok();
+                let want = e["testPassed"].as_bool().unwrap();
+                assert_eq!(ok, want, "{dir} tcId {}", t["tcId"]);
+            }
+            checked_here += 1;
         }
-        checked += 1;
+        assert!(
+            checked_here > 50,
+            "{dir}: only {checked_here} cases checked"
+        );
+        checked += checked_here;
     }
     for group in wycheproof("aes_cmac_test")["testGroups"]
         .as_array()
@@ -69,34 +84,30 @@ fn vectors() {
 #[test]
 fn matches_rustcrypto() {
     use ::cmac::{Cmac, Mac, digest::KeyInit};
+    fn theirs<M: Mac + KeyInit>(key: &[u8], msg: &[u8]) -> Vec<u8> {
+        <M as KeyInit>::new_from_slice(key)
+            .unwrap()
+            .chain_update(msg)
+            .finalize()
+            .into_bytes()
+            .to_vec()
+    }
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| ::rand::random()).collect() };
-    for key_len in [16, 24, 32] {
-        let (raw_key, msg) = (random(key_len), random(::rand::random_range(0..300)));
+    for alg in [AES_128, AES_192, AES_256, DES_EDE3_FOR_LEGACY_USE_ONLY] {
+        let (raw_key, msg) = (random(alg.key_len()), random(::rand::random_range(0..300)));
         let cut = ::rand::random_range(0..=msg.len());
-        let mut ctx = Context::with_key(&Key::new(algorithm(key_len).unwrap(), &raw_key).unwrap());
+        let mut ctx = Context::with_key(&Key::new(alg, &raw_key).unwrap());
         ctx.update(&msg[..cut]).unwrap();
         ctx.update(&msg[cut..]).unwrap();
-        let theirs = match key_len {
-            16 => Cmac::<::aes::Aes128>::new_from_slice(&raw_key)
-                .unwrap()
-                .chain_update(&msg)
-                .finalize()
-                .into_bytes()
-                .to_vec(),
-            24 => Cmac::<::aes::Aes192>::new_from_slice(&raw_key)
-                .unwrap()
-                .chain_update(&msg)
-                .finalize()
-                .into_bytes()
-                .to_vec(),
-            _ => Cmac::<::aes::Aes256>::new_from_slice(&raw_key)
-                .unwrap()
-                .chain_update(&msg)
-                .finalize()
-                .into_bytes()
-                .to_vec(),
+        let theirs = match alg.key_len() {
+            _ if alg == DES_EDE3_FOR_LEGACY_USE_ONLY => {
+                theirs::<Cmac<::des::TdesEde3>>(&raw_key, &msg)
+            }
+            16 => theirs::<Cmac<::aes::Aes128>>(&raw_key, &msg),
+            24 => theirs::<Cmac<::aes::Aes192>>(&raw_key, &msg),
+            _ => theirs::<Cmac<::aes::Aes256>>(&raw_key, &msg),
         };
-        assert_eq!(ctx.sign().unwrap().as_ref(), theirs.as_slice());
+        assert_eq!(ctx.sign().unwrap().as_ref(), theirs.as_slice(), "{alg:?}");
     }
 }
 
@@ -104,7 +115,10 @@ fn matches_rustcrypto() {
 /// `sign` and `sign_to_buffer`, and `verify` accepts exactly that tag.
 #[test]
 fn incremental_matches_one_shot() {
-    let key = Key::new(AES_128, &::rand::random::<[u8; 16]>()).unwrap();
+    let alg = [AES_128, DES_EDE3_FOR_LEGACY_USE_ONLY][::rand::random_range(0..2)];
+    let raw_key: [u8; 24] = ::rand::random();
+    let key = Key::new(alg, &raw_key[..alg.key_len()]).unwrap();
+    let tag_len = alg.tag_len();
     let msg: Vec<u8> = (0..::rand::random_range(0..200))
         .map(|_| ::rand::random())
         .collect();
@@ -117,9 +131,10 @@ fn incremental_matches_one_shot() {
     }
     let tag = sign(&key, &msg).unwrap();
     assert_eq!(ctx.clone().sign().unwrap().as_ref(), tag.as_ref());
-    let mut out = std::vec![0; TAG_LEN + ::rand::random_range(0..8)];
+    assert_eq!(tag.as_ref().len(), tag_len);
+    let mut out = std::vec![0; tag_len + ::rand::random_range(0..8)];
     assert_eq!(sign_to_buffer(&key, &msg, &mut out).unwrap(), tag.as_ref());
-    assert!(sign_to_buffer(&key, &msg, &mut out[..TAG_LEN - 1]).is_err());
+    assert!(sign_to_buffer(&key, &msg, &mut out[..tag_len - 1]).is_err());
     assert!(ctx.verify(tag.as_ref()).is_ok());
     let mut forged = tag.as_ref().to_vec();
     let byte = ::rand::random_range(0..forged.len());

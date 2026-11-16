@@ -1,19 +1,15 @@
 //! SHA-2, transcribed from FIPS 180-4. Only add, rotate, shift and logic ops:
 //! constant time by construction. SHA-224/256 use SHA-NI or the Armv8
-//! SHA-256 instructions, and SHA-384/512 the x86 SHA512 extension or Arm's
-//! `FEAT_SHA512`, where available; x86 without them schedules with AVX2
+//! SHA-256 instructions, and SHA-384/512 Arm's `FEAT_SHA512`, where
+//! available; x86 without them schedules with AVX2
 //! (see [`crate::platform::cpu`]).
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(all(target_arch = "aarch64", miri))]
-mod aarch64_miri;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod avx2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), miri))]
-mod x86_miri;
 
 use crate::platform::buffer::BlockBuffer;
 use crate::platform::cpu::{Sha256Tier, Sha512Tier};
@@ -425,6 +421,18 @@ macro_rules! rounds16 {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use rounds16;
 
+/// The SHA-256 compression function over `blocks`, for a caller that pads
+/// the message itself (`tls_cbc`'s constant-time MAC).
+pub(crate) fn compress256_blocks(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    sha256_with(Sha256Tier::get(), state, blocks);
+}
+
+/// The SHA-512 compression function over `blocks`, as
+/// [`compress256_blocks`] (`tls_cbc`'s SHA-384 MAC).
+pub(crate) fn compress512_blocks(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
+    sha512_with(Sha512Tier::get(), state, blocks);
+}
+
 /// FIPS 180-4 §6.2.2, sixteen rounds at a time. `w` is the schedule window:
 /// once round `16j + i` has used `W_t` in `w[i]`, it becomes `W_{t+16}`.
 fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
@@ -442,8 +450,6 @@ fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
 fn sha512_with(tier: Sha512Tier, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
     match tier {
         Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Sha512Tier::Sha512Ni(t) => x86::sha512(t, state, blocks),
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
         #[cfg(target_arch = "aarch64")]

@@ -1,19 +1,19 @@
 //! zlib streams (RFC 1950) carried across packets, each packet flushed.
 
-use miniz_oxide::deflate::core::CompressorOxide;
-use miniz_oxide::deflate::stream::deflate;
-use miniz_oxide::inflate::stream::{InflateState, inflate};
-use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+use deflate_turbo::{CompressStream, DecompressStream, Flush, Format, Level, Status};
 
 use super::Codec;
 use crate::Error;
 use crate::packet::MAX_PACKET_LEN;
 
-pub(crate) struct Deflate(Box<CompressorOxide>);
+pub(crate) struct Deflate(Box<CompressStream>);
 
 impl Codec for Deflate {
     fn start() -> Option<Self> {
-        Some(Self(Box::default()))
+        Some(Self(Box::new(CompressStream::new(
+            Level::DEFAULT,
+            Format::Zlib,
+        ))))
     }
 
     /// Ends each packet with a sync flush rather than OpenSSH's partial
@@ -32,10 +32,9 @@ impl Codec for Deflate {
             let (Some(input), Some(output)) = (payload.get(read..), out.get_mut(written..)) else {
                 return Err(Error::Compress);
             };
-            let step = deflate(&mut self.0, input, output, MZFlush::Sync);
-            step.status.map_err(|_| Error::Compress)?;
-            read = read.saturating_add(step.bytes_consumed);
-            written = written.saturating_add(step.bytes_written);
+            let step = self.0.compress(input, output, Flush::Sync);
+            read = read.saturating_add(step.consumed);
+            written = written.saturating_add(step.written);
             if written < out.len() {
                 break;
             }
@@ -49,11 +48,11 @@ impl Codec for Deflate {
     }
 }
 
-pub(crate) struct Inflate(Box<InflateState>);
+pub(crate) struct Inflate(Box<DecompressStream>);
 
 impl Codec for Inflate {
     fn start() -> Option<Self> {
-        Some(Self(InflateState::new_boxed(DataFormat::Zlib)))
+        Some(Self(Box::new(DecompressStream::new(Format::Zlib))))
     }
 
     /// Inflates at most [`MAX_PACKET_LEN`] bytes, against decompression
@@ -72,18 +71,18 @@ impl Codec for Inflate {
             let (Some(input), Some(output)) = (payload.get(read..), out.get_mut(written..)) else {
                 return Err(Error::Decompress);
             };
-            let step = inflate(&mut self.0, input, output, MZFlush::None);
-            match step.status {
-                // `Buf`: out of input, which is how each packet ends.
-                Ok(MZStatus::Ok) | Err(MZError::Buf) => {}
-                // The stream never ends while the keys last.
-                _ => return Err(Error::Decompress),
+            let step = self
+                .0
+                .decompress(input, output)
+                .map_err(|_| Error::Decompress)?;
+            // The stream never ends while the keys last.
+            if step.status == Status::StreamEnd {
+                return Err(Error::Decompress);
             }
-            read = read.saturating_add(step.bytes_consumed);
-            written = written.saturating_add(step.bytes_written);
-            // Output may stay buffered after the input is gone, so stop
-            // only on a step that moves nothing.
-            if step.bytes_consumed == 0 && step.bytes_written == 0 && written < out.len() {
+            read = read.saturating_add(step.consumed);
+            written = written.saturating_add(step.written);
+            // Room to spare: the decoder stopped for want of input.
+            if written < out.len() {
                 break;
             }
         }

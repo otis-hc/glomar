@@ -2,13 +2,13 @@
 #   russh <public path> <reason>
 # The crate docs list the same under "Differences from russh".
 
-# Not supported yet: finite-field Diffie-Hellman and its group exchange.
+# Not supported: finite-field Diffie-Hellman and its group exchange.
 russh kex::dh::* finite-field DH
 russh client::GexParams::* group exchange
 russh client::Config::gex group exchange
 russh server::Handler::lookup_dh_gex_group group exchange
 
-# Not supported yet: OpenSSL's legacy PKCS#5 encryption (MD5 key derivation).
+# Not supported: OpenSSL's legacy PKCS#5 encryption (MD5 key derivation).
 russh keys::Encryption::* PKCS#5 encryption
 russh keys::pkcs5::* PKCS#5 encryption
 russh keys::decode_pkcs5 PKCS#5 encryption
@@ -18,9 +18,6 @@ russh keys::key::safe_rng no caller-supplied RNG
 
 # By design: left out rather than silently ignored, so callers find out at
 # compile time.
-russh cipher::AES_128_CBC CBC packet ciphers
-russh cipher::AES_192_CBC CBC packet ciphers
-russh cipher::AES_256_CBC CBC packet ciphers
 russh kex::DH_GEX_SHA1 finite-field DH
 russh kex::DH_GEX_SHA256 finite-field DH
 russh kex::DH_G1_SHA1 finite-field DH

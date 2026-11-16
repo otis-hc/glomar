@@ -67,6 +67,43 @@ pub enum PlainSecretParams {
     },
 }
 
+/// An `EdDSALegacy` seed: an MPI, so without its leading zero octets.
+fn parse_eddsa_legacy(
+    r: &mut Reader,
+    public: &crate::types::EddsaLegacyPublicParams,
+) -> Result<eddsa_legacy::SecretKey> {
+    use crate::types::EddsaLegacyPublicParams as P;
+    let mpi = Mpi::parse(r)?;
+    let len = match public {
+        P::Ed25519 { .. } => ed25519::KEY_LEN,
+        P::Ed448 { .. } => ed448::KEY_LEN,
+        P::Unsupported { curve, .. } => {
+            let mut opaque = Vec::new();
+            mpi.to_writer(&mut opaque)?;
+            return Ok(eddsa_legacy::SecretKey::Unsupported {
+                curve: curve.clone(),
+                opaque: opaque.as_slice().into(),
+            });
+        }
+    };
+    let seed = crate::util::left_pad(mpi.as_bytes(), len)
+        .map(Zeroizing::new)
+        .ok_or_else(|| format_err!("EdDSA seed too long"))?;
+    Ok(match public {
+        P::Ed448 { .. } => eddsa_legacy::SecretKey::Ed448(ed448::SecretKey::try_from_bytes(
+            seed.as_slice()
+                .try_into()
+                .map_err(|_| format_err!("EdDSA seed"))?,
+        )?),
+        _ => eddsa_legacy::SecretKey::Ed25519(ed25519::SecretKey::try_from_bytes(
+            seed.as_slice()
+                .try_into()
+                .map_err(|_| format_err!("EdDSA seed"))?,
+            ed25519::Mode::EdDSALegacy,
+        )?),
+    })
+}
+
 /// RSA's `d`, `p`, `q` and `u`; `None` for keys glomar cannot load (e is
 /// not 65537, odd prime sizes), which still parse.
 #[allow(clippy::many_single_char_names, reason = "RFC 9580's names")]
@@ -174,29 +211,7 @@ impl PlainSecretParams {
             P::Elgamal(p) => Self::Elgamal(elgamal::SecretKey::try_from_mpi(p, &Mpi::parse(r)?)),
             P::ECDSA(p) => Self::ECDSA(ecdsa::SecretKey::from_mpi(p, Mpi::parse(r)?.as_bytes())?),
             P::ECDH(p) => Self::ECDH(ecdh::SecretKey::from_mpi(p, Mpi::parse(r)?.as_bytes())?),
-            P::EdDSALegacy(crate::types::EddsaLegacyPublicParams::Ed25519 { .. }) => {
-                let seed = Mpi::parse(r)?;
-                let seed = crate::util::left_pad(seed.as_bytes(), 32)
-                    .ok_or_else(|| format_err!("EdDSA seed too long"))?;
-                let seed: [u8; 32] = seed
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| format_err!("EdDSA seed"))?;
-                Self::EdDSALegacy(eddsa_legacy::SecretKey::Ed25519(
-                    ed25519::SecretKey::try_from_bytes(seed, ed25519::Mode::EdDSALegacy)?,
-                ))
-            }
-            P::EdDSALegacy(crate::types::EddsaLegacyPublicParams::Unsupported {
-                curve, ..
-            }) => {
-                let mpi = Mpi::parse(r)?;
-                let mut opaque = Vec::new();
-                mpi.to_writer(&mut opaque)?;
-                Self::EdDSALegacy(eddsa_legacy::SecretKey::Unsupported {
-                    curve: curve.clone(),
-                    opaque: opaque.as_slice().into(),
-                })
-            }
+            P::EdDSALegacy(p) => Self::EdDSALegacy(parse_eddsa_legacy(r, p)?),
             P::Ed25519(_) => Self::Ed25519(ed25519::SecretKey::try_from_bytes(
                 *array::<32>(r)?,
                 ed25519::Mode::Ed25519,
@@ -395,9 +410,8 @@ impl PlainSecretParams {
             Self::RSA(k) => k.sign(hash, digest),
             Self::DSA(k) => k.sign(hash, digest),
             Self::ECDSA(k) => k.sign(hash, digest),
-            Self::EdDSALegacy(eddsa_legacy::SecretKey::Ed25519(k)) | Self::Ed25519(k) => {
-                k.sign(hash, digest)
-            }
+            Self::EdDSALegacy(k) => k.sign(hash, digest),
+            Self::Ed25519(k) => k.sign(hash, digest),
             Self::Ed448(k) => k.sign(hash, digest),
             Self::MlDsa65Ed25519(k) => k.sign(hash, digest),
             Self::MlDsa87Ed448(k) => k.sign(hash, digest),

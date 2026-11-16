@@ -3,6 +3,7 @@ use super::p256::P256;
 use super::p384::P384;
 use super::p521::P521;
 use super::secp256k1::Secp256k1;
+use super::sm2::Sm2;
 use super::*;
 use crate::platform::dit;
 use crate::rand::SystemRandom;
@@ -34,8 +35,8 @@ fn affine<C: Curve>(p: &Point<C>) -> Option<Vec<u8>> {
     (identity.bit() == 0).then_some(out)
 }
 
-/// `G` is on the curve with order `n`; doubling, adding and both scalar
-/// multiplications agree; `C::mul` matches `Point::mul`; and every SEC 1
+/// `G` is on the curve with order `n`; doubling, adding and the scalar
+/// multiplications agree, the double one through its exceptional cases; `C::mul` matches `Point::mul`; and every SEC 1
 /// form of a point decodes to it.
 fn group_laws<C: Curve>() {
     let g = Point::from_affine(&C::G);
@@ -55,20 +56,39 @@ fn group_laws<C: Curve>() {
     for k in [a, minus_one, C::Scalar::ZERO] {
         assert_eq!(affine(&Point::<C>::mul_base(&k)), affine(&g.mul(&k)));
     }
+    // `-m` for `m <= 64` takes every value whose last window would meet
+    // an exception without the complete formulas.
+    let (mut small, mut multiple) = (C::Scalar::ZERO, Point::IDENTITY);
+    for _ in 0..64 {
+        (small, multiple) = (small.add(&C::Scalar::ONE), multiple.add(&g));
+        assert_eq!(affine(&g.mul(&small.negate())), affine(&multiple.negate()));
+    }
     assert_eq!(affine(&ga.double()), affine(&ga.add(&ga)));
     assert_eq!(affine(&ga.add(&ga.negate())), None);
     assert_eq!(
         affine(&Point::vartime_mul_double_base(&a, &b, &g.mul(&c))),
         affine(&g.mul(&a.add(&b.mul(&c))))
     );
+    // With `Q = G`, equal digits meet an equal point (doubling) and
+    // opposite scalars cancel on the last addition (the identity).
+    assert_eq!(
+        affine(&Point::vartime_mul_double_base(&a, &a, &g)),
+        affine(&g.mul(&a.add(&a)))
+    );
+    assert_eq!(
+        affine(&Point::vartime_mul_double_base(&a, &a.negate(), &g)),
+        None
+    );
 
     let (pa, _) = ga.to_affine();
-    let (ours, identity) = C::mul(&b, &pa);
-    assert_eq!(identity.bit(), 0);
-    assert_eq!(
-        Some(encoded(&ours)),
-        affine(&Point::from_affine(&pa).mul(&b))
-    );
+    let ours = |(p, identity): (Affine<C>, Choice)| (identity.bit() == 0).then(|| encoded(&p));
+    for k in [b, minus_one, C::Scalar::ZERO] {
+        assert_eq!(
+            ours(C::mul(&k, &pa)),
+            affine(&Point::from_affine(&pa).mul(&k))
+        );
+        assert_eq!(ours(C::mul_base(&k)), affine(&g.mul(&k)));
+    }
     sec1_forms::<C>(&encoded(&pa));
 }
 
@@ -85,6 +105,22 @@ fn sec1_forms<C: Curve>(uncompressed: &[u8]) {
     assert_ne!(decode(&flipped(&compressed)).as_deref(), Some(uncompressed));
     assert_eq!(decode(&flipped(&hybrid)), None);
     assert_eq!(Affine::<C>::decode(&compressed).map(|p| encoded(&p)), None);
+
+    // About half of all x have no point: such an x is rejected, never
+    // completed with a y off the curve.
+    let (mut on, mut off) = (0, 0);
+    for _ in 0..64 {
+        let mut x: Vec<u8> = (0..C::Fe::LEN).map(|_| rand::random()).collect();
+        x[0] = 0;
+        match Affine::<C>::decode_sec1(&[&[2][..], &x].concat()) {
+            Some(point) => {
+                assert!(Affine::<C>::decode(&encoded(&point)).is_some());
+                on += 1;
+            }
+            None => off += 1,
+        }
+    }
+    assert!(on > 0 && off > 0, "{on} on the curve, {off} off");
 }
 
 fn encoded<C: Curve>(p: &Affine<C>) -> Vec<u8> {
@@ -93,26 +129,52 @@ fn encoded<C: Curve>(p: &Affine<C>) -> Vec<u8> {
     out
 }
 
-/// Each comb tooth is the previous one doubled `ceil(N_BITS / 4)` times.
-fn comb_teeth<C: Curve>() {
-    let mut tooth = Point::from_affine(&C::G);
-    for expected in &C::COMB {
-        for _ in 0..C::N_BITS.div_ceil(4) {
-            tooth = tooth.double();
-        }
-        assert_eq!(affine(&tooth), Some(encoded(expected)));
+/// The static comb is what `tools/comb-gen.py` documents, and `mul_base`
+/// is right where every comb digit is `-1` (`s = 0`) or the top ones are
+/// `+1` (`s = n - 1`).
+fn comb_table<C: Curve>() {
+    let spacing = C::N_BITS.div_ceil(6);
+    let half = C::Scalar::ONE.add(&C::Scalar::ONE).invert();
+    let mut teeth = std::vec![Point::from_affine(&C::G).mul(&half)];
+    for _ in 1..6 {
+        let tooth = (0..spacing).fold(teeth[teeth.len() - 1], |t, _| t.double());
+        teeth.push(tooth);
+    }
+    for (m, expected) in C::COMB.table.iter().enumerate() {
+        let entry = (0..5).fold(teeth[5], |e, j| {
+            e.add(&if m >> j & 1 == 1 {
+                teeth[j]
+            } else {
+                teeth[j].negate()
+            })
+        });
+        assert_eq!(affine(&entry), Some(encoded(expected)));
+    }
+    let offset = C::COMB.offset;
+    let two_pow = (0..6 * spacing).fold(C::Scalar::ONE, |x, _| x.add(&x));
+    assert!(
+        offset
+            .add(&offset)
+            .add(&C::Scalar::ONE)
+            .vartime_eq(&two_pow)
+    );
+
+    let g = Point::from_affine(&C::G);
+    for k in [offset.negate(), offset.negate().sub(&C::Scalar::ONE)] {
+        assert_eq!(affine(&Point::<C>::mul_base(&k)), affine(&g.mul(&k)));
     }
 }
 
 #[test]
-fn comb_teeth_are_powers_of_two_of_g() {
-    comb_teeth::<P256>();
-    comb_teeth::<P384>();
-    comb_teeth::<P521>();
-    comb_teeth::<Secp256k1>();
-    comb_teeth::<BrainpoolP256R1>();
-    comb_teeth::<BrainpoolP384R1>();
-    comb_teeth::<BrainpoolP512R1>();
+fn comb_tables_match_their_definition() {
+    comb_table::<P256>();
+    comb_table::<P384>();
+    comb_table::<P521>();
+    comb_table::<Secp256k1>();
+    comb_table::<BrainpoolP256R1>();
+    comb_table::<BrainpoolP384R1>();
+    comb_table::<BrainpoolP512R1>();
+    comb_table::<Sm2>();
 }
 
 #[test]
@@ -125,6 +187,7 @@ fn group_laws_hold() {
         group_laws::<BrainpoolP256R1>();
         group_laws::<BrainpoolP384R1>();
         group_laws::<BrainpoolP512R1>();
+        group_laws::<Sm2>();
     }
 }
 

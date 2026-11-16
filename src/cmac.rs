@@ -1,4 +1,5 @@
-//! CMAC with AES (SP 800-38B, RFC 4493). The API follows `aws-lc-rs::cmac`.
+//! CMAC with AES (SP 800-38B, RFC 4493) or, for legacy protocols, 3TDEA.
+//! The API follows `aws-lc-rs::cmac`.
 //!
 //! # Example
 //!
@@ -12,22 +13,25 @@
 //! ```
 
 use crate::aes::Aes;
-use crate::block::{BLOCK_LEN, BlockCipher};
+use crate::block::{BLOCK_LEN, BlockCipher, BlockCipher64};
+use crate::des::TripleDes;
 use crate::error::Unspecified;
 use crate::modes::cmac::{Cmac, CmacKey};
+use crate::platform::array::copy;
 use crate::platform::ct;
 use crate::platform::stack::{self, scrubbed};
 use crate::rand;
 use core::fmt;
 
-/// The CMAC tag length: the full AES block.
-const TAG_LEN: usize = BLOCK_LEN;
+/// The longest tag: the full AES block.
+const MAX_TAG_LEN: usize = BLOCK_LEN;
 
-/// A CMAC algorithm: AES with one key size.
+/// A CMAC algorithm: a block cipher with one key size.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Algorithm {
     name: &'static str,
     key_len: usize,
+    tag_len: usize,
 }
 
 impl Algorithm {
@@ -37,10 +41,10 @@ impl Algorithm {
         self.key_len
     }
 
-    /// The tag length in bytes.
+    /// The tag length in bytes: the cipher's block, 16 or 8.
     #[must_use]
     pub const fn tag_len(&self) -> usize {
-        TAG_LEN
+        self.tag_len
     }
 }
 
@@ -54,25 +58,84 @@ impl fmt::Debug for Algorithm {
 pub const AES_128: Algorithm = Algorithm {
     name: "AES_128",
     key_len: 16,
+    tag_len: BLOCK_LEN,
 };
 
 /// CMAC with AES-192.
 pub const AES_192: Algorithm = Algorithm {
     name: "AES_192",
     key_len: 24,
+    tag_len: BLOCK_LEN,
 };
 
 /// CMAC with AES-256.
 pub const AES_256: Algorithm = Algorithm {
     name: "AES_256",
     key_len: 32,
+    tag_len: BLOCK_LEN,
 };
+
+/// CMAC with three-key Triple DES (3TDEA, `DES-EDE3`): a 24-byte key, as
+/// [`crate::cipher::DES_EDE3_FOR_LEGACY_USE_ONLY`] takes it, and 8-byte
+/// tags.
+///
+/// # Security
+///
+/// **Legacy**, for what older protocols require only. A forgery is a 1 in
+/// `2^64` guess, and SP 800-38B App. B allows only `2^21` messages per
+/// key. Prefer [`AES_256`].
+pub const DES_EDE3_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm {
+    name: "DES_EDE3_FOR_LEGACY_USE_ONLY",
+    key_len: 24,
+    tag_len: 8,
+};
+
+/// [`DES_EDE3_FOR_LEGACY_USE_ONLY`], under its older `aws-lc-rs` name.
+#[deprecated(note = "Use `DES_EDE3_FOR_LEGACY_USE_ONLY`; the two are the same.")]
+pub const TDES_FOR_LEGACY_USE_ONLY: Algorithm = DES_EDE3_FOR_LEGACY_USE_ONLY;
+
+/// The expanded cipher and subkeys.
+#[derive(Clone)]
+enum Subkeys {
+    Aes(CmacKey<Aes>),
+    Tdea(CmacKey<TripleDes, 8>),
+}
+
+/// A running CMAC.
+#[derive(Clone)]
+enum State {
+    Aes(Cmac<CmacKey<Aes>>),
+    Tdea(Cmac<CmacKey<TripleDes, 8>, 8>),
+}
+
+impl State {
+    fn new(subkeys: &Subkeys) -> Self {
+        match subkeys {
+            Subkeys::Aes(key) => Self::Aes(Cmac::new(key.clone())),
+            Subkeys::Tdea(key) => Self::Tdea(Cmac::new(key.clone())),
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Aes(state) => state.update(data),
+            Self::Tdea(state) => state.update(data),
+        }
+    }
+
+    fn finish(self) -> Tag {
+        match self {
+            Self::Aes(state) => Tag::new(&state.finish()),
+            Self::Tdea(state) => Tag::new(&state.finish()),
+        }
+    }
+}
 
 /// A CMAC key. Wiped on drop (best effort).
 #[derive(Clone)]
 pub struct Key {
     algorithm: Algorithm,
-    inner: CmacKey<Aes>,
+    inner: Subkeys,
 }
 
 impl Key {
@@ -80,7 +143,9 @@ impl Key {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if the system random number generator fails.
+    /// [`Unspecified`] if the system random number generator fails, or for
+    /// [`DES_EDE3_FOR_LEGACY_USE_ONLY`], with probability about `2^-50`, if
+    /// it draws a key [`Key::new`] refuses.
     pub fn generate(algorithm: Algorithm) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
             let mut bytes = [0; 32];
@@ -96,18 +161,21 @@ impl Key {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if `key_value` is not `algorithm.key_len()` bytes.
+    /// [`Unspecified`] if `key_value` is not `algorithm.key_len()` bytes, or
+    /// for [`DES_EDE3_FOR_LEGACY_USE_ONLY`], if a `Ki` is weak or semi-weak or
+    /// two are equal, as in [`crate::cipher`].
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
             let _dit = crate::platform::dit::enable();
             if key_value.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
-            let aes = Aes::new(key_value).ok_or(Unspecified)?;
-            Ok(Self {
-                algorithm,
-                inner: CmacKey::new(aes),
-            })
+            let inner = if algorithm.tag_len == BLOCK_LEN {
+                Subkeys::Aes(CmacKey::new(Aes::new(key_value).ok_or(Unspecified)?))
+            } else {
+                Subkeys::Tdea(CmacKey::new(TripleDes::new(key_value).ok_or(Unspecified)?))
+            };
+            Ok(Self { algorithm, inner })
         })
     }
 
@@ -128,18 +196,32 @@ impl fmt::Debug for Key {
 
 /// A computed CMAC tag.
 #[derive(Clone, Copy)]
-pub struct Tag([u8; TAG_LEN]);
+pub struct Tag {
+    bytes: [u8; MAX_TAG_LEN],
+    len: usize,
+}
+
+impl Tag {
+    fn new(tag: &[u8]) -> Self {
+        let mut bytes = [0; MAX_TAG_LEN];
+        copy(&mut bytes, tag);
+        Self {
+            bytes,
+            len: tag.len(),
+        }
+    }
+}
 
 impl AsRef<[u8]> for Tag {
     fn as_ref(&self) -> &[u8] {
-        &self.0
+        self.bytes.get(..self.len).unwrap_or_default()
     }
 }
 
 impl fmt::Debug for Tag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Tag")
-            .field(&crate::platform::hex::Hex(&self.0))
+            .field(&crate::platform::hex::Hex(self.as_ref()))
             .finish()
     }
 }
@@ -148,7 +230,7 @@ impl fmt::Debug for Tag {
 #[derive(Clone)]
 pub struct Context {
     algorithm: Algorithm,
-    state: Cmac<CmacKey<Aes>>,
+    state: State,
 }
 
 impl Context {
@@ -157,7 +239,7 @@ impl Context {
     pub fn with_key(key: &Key) -> Self {
         scrubbed::<{ stack::SMALL_OP }, _>(|| Self {
             algorithm: key.algorithm,
-            state: Cmac::new(key.inner.clone()),
+            state: State::new(&key.inner),
         })
     }
 
@@ -182,7 +264,7 @@ impl Context {
     pub fn sign(self) -> Result<Tag, Unspecified> {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
-            Ok(Tag(self.state.finish()))
+            Ok(self.state.finish())
         })
     }
 
@@ -215,9 +297,9 @@ impl fmt::Debug for Context {
 pub fn sign(key: &Key, data: &[u8]) -> Result<Tag, Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
-        let mut state = Cmac::new(key.inner.clone());
+        let mut state = State::new(&key.inner);
         state.update(data);
-        Ok(Tag(state.finish()))
+        Ok(state.finish())
     })
 }
 
@@ -232,8 +314,8 @@ pub fn sign_to_buffer<'out>(
     data: &[u8],
     output: &'out mut [u8],
 ) -> Result<&'out mut [u8], Unspecified> {
-    let out = output.get_mut(..TAG_LEN).ok_or(Unspecified)?;
-    out.copy_from_slice(sign(key, data)?.as_ref());
+    let out = output.get_mut(..key.algorithm.tag_len).ok_or(Unspecified)?;
+    copy(out, sign(key, data)?.as_ref());
     Ok(out)
 }
 
@@ -245,17 +327,17 @@ pub fn sign_to_buffer<'out>(
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
-        let mut state = Cmac::new(key.inner.clone());
+        let mut state = State::new(&key.inner);
         state.update(data);
         check(state, tag)
     })
 }
 
 /// Finishes `state` and checks `tag` in constant time.
-fn check(state: Cmac<CmacKey<Aes>>, tag: &[u8]) -> Result<(), Unspecified> {
+fn check(state: State, tag: &[u8]) -> Result<(), Unspecified> {
     let mut expected = state.finish();
-    let ok = ct::bytes_equal(&expected, tag);
-    crate::platform::zeroize::overwrite(&mut expected, [0; TAG_LEN]);
+    let ok = ct::bytes_equal(expected.as_ref(), tag);
+    crate::platform::zeroize::overwrite(&mut expected.bytes, [0; MAX_TAG_LEN]);
     if ok.declassify() {
         Ok(())
     } else {

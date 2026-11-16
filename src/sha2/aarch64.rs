@@ -13,8 +13,6 @@
 //! `{e, f}`. Message words two at a time:
 //! `W_g = SHA512SU1(SHA512SU0(W_{g-8}, W_{g-7}), W_{g-1}, {W_{g-4}[1], W_{g-3}[0]})`.
 
-#[cfg(miri)]
-use super::aarch64_miri::{vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64};
 use super::{K256, K512};
 use crate::platform::cpu;
 use crate::platform::neon::{load_u8, load_u32, load_u64, store_u32, store_u64};
@@ -23,7 +21,6 @@ use core::arch::aarch64::{
     vreinterpretq_u64_u8, vrev32q_u8, vrev64q_u8, vsha256h2q_u32, vsha256hq_u32, vsha256su0q_u32,
     vsha256su1q_u32,
 };
-#[cfg(not(miri))]
 use core::arch::aarch64::{vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64};
 
 cpu::kernel! { ArmSha256 =>

@@ -17,6 +17,26 @@ pub(crate) fn hex_array<const N: usize>(s: &str) -> [u8; N] {
     hex(s).try_into().unwrap()
 }
 
+/// `count` damaged copies of `valid`: its last byte cut, a byte appended, then
+/// a random truncation or (three times in four) a random flipped bit each.
+pub(crate) fn damaged(valid: &[u8], count: usize) -> Vec<Vec<u8>> {
+    let mut out = std::vec![
+        valid[..valid.len() - 1].to_vec(),
+        [valid, &[rand::random()]].concat(),
+    ];
+    while out.len() < count {
+        let mut copy = valid.to_vec();
+        if rand::random_ratio(1, 4) {
+            copy.truncate(rand::random_range(0..valid.len()));
+        } else {
+            let bit = rand::random_range(0..valid.len() * 8);
+            copy[bit >> 3] ^= 1 << (bit & 7);
+        }
+        out.push(copy);
+    }
+    out
+}
+
 /// `vectors/{path}` as text.
 pub(crate) fn text(path: &str) -> String {
     let full = String::from(env!("CARGO_MANIFEST_DIR")) + "/vectors/" + path;

@@ -111,7 +111,7 @@ impl SecretParams {
     pub fn to_writer<W: Write>(&self, w: &mut W, version: KeyVersion) -> Result<()> {
         match self {
             Self::Plain(p) => {
-                w.write_all(&[0])?;
+                S2kParams::Unprotected.write(w, version)?;
                 if version == KeyVersion::V5 {
                     write_be_u32(w, u32::try_from(p.material()?.len())?)?;
                 }
@@ -126,7 +126,10 @@ impl SecretParams {
     pub fn write_len(&self, version: KeyVersion) -> usize {
         let count = if version == KeyVersion::V5 { 4 } else { 0 };
         match self {
-            Self::Plain(p) => p.write_len(version).saturating_add(1).saturating_add(count),
+            Self::Plain(p) => p
+                .write_len(version)
+                .saturating_add(S2kParams::Unprotected.write_len(version))
+                .saturating_add(count),
             Self::Encrypted(e) => e.write_len(version).saturating_add(count),
         }
     }

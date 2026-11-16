@@ -290,7 +290,12 @@ impl PrivateKey {
             // message would take time in its length.
             let mut message_len = len.wrapping_sub(start);
             eme::shift_out(em, start);
-            copy(plaintext, em);
+            // A `memcpy`: an SVE copy loop divides its length by the vector
+            // length, which asm-audit can't always prove.
+            let n = plaintext.len().min(em.len());
+            if let (Some(dst), Some(src)) = (plaintext.get_mut(..n), em.get(..n)) {
+                dst.copy_from_slice(src);
+            }
             crate::platform::ct::declassify(&mut message_len);
             plaintext.get_mut(..message_len).ok_or(Unspecified)
         })

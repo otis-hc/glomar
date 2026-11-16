@@ -174,7 +174,7 @@ fn limb_product() {
 fn tiers_agree() {
     use crate::platform::cpu::Blake2Tier;
     let random = || Block(rand::random());
-    for _ in 0..if cfg!(miri) { 2 } else { 32 } {
+    for _ in 0..32 {
         let (x, y, start) = (random(), random(), random());
         let expected = compress(&x, &y);
         let mut expected_xor = start;

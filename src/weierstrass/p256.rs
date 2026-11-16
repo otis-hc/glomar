@@ -1,7 +1,24 @@
 //! NIST P-256 (SP 800-186 §3.2.1.3), also SEC 2's secp256r1.
 
-use super::{Affine, CoefficientA, Curve};
-use crate::field::{hex, montgomery, sqrt_exponent};
+use super::{Affine, CoefficientA, Comb, Curve};
+use crate::field::{hex, montgomery, sqrt_exponent, square_mul};
+
+/// `x^(p - 2)`, `p - 2 = 2^256 - 2^224 + 2^192 + 2^96 - 3`; `xN` is
+/// `x^(2^N - 1)`.
+fn invert(x: &Fe) -> Fe {
+    let x2 = square_mul(x, 1, x);
+    let x3 = square_mul(&x2, 1, x);
+    let x6 = square_mul(&x3, 3, &x3);
+    let x12 = square_mul(&x6, 6, &x6);
+    let x15 = square_mul(&x12, 3, &x3);
+    let x30 = square_mul(&x15, 15, &x15);
+    let x32 = square_mul(&x30, 2, &x2);
+    let t = square_mul(&x32, 32, x);
+    let t = square_mul(&t, 128, &x32);
+    let t = square_mul(&t, 32, &x32);
+    let t = square_mul(&t, 30, &x30);
+    square_mul(&t, 2, x)
+}
 
 mod fe {
     use super::montgomery;
@@ -14,7 +31,7 @@ mod fe {
         fiat_p256_set_one as set_one, fiat_p256_square as square, fiat_p256_sub as sub,
         fiat_p256_to_montgomery as to_montgomery,
     };
-    montgomery!(Fe, 4, 32);
+    montgomery!(Fe, 4, 32, invert = super::invert);
 }
 
 mod scalar {
@@ -53,33 +70,10 @@ impl Curve for P256 {
             "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
         )),
     };
-    const COMB: [Affine<Self>; 3] = [
-        Affine {
-            x: Fe::from_be_unchecked(&hex(
-                "0fa822bc2811aaa58492592e326e25de29493baaad651f7e90e75cb48e14db63",
-            )),
-            y: Fe::from_be_unchecked(&hex(
-                "bff44ae8f5dba80d6f4ad4bcb3df188b34b1a65050fe82f5e41124545f462ee7",
-            )),
-        },
-        Affine {
-            x: Fe::from_be_unchecked(&hex(
-                "447d739beedb5e67fb982fd588c6766efc35ff7dc297eac357c84fc9d789bd85",
-            )),
-            y: Fe::from_be_unchecked(&hex(
-                "2d4825ab834131eee12e9d953a4aaff73d349b95a7fae5000c7e33c972e25b32",
-            )),
-        },
-        Affine {
-            x: Fe::from_be_unchecked(&hex(
-                "a6d39677a78492762736ff8344315fc596439591a3c6b94a6cf20ffb313728be",
-            )),
-            y: Fe::from_be_unchecked(&hex(
-                "674f84749b0b881666b8babd2d27ecdf824a920c2284059bf2bab833c357f5f4",
-            )),
-        },
-    ];
+    const COMB: &'static Comb<Self> = &include!("comb/p256.rs");
     const N_BITS: u32 = 256;
     const OID: &'static [u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
+
+    super::s2n::nist_mul!(4, p256_montjscalarmul);
 }

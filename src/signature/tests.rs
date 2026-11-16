@@ -1,6 +1,6 @@
 use super::*;
 use crate::rand::SystemRandom;
-use crate::test_vectors::{checked_spki, hex, wycheproof};
+use crate::test_vectors::{checked_spki, damaged, hex, wycheproof};
 use std::vec::Vec;
 
 /// Every Wycheproof ECDSA case, DER and P1363: valid signatures verify,
@@ -497,6 +497,8 @@ fn round_trips() {
         &ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING,
         &ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
         &ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING,
+        &SM2_SM3_ASN1_SIGNING,
+        &SM2_SM3_FIXED_SIGNING,
     ] {
         let doc = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
         let key = EcdsaKeyPair::from_pkcs8(alg, doc.as_ref(), &rng).unwrap();
@@ -567,6 +569,7 @@ fn ecdsa_keys_export_and_import() {
         (&ECDSA_P521_SHA512_ASN1_SIGNING, None),
         (&ECDSA_P256K1_SHA256_FIXED_SIGNING, None),
         (&ECDSA_BRAINPOOLP512R1_SHA512_FIXED_SIGNING, None),
+        (&SM2_SM3_ASN1_SIGNING, None),
     ] {
         let key = EcdsaKeyPair::generate(alg).unwrap();
         let public = key.public_key().as_ref();
@@ -793,4 +796,179 @@ fn ml_dsa_spki_wycheproof() {
             }
         }
     }
+}
+
+/// A damaged PKCS#8 document never yields another key: it is rejected, or
+/// (damaged where the key does not depend on it) loads the same key pair,
+/// whose signatures verify under the original public key.
+#[test]
+fn damaged_private_keys_are_rejected() {
+    let rng = SystemRandom::new();
+    let msg: [u8; 32] = rand::random();
+    for alg in [
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &ECDSA_P384_SHA384_FIXED_SIGNING,
+        &ECDSA_P521_SHA512_ASN1_SIGNING,
+        &ECDSA_P256K1_SHA256_FIXED_SIGNING,
+        &ECDSA_BRAINPOOLP256R1_SHA256_ASN1_SIGNING,
+        &SM2_SM3_FIXED_SIGNING,
+    ] {
+        let doc = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(alg, doc.as_ref(), &rng).unwrap();
+        let public = UnparsedPublicKey::new(alg.0, key.public_key().as_ref());
+        for bad in damaged(doc.as_ref(), 200) {
+            if let Ok(loaded) = EcdsaKeyPair::from_pkcs8(alg, &bad, &rng) {
+                let sig = loaded.sign(&rng, &msg).unwrap();
+                let verified = public.verify(&msg, sig.as_ref());
+                assert!(
+                    verified.is_ok(),
+                    "{alg:?}: {bad:02x?} loaded as another key"
+                );
+            }
+        }
+    }
+
+    let doc = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap();
+    let public = UnparsedPublicKey::new(&ED25519, key.public_key().as_ref());
+    for bad in damaged(doc.as_ref(), 400) {
+        if let Ok(loaded) = Ed25519KeyPair::from_pkcs8(&bad) {
+            let verified = public.verify(&msg, loaded.sign(&msg).as_ref());
+            assert!(
+                verified.is_ok(),
+                "Ed25519: {bad:02x?} loaded as another key"
+            );
+        }
+    }
+    let doc = Ed448KeyPair::generate_pkcs8(&rng).unwrap();
+    let key = Ed448KeyPair::from_pkcs8(doc.as_ref()).unwrap();
+    let public = UnparsedPublicKey::new(&ED448, key.public_key().as_ref());
+    for bad in damaged(doc.as_ref(), 400) {
+        if let Ok(loaded) = Ed448KeyPair::from_pkcs8(&bad) {
+            let verified = public.verify(&msg, loaded.sign(&msg).as_ref());
+            assert!(verified.is_ok(), "Ed448: {bad:02x?} loaded as another key");
+        }
+    }
+}
+
+/// No damaged signature, public key or message verifies, for every
+/// signature family: each truncation, extension and flipped bit fails.
+#[test]
+fn damaged_signatures_keys_and_messages_fail() {
+    let rng = SystemRandom::new();
+    let msg: [u8; 32] = rand::random();
+    let mut cases: Vec<(&'static dyn VerificationAlgorithm, Vec<u8>, Vec<u8>)> = Vec::new();
+    for alg in [
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        &ECDSA_P384_SHA384_ASN1_SIGNING,
+        &ECDSA_P521_SHA512_FIXED_SIGNING,
+        &ECDSA_P256K1_SHA256_ASN1_SIGNING,
+        &ECDSA_BRAINPOOLP384R1_SHA384_FIXED_SIGNING,
+        &ECDSA_BRAINPOOLP512R1_SHA512_ASN1_SIGNING,
+        &SM2_SM3_ASN1_SIGNING,
+        &SM2_SM3_FIXED_SIGNING,
+    ] {
+        let key = EcdsaKeyPair::generate(alg).unwrap();
+        let sig = key.sign(&rng, &msg).unwrap();
+        cases.push((
+            alg.0,
+            key.public_key().as_ref().to_vec(),
+            sig.as_ref().to_vec(),
+        ));
+    }
+    let key = Ed25519KeyPair::generate().unwrap();
+    let sig = key.sign(&msg).as_ref().to_vec();
+    cases.push((&ED25519, key.public_key().as_ref().to_vec(), sig));
+    let key = Ed448KeyPair::generate().unwrap();
+    let sig = key.sign(&msg).as_ref().to_vec();
+    cases.push((&ED448, key.public_key().as_ref().to_vec(), sig));
+    for (alg, verification) in [
+        (&ML_DSA_65_SIGNING, &ML_DSA_65),
+        (&SLH_DSA_SHA2_128F_SIGNING, &SLH_DSA_SHA2_128F),
+    ] {
+        let key = PqdsaKeyPair::generate(alg).unwrap();
+        let mut sig = std::vec![0; alg.signature_len()];
+        key.sign(&msg, &mut sig).unwrap();
+        cases.push((verification, key.public_key().as_ref().to_vec(), sig));
+    }
+
+    for (alg, public, sig) in cases {
+        // Both ways in: unparsed, and through a key parsed first.
+        let verify = |public: &[u8], msg: &[u8], sig: &[u8]| {
+            let key = UnparsedPublicKey::new(alg, public);
+            let parsed = key
+                .parse()
+                .is_ok_and(|key| key.verify_sig(msg, sig).is_ok());
+            assert_eq!(
+                key.verify(msg, sig).is_ok(),
+                parsed,
+                "{alg:?}: the two disagree"
+            );
+            parsed
+        };
+        assert!(verify(&public, &msg, &sig), "{alg:?}");
+        for bad in damaged(&sig, 64) {
+            assert!(
+                !verify(&public, &msg, &bad),
+                "{alg:?}: signature {bad:02x?}"
+            );
+        }
+        for bad in damaged(&public, 64) {
+            assert!(!verify(&bad, &msg, &sig), "{alg:?}: public key {bad:02x?}");
+        }
+        for bad in damaged(&msg, 16) {
+            assert!(!verify(&public, &bad, &sig), "{alg:?}: message {bad:02x?}");
+        }
+    }
+}
+
+/// A seed with another key's public key, or one of the wrong length, is
+/// rejected for that reason.
+#[test]
+fn eddsa_seed_must_match_its_public_key() {
+    let (seed, other): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let public = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let public = public.public_key().as_ref();
+    Ed25519KeyPair::from_seed_and_public_key(&seed, public).unwrap();
+    let mismatched = Ed25519KeyPair::from_seed_unchecked(&other).unwrap();
+    assert_eq!(
+        Ed25519KeyPair::from_seed_and_public_key(&seed, mismatched.public_key().as_ref())
+            .unwrap_err(),
+        KeyRejected::inconsistent_components()
+    );
+    assert_eq!(
+        Ed25519KeyPair::from_seed_and_public_key(&seed, &public[1..]).unwrap_err(),
+        KeyRejected::invalid_encoding()
+    );
+}
+
+/// A Red25519 key survives export and import, an Ed25519 seed converts to
+/// its Ed25519 public key, and a blinded pair signs for the blinded public
+/// key alone.
+#[test]
+fn red25519_keys_convert_and_blind() {
+    let key = Red25519KeyPair::generate().unwrap();
+    let scalar = key.private_key_bytes().unwrap();
+    let restored = Red25519KeyPair::from_private_key(scalar.as_ref()).unwrap();
+    assert_eq!(restored.public_key().as_ref(), key.public_key().as_ref());
+    assert!(Red25519KeyPair::from_private_key(&[0; 32]).is_err());
+    assert!(Red25519KeyPair::from_private_key(&scalar.as_ref()[1..]).is_err());
+
+    let seed: [u8; 32] = rand::random();
+    let ed25519 = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let converted = Red25519KeyPair::from_ed25519_seed(&seed).unwrap();
+    assert_eq!(
+        converted.public_key().as_ref(),
+        ed25519.public_key().as_ref()
+    );
+
+    let (alpha, msg): ([u8; 64], [u8; 32]) = (rand::random(), rand::random());
+    let blinded = converted.blind(&alpha).unwrap();
+    let public = Red25519KeyPair::blind_public_key(ed25519.public_key().as_ref(), &alpha).unwrap();
+    assert_eq!(public.as_ref(), blinded.public_key().as_ref());
+    let sig = blinded.sign(&msg);
+    let verify = |key: &[u8]| UnparsedPublicKey::new(&ED25519, key).verify(&msg, sig.as_ref());
+    verify(public.as_ref()).unwrap();
+    assert!(verify(ed25519.public_key().as_ref()).is_err());
 }

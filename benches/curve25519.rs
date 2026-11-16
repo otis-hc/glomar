@@ -1,5 +1,6 @@
 //! X25519 agreement and Ed25519 signing and verification against ring,
-//! aws-lc-rs and dalek-cryptography (`x25519-dalek`, `ed25519-dalek`).
+//! aws-lc-rs, dalek-cryptography (`x25519-dalek`, `ed25519-dalek`) and
+//! verified-garbage.
 
 #![allow(
     clippy::unwrap_used,
@@ -56,6 +57,31 @@ fn dalek(group: &mut Group<'_>, seed: &[u8; 32], msg: &[u8]) {
     });
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn vg(group: &mut Group<'_>, seed: &[u8; 32], msg: &[u8]) {
+    use verified_garbage::ed25519::SigningKey;
+    use verified_garbage::x25519::PrivateKey;
+
+    let peer = PrivateKey::generate().unwrap().public_key();
+    group.bench_function("X25519/VerifiedGarbage", |b| {
+        b.iter(|| {
+            let key = PrivateKey::generate().unwrap();
+            (key.public_key(), key.exchange(&peer).unwrap())
+        });
+    });
+
+    let key = SigningKey::from_seed(seed);
+    let sig = key.sign(msg);
+    let public = key.verifying_key();
+    public.verify(msg, &sig).unwrap();
+    group.bench_function("Ed25519-Sign/VerifiedGarbage", |b| {
+        b.iter(|| key.sign(black_box(msg)));
+    });
+    group.bench_function("Ed25519-Verify/VerifiedGarbage", |b| {
+        b.iter(|| public.verify(black_box(msg), &sig));
+    });
+}
+
 fn bench(c: &mut Criterion) {
     let mut group = group(c, "Curve25519");
     let (seed, msg) = (random::<32>(), random::<32>());
@@ -75,6 +101,10 @@ fn bench(c: &mut Criterion) {
     }
     if should_run("dalek") {
         dalek(&mut group, &seed, &msg);
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if should_run("verified-garbage") {
+        vg(&mut group, &seed, &msg);
     }
 
     group.finish();

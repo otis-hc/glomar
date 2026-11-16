@@ -1,0 +1,2 @@
+// EDWARDS25519_SCALARMULDOUBLE_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer, then the table.
+([64, 32, 64, 32], 1696, 768)

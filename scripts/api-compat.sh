@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
+state="$(tree_state)"
 
 # The russh and rPGP releases glomar-ssh and glomar-pgp mirror.
 russh=0.65.1
@@ -27,7 +28,8 @@ publish = false
 
 [dependencies]
 ring = "=$(locked ring)"
-aws-lc-rs = "=$(locked aws-lc-rs)"
+# `legacy-des` adds the DES items glomar mirrors.
+aws-lc-rs = { version = "=$(locked aws-lc-rs)", features = ["legacy-des"] }
 russh = "=$russh"
 
 [workspace]
@@ -70,4 +72,6 @@ python3 -I tools/api-compat.py --allow tools/api-compat-ssh.allow "$@" \
     "$doc/glomar_ssh.json" "$doc/russh.json" || status=1
 python3 -I tools/api-compat.py --allow tools/api-compat-pgp.allow "$@" \
     "$doc/glomar_pgp.json" "$doc/pgp.json" || status=1
+# Only a run with the default checks counts as a pass.
+((status == 0 && $# == 0)) && record_pass api-compat "$state"
 exit "$status"

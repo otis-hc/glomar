@@ -61,14 +61,21 @@ impl fmt::Debug for BufferUpdate<'_> {
 
 /// Runs `$body` with `$cipher` bound to the key's block cipher, whichever
 /// it is: a `match`, not a trait object, as asm-audit cannot follow
-/// indirect calls. Streaming takes no XTS keys.
+/// indirect calls. Streaming takes no XTS keys and no 64-bit ciphers.
 macro_rules! with_cipher {
     ($inner:expr, |$cipher:ident| $body:block) => {
         match &$inner.key.key {
             Key::Aes($cipher) => $body,
             Key::Camellia($cipher) => $body,
             Key::Twofish($cipher) => $body,
-            Key::Xts(_) | Key::Unusable => Err(Unspecified),
+            Key::Sm4($cipher) => $body,
+            Key::Des(_)
+            | Key::TripleDes(_)
+            | Key::Cast5(_)
+            | Key::Idea(_)
+            | Key::Blowfish(_)
+            | Key::Xts(_)
+            | Key::Unusable => Err(Unspecified),
         }
     };
 }
@@ -93,7 +100,13 @@ impl Stream {
         direction: Direction,
         context: &EncryptionContext,
     ) -> Result<Self, Unspecified> {
-        let chain = inner.iv(context)?.unwrap_or_default();
+        if inner.key.algorithm.block_len != BLOCK_LEN {
+            return Err(Unspecified);
+        }
+        let chain = match inner.iv(context)? {
+            Some(iv) => iv.try_into().map_err(|_| Unspecified)?,
+            None => [0; BLOCK_LEN],
+        };
         let pos = if inner.is_block_mode() { 0 } else { BLOCK_LEN };
         Ok(Self {
             inner,
@@ -192,8 +205,12 @@ impl Stream {
         let last = |data: &[u8]| data.last_chunk::<BLOCK_LEN>().copied().ok_or(Unspecified);
         with_cipher!(self.inner, |cipher| {
             match (self.inner.mode, self.direction) {
-                (OperatingMode::ECB, Direction::Encrypt) => modes::ecb_encrypt(cipher, data)?,
-                (OperatingMode::ECB, Direction::Decrypt) => modes::ecb_decrypt(cipher, data)?,
+                (OperatingMode::ECB, Direction::Encrypt) => {
+                    modes::ecb_encrypt::<BLOCK_LEN, _>(cipher, data)?;
+                }
+                (OperatingMode::ECB, Direction::Decrypt) => {
+                    modes::ecb_decrypt::<BLOCK_LEN, _>(cipher, data)?;
+                }
                 (_, Direction::Encrypt) => {
                     modes::cbc_encrypt(cipher, self.chain, data)?;
                     self.chain = last(data)?;
@@ -301,7 +318,7 @@ impl Stream {
             let mut block = self.buffer;
             let len = match self.direction {
                 Direction::Encrypt => {
-                    let pad = pkcs7::padding(self.pos);
+                    let pad = pkcs7::padding(self.pos, BLOCK_LEN);
                     copy(block.get_mut(self.pos..).unwrap_or_default(), pad.as_ref());
                     self.blocks(&mut block)?;
                     BLOCK_LEN
@@ -311,7 +328,7 @@ impl Stream {
                         return Err(Unspecified);
                     }
                     self.blocks(&mut block)?;
-                    let (valid, mut len) = pkcs7::unpad(&block);
+                    let (valid, mut len) = pkcs7::unpad(&block, BLOCK_LEN);
                     crate::platform::ct::keep_or_wipe(&mut block, valid);
                     if !valid.declassify() {
                         block.zeroize();

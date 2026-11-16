@@ -186,6 +186,18 @@ pub enum EcdhPublicParams {
         hash: HashAlgorithm,
         alg_sym: SymmetricKeyAlgorithm,
     },
+    /// GnuPG's. Not in rPGP.
+    Secp256k1 {
+        p: Mpi,
+        hash: HashAlgorithm,
+        alg_sym: SymmetricKeyAlgorithm,
+    },
+    /// GnuPG's X448 (`cv448`): the native public key. Not in rPGP.
+    Curve448Legacy {
+        p: [u8; 56],
+        hash: HashAlgorithm,
+        alg_sym: SymmetricKeyAlgorithm,
+    },
     Unsupported {
         curve: ECCCurve,
         opaque: Bytes,
@@ -198,8 +210,17 @@ pub enum EcdhPublicParams {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
 pub enum EddsaLegacyPublicParams {
-    Ed25519 { key: [u8; 32] },
-    Unsupported { curve: ECCCurve, opaque: Bytes },
+    Ed25519 {
+        key: [u8; 32],
+    },
+    /// GnuPG's Ed448: the native public key. Not in rPGP.
+    Ed448 {
+        key: [u8; 57],
+    },
+    Unsupported {
+        curve: ECCCurve,
+        opaque: Bytes,
+    },
 }
 
 macro_rules! fixed_params {
@@ -324,6 +345,18 @@ fn native_25519(point: &Mpi) -> Result<[u8; 32]> {
             .map_err(|_| format_err!("invalid 25519 point"))?),
         _ => Err(format_err!("invalid 25519 point prefix")),
     }
+}
+
+/// A native 448 key from GnuPG's MPI: its leading zero octets dropped, and
+/// perhaps prefixed with 0x40.
+pub(crate) fn native_448<const N: usize>(point: &Mpi) -> Result<[u8; N]> {
+    let bytes = match point.as_bytes().split_first() {
+        Some((0x40, rest)) if rest.len() == N => rest,
+        _ => point.as_bytes(),
+    };
+    crate::util::left_pad(bytes, N)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| format_err!("invalid 448 point"))
 }
 
 fn prefixed_25519(key: &[u8; 32]) -> Mpi {
@@ -537,6 +570,12 @@ impl EcdhPublicParams {
             ECCCurve::BrainpoolP256r1 => Self::Brainpool256 { p, hash, alg_sym },
             ECCCurve::BrainpoolP384r1 => Self::Brainpool384 { p, hash, alg_sym },
             ECCCurve::BrainpoolP512r1 => Self::Brainpool512 { p, hash, alg_sym },
+            ECCCurve::Secp256k1 => Self::Secp256k1 { p, hash, alg_sym },
+            ECCCurve::Curve448Legacy => Self::Curve448Legacy {
+                p: native_448(&p)?,
+                hash,
+                alg_sym,
+            },
             curve => {
                 let mut opaque = Vec::new();
                 p.to_writer(&mut opaque)?;
@@ -561,6 +600,8 @@ impl EcdhPublicParams {
             Self::Brainpool256 { .. } => ECCCurve::BrainpoolP256r1,
             Self::Brainpool384 { .. } => ECCCurve::BrainpoolP384r1,
             Self::Brainpool512 { .. } => ECCCurve::BrainpoolP512r1,
+            Self::Secp256k1 { .. } => ECCCurve::Secp256k1,
+            Self::Curve448Legacy { .. } => ECCCurve::Curve448Legacy,
             Self::Unsupported { curve, .. } => curve.clone(),
         }
     }
@@ -571,22 +612,22 @@ impl EcdhPublicParams {
         !matches!(self, Self::Unsupported { .. })
     }
 
-    /// A SEC1 point on `prime` (not secp256k1, which ECDH does not use).
-    pub(crate) fn from_point(
+    /// A SEC1 point on `prime`.
+    pub(crate) const fn from_point(
         prime: Prime,
         p: Mpi,
         hash: HashAlgorithm,
         alg_sym: SymmetricKeyAlgorithm,
-    ) -> Result<Self> {
-        Ok(match prime {
+    ) -> Self {
+        match prime {
             Prime::P256 => Self::P256 { p, hash, alg_sym },
             Prime::P384 => Self::P384 { p, hash, alg_sym },
             Prime::P521 => Self::P521 { p, hash, alg_sym },
             Prime::Bp256 => Self::Brainpool256 { p, hash, alg_sym },
             Prime::Bp384 => Self::Brainpool384 { p, hash, alg_sym },
             Prime::Bp512 => Self::Brainpool512 { p, hash, alg_sym },
-            Prime::K256 => return Err(unsupported_err!("ECDH on secp256k1")),
-        })
+            Prime::K256 => Self::Secp256k1 { p, hash, alg_sym },
+        }
     }
 
     /// The KDF hash and key wrap cipher.
@@ -599,6 +640,8 @@ impl EcdhPublicParams {
             | Self::Brainpool256 { hash, alg_sym, .. }
             | Self::Brainpool384 { hash, alg_sym, .. }
             | Self::Brainpool512 { hash, alg_sym, .. }
+            | Self::Secp256k1 { hash, alg_sym, .. }
+            | Self::Curve448Legacy { hash, alg_sym, .. }
             | Self::Unsupported { hash, alg_sym, .. } => (*hash, *alg_sym),
         }
     }
@@ -612,7 +655,9 @@ impl EcdhPublicParams {
             | Self::P521 { p, .. }
             | Self::Brainpool256 { p, .. }
             | Self::Brainpool384 { p, .. }
-            | Self::Brainpool512 { p, .. } => p.clone(),
+            | Self::Brainpool512 { p, .. }
+            | Self::Secp256k1 { p, .. } => p.clone(),
+            Self::Curve448Legacy { p, .. } => Mpi::from_slice(p),
             Self::Unsupported { opaque, .. } => {
                 Mpi::parse(&mut Reader::new(opaque.clone())).unwrap_or_default()
             }
@@ -679,6 +724,9 @@ impl EddsaLegacyPublicParams {
             ECCCurve::Ed25519Legacy => Self::Ed25519 {
                 key: native_25519(&point)?,
             },
+            ECCCurve::Ed448Legacy => Self::Ed448 {
+                key: native_448(&point)?,
+            },
             curve => {
                 let mut opaque = Vec::new();
                 point.to_writer(&mut opaque)?;
@@ -695,6 +743,7 @@ impl EddsaLegacyPublicParams {
     pub fn curve(&self) -> ECCCurve {
         match self {
             Self::Ed25519 { .. } => ECCCurve::Ed25519Legacy,
+            Self::Ed448 { .. } => ECCCurve::Ed448Legacy,
             Self::Unsupported { curve, .. } => curve.clone(),
         }
     }
@@ -705,6 +754,7 @@ impl Serialize for EddsaLegacyPublicParams {
         write_u8_prefixed(w, &self.curve().oid())?;
         match self {
             Self::Ed25519 { key } => prefixed_25519(key).to_writer(w),
+            Self::Ed448 { key } => Mpi::from_slice(key).to_writer(w),
             Self::Unsupported { opaque, .. } => Ok(w.write_all(opaque)?),
         }
     }
@@ -712,6 +762,7 @@ impl Serialize for EddsaLegacyPublicParams {
     fn write_len(&self) -> usize {
         let body = match self {
             Self::Ed25519 { .. } => 35,
+            Self::Ed448 { key } => Mpi::from_slice(key).write_len(),
             Self::Unsupported { opaque, .. } => opaque.len(),
         };
         self.curve()

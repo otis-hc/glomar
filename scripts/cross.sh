@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Every target but aarch64-unknown-linux-gnu, which runs check.sh on hardware.
+# Every target but aarch64-unknown-linux-gnu, which runs check.sh on hardware
+# (its hardware tiers also run here, under QEMU).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
+state="$(tree_state)"
 
 # `build` also assembles the asm. Targets without an OS CSPRNG use getrandom's
 # `custom` backend.
@@ -20,13 +22,23 @@ for target in wasm32-unknown-unknown thumbv7em-none-eabihf riscv32imac-unknown-n
 done
 CARGO_TARGET_DIR="$cross_dir" cargo clippy -p glomar --lib --features wasm-js \
     --target wasm32-unknown-unknown
+# Each build's whole rlib must be free of panic paths (tools/panic-scan.py);
+# panic-audit's link proves it for the host only.
+panic_scan() {
+    python3 -I tools/panic-scan.py "$(artifact_rlib glomar)" >/dev/null
+}
 for target in armv7-unknown-linux-gnueabihf riscv64gc-unknown-linux-gnu loongarch64-unknown-linux-gnu; do
-    CARGO_TARGET_DIR="$cross_dir" cargo build -p glomar --lib --release --target "$target"
+    CARGO_TARGET_DIR="$cross_dir" cargo build -q -p glomar --lib --profile audit --target "$target" \
+        --message-format=json-render-diagnostics | panic_scan
 done
 for target in thumbv7em-none-eabihf riscv32imac-unknown-none-elf; do
     CARGO_TARGET_DIR="$cross_dir-custom" RUSTFLAGS='--cfg getrandom_backend="custom"' \
-        cargo build -p glomar --lib --release --no-default-features --target "$target"
+        cargo build -q -p glomar --lib --profile audit --no-default-features --target "$target" \
+        --message-format=json-render-diagnostics | panic_scan
 done
+
+# 32-bit x86 runs natively (gcc -m32); the targets above only build.
+CARGO_TARGET_DIR="$cross_dir" cargo test -p glomar --lib --release --target i686-unknown-linux-gnu
 
 # Big-endian under QEMU.
 for arch in s390x powerpc64; do
@@ -35,4 +47,11 @@ for arch in s390x powerpc64; do
     CARGO_TARGET_DIR="$(target_dir)/$arch" cargo test -p glomar --lib --release --target "$arch-unknown-linux-gnu"
 done
 
+# AArch64's hardware tiers under QEMU, each against the portable code; the
+# full gate runs check.sh on Graviton hardware.
+aarch64_env
+CARGO_TARGET_DIR="$(target_dir)/qemu-aarch64" cargo test -p glomar --lib --release \
+    --target aarch64-unknown-linux-gnu
+
+record_pass cross "$state"
 echo "cross: ok"

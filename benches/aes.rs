@@ -1,5 +1,5 @@
-//! AES-GCM and AES-GCM-SIV sealing against ring (no GCM-SIV), aws-lc-rs and
-//! `RustCrypto`'s `aes-gcm` and `aes-gcm-siv`.
+//! AES-GCM and AES-GCM-SIV sealing against ring (no GCM-SIV), aws-lc-rs,
+//! `RustCrypto`'s `aes-gcm` and `aes-gcm-siv`, and verified-garbage (GCM).
 
 #![allow(
     clippy::unwrap_used,
@@ -83,6 +83,21 @@ fn bench(c: &mut Criterion) {
                 &key256,
                 buf,
             );
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if should_run("verified-garbage") {
+            use verified_garbage::aead::aes_gcm::AesGcm;
+            for (name, key) in [
+                ("AES-128-GCM/VerifiedGarbage", &key128[..]),
+                ("AES-256-GCM/VerifiedGarbage", &key256[..]),
+            ] {
+                let cipher = AesGcm::new(key).unwrap();
+                group.bench_function(criterion::BenchmarkId::new(name, size), |b| {
+                    b.iter(|| {
+                        cipher.encrypt_in_place(&[0; 12], &[], std::hint::black_box(&mut buf))
+                    });
+                });
+            }
         }
     }
 

@@ -1,16 +1,20 @@
-//! The edwards25519 group, `-x^2 + y^2 = 1 + d x^2 y^2`, in extended
-//! coordinates (X : Y : Z : T) with `x = X/Z`, `y = Y/Z`, `xy = T/Z`.
+//! The edwards25519 group, `-x^2 + y^2 = 1 + d x^2 y^2`, in the
+//! coordinates of ref10 and curve25519-dalek: extended `(X : Y : Z : T)`
+//! with `x = X/Z`, `y = Y/Z`, `xy = T/Z` ([`Point`]); projective `(X : Y :
+//! Z)` for doubling; completed `((X : Z), (Y : T))`, the output of every
+//! addition and doubling; and the Niels forms `(y + x, y - x, 2dxy)` of an
+//! addend, affine ([`Niels`]) or projective.
 //!
 //! Addition uses the unified formulas of Hisil, Wong, Carter and Dawson
 //! (2008), which are complete on this curve: no special cases, so no
 //! branches. [`Point::mul_base`] is constant time in the scalar;
 //! [`Point::vartime_mul_double_base`] is for public inputs only.
 
-use super::field::Fe;
+use super::field::{Fe, Loose};
 use super::scalar::Scalar;
+use crate::platform::cpu::CurveTier;
 use crate::platform::ct::{Choice, Select};
 use crate::platform::zeroize::{Zeroize, overwrite};
-use core::cmp::Ordering;
 use core::ops::Add;
 
 /// `d = -121665 / 121666`.
@@ -43,6 +47,40 @@ pub(crate) struct Point {
     y: Fe,
     z: Fe,
     t: Fe,
+}
+
+/// `(X : Y : Z)`, the input of a doubling.
+#[derive(Clone, Copy)]
+struct Projective {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+}
+
+/// `x = X/Z`, `y = Y/T`: the sum or double before its last multiplications.
+struct Completed {
+    x: Loose,
+    y: Loose,
+    z: Loose,
+    t: Loose,
+}
+
+/// `(Y + X, Y - X, Z, 2dT)`, an addend with its first steps done.
+#[derive(Clone, Copy)]
+struct Cached {
+    y_plus_x: Loose,
+    y_minus_x: Loose,
+    z: Fe,
+    t2d: Fe,
+}
+
+/// `(y + x, y - x, 2dxy)`, an affine addend: one multiplication cheaper
+/// than [`Cached`]. The identity is `(1, 1, 0)`.
+#[derive(Clone, Copy)]
+pub(crate) struct Niels {
+    y_plus_x: Fe,
+    y_minus_x: Fe,
+    xy2d: Fe,
 }
 
 impl Point {
@@ -90,12 +128,15 @@ impl Point {
 
     /// RFC 8032 §5.1.2.
     pub(crate) fn encode(&self) -> [u8; 32] {
-        let z_inv = self.z.invert();
-        let mut out = (self.y * z_inv).to_bytes();
-        out[31] |= (self.x * z_inv).sign_bit() << 7;
-        out
+        encode_affine(self.to_affine())
     }
 
+    pub(crate) fn to_affine(self) -> Affine {
+        let z_inv = self.z.invert();
+        (self.x * z_inv, self.y * z_inv)
+    }
+
+    #[cfg(test)]
     pub(crate) const fn negate(&self) -> Self {
         Self {
             x: self.x.negate(),
@@ -104,21 +145,25 @@ impl Point {
         }
     }
 
-    /// dbl-2008-hwcd with a = -1; `e`, `f`, `g`, `h` as in the EFD.
-    pub(crate) const fn double(&self) -> Self {
-        let xx = self.x.square();
-        let yy = self.y.square();
-        let zz = self.z.square();
-        let e = self.x.add(self.y).square().sub(xx).sub(yy);
-        let g = yy.sub(xx);
-        let f = g.sub(zz.add(zz));
-        let h = xx.add(yy).negate();
-        Self {
-            x: e.mul(f),
-            y: g.mul(h),
-            z: f.mul(g),
-            t: e.mul(h),
+    const fn projective(&self) -> Projective {
+        Projective {
+            x: self.x,
+            y: self.y,
+            z: self.z,
         }
+    }
+
+    const fn cached(&self) -> Cached {
+        Cached {
+            y_plus_x: self.y.add_loose(self.x),
+            y_minus_x: self.y.sub_loose(self.x),
+            z: self.z,
+            t2d: self.t.mul(D2),
+        }
+    }
+
+    pub(crate) const fn double(&self) -> Self {
+        self.projective().double().point()
     }
 
     /// Whether `[8]P` is the identity. Variable time: public inputs only.
@@ -127,76 +172,144 @@ impl Point {
         p.x.vartime_eq(Fe::ZERO) && p.y.vartime_eq(p.z)
     }
 
-    /// add-2008-hwcd-3; `e`, `f`, `g`, `h` as in the EFD.
     pub(crate) const fn add(self, rhs: Self) -> Self {
-        let minus = self.y.sub(self.x).mul(rhs.y.sub(rhs.x));
-        let plus = self.y.add(self.x).mul(rhs.y.add(rhs.x));
-        let tt = self.t.mul(D2).mul(rhs.t);
-        let zz = self.z.mul(rhs.z);
-        let (e, f, g, h) = (
-            plus.sub(minus),
-            zz.add(zz).sub(tt),
-            zz.add(zz).add(tt),
-            plus.add(minus),
-        );
-        Self {
-            x: e.mul(f),
-            y: g.mul(h),
-            z: f.mul(g),
-            t: e.mul(h),
+        self.add_cached(&rhs.cached()).point()
+    }
+
+    /// add-2008-hwcd-3, its `e`, `f`, `g`, `h` as the completed `X`, `T`,
+    /// `Z`, `Y`.
+    const fn add_cached(&self, rhs: &Cached) -> Completed {
+        let minus = self.y.sub_loose(self.x).mul(rhs.y_minus_x);
+        let plus = self.y.add_loose(self.x).mul(rhs.y_plus_x);
+        let tt = self.t.mul(rhs.t2d);
+        let zz2 = self.z.add_loose(self.z).mul(rhs.z.relax());
+        Completed {
+            x: plus.sub_loose(minus),
+            y: plus.add_loose(minus),
+            z: zz2.add_loose(tt),
+            t: zz2.sub_loose(tt),
+        }
+    }
+
+    /// madd-2008-hwcd-3: [`Self::add_cached`] with `Z = 1`.
+    const fn add_niels(&self, rhs: &Niels) -> Completed {
+        let minus = self.y.sub_loose(self.x).mul(rhs.y_minus_x.relax());
+        let plus = self.y.add_loose(self.x).mul(rhs.y_plus_x.relax());
+        let tt = self.t.mul(rhs.xy2d);
+        let z2 = self.z.add(self.z);
+        Completed {
+            x: plus.sub_loose(minus),
+            y: plus.add_loose(minus),
+            z: z2.add_loose(tt),
+            t: z2.sub_loose(tt),
         }
     }
 
     const fn mul_by_16(&self) -> Self {
-        self.double().double().double().double()
+        let p = self.projective().double().projective();
+        p.double()
+            .projective()
+            .double()
+            .projective()
+            .double()
+            .point()
+    }
+
+    /// `[s]B`, constant time in `s`: s2n-bignum's where [`CurveTier`] has
+    /// it, else [`Self::fiat_mul_base`].
+    pub(crate) fn mul_base(s: Scalar) -> Self {
+        s2n_mul_base(s).map_or_else(|| Self::fiat_mul_base(s), Self::from_affine)
+    }
+
+    /// [`Self::mul_base`], affine.
+    pub(crate) fn mul_base_affine(s: Scalar) -> Affine {
+        s2n_mul_base(s).unwrap_or_else(|| Self::fiat_mul_base(s).to_affine())
     }
 
     /// `[s]B`, constant time in `s`. With signed radix-16 digits `e_i`,
     /// `[s]B = sum_even + [16] sum_odd`, where row `i` of [`BASE_TABLE`]
     /// serves digits `2i` and `2i + 1`.
-    pub(crate) fn mul_base(s: Scalar) -> Self {
+    pub(super) fn fiat_mul_base(s: Scalar) -> Self {
         let mut digits = signed_digits(s);
         let (mut even, mut odd) = (Self::IDENTITY, Self::IDENTITY);
-        for (row, &[e0, e1]) in BASE_TABLE
-            .as_flattened()
-            .iter()
-            .zip(digits.as_chunks::<2>().0)
-        {
-            even = even + select_signed(row, e0);
-            odd = odd + select_signed(row, e1);
+        for (row, &[e0, e1]) in BASE_TABLE.iter().zip(digits.as_chunks::<2>().0) {
+            even = even.add_niels(&select_signed(row, e0)).point();
+            odd = odd.add_niels(&select_signed(row, e1)).point();
         }
         overwrite(&mut digits, [0; 64]);
         odd.mul_by_16() + even
     }
 
-    /// `[a]B + [b]Q` by interleaved width-5 NAF. Variable time: public
-    /// inputs only.
-    pub(crate) fn vartime_mul_double_base(a: Scalar, b: Scalar, q: &Self) -> Self {
-        let (na, nb) = (naf(a), naf(b));
+    /// `self + entry`, for an entry of a [`Niels`] table.
+    #[cfg(glomar_audit)]
+    pub(crate) const fn add_affine(&self, entry: &Niels) -> Self {
+        self.add_niels(entry).point()
+    }
+
+    /// `[a]B + [b]Q` for `Q` on the curve: s2n-bignum's where [`CurveTier`]
+    /// has it, else [`Self::fiat_vartime_mul_double_base`]. Variable time:
+    /// public inputs only.
+    pub(crate) fn vartime_mul_double_base(a: Scalar, b: Scalar, q: Affine) -> Affine {
+        match CurveTier::get() {
+            #[cfg(all(
+                target_arch = "x86_64",
+                unix,
+                not(target_vendor = "apple"),
+                target_pointer_width = "64",
+                not(kani)
+            ))]
+            CurveTier::S2nAdx(t) => from_s2n(crate::platform::asm::s2n::ed25519_double_base(
+                t,
+                &b.to_bytes(),
+                &[q.0.to_bytes(), q.1.to_bytes()],
+                &a.to_bytes(),
+            )),
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_pointer_width = "64",
+                unix,
+                not(target_vendor = "apple"),
+                not(kani)
+            ))]
+            CurveTier::S2nArm(t) => from_s2n(crate::platform::asm::s2n::ed25519_double_base(
+                t,
+                &b.to_bytes(),
+                &[q.0.to_bytes(), q.1.to_bytes()],
+                &a.to_bytes(),
+            )),
+            CurveTier::FiatCurve(_) => {
+                Self::fiat_vartime_mul_double_base(a, b, &Self::from_affine(q)).to_affine()
+            }
+        }
+    }
+
+    /// `[a]B + [b]Q` by interleaved NAFs, of width 8 for `B` (from the
+    /// static [`BASE_ODD`]) and 5 for `Q`. Variable time: public inputs
+    /// only.
+    pub(super) fn fiat_vartime_mul_double_base(a: Scalar, b: Scalar, q: &Self) -> Self {
+        let (na, nb) = (naf(a, 8), naf(b, 5));
         let tq = odd_multiples(q);
         let Some(top) = na.iter().zip(&nb).rposition(|(&x, &y)| x != 0 || y != 0) else {
             return Self::IDENTITY;
         };
-        na.iter().zip(&nb).take(top.wrapping_add(1)).rev().fold(
-            Self::IDENTITY,
-            |acc, (&da, &db)| {
-                acc.double()
-                    .vartime_add_odd(&BASE_ODD, da)
-                    .vartime_add_odd(&tq, db)
-            },
-        )
-    }
-
-    /// `self + [d]P` for an odd or zero NAF digit `d`, with `odd = [P, 3P, ..., 15P]`.
-    fn vartime_add_odd(self, odd: &[Self; 8], digit: i8) -> Self {
-        let Some(entry) = odd.get(usize::from(digit.unsigned_abs() >> 1)) else {
-            return self;
-        };
-        match digit.cmp(&0) {
-            Ordering::Greater => self + *entry,
-            Ordering::Less => self + entry.negate(),
-            Ordering::Equal => self,
+        let mut acc = Completed::IDENTITY;
+        for (&da, &db) in na.iter().zip(&nb).take(top.wrapping_add(1)).rev() {
+            acc = acc.projective().double();
+            if let Some(entry) = BASE_ODD.get(usize::from(da.unsigned_abs() >> 1))
+                && da != 0
+            {
+                let entry = if da < 0 { entry.negate() } else { *entry };
+                acc = acc.point().add_niels(&entry);
+            }
+            if let Some(entry) = tq.get(usize::from(db.unsigned_abs() >> 1))
+                && db != 0
+            {
+                let entry = if db < 0 { entry.negate() } else { *entry };
+                acc = acc.point().add_cached(&entry);
+            }
         }
+        acc.point()
     }
 
     /// The Curve25519 u-coordinate, `(1 + y) / (1 - y)` (RFC 7748 §4.1).
@@ -205,8 +318,141 @@ impl Point {
     }
 }
 
+impl Projective {
+    /// dbl-2008-hwcd with `a = -1`.
+    const fn double(&self) -> Completed {
+        let xx = self.x.square();
+        let yy = self.y.square();
+        let zz = self.z.square();
+        let zz2 = zz.add(zz);
+        let sum_squared = self.x.add_loose(self.y).square();
+        let yy_plus_xx = yy.add(xx);
+        let yy_minus_xx = yy.sub(xx);
+        Completed {
+            x: sum_squared.sub_loose(yy_plus_xx),
+            y: yy_plus_xx.relax(),
+            z: yy_minus_xx.relax(),
+            t: zz2.sub_loose(yy_minus_xx),
+        }
+    }
+}
+
+impl Completed {
+    /// `x = 0/1`, `y = 1/1`.
+    const IDENTITY: Self = Self {
+        x: Fe::ZERO.relax(),
+        y: Fe::ONE.relax(),
+        z: Fe::ONE.relax(),
+        t: Fe::ONE.relax(),
+    };
+
+    const fn point(&self) -> Point {
+        Point {
+            x: self.x.mul(self.t),
+            y: self.y.mul(self.z),
+            z: self.z.mul(self.t),
+            t: self.x.mul(self.y),
+        }
+    }
+
+    /// Without `T`, for a doubling next.
+    const fn projective(&self) -> Projective {
+        Projective {
+            x: self.x.mul(self.t),
+            y: self.y.mul(self.z),
+            z: self.z.mul(self.t),
+        }
+    }
+}
+
+impl Cached {
+    const fn negate(&self) -> Self {
+        Self {
+            y_plus_x: self.y_minus_x,
+            y_minus_x: self.y_plus_x,
+            t2d: self.t2d.negate(),
+            ..*self
+        }
+    }
+}
+
+impl Niels {
+    const IDENTITY: Self = Self {
+        y_plus_x: Fe::ONE,
+        y_minus_x: Fe::ONE,
+        xy2d: Fe::ZERO,
+    };
+
+    /// `P` in affine Niels form, given `1/Z`.
+    const fn from_point(p: &Point, z_inv: Fe) -> Self {
+        let (x, y) = (p.x.mul(z_inv), p.y.mul(z_inv));
+        Self {
+            y_plus_x: y.add(x),
+            y_minus_x: y.sub(x),
+            xy2d: x.mul(y).mul(D2),
+        }
+    }
+
+    /// `P` in affine Niels form, by its own inversion.
+    #[cfg(glomar_audit)]
+    pub(crate) const fn from_point_slow(p: &Point) -> Self {
+        Self::from_point(p, p.z.invert())
+    }
+
+    pub(crate) const fn negate(&self) -> Self {
+        Self {
+            y_plus_x: self.y_minus_x,
+            y_minus_x: self.y_plus_x,
+            xy2d: self.xy2d.negate(),
+        }
+    }
+}
+
 /// An affine point `(x, y)`.
 pub(crate) type Affine = (Fe, Fe);
+
+/// RFC 8032 §5.1.2.
+pub(crate) const fn encode_affine((x, y): Affine) -> [u8; 32] {
+    let mut out = y.to_bytes();
+    out[31] |= x.sign_bit() << 7;
+    out
+}
+
+/// `[s]B` by s2n-bignum's proven code, where [`CurveTier`] has it.
+fn s2n_mul_base(s: Scalar) -> Option<Affine> {
+    let mut scalar = s.to_bytes();
+    let out = match CurveTier::get() {
+        #[cfg(all(
+            target_arch = "x86_64",
+            unix,
+            not(target_vendor = "apple"),
+            target_pointer_width = "64",
+            not(kani)
+        ))]
+        CurveTier::S2nAdx(t) => Some(crate::platform::asm::s2n::ed25519_base(t, &scalar)),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_pointer_width = "64",
+            unix,
+            not(target_vendor = "apple"),
+            not(kani)
+        ))]
+        CurveTier::S2nArm(t) => Some(crate::platform::asm::s2n::ed25519_base(t, &scalar)),
+        CurveTier::FiatCurve(_) => None,
+    };
+    scalar.zeroize();
+    out.map(from_s2n)
+}
+
+/// s2n-bignum's affine `(x, y)`, little-endian and below `p`.
+fn from_s2n(mut out: [[u8; 32]; 2]) -> Affine {
+    let point = (Fe::from_bytes(&out[0]), Fe::from_bytes(&out[1]));
+    for coordinate in &mut out {
+        coordinate.zeroize();
+    }
+    point
+}
 
 /// RFC 8032 §5.1.3. `None` for non-canonical `y`, points off the curve, and
 /// `x = 0` with the sign bit set. Variable time: public inputs only.
@@ -260,60 +506,97 @@ impl Select for Point {
     }
 }
 
-/// Row `i` (flattened) is `[(j + 1) 256^i]B` for `j < 8`, computed at
-/// compile time. Quarters keep the builder's arrays small.
-static BASE_TABLE: [[[Point; 8]; 8]; 4] = [rows(0), rows(8), rows(16), rows(24)];
-
-/// `B, [3]B, ..., [15]B`.
-static BASE_ODD: [Point; 8] = odd_multiples(&Point::BASE);
-
-/// Rows `first..first + 8` of [`BASE_TABLE`].
-const fn rows(first: u32) -> [[Point; 8]; 8] {
-    let mut base = Point::BASE;
-    let mut skipped = 0;
-    while skipped < first {
-        base = base.mul_by_16().mul_by_16();
-        skipped = skipped.wrapping_add(1);
+impl Select for Niels {
+    fn select(a: &Self, b: &Self, choice: Choice) -> Self {
+        Self {
+            y_plus_x: Fe::select(&a.y_plus_x, &b.y_plus_x, choice),
+            y_minus_x: Fe::select(&a.y_minus_x, &b.y_minus_x, choice),
+            xy2d: Fe::select(&a.xy2d, &b.xy2d, choice),
+        }
     }
-    let mut out = [[Point::IDENTITY; 8]; 8];
-    let mut rows: &mut [[Point; 8]] = &mut out;
+}
+
+/// Row `i` is `[(j + 1) 256^i]B` for `j < 8`, computed at compile time.
+static BASE_TABLE: [[Niels; 8]; 32] = {
+    let mut base = Point::BASE;
+    let mut out = [[Niels::IDENTITY; 8]; 32];
+    let mut rows: &mut [[Niels; 8]] = &mut out;
     while let [row, rest @ ..] = rows {
+        let mut points = [base; 8];
         let mut multiple = base;
-        let mut entries: &mut [Point] = row;
+        let mut entries: &mut [Point] = &mut points;
         while let [entry, more @ ..] = entries {
             *entry = multiple;
             multiple = multiple.add(base);
             entries = more;
         }
+        *row = normalize(&points);
         base = base.mul_by_16().mul_by_16();
         rows = rest;
     }
     out
-}
+};
 
-/// `P, [3]P, ..., [15]P`.
-const fn odd_multiples(p: &Point) -> [Point; 8] {
-    let p2 = p.double();
-    let mut out = [*p; 8];
-    let mut next = *p;
-    let mut entries: &mut [Point] = &mut out;
+/// `B, [3]B, ..., [127]B`, for width-8 NAF digits.
+static BASE_ODD: [Niels; 64] = {
+    let b2 = Point::BASE.double();
+    let mut points = [Point::BASE; 64];
+    let mut next = Point::BASE;
+    let mut entries: &mut [Point] = &mut points;
     while let [entry, more @ ..] = entries {
         *entry = next;
-        next = next.add(p2);
+        next = next.add(b2);
         entries = more;
+    }
+    normalize(&points)
+};
+
+/// `points` in affine Niels form, by Montgomery's simultaneous inversion:
+/// one inversion and three multiplications per point.
+const fn normalize<const N: usize>(points: &[Point; N]) -> [Niels; N] {
+    // prefix[i] = z_0 ... z_{i-1}.
+    let mut prefix = [Fe::ONE; N];
+    let mut product = Fe::ONE;
+    let (mut src, mut dst): (&[Point], &mut [Fe]) = (points, &mut prefix);
+    while let ([p, more @ ..], [slot, rest @ ..]) = (src, dst) {
+        *slot = product;
+        product = product.mul(p.z);
+        (src, dst) = (more, rest);
+    }
+    // inverse = 1 / (z_0 ... z_i) on reaching entry i from the top.
+    let mut inverse = product.invert();
+    let mut out = [Niels::IDENTITY; N];
+    let (mut src, mut pre, mut dst): (&[Point], &[Fe], &mut [Niels]) = (points, &prefix, &mut out);
+    while let ([more @ .., p], [pre_rest @ .., before], [rest @ .., slot]) = (src, pre, dst) {
+        *slot = Niels::from_point(p, inverse.mul(*before));
+        inverse = inverse.mul(p.z);
+        (src, pre, dst) = (more, pre_rest, rest);
+    }
+    out
+}
+
+/// `Q, [3]Q, ..., [15]Q`.
+fn odd_multiples(q: &Point) -> [Cached; 8] {
+    let q2 = q.double();
+    let mut out = [q.cached(); 8];
+    let mut next = *q;
+    // Not `skip(1)`: at opt-level z its length is a `div`, which asm-audit refuses.
+    for entry in &mut out {
+        *entry = next.cached();
+        next = next + q2;
     }
     out
 }
 
 /// `[d]P` for `-8 <= d <= 8`, from `row = [P, [2]P, ..., [8]P]`, scanning
 /// every entry.
-pub(crate) fn select_signed(row: &[Point; 8], digit: i8) -> Point {
+pub(crate) fn select_signed(row: &[Niels; 8], digit: i8) -> Niels {
     let sign = digit >> 7;
     let magnitude = (digit ^ sign).wrapping_sub(sign).cast_unsigned();
-    let p = (1u8..).zip(row).fold(Point::IDENTITY, |out, (i, entry)| {
-        Point::select(&out, entry, Choice::equal(i, magnitude))
+    let p = (1u8..).zip(row).fold(Niels::IDENTITY, |out, (i, entry)| {
+        Niels::select(&out, entry, Choice::equal(i, magnitude))
     });
-    Point::select(&p, &p.negate(), Choice::from_bit(sign.cast_unsigned() & 1))
+    Niels::select(&p, &p.negate(), Choice::from_bit(sign.cast_unsigned() & 1))
 }
 
 /// The 64 signed radix-16 digits of `s`, least significant first, each in
@@ -335,25 +618,27 @@ fn signed_digits(s: Scalar) -> [i8; 64] {
     out
 }
 
-/// The width-5 non-adjacent form of `s`, least significant first: each
-/// nonzero digit is odd, in [-15, 15], and followed by at least four zeros.
-fn naf(s: Scalar) -> [i8; 256] {
+/// The width-`w` non-adjacent form of `s`, least significant first: each
+/// nonzero digit is odd, below `2^(w - 1)` in magnitude, and followed by at
+/// least `w - 1` zeros. `w` is at most 8.
+fn naf(s: Scalar, w: u32) -> [i8; 256] {
     let [lo, hi] = halves16(s.to_bytes());
     let (mut lo, mut hi) = (u128::from_le_bytes(lo), u128::from_le_bytes(hi));
+    let (width, half) = (1u128 << w, 1u128 << w.wrapping_sub(1));
     let mut out = [0; 256];
     for digit in &mut out {
         if lo & 1 == 1 {
-            // Subtracting the signed window clears the low five bits.
-            let window = lo & 31;
-            let small = i8::try_from(window).unwrap_or(0);
+            // Subtracting the signed window clears the low `w` bits.
+            let window = lo & width.wrapping_sub(1);
             let carry;
-            if window < 16 {
-                *digit = small;
+            if window < half {
+                *digit = i8::try_from(window).unwrap_or(0);
                 (lo, carry) = lo.overflowing_sub(window);
                 hi = hi.wrapping_sub(u128::from(carry));
             } else {
-                *digit = small.wrapping_sub(32);
-                (lo, carry) = lo.overflowing_add(32u128.wrapping_sub(window));
+                let negative = width.wrapping_sub(window);
+                *digit = i8::try_from(negative).map_or(0, i8::wrapping_neg);
+                (lo, carry) = lo.overflowing_add(negative);
                 hi = hi.wrapping_add(u128::from(carry));
             }
         }

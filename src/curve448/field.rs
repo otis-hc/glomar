@@ -1,39 +1,45 @@
 //! GF(2^448 - 2^224 - 1) on fiat-crypto's verified unsaturated arithmetic.
 //!
 //! Every [`Fe`] is tight-bounded: fiat's postcondition for each operation
-//! used here, and its precondition for every input. Constant time.
+//! used here, and its precondition for every input. A [`Loose`] is fiat's
+//! output of an add or sub before its carry, which its multiply and square
+//! accept. Constant time.
 
 use crate::fiat::p448::{
     fiat_p448_add, fiat_p448_carry, fiat_p448_carry_mul, fiat_p448_carry_square,
-    fiat_p448_from_bytes, fiat_p448_loose_field_element as Loose, fiat_p448_opp, fiat_p448_relax,
-    fiat_p448_selectznz, fiat_p448_sub, fiat_p448_tight_field_element as Tight, fiat_p448_to_bytes,
+    fiat_p448_from_bytes, fiat_p448_loose_field_element as LooseElement, fiat_p448_opp,
+    fiat_p448_relax, fiat_p448_selectznz, fiat_p448_sub, fiat_p448_tight_field_element as Tight,
+    fiat_p448_to_bytes,
 };
-use crate::field::{Field, pow, reversed};
+use crate::field::{Field, reversed};
 use crate::platform::ct::{Blinded, Choice, Select, bytes_equal, swap_words};
 use crate::platform::zeroize::{Zeroize, overwrite};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Fe(Tight);
 
-/// `p - 2` and `(p - 3) / 4`, little-endian.
-const P_MINUS_2: [u64; 7] = [
-    0xffff_ffff_ffff_fffd,
-    u64::MAX,
-    u64::MAX,
-    0xffff_fffe_ffff_ffff,
-    u64::MAX,
-    u64::MAX,
-    u64::MAX,
-];
-const P_MINUS_3_OVER_4: [u64; 7] = [
-    u64::MAX,
-    u64::MAX,
-    u64::MAX,
-    0xffff_ffff_bfff_ffff,
-    u64::MAX,
-    u64::MAX,
-    0x3fff_ffff_ffff_ffff,
-];
+#[derive(Clone, Copy)]
+pub(crate) struct Loose(LooseElement);
+
+impl Loose {
+    pub(crate) const fn carry(self) -> Fe {
+        let mut out = Tight([0; 8]);
+        fiat_p448_carry(&mut out, &self.0);
+        Fe(out)
+    }
+
+    pub(crate) const fn mul(self, rhs: Self) -> Fe {
+        let mut out = Tight([0; 8]);
+        fiat_p448_carry_mul(&mut out, &self.0, &rhs.0);
+        Fe(out)
+    }
+
+    pub(crate) const fn square(self) -> Fe {
+        let mut out = Tight([0; 8]);
+        fiat_p448_carry_square(&mut out, &self.0);
+        Fe(out)
+    }
+}
 
 impl Fe {
     /// Decodes 56 little-endian bytes. Values in `[p, 2^448)` are accepted
@@ -58,9 +64,67 @@ impl Fe {
         (fe.to_le() == *bytes).then_some(fe)
     }
 
-    /// `self^((p - 3) / 4)`, for square roots.
-    pub(crate) fn pow_p34(&self) -> Self {
-        pow(self, &P_MINUS_3_OVER_4)
+    /// `self^((p - 3) / 4)`, for square roots and inversion. In binary the
+    /// exponent is 223 ones, a zero and 222 ones; `ones_n` is
+    /// `self^(2^n - 1)`.
+    pub(crate) const fn pow_p34(self) -> Self {
+        const fn ones(run: Fe, k: u32, low: Fe) -> Fe {
+            run.pow2k(k).relax().mul(low.relax())
+        }
+        let two = ones(self, 1, self);
+        let three = ones(two, 1, self);
+        let six = ones(three, 3, three);
+        let twelve = ones(six, 6, six);
+        let twenty_four = ones(twelve, 12, twelve);
+        let thirty = ones(twenty_four, 6, six);
+        let forty_eight = ones(twenty_four, 24, twenty_four);
+        let ninety_six = ones(forty_eight, 48, forty_eight);
+        let low_222 = ones(ones(ninety_six, 96, ninety_six), 30, thirty);
+        let low_223 = ones(low_222, 1, self);
+        ones(low_223, 223, low_222)
+    }
+
+    const fn pow2k(self, k: u32) -> Self {
+        let mut x = self;
+        let mut i = 0;
+        while i < k {
+            x = x.square();
+            i = i.wrapping_add(1);
+        }
+        x
+    }
+
+    pub(crate) const fn square(self) -> Self {
+        self.relax().square()
+    }
+
+    pub(crate) const fn negate(self) -> Self {
+        let mut out = LooseElement([0; 8]);
+        fiat_p448_opp(&mut out, &self.0);
+        Loose(out).carry()
+    }
+
+    /// `p - 2 = 4 (p - 3) / 4 + 1`: the inverse, or zero for zero.
+    pub(crate) const fn invert(self) -> Self {
+        self.pow_p34().pow2k(2).relax().mul(self.relax())
+    }
+
+    pub(crate) const fn add_loose(self, rhs: Self) -> Loose {
+        let mut out = LooseElement([0; 8]);
+        fiat_p448_add(&mut out, &self.0, &rhs.0);
+        Loose(out)
+    }
+
+    pub(crate) const fn sub_loose(self, rhs: Self) -> Loose {
+        let mut out = LooseElement([0; 8]);
+        fiat_p448_sub(&mut out, &self.0, &rhs.0);
+        Loose(out)
+    }
+
+    pub(crate) const fn relax(self) -> Loose {
+        let mut out = LooseElement([0; 8]);
+        fiat_p448_relax(&mut out, &self.0);
+        Loose(out)
     }
 
     /// The low bit of the canonical encoding (RFC 8032's sign of `x`).
@@ -69,51 +133,29 @@ impl Fe {
     }
 }
 
-const fn relax(tight: &Tight) -> Loose {
-    let mut out = Loose([0; 8]);
-    fiat_p448_relax(&mut out, tight);
-    out
-}
-
-const fn carry(loose: &Loose) -> Fe {
-    let mut out = Tight([0; 8]);
-    fiat_p448_carry(&mut out, loose);
-    Fe(out)
-}
-
 impl Field for Fe {
     const ZERO: Self = Self(Tight([0; 8]));
     const ONE: Self = Self(Tight([1, 0, 0, 0, 0, 0, 0, 0]));
     const LEN: usize = 56;
 
     fn add(&self, rhs: &Self) -> Self {
-        let mut out = Loose([0; 8]);
-        fiat_p448_add(&mut out, &self.0, &rhs.0);
-        carry(&out)
+        self.add_loose(*rhs).carry()
     }
 
     fn sub(&self, rhs: &Self) -> Self {
-        let mut out = Loose([0; 8]);
-        fiat_p448_sub(&mut out, &self.0, &rhs.0);
-        carry(&out)
+        self.sub_loose(*rhs).carry()
     }
 
     fn mul(&self, rhs: &Self) -> Self {
-        let mut out = Tight([0; 8]);
-        fiat_p448_carry_mul(&mut out, &relax(&self.0), &relax(&rhs.0));
-        Self(out)
+        self.relax().mul(rhs.relax())
     }
 
     fn square(&self) -> Self {
-        let mut out = Tight([0; 8]);
-        fiat_p448_carry_square(&mut out, &relax(&self.0));
-        Self(out)
+        Self::square(*self)
     }
 
     fn negate(&self) -> Self {
-        let mut out = Loose([0; 8]);
-        fiat_p448_opp(&mut out, &self.0);
-        carry(&out)
+        Self::negate(*self)
     }
 
     fn is_zero(&self) -> Choice {
@@ -145,7 +187,7 @@ impl Field for Fe {
     }
 
     fn invert(&self) -> Self {
-        pow(self, &P_MINUS_2)
+        Self::invert(*self)
     }
 }
 

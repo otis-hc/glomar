@@ -27,6 +27,13 @@ fn main() -> ExitCode {
 
     #[cfg(feature = "probe")]
     black_box(probe::run(&secret));
+    // Debug builds record the `declassify` sites they ran, for scripts/ct.sh.
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::args_os().nth(1)
+        && std::fs::write(path, declassified()).is_err()
+    {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
@@ -38,7 +45,8 @@ mod probe {
         let [first, second, ..] = *secret;
         let mut out = kernel_probe_branch(first)
             ^ op_probe_division(u64::from(second))
-            ^ op_probe_indirect(u64::from(first), black_box(u64::reverse_bits));
+            ^ op_probe_indirect(u64::from(first), black_box(u64::reverse_bits))
+            ^ op_probe_lookup(second);
         glomar::audit::unpoison(&mut out);
         out
     }
@@ -66,4 +74,27 @@ mod probe {
     fn op_probe_indirect(secret: u64, callee: fn(u64) -> u64) -> u64 {
         callee(secret)
     }
+
+    /// A load from a secret index: Valgrind must report the address.
+    #[inline(never)]
+    fn op_probe_lookup(secret: u8) -> u64 {
+        static TABLE: [u8; 256] = [0; 256];
+        u64::from(
+            black_box(&TABLE)
+                .get(usize::from(secret))
+                .copied()
+                .unwrap_or(0),
+        )
+    }
+}
+
+#[cfg(debug_assertions)]
+fn declassified() -> String {
+    glomar::audit::declassified()
+        .iter()
+        .fold(String::new(), |mut out, (file, line)| {
+            use std::fmt::Write;
+            let _ = writeln!(out, "{file}:{line}");
+            out
+        })
 }

@@ -3,8 +3,8 @@
 use std::io::{self, BufRead, Read};
 
 use glomar::cipher::{
-    self, DecryptionContext, EncryptionContext, StreamingDecryptingKey, StreamingEncryptingKey,
-    UnboundCipherKey,
+    self, DecryptionContext, EncryptingKey, EncryptionContext, StreamingDecryptingKey,
+    StreamingEncryptingKey, UnboundCipherKey,
 };
 use glomar::constant_time::verify_slices_are_equal;
 use glomar::digest::Sha1CheckedContext;
@@ -22,13 +22,13 @@ code_enum! {
     pub enum SymmetricKeyAlgorithm {
         /// Unencrypted.
         Plaintext = 0,
-        /// IDEA. Recognized, but not supported.
+        /// IDEA. Legacy: CFB only, 64-bit block.
         IDEA = 1,
-        /// TripleDES. Recognized, but not supported.
+        /// Three-key Triple DES (3TDEA). Legacy: CFB only, 64-bit block.
         TripleDES = 2,
-        /// CAST5. Recognized, but not supported.
+        /// CAST5 with a 128-bit key. Legacy: CFB only, 64-bit block.
         CAST5 = 3,
-        /// Blowfish. Recognized, but not supported.
+        /// Blowfish with a 128-bit key. Legacy: CFB only, 64-bit block.
         Blowfish = 4,
         /// AES-128.
         #[default]
@@ -98,6 +98,10 @@ impl SymmetricKeyAlgorithm {
             Self::Camellia128 => Ok(&cipher::CAMELLIA_128),
             Self::Camellia192 => Ok(&cipher::CAMELLIA_192),
             Self::Camellia256 => Ok(&cipher::CAMELLIA_256),
+            Self::IDEA => Ok(&cipher::IDEA_128_FOR_LEGACY_USE_ONLY),
+            Self::TripleDES => Ok(&cipher::DES_EDE3_FOR_LEGACY_USE_ONLY),
+            Self::CAST5 => Ok(&cipher::CAST5_128_FOR_LEGACY_USE_ONLY),
+            Self::Blowfish => Ok(&cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY),
             other => Err(unsupported_err!("symmetric algorithm {other:?}")),
         }
     }
@@ -284,33 +288,46 @@ impl SymmetricKeyAlgorithm {
     }
 }
 
-/// A 128-bit block cipher in CFB mode, over glomar's streaming CFB.
+/// OpenPGP's CFB: glomar's streaming CFB128 for the 128-bit ciphers, and
+/// [`Cfb64`] for the 64-bit ones, which glomar does not stream.
 pub(crate) enum Cfb {
-    Encrypt(StreamingEncryptingKey),
-    Decrypt(StreamingDecryptingKey),
+    // Boxed: glomar's keys have room for Blowfish's 4 KiB of S-boxes.
+    Encrypt(Box<StreamingEncryptingKey>),
+    Decrypt(Box<StreamingDecryptingKey>),
+    Block64(Box<Cfb64>),
 }
 
 impl Cfb {
-    fn iv(iv: &[u8]) -> Result<glomar::iv::FixedLength<16>> {
-        glomar::iv::FixedLength::try_from(iv).map_err(|_| Error::CfbInvalidKeyIvLength)
-    }
-
     fn key(alg: SymmetricKeyAlgorithm, key: &[u8]) -> Result<UnboundCipherKey> {
         UnboundCipherKey::new(alg.glomar()?, key).map_err(|_| Error::CfbInvalidKeyIvLength)
     }
 
+    fn iv<const N: usize>(iv: &[u8]) -> Result<[u8; N]> {
+        iv.try_into().map_err(|_| Error::CfbInvalidKeyIvLength)
+    }
+
+    fn new(alg: SymmetricKeyAlgorithm, key: &[u8], iv: &[u8], encrypt: bool) -> Result<Self> {
+        let key = Self::key(alg, key)?;
+        if alg.block_size() == 8 {
+            return Cfb64::new(key, Self::iv(iv)?, encrypt).map(|c| Self::Block64(Box::new(c)));
+        }
+        let iv = glomar::iv::FixedLength::from(Self::iv::<16>(iv)?);
+        if encrypt {
+            StreamingEncryptingKey::less_safe_cfb128(key, EncryptionContext::Iv128(iv))
+                .map(|k| Self::Encrypt(Box::new(k)))
+        } else {
+            StreamingDecryptingKey::cfb128(key, DecryptionContext::Iv128(iv))
+                .map(|k| Self::Decrypt(Box::new(k)))
+        }
+        .map_err(|_| Error::CfbInvalidKeyIvLength)
+    }
+
     pub(crate) fn encrypting(alg: SymmetricKeyAlgorithm, key: &[u8], iv: &[u8]) -> Result<Self> {
-        let context = EncryptionContext::Iv128(Self::iv(iv)?);
-        StreamingEncryptingKey::less_safe_cfb128(Self::key(alg, key)?, context)
-            .map(Self::Encrypt)
-            .map_err(|_| Error::CfbInvalidKeyIvLength)
+        Self::new(alg, key, iv, true)
     }
 
     pub(crate) fn decrypting(alg: SymmetricKeyAlgorithm, key: &[u8], iv: &[u8]) -> Result<Self> {
-        let context = DecryptionContext::Iv128(Self::iv(iv)?);
-        StreamingDecryptingKey::cfb128(Self::key(alg, key)?, context)
-            .map(Self::Decrypt)
-            .map_err(|_| Error::CfbInvalidKeyIvLength)
+        Self::new(alg, key, iv, false)
     }
 
     /// Encrypts or decrypts `data` in place, continuing the stream.
@@ -319,11 +336,57 @@ impl Cfb {
         let written = match self {
             Self::Encrypt(k) => k.update(data, &mut out).map(|u| u.written().len()),
             Self::Decrypt(k) => k.update(data, &mut out).map(|u| u.written().len()),
+            Self::Block64(cfb) => return cfb.apply(data),
         }
         .map_err(|_| Error::BlockMode)?;
         let out = out.get(..written).ok_or(Error::BlockMode)?;
         ensure!(out.len() == data.len(), "CFB output length mismatch");
         data.copy_from_slice(out);
+        Ok(())
+    }
+}
+
+/// CFB over a 64-bit block cipher, one block at a time.
+pub(crate) struct Cfb64 {
+    ecb: EncryptingKey,
+    register: [u8; 8],
+    keystream: Zeroizing<[u8; 8]>,
+    /// Keystream octets used; 8 means a new block is due.
+    pos: usize,
+    encrypt: bool,
+}
+
+impl Cfb64 {
+    fn new(key: UnboundCipherKey, iv: [u8; 8], encrypt: bool) -> Result<Self> {
+        Ok(Self {
+            ecb: EncryptingKey::ecb(key).map_err(|_| Error::CfbInvalidKeyIvLength)?,
+            register: iv,
+            keystream: Zeroizing::new([0; 8]),
+            pos: 8,
+            encrypt,
+        })
+    }
+
+    fn apply(&mut self, data: &mut [u8]) -> Result<()> {
+        for byte in data {
+            if self.pos == 8 {
+                *self.keystream = self.register;
+                self.ecb
+                    .less_safe_encrypt(self.keystream.as_mut_slice(), EncryptionContext::None)
+                    .map_err(|_| Error::BlockMode)?;
+                self.pos = 0;
+            }
+            let (Some(k), Some(r)) = (
+                self.keystream.get(self.pos),
+                self.register.get_mut(self.pos),
+            ) else {
+                return Err(Error::BlockMode);
+            };
+            let input = *byte;
+            *byte ^= k;
+            *r = if self.encrypt { *byte } else { input };
+            self.pos = self.pos.saturating_add(1);
+        }
         Ok(())
     }
 }

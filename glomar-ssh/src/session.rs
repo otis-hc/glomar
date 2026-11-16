@@ -194,7 +194,25 @@ pub(crate) struct Connection {
     pub(crate) max_packet_size: u32,
     buffer_size: usize,
     drained: mpsc::Sender<()>,
+    /// Readers of removed channels, still owed the messages kept for them.
+    draining: Vec<(mpsc::Sender<ChannelMsg>, VecDeque<ChannelMsg>)>,
     replies: VecDeque<GlobalReply>,
+}
+
+/// Sends `kept` to the reader as it has room; whether all went (or the
+/// reader is gone).
+fn hand_over(sender: &mpsc::Sender<ChannelMsg>, kept: &mut VecDeque<ChannelMsg>) -> bool {
+    while let Some(msg) = kept.pop_front() {
+        match sender.try_send(msg) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(msg)) => {
+                kept.push_front(msg);
+                return false;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => kept.clear(),
+        }
+    }
+    true
 }
 
 fn utf8(bytes: &[u8]) -> String {
@@ -219,6 +237,7 @@ impl Connection {
             max_packet_size,
             buffer_size: buffer_size.max(1),
             drained,
+            draining: Vec::new(),
             replies: VecDeque::new(),
         };
         (conn, drained_rx)
@@ -275,6 +294,9 @@ impl Connection {
     pub(crate) fn remove_channel(&mut self, id: ChannelId) {
         if let Some(state) = self.channels.remove(&id.0) {
             state.window.close();
+            if !state.overflow.is_empty() {
+                self.draining.push((state.sender, state.overflow));
+            }
         }
     }
 
@@ -560,27 +582,16 @@ impl Connection {
         }
     }
 
-    /// Retries kept messages; the channels that drained.
+    /// Retries kept messages; the open channels that drained.
     pub(crate) fn flush_overflow(&mut self) -> Vec<ChannelId> {
         let mut drained = Vec::new();
         for (&id, state) in &mut self.channels {
-            if state.overflow.is_empty() {
-                continue;
-            }
-            while let Some(msg) = state.overflow.pop_front() {
-                match state.sender.try_send(msg) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(msg)) => {
-                        state.overflow.push_front(msg);
-                        break;
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => state.overflow.clear(),
-                }
-            }
-            if state.overflow.is_empty() {
+            if !state.overflow.is_empty() && hand_over(&state.sender, &mut state.overflow) {
                 drained.push(ChannelId(id));
             }
         }
+        self.draining
+            .retain_mut(|(sender, kept)| !hand_over(sender, kept));
         drained
     }
 

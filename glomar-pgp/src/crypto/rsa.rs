@@ -1,6 +1,7 @@
 //! RSA (RFC 9580 §5.5.5.1): PKCS#1 v1.5 signatures and encryption.
 //!
-//! glomar's RSA takes `e = 65537` and moduli of 2048 to 8192 bits.
+//! glomar's RSA signs and decrypts with `e = 65537` and moduli of 2048 to
+//! 8192 bits, and verifies from 1024 bits with any `e` from 3.
 
 use std::io::Write;
 
@@ -221,15 +222,17 @@ fn encoding(hash: HashAlgorithm) -> Result<&'static dyn RsaEncoding> {
     })
 }
 
+/// Verification takes moduli from 1024 bits, for old keys; signing and
+/// encryption need 2048.
 fn parameters(hash: HashAlgorithm) -> Result<&'static RsaParameters> {
     Ok(match hash {
-        HashAlgorithm::Md5 => &signature::RSA_PKCS1_2048_8192_MD5_FOR_LEGACY_USE_ONLY,
-        HashAlgorithm::Sha1 => &signature::RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
-        HashAlgorithm::Ripemd160 => &signature::RSA_PKCS1_2048_8192_RIPEMD160_FOR_LEGACY_USE_ONLY,
-        HashAlgorithm::Sha224 => &signature::RSA_PKCS1_2048_8192_SHA224,
-        HashAlgorithm::Sha256 => &signature::RSA_PKCS1_2048_8192_SHA256,
-        HashAlgorithm::Sha384 => &signature::RSA_PKCS1_2048_8192_SHA384,
-        HashAlgorithm::Sha512 => &signature::RSA_PKCS1_2048_8192_SHA512,
+        HashAlgorithm::Md5 => &signature::RSA_PKCS1_1024_8192_MD5_FOR_LEGACY_USE_ONLY,
+        HashAlgorithm::Sha1 => &signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
+        HashAlgorithm::Ripemd160 => &signature::RSA_PKCS1_1024_8192_RIPEMD160_FOR_LEGACY_USE_ONLY,
+        HashAlgorithm::Sha224 => &signature::RSA_PKCS1_1024_8192_SHA224_FOR_LEGACY_USE_ONLY,
+        HashAlgorithm::Sha256 => &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        HashAlgorithm::Sha384 => &signature::RSA_PKCS1_1024_8192_SHA384_FOR_LEGACY_USE_ONLY,
+        HashAlgorithm::Sha512 => &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
         HashAlgorithm::Sha3_256 => &signature::RSA_PKCS1_2048_8192_SHA3_256,
         HashAlgorithm::Sha3_512 => &signature::RSA_PKCS1_2048_8192_SHA3_512,
         other => return Err(unsupported_err!("RSA signatures with {other}")),

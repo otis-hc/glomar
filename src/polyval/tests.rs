@@ -24,12 +24,7 @@ fn rfc8452_example() {
 fn tiers_agree() {
     for order in [Order::Polyval, Order::Ghash] {
         let h: u128 = rand::random();
-        // Under Miri, every group width (32, 16, 8) and a tail.
-        let len = if cfg!(miri) {
-            59
-        } else {
-            rand::random_range(0..120)
-        };
+        let len = rand::random_range(0..120);
         let blocks: Vec<Block> = (0..len).map(|_| rand::random()).collect();
         let cut = rand::random_range(0..=len);
         let mut expected = 0;

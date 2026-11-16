@@ -5,20 +5,16 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(all(target_arch = "aarch64", miri))]
-mod aarch64_miri;
 pub(crate) mod dc;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), miri))]
-mod x86_miri;
 
 use crate::platform::buffer::BlockBuffer;
 use crate::platform::cpu::Sha1Tier;
 use crate::platform::zeroize::overwrite;
 
 /// FIPS 180-4 §5.3.1.
-const IV: [u32; 5] = [
+pub(crate) const IV: [u32; 5] = [
     0x6745_2301,
     0xefcd_ab89,
     0x98ba_dcfe,
@@ -81,6 +77,12 @@ impl Drop for Sha1 {
     fn drop(&mut self) {
         overwrite(&mut self.state, [0; 5]);
     }
+}
+
+/// The compression function over `blocks`, for a caller that pads the
+/// message itself (`tls_cbc`'s constant-time MAC).
+pub(crate) fn compress_blocks(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
+    compress_with(Sha1Tier::get(), state, blocks);
 }
 
 /// FIPS 180-4 §6.1.2. `v` holds `[a, b, c, d, e]`; the schedule is a 16-word
@@ -163,12 +165,10 @@ mod tests {
             sha1(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq").to_vec(),
             hex("84983e441c3bd26ebaae4aa1f95129e5e54670f1")
         );
-        if !cfg!(miri) {
-            assert_eq!(
-                sha1(&std::vec![b'a'; 1_000_000]).to_vec(),
-                hex("34aa973cd4c4daa4f61eeb2bdbad27316534016f")
-            );
-        }
+        assert_eq!(
+            sha1(&std::vec![b'a'; 1_000_000]).to_vec(),
+            hex("34aa973cd4c4daa4f61eeb2bdbad27316534016f")
+        );
     }
 
     /// Every tier this build and CPU can run, against the portable

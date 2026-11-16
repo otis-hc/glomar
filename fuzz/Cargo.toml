@@ -10,13 +10,19 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 glomar = { path = ".." }
+glomar-pgp = { path = "../glomar-pgp" }
+glomar-ssh = { path = "../glomar-ssh" }
 aes = "0.9"
 aes-gcm = "0.11"
 aes-gcm-siv = "0.12"
 aes-siv = "0.8"
+# 0.6.1 is under two weeks old (2026-11-10).
+ascon-aead = "=0.6.0"
+ascon-hash = "0.4"
 aws-lc-rs = "1"
 cbc = "0.2"
 ccm = "0.6"
+cmac = "0.8"
 chacha20 = { version = "0.10", features = ["xchacha"] }
 chacha20poly1305 = "0.11"
 ctr = "0.10"
@@ -36,15 +42,23 @@ sha3 = "0.12"
 shake = "0.1"
 x25519-dalek = "3"
 # Legacy algorithms and Brainpool.
+blowfish = "0.10"
 bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha256"] }
 bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha384"] }
 camellia = "0.2"
+cast5 = "0.12"
+des = "0.9"
 dsa = { version = "0.7", features = ["hazmat"] }
 ecdsa = { version = "0.17", features = ["algorithm"] }
 elliptic-curve = { version = "0.14", features = ["ecdh"] }
+idea = "0.6"
 md-5 = "0.11"
 ripemd = "0.2"
 twofish = "0.8"
+# SM2, SM3, SM4.
+sm2 = { version = "0.14", features = ["dsa", "pke"] }
+sm3 = "0.5"
+sm4 = "0.6"
 
 [workspace]
 members = ["."]
@@ -155,6 +169,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hqc"
+path = "fuzz_targets/hqc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mldsa"
 path = "fuzz_targets/mldsa.rs"
 test = false
@@ -171,6 +192,27 @@ bench = false
 [[bin]]
 name = "legacy_ciphers"
 path = "fuzz_targets/legacy_ciphers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sm"
+path = "fuzz_targets/sm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_cbc"
+path = "fuzz_targets/tls_cbc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "umac_kmac"
+path = "fuzz_targets/umac_kmac.rs"
 test = false
 doc = false
 bench = false
@@ -206,6 +248,48 @@ bench = false
 [[bin]]
 name = "elgamal"
 path = "fuzz_targets/elgamal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_ciphers64"
+path = "fuzz_targets/legacy_ciphers64.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aegis"
+path = "fuzz_targets/aegis.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dhe"
+path = "fuzz_targets/dhe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ascon"
+path = "fuzz_targets/ascon.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pgp"
+path = "fuzz_targets/pgp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_keys"
+path = "fuzz_targets/ssh_keys.rs"
 test = false
 doc = false
 bench = false

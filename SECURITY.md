@@ -45,28 +45,104 @@ Claims in this document come in three levels:
 For any public input the library has no undefined behaviour, never panics and
 never reads out of bounds.
 
-`unsafe` is denied crate-wide. It's allowed per item, with a reason, only for:
+`unsafe` is denied crate-wide. It's allowed per item, with a reason, only in
+`src/platform`, and `scripts/check.sh` fails unless each site is listed in
+`tools/unsafe.allow`:
 
-| Use | Location |
-|---|---|
-| Optimiser barriers: empty `asm!`, or volatile accesses on targets without stable inline asm | `src/platform/barrier.rs` |
-| Entry into `#[target_feature]` functions: one `unsafe` call inside `kernel!`, behind a tier token | `src/platform/cpu/mod.rs` |
-| Unaligned vector loads and stores of whole arrays, sizes checked at compile time | `src/platform/simd.rs`, `src/platform/neon.rs` |
-| `XGETBV`, after CPUID reports OSXSAVE | `src/platform/cpu/detect.rs` |
-| Reading and writing `PSTATE.DIT`, once the OS reports `FEAT_DIT` | `src/platform/dit.rs` |
-| Declaring libc's `getauxval`; calling `sysctlbyname` on Apple platforms | `src/platform/cpu/detect.rs` |
+| Use | Location | Checked by |
+|---|---|---|
+| Entry into `#[target_feature]` functions: one `unsafe` call inside `kernel!`, behind a tier token | `src/platform/cpu/mod.rs` | Kani: every tier's detection |
+| `XGETBV`, after CPUID reports XSAVE and OSXSAVE | `src/platform/cpu/detect.rs` | Kani: the SDM's `#UD` conditions |
+| Unaligned vector loads and stores of whole arrays, sizes checked at compile time | `src/platform/simd.rs`, `src/platform/neon.rs` | Kani: each move |
+| One volatile store through `&mut T`, for wiping | `src/platform/zeroize.rs` | Kani |
+| Inline `asm!`: optimiser barriers, register and stack wipes, `PSTATE.DIT`, cycle counters | `src/platform/asm/` | asm-audit, the residue test |
+| Declaring libc's `getauxval`; calling `sysctlbyname` on Apple platforms | `src/platform/auxv.rs`, `src/platform/dit.rs` | Review |
+| s2n-bignum's P-256, P-384, P-521, X25519 and Ed25519 scalar multiplications, as naked functions | `src/platform/asm/s2n.rs` | Its HOL Light proofs; `tools/s2n-asm.py`, asm-audit's byte and table check |
 
 A tier token exists only once every feature of its tier is known present,
 either enabled by the target or reported at runtime (CPUID on x86 and x86-64,
 `AT_HWCAP` on AArch64). Each tier's features are listed once and `kernel!`
 enables exactly those. The compiler checks that a tier implies the tiers it
-claims to, and a test checks each detected tier against `std`'s detection. A
-512-bit x86 token also stands for AVX2, which its tails use, so AVX-512 counts
-as present only with AVX2.
+claims to. Only `src/platform/cpu` can make a type prove a tier (the trait is
+sealed). A 512-bit x86 token also stands for AVX2, which its tails use, so
+AVX-512 counts as present only with AVX2.
 
-There is no linked assembly. Inline `asm!` is limited to the optimiser barriers,
-`PSTATE.DIT`, Valgrind client requests and the jitter source's AArch64 counter
-read.
+[Kani](https://github.com/model-checking/kani) proves the rest for every
+input (`cargo kani -p glomar --lib`, part of `scripts/check.sh`):
+
+- **Dispatch.** For any CPUID and XCR0 values, as a hypervisor or emulator may
+  report them, each tier is entered only if the CPU and OS support every
+  feature its kernels enable, rustc's implied ones included, and always if
+  they do. CPUID and XGETBV are modelled from the SDM's pseudocode, a leaf
+  above the highest one included, and XGETBV only where it can't raise `#UD`.
+  The same holds for each AArch64 tier from `AT_HWCAP`
+  (`src/platform/cpu/verify.rs`). Tests check the model and what each feature
+  needs against `std`'s detection on the host, and the implied features
+  against `rustc --print cfg`.
+- **Vector moves.** Each load and store reads or writes exactly its array and
+  moves its bytes. The AArch64 ones are proven on AArch64 hosts only.
+- **Wipes.** `zero` clears exactly its slice, `overwrite` writes exactly its
+  value, and an `Option` is wiped whole.
+
+Not proven: the inline asm, which Kani can't run, the static path (a feature
+the target enables is trusted, as rustc trusts it), and CPUs whose cores
+differ in features. Rustc and LLVM are trusted too.
+
+The only linked assembly is seven functions of
+[s2n-bignum](https://github.com/awslabs/s2n-bignum): `p256_montjscalarmul`,
+`p384_montjscalarmul`, `p521_jscalarmul`, X25519's ladder and base-point
+multiplication (`curve25519_x25519` and `curve25519_x25519base` on x86-64,
+their `_byte` forms on `AArch64`), and edwards25519's
+`edwards25519_scalarmulbase` and `edwards25519_scalarmuldouble`. They run on
+x86-64 with BMI2 and ADX and on little-endian `AArch64`, both on Unix other
+than Apple's: the ELF targets, as Mach-O has no form of the relocations
+below. Elsewhere, and under Kani, these curves run on fiat-crypto as before. The code is the literal byte list in
+each function's HOL Light proof, not a reassembly of upstream's `.S`.
+`tools/s2n-asm.py` extracts it and refuses a proof file that has
+`CHEAT_TAC`, `new_axiom` or `mk_thm`, or no `_SUBROUTINE_CORRECT` theorem,
+or a `_SUBROUTINE_SAFE` theorem that isn't in the form below:
+
+- The event trace, every instruction address and memory address, is a
+  function of the arguments' and the stack's addresses alone, whatever memory
+  holds.
+- Every access lies within the arguments' bounds and a stated frame below the
+  stack pointer, and only the output and that frame are written.
+- Only the calling convention's caller-saved registers change.
+- It assumes nothing beyond a plain System V or AAPCS64 call, non-overlapping
+  arguments, and (on `AArch64`) a 16-byte aligned stack pointer.
+
+The binding provides those assumptions:
+
+- `extern "C"`, on the targets where that convention is the one proven.
+- References to arrays whose sizes are checked at compile time against the
+  proof's bounds.
+- A fresh output local behind `&mut`.
+- A tier token for the CPU features.
+
+The three base-point functions read a constant table (48576 bytes, or 768
+for `edwards25519_scalarmuldouble`), which their theorems take as one more
+argument: its bytes are a fixed list, read-only, apart from everything else,
+and within range of each instruction addressing it, `RIP`-relative on
+x86-64 and `ADRP` plus `ADD` on `AArch64`. The proof lists those
+instructions with the address left to the linker. `tools/s2n-asm.py` emits
+them as `.reloc` directives against a private static, and takes the table
+from upstream's `.S`, hash-pinned like the proof, refusing one whose length
+isn't the theorem's. The linker places the static and refuses a distance out
+of range; asm-audit checks the static holds the table and each relocated
+field holds that distance.
+
+Before each call, the stack is stepped down a page at a time to the proof's
+frame plus a page, so a frame wider than a guard page can't step over it.
+asm-audit requires each linked function to be exactly the vendored bytes.
+
+The theorems are trusted as proven: HOL Light's kernel and s2n-bignum's ISA
+models are in the trusted base, as upstream's
+[SOUNDNESS.md](https://github.com/awslabs/s2n-bignum/blob/main/SOUNDNESS.md)
+says. The memory-safety proofs don't forbid accesses below the code's own
+stack pointer, which a signal handler on the same stack could overwrite.
+That changes a result, not what is accessed. Upstream checks this with
+Valgrind, which flags any such access (see
+[Machine-code verification](#machine-code-verification)).
 
 Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts and
 integer division. Only the vendored fiat-crypto modules may use `as`.
@@ -79,6 +155,12 @@ overflow checks off and on. Counters over public lengths are
 bounded ranges (`(0..len).zip(..)`, `0..=u32::MAX`) rather than `enumerate` or
 open ranges, whose increments keep an overflow check the optimiser can't remove.
 A probe with a deliberate panic must fail to link.
+
+The link proves only what panic-audit calls, with no `std`. `tools/panic-scan.py`
+also follows the relocations of each config's whole glomar rlib, of a `std`
+build, and of the ELF cross targets' builds, and fails if any function another
+crate can call reaches a panic. It can't see generic functions, which their
+callers instantiate; those are panic-audit's.
 
 Every public function and trait-impl method (`Drop`, `TryFrom`, `Debug`, …) must
 be called there. `tools/panic-coverage.py` takes the list from rustdoc's JSON
@@ -103,10 +185,16 @@ variable-latency instructions.
 | Division forbidden (lint) | Everywhere |
 | Bitsliced, table-free | Software AES |
 | S-boxes computed, not looked up | Camellia (inversion in GF(2^8) over GF(2^4)), Twofish (key-dependent S-boxes each round; `q0`, `q1` through masked selects) |
-| Additions, rotations and xors only | Threefish, ChaCha20, MD5, RIPEMD-160 |
+| S-boxes read by a tree of masked selects over every entry | DES (eight 6-to-4-bit boxes, a byte lane each), CAST5 and Blowfish (four 8-to-32-bit boxes per select; Blowfish's key-dependent, in its key schedule too) |
+| No tables; branch-free multiplication mod `2^16 + 1` | IDEA |
+| Additions, rotations and xors only | Threefish, ChaCha20, MD5, RIPEMD-160; CAST5's rotations by key bits are `ROL` by a register |
 | Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |
-| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2 and fused AES kernels |
-| Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, EOR3, RAX1, XAR, BCAX |
+| `AESRound` on AES instructions or bitsliced | AEGIS-128L, AEGIS-256 |
+| 64-bit xor, and, not and rotations only (bitsliced S-box) | Ascon-AEAD128, Ascon-Hash256 |
+| AES's field inversion through an isomorphism (GFNI, AES-NI, Arm SM4, or the bitsliced AES circuit) | SM4 |
+| Additions, rotations and logic only | SM3 |
+| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4), ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2 and fused AES kernels |
+| Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, SM3 / SM4 instructions, EOR3, RAX1, XAR, BCAX |
 | Vector arithmetic, never branches | Fused kernels' counters and tweaks |
 
 The choice of implementation depends only on CPUID, never on data.
@@ -133,6 +221,17 @@ and §A.3.2 allow: EC key generation and RFC 6979's nonce loop branch on whether
 a candidate is in `[1, n - 1]` (rejection probability below `2^-32`). Everything
 else on a secret scalar is branch-free, and `Field::from_be_ct` validates
 without branching.
+
+P-256, P-384, P-521, X25519 and Ed25519 multiply by a secret scalar with
+s2n-bignum where `cpu::curves` reports it. Its constant time is a theorem (see
+[Memory safety and panics](#memory-safety-and-panics)). On the NIST curves
+the point still goes in blinded, as `(λ²x : λ³y : λ)` for a fresh `λ`, the
+base point included: that path doesn't use the comb. X25519 takes only the
+scalar and `u`, so its ladder has no blind; fiat's ladder scales by the
+clamped scalar, which is deterministic anyway. X25519 with the base point
+and Ed25519's `[s]B` (signing, key generation) take only the scalar too, as
+fiat's comb does. Ed25519 verification uses `edwards25519_scalarmuldouble`,
+constant time on public inputs.
 
 #### RSA
 
@@ -161,27 +260,52 @@ Key generation reveals only why discarded candidates were rejected (below the
 witness), and each is drawn independently. Miller-Rabin, GCD, LCM, division and
 `e^-1` on kept values are constant time.
 
-#### DSA and ElGamal
+#### DSA, ElGamal and DHE
 
-Both run on `bignum`'s constant-time Montgomery arithmetic, as RSA does.
+All three run on `bignum`'s constant-time Montgomery arithmetic, as RSA does.
 DSA signing reveals only whether `x`, a nonce or `(r, s)` was out of range
 and redrawn, as ECDSA's does. ElGamal decryption computes `c1^(p - 1 - x)`
 in constant time and rejects bad PKCS#1 v1.5 padding implicitly, keyed by
 `HMAC-SHA256(SHA256(x), c1 || c2)`, so it reveals only the length of the
-message it returns. Both are in `scripts/ct.sh`'s matrix (`op_ffc`), as are
-Camellia, Twofish, Threefish, MD5, RIPEMD-160 and the Brainpool curves.
+message it returns. DHE computes `g^x` and `y^x` with a secret exponent of
+public length, and reveals only whether an imported `x` is in range and
+whether a random one is zero (redrawn). They are in `scripts/ct.sh`'s matrix
+(`op_ffc`, `op_dhe`), as are Camellia, Twofish, Threefish, 3DES, CAST5,
+IDEA, Blowfish, AEGIS, Ascon, MD5, RIPEMD-160, the Brainpool curves, and
+SM2 (`op_sm2`: signing, encryption under a secret `k`, decryption), SM3
+and SM4.
 
 #### Authentication verdicts
 
-AEAD tags, PKCS#7 padding, KW and KWP integrity checks, GMAC, KMAC, BLAKE2,
-HMAC and CMAC tags, and PBKDF2 and Argon2 hashes stay `Choice`s until the final `Ok` or `Err`. On failure the output is
+AEAD tags, PKCS#7 padding, KW and KWP integrity checks, GMAC, KMAC, UMAC,
+BLAKE2, HMAC and CMAC tags, and PBKDF2 and Argon2 hashes stay `Choice`s until
+the final `Ok` or `Err`. On failure the output is
 zeroed with a mask rather than a branch, and the expected tag is wiped. AEAD
 usage counters are charged from public lengths only, and a failed open is
 charged once its `Err` is returned.
 
+#### TLS 1.2 CBC records
+
+`tls_cbc`'s opener takes the same time for every record of a given length, so
+it is no padding or MAC oracle (Lucky Thirteen). It checks the last 256 bytes'
+padding under masks, treats a bad padding as none, and computes the HMAC with
+the raw SHA-1, SHA-256 or SHA-512 compression function (for HMAC-SHA-384,
+over 128-byte blocks and 64-bit words) over every block the longest
+possible fragment could need, building the end marker and length under masks
+and keeping the state after the real last block (as BoringSSL's
+`EVP_tls_cbc_digest_record`). It reads the received MAC by a masked pass over
+each of its at most 257 possible offsets, and returns one `Err` for every
+failure; the fragment length becomes public only on success. It is in
+`scripts/ct.sh`'s matrix (`op_tls_cbc`: AES with each MAC, and Triple DES,
+at body lengths that put the real end in different blocks). A dudect-style Welch's t-test on same-length records
+with padding lengths 0 and 255 and a bad padding gave |t| < 3 over 10^6
+samples per pair, for each MAC (|t| ≤ 1.2 for SHA-384, measured 2026-11-13
+on an i7-8750H); the same harness flags an injected Lucky Thirteen leak at
+|t| > 100, and a plain HMAC over the real fragment length at |t| ≈ 130.
+
 #### Post-quantum
 
-ML-KEM, NTRU Prime, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s matrix.
+ML-KEM, NTRU Prime, HQC, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s matrix.
 
 Arithmetic is Barrett (ML-KEM) or Montgomery (ML-DSA) reduction by
 multiplication, or NTRU Prime's division by a reciprocal (its AVX2 kernels add
@@ -191,6 +315,18 @@ message bits pass an optimiser barrier (Clangover). NTRU Prime's inversion is
 Bernstein and Yang's constant-time division steps, and its short polynomials
 come from a sorting network (Batcher's, or bitonic with AVX2). Every step
 works on a coefficient count that depends on the step number alone.
+
+HQC follows its reference's constant-time design (v5.1.0): fixed-weight
+vectors are added to dense ones by masks over every word, the
+Reed-Muller decoder is a fast Hadamard transform with a masked peak search,
+and the Reed-Solomon decoder runs Berlekamp's algorithm and Forney's formula
+over every position, with field products by shifts and masks, never tables.
+Products in `GF(2)[X]/(X^n - 1)` are Karatsuba down to carry-less multiplies
+(PCLMULQDQ, PMULL or integer). Where the reference rejection-samples key
+generation's fixed-weight vectors one branch per candidate, glomar runs a
+fixed batch of candidates through masks and makes public only whether the
+batch fell short (below `2^-200`), which draws another. Decapsulation
+compares the re-encrypted ciphertext on masks.
 
 Values the algorithm makes public mid-operation are declassified inside the
 library with `platform::ct::declassify`, a Valgrind request in audit builds and
@@ -205,17 +341,19 @@ a no-op otherwise:
 | Which SHAKE256 bytes ML-DSA's `SampleInBall` rejected | Independent of the kept ones: an accepted `j` is uniform in `[0, i]` whatever came before it |
 | Pass-or-fail verdicts: tags, MACs, padding, key wrap integrity, consistency of imported keys | The caller gets them anyway, as `Ok` or `Err` |
 | Streaming CBC and ECB decryption's unpadded length, once the padding is valid | The caller gets it as the plaintext's length |
-| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g` | Independent of the draw that's kept |
+| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g`, a batch of HQC key generation's fixed-weight candidates that fell short | Independent of the draw that's kept |
 
-Every call site is listed, per file, in `tools/declassify.allow`, and
-`scripts/ct.sh` fails if the counts change.
+Every call site is listed, per function, in `tools/declassify.allow`, and
+`scripts/ct.sh` fails if they change. Those `tools/ct-audit` runs are marked:
+its debug build records the sites it reaches, and that set must match.
 
 #### Machine-code verification
 
 `scripts/ct.sh` works on the machine code of `tools/ct-audit`, on x86-64 and
-AArch64 alike, for eight configurations of opt-level, LTO, codegen units and
-target CPU, plus one with detection compiled out, one with overflow checks on,
-and a debug build (opt-level 0, overflow checks and debug assertions on). The
+AArch64 alike: six combinations of opt-level, LTO, codegen units and target
+CPU (`native` among them), one with detection compiled out, one with overflow
+checks on, a debug build (opt-level 0, overflow checks and debug assertions
+on), and fixed CPU targets, 14 builds on x86-64 and 12 on AArch64. The
 debug build gets Valgrind only: unoptimised `core` keeps a `div` by a public
 constant and calls through vtables, which asm-audit rejects. Fixed CPU targets
 add what `native` would on the machines glomar runs on: on x86-64, AVX2
@@ -224,7 +362,26 @@ add what `native` would on the machines glomar runs on: on x86-64, AVX2
 and SHA-3 (`apple-m4`). Valgrind can't run AVX-512, so those targets get
 asm-audit only. A build beyond the baseline that stops Valgrind at an
 instruction it can't decode (Valgrind 3.22 lacks SVE, SHA-512 and SHA-3) gets
-asm-audit only too, and says so; on the baseline that fails the check.
+asm-audit only too. Each such skip is declared per target CPU in
+`scripts/ct.sh`; any other fails, the baseline's included.
+
+asm-audit doesn't check s2n-bignum's functions instruction by instruction,
+since their theorems already cover that. It checks that each one in the
+binary is byte for byte the code the proof is about, with its relocations
+filled in for its own table, which must hold the vendored bytes. Valgrind's CPUID
+hides ADX, so on x86-64 its runs with runtime detection take fiat's path.
+A build that fixes the tier at compile time (`--cfg glomar_static_dispatch`
+on an ADX target) does run s2n-bignum's code under Valgrind, but
+`scripts/ct.sh` doesn't include such a build yet. The theorem makes the
+address trace the same for every input, so a clean run would cover them all.
+
+Functions `tools/ct-audit` never links are checked by neither tool.
+`tools/ct-coverage.py` counts them per file, in the debug build, against
+`tools/ct-coverage.allow`, where each file is tagged: public (public values
+only), glue (moves secrets in and out of audited kernels) or GAP (computes on
+secrets outside the audit: key import and generation glue, some KDFs, HPKE,
+and others listed there). A new function outside the audit fails until it is
+reviewed there.
 
 `tools/asm-audit` requires every function reachable from a secret-handling
 entry point to use only data-independent-timing instructions: Intel's DOIT
@@ -257,8 +414,10 @@ address may depend on them. Each operation runs on several public lengths
 around block boundaries (0, 1, 15, 16, 17 bytes and a long one), and every
 AEAD also opens a forged tag.
 
-Both tools must first catch planted leaks: a secret branch (both), a secret
-`div` and an unresolvable indirect call (asm-audit).
+Both tools must first catch planted leaks: a secret branch (both), a
+secret-indexed load (Valgrind), a secret `div` and an unresolvable indirect
+call (asm-audit). asm-audit's instruction lists must also give known verdicts
+on variable- and constant-time instructions (`--self-test`).
 
 For RSA and ECC, the operations covered are the secret cores:
 
@@ -274,8 +433,8 @@ These checks have limits:
 - Valgrind runs only the implementations the host CPU has (and Valgrind
   supports). The others (VAES, VPCLMULQDQ, AVX-512 and SHA-NI on the current
   machine) are linked into the runtime-dispatch builds, so asm-audit checks
-  their instructions, and `scripts/miri.sh` checks them for correctness and
-  undefined behaviour. Valgrind never runs AVX-512 or SVE code.
+  their instructions; their results are tested on EC2 hardware that has them.
+  Valgrind never runs AVX-512 or SVE code.
 - Intel's DOIT guarantees hold, on CPUs that enumerate DOITM
   (`IA32_ARCH_CAPABILITIES[12]`, Ice Lake and later), only while the OS sets
   `IA32_UARCH_MISC_CTL[DOITM]`. A library can't set it: Linux doesn't by
@@ -291,10 +450,13 @@ Field and scalar arithmetic is fiat-crypto's output, machine-checked in Coq and
 used within its stated preconditions (`Scalar` holds only reduced values, every
 `Fe` is tight-bounded). This covers Curve25519, Curve448, P-256, P-384, P-521
 and secp256k1. The Weierstrass curves and Curve448 use fiat's Montgomery code
-(and, for P-521 and P-448, its unsaturated code).
+(and, for P-521 and P-448, its unsaturated code). UMAC's L2- and L3-HASH use
+fiat's Montgomery multiply and add modulo 2^36 − 5, 2^64 − 59 and
+2^128 − 159, on integers below each prime: a key stored as `k R mod p` makes
+fiat's `a b / R` a plain multiply by `k`.
 
-fiat-crypto publishes no Rust for the P-521 and edwards448 scalars.
-`tools/vendor.sh` generates them with fiat's generator, built by the CI run that
+fiat-crypto publishes no Rust for the P-521 and edwards448 scalars, Brainpool
+or UMAC's primes. `tools/vendor.sh` generates them with fiat's generator, built by the CI run that
 checked fiat's proofs at the pinned commit, after requiring that binary to
 reproduce every published file it vendors byte for byte.
 
@@ -305,11 +467,23 @@ is byte-identical. It fails on any expression not in fiat's fully
 parenthesized form, and `clippy::arithmetic_side_effects` keeps raw
 arithmetic out of the vendored files.
 
+s2n-bignum's scalar multiplications have `_SUBROUTINE_CORRECT` theorems
+(HOL Light) for every scalar and every point in Jacobian coordinates, the
+identity included; the edwards25519 ones for every 256-bit scalar and, for
+the double multiplication, every point on the curve. Tests compare them with fiat's path on random scalars,
+`0` and `n - 1`, and they pass the Wycheproof and ACVP vectors.
+
 #### Tested
 
 Everything hand-written on top of the proven arithmetic:
 
-- **Edwards and Weierstrass points:** group laws on random inputs.
+- **Edwards and Weierstrass points:** group laws on random inputs. The
+  Weierstrass base-point combs in `src/weierstrass/comb/` are generated by
+  `tools/comb-gen.py`, which checks each curve's `G` and `n` first, and a
+  test recomputes every entry from `G`. Their mixed additions skip the
+  complete formulas only where the sum provably has no exception
+  (`Point::mul_base`); the tests also run the scalars at the edges of that
+  argument.
 - **X25519, X448, Ed25519, Ed448:** RFC 7748 and 8032, Wycheproof. Keys and
   deterministic signatures are byte-identical to `ring` and ed25519-dalek, and
   both verify hedged signatures.
@@ -318,6 +492,9 @@ Everything hand-written on top of the proven arithmetic:
   Wycheproof's ECDH and ECDSA sets.
 - **DSA, ElGamal:** RFC 6979 §A.2 and Wycheproof for DSA; an ElGamal
   ciphertext built outside glomar.
+- **DHE:** known answers from Python's `pow` in `ffdhe2048` and MODP-2048,
+  and agreement in all ten groups, whose primes were checked prime (and
+  `(p - 1) / 2` too) when transcribed.
 - **RSA:** ACVP PKCS#1 v1.5 SigVer and SigGen, RSASP1, and RSADP on CRT keys.
   Wycheproof signature, OAEP and PKCS#1 v1.5 sets. Key acceptance matches
   `ring`'s, apart from keys only the trial private operation rejects. PKCS#1
@@ -327,7 +504,10 @@ Everything hand-written on top of the proven arithmetic:
 - **SHA-1, SHA-2, Keccak:** FIPS 180-4 vectors and ACVP. Every SHA-2
   implementation runs against RustCrypto and every Keccak tier against the
   portable code.
-- **HMAC, HKDF:** every hash against RustCrypto.
+- **HMAC, HKDF:** every hash against RustCrypto, Ascon-Hash256 included.
+- **TLS 1.2 CBC records:** sealed records against RustCrypto's HMAC; records
+  with every valid padding length, built with RustCrypto's HMAC, open; any
+  tampering fails.
 - **BLAKE2:** RFC 7693's examples and the BLAKE2 team's keyed and unkeyed
   known answers for every message length to 255 bytes; RustCrypto, keyed and
   not, at lengths from 1 to 64 bytes.
@@ -346,19 +526,37 @@ Everything hand-written on top of the proven arithmetic:
 - **Legacy hashes and ciphers:** RFC 1321 (MD5), the RIPEMD-160 authors'
   vectors, RFC 2202 and 2286 (their HMACs), RFC 3713, NTT's known answers and
   Wycheproof (Camellia), the Twofish team's known answers, and the Skein
-  team's traced Threefish encryptions.
+  team's traced Threefish encryptions; ACVP's TDES modes and CMAC-TDES, RFC 2144 (CAST5),
+  Lai's IDEA example and Eric Young's Blowfish vectors, and RustCrypto's
+  `des`, `cast5`, `idea` and `blowfish` on random keys. Camellia-GCM against
+  RustCrypto's `AesGcm` over its `camellia`, and in TLS against GnuTLS.
+- **AEGIS:** draft-irtf-cfrg-aegis-aead-18's Appendix A, on every AES tier
+  the CPU has.
+- **SM2, SM3, SM4:** the standards' examples, RFC 8998 Appendix A
+  (SM4-GCM, SM4-CCM), OpenSSL's SM2 ciphertext and signature, and
+  RustCrypto's `sm2`, `sm3` and `sm4` both ways on random keys, messages and
+  identifiers, on every tier the CPU has.
+- **Ascon:** ACVP's SP 800-232 sets (whole-byte cases, truncated tags
+  included) and the designers' `ascon-c` known answers.
 - **KMAC, cSHAKE:** SP 800-185 samples, Wycheproof, ACVP byte-aligned cases.
 - **AArch64 tiers:** `scripts/check.sh` on AWS `c8g.large` hardware (the tiers its CPU
-  has; software only), and Miri, via line-by-line transcriptions of Arm's
-  pseudocode for instructions Miri lacks.
+  has; software only), and `scripts/cross.sh` under QEMU (`-cpu max`, every
+  tier), each against the portable code.
 
 Differential fuzzing runs against independent implementations for X25519,
-Ed25519, every hash, the AES modes, RSA (parsing, signing and verification vs
-`ring`), ML-KEM and ML-DSA (vs `aws-lc-rs`, including implicit rejection and
-key checks), and the legacy algorithms (MD5, RIPEMD-160, Camellia, Twofish,
-DSA, brainpoolP256r1 and P384r1 vs RustCrypto). ElGamal and brainpoolP512r1
-have no audited independent implementation and are fuzzed for consistency. SLH-DSA has no audited independent implementation, so it's fuzzed
-by its algebra.
+Ed25519, P-256, P-384, P-521 and secp256k1, every hash, HMAC and HKDF, the
+AES modes and AEADs (EAX against the paper's construction over RustCrypto's
+`cmac` and `ctr`), ChaCha20-Poly1305, Ascon, TLS 1.2 CBC records (against a
+reference over RustCrypto's `cbc` and `hmac`), RSA (parsing, signing and
+verification vs `ring`, encryption vs `aws-lc-rs`), ML-KEM and ML-DSA (vs
+`aws-lc-rs`, including implicit rejection and key checks), and the legacy
+algorithms (MD5, RIPEMD-160, Camellia, Twofish, DES, 3DES, CAST5, IDEA,
+Blowfish, DSA, brainpoolP256r1 and P384r1, SM2, SM3 and SM4 vs RustCrypto).
+X448, Ed448, ElGamal, DHE, brainpoolP512r1, UMAC, KMAC, HQC, NTRU Prime and
+SLH-DSA have no audited independent implementation and are fuzzed for
+consistency and by their algebra; AEGIS's AES-instruction tier is fuzzed
+against its bitsliced one. glomar-pgp's and glomar-ssh's parsers are fuzzed
+on untrusted input.
 
 ### Misuse resistance
 
@@ -531,6 +729,12 @@ reason-less attribute lines are deleted, and its arithmetic is made wrapping
 unavoidable-condition check are generated into Rust from its pinned
 `lib/ubc_check.c` the same way.
 
+s2n-bignum is vendored from a pinned commit the same way: `tools/vendor.sh`
+hashes each proof file (and the `.S` of a function with a table) into
+`vendor/UPSTREAM.sha256`, refuses any function in
+upstream's `non_ct_functions.txt`, and writes the bytes through
+`tools/s2n-asm.py` (see [Memory safety and panics](#memory-safety-and-panics)).
+
 Oracle crates are dev- and fuzz-only and never ship.
 
 ## Requirements on your build
@@ -545,10 +749,12 @@ its peak on x86-64 and AArch64:
 | `with_scrubbed_stack` | 384 KiB |
 | ML-DSA signing | 320 KiB |
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
-| KEM key generation and loading | 240 KiB |
-| RSA key generation and loading | 128 KiB |
-| KEM encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 56 KiB |
-| RSA private-key operations | 52 KiB |
+| RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 140 KiB |
+| HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
+| Other KEMs' key generation and loading | 96 KiB |
+| NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 64 KiB |
+| RSA private-key operations, DSA parameters, signing and verification | 52 KiB |
+| ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation | 48 KiB |
 
 Rust's spawned threads get 2 MiB by default. Size embedded and green-thread
 stacks accordingly.
@@ -569,7 +775,8 @@ reaches, and leave them in registers, which a signal frame, a context switch or
 a later function's callee-saved spill can write to memory. So each public call
 that handles a secret wipes the stack it used before it returns, whatever the
 compiler did with its frames, then zeroes the vector and mask registers
-(`XMM`/`YMM`/`ZMM` and `K0`-`K7` on x86, `V0`-`V31` on AArch64) and the
+(`XMM`/`YMM`/`ZMM` and `K0`-`K7` on x86, `V0`-`V31` and, on SVE builds,
+`P0`-`P15` on AArch64) and the
 caller-saved general-purpose ones; the callee-saved ones hold the caller's
 values again. That covers key loading, generation, export and derivation,
 private-key operations, and every symmetric operation: seal, open, encrypt,
@@ -589,20 +796,31 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305, SipHash, Threefish blocks, key wrapping, QUIC header protection | 4 KiB |
+| A context's key setup and update, Poly1305, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128, AEGIS | 4 KiB |
 | Random bytes from a DRBG already instantiated | 6 KiB |
-| AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC | 7 KiB |
-| HMAC, KMAC, BLAKE2, ChaCha20, XTS, Elligator 2 | 8 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX, Camellia-GCM, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
+| HMAC, KMAC, BLAKE2, ChaCha20, XTS, `cipher`'s other ciphers, `tls_cbc` records, Elligator 2 | 8 KiB |
 | ChaCha20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
 | Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation | 24 KiB |
 | Classical private-key operations | 32 KiB |
+| `cipher` and `tls_cbc` key setup (Blowfish's S-boxes make every key 4 KiB) | 36 KiB |
 
 A short message pays most for this, as a wipe costs the same whatever the
 length.
 
-Elsewhere, and under Miri, the wipe is a zeroed local of the same size, which
-starts below its own frame, and general-purpose registers are not wiped. These
-wipes are sized for optimised builds, so debug builds can leave copies behind.
+The wipe also covers a signal frame below that depth: a signal taken at a
+call's peak writes every register just under it. On Linux and Android its
+size is the kernel's `AT_MINSIGSTKSZ` (plus x86-64's red zone), elsewhere
+4 KiB, rounded up to a KiB. The caller-saved general-purpose registers are
+zeroed before the stack, and the stack pointer stays below the region being
+cleared, so a signal during the wipe lands below it too. 32-bit x86 uses the
+same assembly. Vector registers are cleared before the stack; on AVX-512
+without VL (Xeon Phi, or a VM that hides VL) the 512-bit form is used.
+
+Elsewhere the wipe is a zeroed local of the same size, which starts below
+its own frame (on WebAssembly, in the shadow stack in linear memory), and
+registers are not wiped. These wipes are sized for optimised builds, so
+debug builds can leave copies behind.
 
 **The library can't wipe your frames.** A key returned by value lands in your
 frame, and moving it there (`?`, `unwrap`, `Box::new`) leaves a copy that lasts
@@ -624,9 +842,6 @@ enabled by the kernel, which a user-space library can't do. On Apple M1 and M2,
 `PSTATE.DIT` doesn't disable the data memory-dependent prefetcher (GoFetch). On
 M3 and later it does.
 
-Intel's DOIT list (2026-02-23) doesn't include `VSHA512RNDS2`, `VSHA512MSG1` or
-`VSHA512MSG2`. Nothing is known to leak, but Intel makes no promise either.
-
 Arm's DIT list (2026-09) doesn't include `MRS` and `MSR` of `NZCV`, `FMOV`
 between registers, `FNEG`, or SVE's `LASTB`, `LASTA` and `SPLICE`, all of
 which LLVM emits on secrets (flag spills in carry chains; 16-bit sign flips
@@ -638,7 +853,7 @@ Guides, but Arm makes no promise either.
 
 It uses the same constant-time constructions, and `scripts/ct.sh` checks its
 machine code as on x86-64. Hardware tiers are tested by `scripts/check.sh`
-and `scripts/ct.sh` on `c8g` hardware (Graviton4), and under Miri.
+and `scripts/ct.sh` on `c8g` hardware (Graviton4), and under QEMU.
 `PSTATE.DIT` is set for every operation on secrets where the CPU has `FEAT_DIT` (Linux and Android:
 `HWCAP_DIT`; Apple: `hw.optional.arm.FEAT_DIT`, every Apple silicon Mac), and
 the caller's value is restored. It's not set on Windows or the BSDs.
@@ -649,9 +864,11 @@ Other inline-asm targets run the portable code (32-bit x86 shares the SIMD
 code). Constant time is checked only on x86-64 and AArch64.
 
 Targets without stable inline asm (WebAssembly, PowerPC, MIPS, SPARC, …) fall
-back to volatile accesses: a volatile read in place of the empty `asm!`, whose
-value LLVM may not assume but whose machine code nothing checks, and a volatile
-write per byte for wiping. Big-endian correctness is tested on s390x and PowerPC
+back to what the `zeroize` crate uses there: a volatile read in place of the
+empty `asm!`, whose value LLVM may not assume but whose machine code nothing
+checks, and for wiping a `memset` (`memory.fill` on WebAssembly) whose buffer
+escapes to `black_box` and to a volatile read that is not inlined. Fixed-size
+values still get one volatile store. Big-endian correctness is tested on s390x and PowerPC
 under QEMU by `scripts/cross.sh`.
 
 On WebAssembly the engine recompiles the module with its own optimiser, which no

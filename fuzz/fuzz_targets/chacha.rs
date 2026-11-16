@@ -9,7 +9,7 @@
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::{chacha, poly1305};
+use glomar::hazmat::{chacha, poly1305};
 use libfuzzer_sys::fuzz_target;
 
 fn ours(

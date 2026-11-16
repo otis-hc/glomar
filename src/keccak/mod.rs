@@ -1,4 +1,4 @@
-//! Keccak-f[1600], the SHA-3 / SHAKE permutation (FIPS 202 §3.3, §3.4).
+//! Keccak-f\[1600\], the SHA-3 / SHAKE permutation (FIPS 202 §3.3, §3.4).
 //!
 //! The state is 25 lanes, `A[x, y]` at index `x + 5y`. Only XOR, AND, NOT and
 //! fixed rotations: constant time by construction. [`parallel`] runs four or
@@ -8,8 +8,6 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(all(target_arch = "aarch64", miri))]
-mod aarch64_miri;
 pub(crate) mod parallel;
 pub(crate) mod sp800_185;
 pub(crate) mod sponge;
@@ -46,7 +44,7 @@ pub(crate) const ROUND_CONSTANTS: [u64; 24] = [
     0x8000_0000_8000_8008,
 ];
 
-/// The 24 rounds of Keccak-f[1600] on `$state`, 25 lanes of any width (or,
+/// The 24 rounds of Keccak-f\[1600\] on `$state`, 25 lanes of any width (or,
 /// given round constants, the last `n_r` of them: Keccak-p), from the
 /// lane operations `$xor(a, b)`, `$andn(a, b) = !a & b`, `$rotl!(a, n)`
 /// (rotate each 64-bit lane left by a literal `n`) and `$splat(rc)` (a
@@ -150,7 +148,7 @@ macro_rules! rotl {
     };
 }
 
-/// Applies Keccak-f[1600] (24 rounds) to `state` in place.
+/// Applies Keccak-f\[1600\] (24 rounds) to `state` in place.
 pub(crate) fn keccak_f1600(state: &mut [u64; 25]) {
     keccak_f1600_with(KeccakScalarTier::get(), state);
 }
@@ -164,7 +162,7 @@ pub(crate) fn keccak_f1600_with(tier: KeccakScalarTier, state: &mut [u64; 25]) {
 }
 
 /// Keccak-p[1600, 12] (RFC 9861 §2.2), `TurboSHAKE`'s permutation: the last
-/// 12 rounds of Keccak-f[1600]. Portable code only: `TurboSHAKE` serves
+/// 12 rounds of Keccak-f\[1600\]. Portable code only: `TurboSHAKE` serves
 /// HPKE's key schedule, not a hot path.
 pub(crate) fn keccak_p1600_12(state: &mut [u64; 25]) {
     const LAST_12: [u64; 12] = match ROUND_CONSTANTS.last_chunk() {

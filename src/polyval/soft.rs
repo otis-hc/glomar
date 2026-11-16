@@ -39,13 +39,13 @@ const fn bmul64(x: u64, y: u64) -> u64 {
 /// The full 127-bit carry-less product as `(low, high)`: the high half is
 /// the low half of the bit-reversed product, reversed and shifted.
 #[cfg(not(target_pointer_width = "32"))]
-const fn clmul(x: u64, y: u64) -> (u64, u64) {
+pub(crate) const fn clmul(x: u64, y: u64) -> (u64, u64) {
     let high = bmul64(x.reverse_bits(), y.reverse_bits()).reverse_bits() >> 1;
     (bmul64(x, y), high)
 }
 
 #[cfg(target_pointer_width = "32")]
-use clmul_ctmul32 as clmul;
+pub(crate) use clmul_ctmul32 as clmul;
 
 /// [`bmul64`] on 32-bit words: each output bit sums at most 8 partial
 /// products, below the 4-bit spacing of the masks.
@@ -82,7 +82,7 @@ const fn halves(x: u64) -> (u32, u32) {
 
 /// [`clmul`] from three [`clmul32`] products (Karatsuba).
 #[cfg(any(test, target_pointer_width = "32"))]
-fn clmul_ctmul32(x: u64, y: u64) -> (u64, u64) {
+pub(crate) fn clmul_ctmul32(x: u64, y: u64) -> (u64, u64) {
     let (x0, x1) = halves(x);
     let (y0, y1) = halves(y);
     let lo = clmul32(x0, y0);
@@ -117,14 +117,14 @@ pub(super) fn dot_with(a: u128, b: u128, clmul: impl Fn(u64, u64) -> (u64, u64))
     join(v2 ^ b0, v3 ^ b1 ^ v1)
 }
 
-pub(super) const fn split(x: u128) -> (u64, u64) {
+pub(crate) const fn split(x: u128) -> (u64, u64) {
     match x.to_le_bytes().as_chunks::<8>().0 {
         [lo, hi] => (u64::from_le_bytes(*lo), u64::from_le_bytes(*hi)),
         _ => (0, 0),
     }
 }
 
-pub(super) fn join(lo: u64, hi: u64) -> u128 {
+pub(crate) fn join(lo: u64, hi: u64) -> u128 {
     u128::from(hi) << 64 | u128::from(lo)
 }
 

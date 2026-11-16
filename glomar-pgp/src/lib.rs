@@ -8,7 +8,7 @@
 //! limits under [Differences from rPGP](#differences-from-rpgp):
 //!
 //! ```toml
-//! pgp = { package = "glomar-pgp", version = "0.3" }
+//! pgp = { package = "glomar-pgp", version = "0.4" }
 //! ```
 //!
 //! # Example
@@ -66,23 +66,26 @@
 //! |---|---|---|
 //! | Signing | Ed25519, Ed448 | RFC 9580 |
 //! | | ECDSA on P-256, P-384, P-521, brainpoolP256r1, -P384r1, -P512r1 and secp256k1 | RFC 9580 |
-//! | | RSA, 2048 to 8192 bits | RFC 9580 |
+//! | | RSA, 2048 to 8192 bits; verification from 1024 bits | RFC 9580 |
 //! | | EdDSA on Curve25519 in the legacy format | RFC 9580 |
+//! | | EdDSA on Ed448 in GnuPG's legacy format (v5 keys); verification only, as glomar does not sign with v5 keys | LibrePGP |
 //! | | ML-DSA-65+Ed25519, ML-DSA-87+Ed448, SLH-DSA-SHAKE-128s, -128f, -256s | RFC 9980 |
 //! | | ML-DSA-65+ECDSA on P-384 or brainpoolP384r1, ML-DSA-87+ECDSA on P-521 or brainpoolP512r1 | draft-ietf-openpgp-nist-bp-comp-05 |
 //! | | DSA, legacy: FIPS 186-4 sizes verify, 2048 bits or more sign; no key generation | RFC 9580 |
 //! | Encryption | X25519, X448 | RFC 9580 |
 //! | | ECDH on P-256, P-384, P-521, the Brainpool curves and Curve25519 in the legacy format | RFC 9580 |
+//! | | ECDH on secp256k1, and on X448 in GnuPG's legacy format | GnuPG, LibrePGP |
 //! | | RSA, 2048 to 8192 bits | RFC 9580 |
 //! | | ML-KEM-768+X25519, ML-KEM-1024+X448 | RFC 9980 |
 //! | | ML-KEM-768+ECDH on P-384 or brainpoolP384r1, ML-KEM-1024+ECDH on P-521 or brainpoolP512r1 | draft-ietf-openpgp-nist-bp-comp-05 |
 //! | | ElGamal, legacy: decrypts from 1024 bits, encrypts to 2048 bits or more; no key generation | RFC 4880 |
 //! | Ciphers | AES-128, AES-192, AES-256 | RFC 9580 |
-//! | | Camellia-128, -192, -256 and Twofish, legacy: SEIPDv1, SKESK v4 and secret keys only, no AEAD | RFC 9580 |
-//! | AEAD | OCB, EAX, GCM, with AES | RFC 9580 |
+//! | | Camellia-128, -192, -256 and Twofish, legacy: SEIPDv1, SKESK v4 and secret keys; AEAD only Camellia-128 and -256 in GCM | RFC 9580 |
+//! | | IDEA, Triple DES, CAST5 and Blowfish, legacy 64-bit ciphers: SEIPDv1, SED, SKESK v4 and secret keys | RFC 4880 |
+//! | AEAD | OCB, EAX, GCM, with AES; GCM with Camellia | RFC 9580 |
 //! | Hashes | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512 | RFC 9580 |
 //! | | SHA-1 (with collision detection), MD5 and RIPEMD-160, to verify old signatures, read old S2Ks and v3 fingerprints only | RFC 9580 |
-//! | Passphrases | Argon2, iterated and salted S2K | RFC 9580 |
+//! | Passphrases | Argon2, iterated and salted S2K; PGP 2's MD5-keyed secret keys (v3 keys included) and conventional encryption, read only | RFC 9580, RFC 4880 |
 //! | Compression | ZIP, ZLIB | RFC 9580 |
 //!
 //! Version 4 and 6 keys, signatures and messages are read and written, with
@@ -103,13 +106,14 @@
 //!
 //! Left out on purpose:
 //!
-//! - CAST5, IDEA, 3DES and Blowfish: their keys and messages still parse,
-//!   so old keyrings load, but decrypting with them is
-//!   [`errors::Error::Unsupported`].
 //! - Generating DSA keys (`KeyType::Dsa`, `DsaKeySize`): glomar does not
 //!   generate DSA domain parameters. Existing DSA keys sign and verify.
-//! - Camellia and Twofish in AEAD (SEIPDv2, OCB Encrypted Data, AEAD SKESK
-//!   and secret keys): glomar's AEAD is AES only.
+//! - Twofish, Camellia-192, and Camellia in OCB and EAX, in AEAD (SEIPDv2,
+//!   OCB Encrypted Data, AEAD SKESK and secret keys): glomar has no AEAD
+//!   for them.
+//! - Signing and decrypting with RSA keys under 2048 bits, or with `e`
+//!   other than 65537 (PGP 2's keys): glomar's RSA does not take them. Their
+//!   protection still unlocks, and their signatures verify.
 //! - Signing with MD5, SHA-1 or RIPEMD-160, which RFC 9580 §9.5 forbids, and
 //!   the ECDH KDF with them (§11.5).
 //! - BZip2 compression.
@@ -121,14 +125,18 @@
 //!   return a `Result`.
 //! - The post-quantum `SecretKey::generate`s return a `Result`.
 //!
-//! Not supported yet:
+//! Not supported:
 //!
 //! - The proxy's side of draft-wussler-openpgp-forwarding:
 //!   `PublicKeyEncryptedSessionKey::forwarding_transform` is
 //!   [`errors::Error::Unsupported`].
 //! - draft-ietf-openpgp-persistent-symmetric-keys.
 //!
-//! Beyond rPGP: draft-ietf-openpgp-nist-bp-comp's NIST composites. The
+//! Beyond rPGP: draft-ietf-openpgp-nist-bp-comp's NIST composites;
+//! GnuPG's secp256k1 ECDH and Ed448 and X448 keys (new `Secp256k1`,
+//! `Curve448Legacy` and `Ed448` variants); PGP 2's MD5-keyed secret keys and
+//! conventional encryption; [`types::Argon2Limits`], which bounds the memory
+//! and passes an Argon2 S2K may ask for (rPGP takes any). The
 //! post-quantum algorithms are always built; the `pqc` feature exists for
 //! compatibility.
 //!

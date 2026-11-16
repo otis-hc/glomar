@@ -1,6 +1,8 @@
 //! Differential: the AEADs must agree with RustCrypto on arbitrary keys,
-//! nonces (of every length OCB and SIV take), associated data and messages,
-//! and a tampered ciphertext must fail to open and come back zeroed.
+//! nonces (of every length OCB, EAX and SIV take), associated data and
+//! messages, and a tampered ciphertext must fail to open and come back
+//! zeroed. EAX's oracle is the paper's construction over RustCrypto's
+//! `cmac` and `ctr`.
 
 #![no_main]
 
@@ -16,6 +18,29 @@ fn theirs<C: AeadInOut + KeyInit>(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u
         .unwrap();
     ct.extend_from_slice(&tag);
     ct
+}
+
+/// EAX (Bellare, Rogaway and Wagner, FSE 2004): `OMAC^0(N)` starts CTR,
+/// and the tag is `OMAC^0(N) ^ OMAC^1(H) ^ OMAC^2(C)`.
+fn theirs_eax(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Vec<u8> {
+    use aes::cipher::{KeyIvInit, StreamCipher};
+    use cmac::{Cmac, Mac};
+    let omac = |t: u8, data: &[u8]| {
+        let mut mac = <Cmac<aes::Aes128> as cmac::digest::KeyInit>::new_from_slice(key).unwrap();
+        let mut block = [0; 16];
+        block[15] = t;
+        mac.update(&block);
+        mac.update(data);
+        mac.finalize().into_bytes()
+    };
+    let n = omac(0, nonce);
+    let mut sealed = msg.to_vec();
+    ctr::Ctr128BE::<aes::Aes128>::new_from_slices(key, &n)
+        .unwrap()
+        .apply_keystream(&mut sealed);
+    let (h, c) = (omac(1, aad), omac(2, &sealed));
+    sealed.extend((0..16).map(|i| n[i] ^ h[i] ^ c[i]));
+    sealed
 }
 
 fn ours(
@@ -91,6 +116,14 @@ fuzz_target!(|input: ([u8; 64], [u8; 16], Vec<u8>, Vec<u8>)| {
         ours(&aead::AES_128_OCB, &key, n, &aad, &msg),
         theirs_ocb(&key[..16], n, &aad, &msg),
         "OCB, {}-byte nonce",
+        n.len()
+    );
+
+    let n = &nonce[..1 + usize::from(nonce[2] & 15)];
+    assert_eq!(
+        ours(&aead::AES_128_EAX, &key, n, &aad, &msg),
+        theirs_eax(&key[..16], n, &aad, &msg),
+        "EAX, {}-byte nonce",
         n.len()
     );
 

@@ -1,7 +1,8 @@
 //! Short Weierstrass curves of prime order: NIST P-256, P-384 and P-521
 //! (SP 800-186, identical to SEC 2's secp256r1, secp384r1 and secp521r1),
-//! secp256k1 (SEC 2 §2.4.1) and brainpoolP256r1, P384r1 and P512r1 (RFC
-//! 5639). Field and scalar arithmetic is fiat-crypto's.
+//! secp256k1 (SEC 2 §2.4.1), brainpoolP256r1, P384r1 and P512r1 (RFC 5639)
+//! and SM2's curve (GB/T 32918.5-2017). Field and scalar arithmetic is
+//! fiat-crypto's.
 //!
 //! Every curve has cofactor 1, so a point on the curve other than the
 //! identity generates the whole group.
@@ -12,7 +13,9 @@ pub(crate) mod p256;
 pub(crate) mod p384;
 pub(crate) mod p521;
 pub(crate) mod point;
+mod s2n;
 pub(crate) mod secp256k1;
+pub(crate) mod sm2;
 
 use crate::error::Unspecified;
 use crate::field::{Field, MAX_LEN, Scalar};
@@ -29,9 +32,8 @@ pub(crate) trait Curve: Sized + 'static {
     const A: CoefficientA<Self::Fe>;
     const B: Self::Fe;
     const G: Affine<Self>;
-    /// `[2^d]G`, `[2^2d]G` and `[2^3d]G` for `d = ceil(N_BITS / 4)`, the
-    /// teeth of [`Point::mul_base`]'s comb.
-    const COMB: [Affine<Self>; 3];
+    /// The static half of [`Point::mul_base`]'s comb.
+    const COMB: &'static Comb<Self>;
     /// The bit length of `n`.
     const N_BITS: u32;
     /// The named curve's encoded `OBJECT IDENTIFIER` (RFC 5480 §2.1.1.1,
@@ -59,6 +61,15 @@ pub(crate) enum CoefficientA<F> {
     Zero,
     MinusThree,
     Other(F),
+}
+
+/// The static half of [`Point::mul_base`]'s signed comb, from
+/// `tools/comb-gen.py`. With `d = ceil(N_BITS / 6)` and `H = [2^-1]G`, entry
+/// `m` is `[2^(5d)]H + Σ_{j<5} ±[2^(jd)]H`, `+` where bit `j` of `m` is
+/// set; `offset` is `(2^(6d) - 1) / 2 mod n`.
+pub(crate) struct Comb<C: Curve> {
+    pub(crate) offset: C::Scalar,
+    pub(crate) table: [Affine<C>; point::COMB_LEN],
 }
 
 /// A point other than the identity, `(x, y)`.
@@ -138,6 +149,13 @@ impl<C: Curve> Affine<C> {
         } else {
             Self { x, y: y.negate() }
         })
+    }
+
+    pub(crate) fn negate(&self) -> Self {
+        Self {
+            x: self.x,
+            y: self.y.negate(),
+        }
     }
 
     fn y_parity(&self) -> u8 {

@@ -13,7 +13,7 @@ mod arith;
 mod encode;
 mod sample;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 

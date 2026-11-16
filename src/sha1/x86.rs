@@ -7,15 +7,10 @@
 //! words four at a time follow FIPS 180-4 §6.1.2:
 //! `W_g = MSG2(MSG1(W_{g-4}, W_{g-3}) ^ W_{g-2}, W_{g-1})`.
 
-#[cfg(miri)]
-use super::x86_miri::{
-    _mm_sha1msg1_epu32, _mm_sha1msg2_epu32, _mm_sha1nexte_epu32, _mm_sha1rnds4_epu32,
-};
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, _mm_add_epi32, _mm_set_epi32, _mm_set_epi64x, _mm_shuffle_epi8, _mm_xor_si128,
 };
-#[cfg(not(miri))]
 use crate::platform::simd::arch::{
     _mm_sha1msg1_epu32, _mm_sha1msg2_epu32, _mm_sha1nexte_epu32, _mm_sha1rnds4_epu32,
 };
