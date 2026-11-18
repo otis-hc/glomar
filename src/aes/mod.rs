@@ -16,8 +16,6 @@ use crate::block::{
     BLOCK_LEN, Block, BlockCipher, Counter, Direction, portable_ctr, portable_gctr_ghash,
     portable_xex,
 };
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use crate::platform::cpu::Proof;
 use crate::platform::cpu::{self, AesTier};
 use crate::platform::zeroize::{Zeroize, overwrite};
 use crate::polyval::Hash;
@@ -62,13 +60,13 @@ impl Aes {
                 keys: Keys::Soft(soft::RoundKeys::ZERO, t),
             },
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::AesNi(t) => Self::x86(rounds, x86::Width::W128(Proof::new(t))),
+            AesTier::AesNi(t) => Self::x86(rounds, x86::Width::W128(t.narrow())),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::AesNiAvx(t) => Self::x86(rounds, x86::Width::W128Avx(Proof::new(t))),
+            AesTier::AesNiAvx(t) => Self::x86(rounds, x86::Width::W128Avx(t.narrow())),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::Vaes256(t) => Self::x86(rounds, x86::Width::W256(Proof::new(t))),
+            AesTier::Vaes256(t) => Self::x86(rounds, x86::Width::W256(t.narrow())),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            AesTier::Vaes512(t) => Self::x86(rounds, x86::Width::W512(Proof::new(t))),
+            AesTier::Vaes512(t) => Self::x86(rounds, x86::Width::W512(t.narrow())),
             #[cfg(target_arch = "aarch64")]
             AesTier::ArmAes(t) => Self {
                 rounds,
@@ -119,7 +117,7 @@ impl BlockCipher for Aes {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::X86(k, width) => x86::encrypt(*width, k, rounds, blocks),
             #[cfg(target_arch = "aarch64")]
-            Keys::Arm(k, t) => aarch64::encrypt(t, k, rounds, blocks),
+            Keys::Arm(k, t) => aarch64::encrypt(*t, k, rounds, blocks),
         }
     }
 
@@ -130,7 +128,7 @@ impl BlockCipher for Aes {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Keys::X86(k, width) => x86::decrypt(*width, k, rounds, blocks),
             #[cfg(target_arch = "aarch64")]
-            Keys::Arm(k, t) => aarch64::decrypt(t, k, rounds, blocks),
+            Keys::Arm(k, t) => aarch64::decrypt(*t, k, rounds, blocks),
         }
     }
 
@@ -263,10 +261,10 @@ impl Aes {
 
 #[cfg(glomar_audit)]
 impl Aes {
-    /// The bitsliced implementation, if this build has it.
+    /// The bitsliced implementation.
     pub(crate) fn soft(key: &[u8]) -> Option<Self> {
         let rounds = rounds(key.len())?;
-        cpu::SoftAes::get().map(|t| Self::with_tier(key, rounds, AesTier::SoftAes(t)))
+        Some(Self::with_tier(key, rounds, AesTier::SoftAes(cpu::SoftAes)))
     }
 }
 

@@ -72,7 +72,7 @@
 //! | | `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com` | draft-ietf-sshm-ntruprime-ssh |
 //! | | `curve25519-sha256`, `curve25519-sha256@libssh.org`, `curve448-sha512` | RFC 8731 |
 //! | | `ecdh-sha2-nistp256`, `-nistp384`, `-nistp521` | RFC 5656 |
-//! | Host and user keys | `ssh-ed25519` | RFC 8709 |
+//! | Host and user keys | `ssh-ed25519`, `ssh-ed448` | RFC 8709 |
 //! | | `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521` | RFC 5656 |
 //! | | `rsa-sha2-512`, `rsa-sha2-256` (2048 to 8192 bits) | RFC 8332 |
 //! | Ciphers | `chacha20-poly1305@openssh.com` | OpenSSH `PROTOCOL.chacha20poly1305` |
@@ -89,7 +89,8 @@
 //!
 //! | Kind | Algorithms | Specification |
 //! |---|---|---|
-//! | Host and user keys | `ssh-dss`, verification only | RFC 4253 |
+//! | Key exchange | `mlkem1024-sha384`, `mlkem768-sha256`, `mlkem512-sha256` (ML-KEM alone) | draft-harrison-sshm-mlkem |
+//! | Host and user keys | `ssh-rsa` (SHA-1), `ssh-dss`, verification only | RFC 4253 |
 //! | Ciphers | `AEAD_AES_256_GCM`, `AEAD_AES_128_GCM` | RFC 5647 |
 //! | | `aes256-cbc` (and `rijndael-cbc@lysator.liu.se`), `aes192-cbc`, `aes128-cbc` | RFC 4253 |
 //! | | `twofish256-ctr`, `twofish192-ctr`, `twofish128-ctr`, `3des-ctr`, `blowfish-ctr`, `cast128-ctr`, `idea-ctr` | RFC 4344 |
@@ -100,7 +101,9 @@
 //!
 //! Strict key exchange (OpenSSH's `PROTOCOL` §1.10, against the Terrapin
 //! attack, CVE-2023-48795) is used whenever the peer offers it, as every
-//! OpenSSH since 9.6 does. Servers send `server-sig-algs` (RFC 8308), and
+//! OpenSSH since 9.6 does. A peer without it is refused when the exchange
+//! settles on a cipher the attack reaches, unless
+//! [`Preferred::allow_terrapin_vulnerable`]. Servers send `server-sig-algs` (RFC 8308), and
 //! clients read it for [`client::Handle::best_supported_rsa_hash`].
 //!
 //! Compression is opt-in twice: the `zlib` feature builds it, and
@@ -108,13 +111,31 @@
 //!
 //! Private keys are read in OpenSSH's `openssh-key-v1` format, encrypted
 //! or not ([`keys::decode_secret_key`]), PKCS#8, plain or encrypted with
-//! PBES2 ([`keys::pkcs8`]), PKCS#1 and RFC 5915; public keys are
-//! `authorized_keys` lines.
+//! PBES2 ([`keys::pkcs8`]), PKCS#1 and RFC 5915, those two also under
+//! OpenSSL's legacy `Proc-Type: 4,ENCRYPTED` headers, and `PuTTY`'s `.ppk`
+//! versions 2 and 3; public keys are `authorized_keys` lines.
 //! [`keys::PrivateKey::random`] generates every key type, RSA at 4096 bits.
 //! OpenSSH certificates, `known_hosts`, the agent protocol (client and
 //! server), keyboard-interactive, client GSS-API (with a caller-supplied
 //! [`GssapiAuthenticator`]) and host key rotation (`hostkeys-00@openssh.com`)
 //! work as in russh.
+//!
+//! # Limits
+//!
+//! Against peers that try to exhaust the other side:
+//!
+//! - At most 16 384 channels per connection; further opens are refused
+//!   with `SSH_OPEN_RESOURCE_SHORTAGE`.
+//! - Application writes wait, rather than queue, while 1 MiB is unsent or
+//!   a key exchange runs; past 64 MiB unsent (replies to a peer that never
+//!   reads) the session ends. A key exchange after the first must finish
+//!   within 120 seconds.
+//! - Servers end a session still unauthenticated after
+//!   [`server::Config::login_grace_time`], and count every `none`
+//!   request but the first toward [`server::Config::max_auth_attempts`].
+//! - `EXT_INFO` is accepted only where RFC 8308 §2.4 allows it.
+//! - Key files may not ask for more than 4096 bcrypt rounds, 10 million
+//!   PBKDF2 iterations, or Argon2 over 256 MiB or 1024 passes.
 //!
 //! # Differences from russh
 //!
@@ -123,10 +144,10 @@
 //! - Signing with SHA-1 (`ssh-rsa`) or DSA (`ssh-dss`, 1024 bits with
 //!   SHA-1, RFC 4253 §6.6; SP 800-131A disallows both). An RSA
 //!   [`keys::PrivateKeyWithHashAlg`] with no hash signs with
-//!   `rsa-sha2-256`, where russh falls back to SHA-1. Peers' `ssh-dss` host
-//!   and user keys verify where [`Preferred::key`] lists
-//!   [`keys::Algorithm::Dsa`]; DSA private keys are
-//!   [`keys::Error::UnsupportedKeyType`].
+//!   `rsa-sha2-256`, where russh falls back to SHA-1. Peers' `ssh-rsa` and
+//!   `ssh-dss` host and user keys verify where [`Preferred::key`] lists
+//!   `Algorithm::Rsa { hash: None }` or [`keys::Algorithm::Dsa`]; DSA
+//!   private keys are [`keys::Error::UnsupportedKeyType`].
 //! - Compression by default: [`Preferred::DEFAULT`] offers only `none`,
 //!   where russh's accepts zlib from a peer that asks. The feature is
 //!   `zlib`, not `flate2`, and isn't on by default.
@@ -145,12 +166,12 @@
 //!
 //! - Finite-field Diffie-Hellman key exchange (`diffie-hellman-group*`) and
 //!   its group exchange.
-//! - OpenSSL's legacy PKCS#5 encryption (`Proc-Type` headers), whose key
-//!   derivation is MD5, `chacha20-poly1305@openssh.com`-encrypted OpenSSH
-//!   keys, and `PuTTY` keys.
+//! - `chacha20-poly1305@openssh.com`-encrypted OpenSSH keys, `PuTTY`'s
+//!   version 1 keys, and writing `.ppk` or legacy PEM.
 //!
-//! Beyond russh: the `sntrup761x25519-sha512`, `mlkem*nistp*` and
-//! `curve448-sha512` key exchanges, UMAC, RFC 5647's `AEAD_AES_*_GCM`, the
+//! Beyond russh: the `sntrup761x25519-sha512`, `mlkem*nistp*`, ML-KEM
+//! alone and `curve448-sha512` key exchanges, `ssh-ed448`, `.ppk` and
+//! legacy PEM keys, the limits above, UMAC, RFC 5647's `AEAD_AES_*_GCM`, the
 //! Twofish, Blowfish, CAST-128, IDEA and DES ciphers, the truncated, MD5
 //! and RIPEMD-160 MACs, and [`keys::PrivateKey::to_openssh_encrypted`].
 //!

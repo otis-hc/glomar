@@ -6,8 +6,6 @@ use super::{MAX_WORDS, Params, Poly};
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 use crate::platform::cpu;
 use crate::platform::cpu::ClmulTier;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use crate::platform::cpu::Proof;
 use crate::polyval::soft;
 
 /// Words up to which a schoolbook product beats another Karatsuba level.
@@ -118,7 +116,7 @@ fn schoolbook(r: &mut [u64], a: &[u64], b: &[u64], clmul: impl Fn(u64, u64) -> (
 enum Leaf {
     Soft,
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    Clmul(Proof<cpu::Clmul>),
+    Clmul(cpu::Clmul),
     #[cfg(target_arch = "aarch64")]
     Pmull(cpu::Pmull),
 }
@@ -128,11 +126,11 @@ impl From<ClmulTier> for Leaf {
         match tier {
             ClmulTier::SoftClmul(_) => Self::Soft,
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            ClmulTier::Clmul(t) => Self::Clmul(Proof::new(t)),
+            ClmulTier::Clmul(t) => Self::Clmul(t.narrow()),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            ClmulTier::Vpclmul256(t) => Self::Clmul(Proof::new(t)),
+            ClmulTier::Vpclmul256(t) => Self::Clmul(t.narrow()),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-            ClmulTier::Vpclmul512(t) => Self::Clmul(Proof::new(t)),
+            ClmulTier::Vpclmul512(t) => Self::Clmul(t.narrow()),
             #[cfg(target_arch = "aarch64")]
             ClmulTier::Pmull(t) => Self::Pmull(t),
         }

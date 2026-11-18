@@ -30,6 +30,10 @@ pub use crate::open::ChannelOpenHandle;
 pub use handler::Handler;
 pub use session::Session;
 
+/// The pause after a failed accept, which otherwise fails again at once
+/// while out of file descriptors.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
 /// Server configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -51,7 +55,7 @@ pub struct Config {
     pub limits: Limits,
     /// Our initial receive window per channel.
     pub window_size: u32,
-    /// The largest channel packet we accept.
+    /// The largest channel packet we accept, at most 255 KiB.
     pub maximum_packet_size: u32,
     /// Messages buffered per channel for its reader.
     pub channel_buffer_size: usize,
@@ -63,10 +67,14 @@ pub struct Config {
     pub max_auth_attempts: usize,
     /// Disconnect after this long without traffic from the client.
     pub inactivity_timeout: Option<Duration>,
-    /// Send a keepalive after this long without traffic from the client.
+    /// Send a keepalive after this long without traffic from the client,
+    /// once authenticated.
     pub keepalive_interval: Option<Duration>,
     /// Disconnect after this many unanswered keepalives.
     pub keepalive_max: usize,
+    /// Disconnect a client still unauthenticated after this long, as
+    /// OpenSSH's `LoginGraceTime`. Not in russh.
+    pub login_grace_time: Option<Duration>,
     /// Set `TCP_NODELAY` on accepted connections.
     pub nodelay: bool,
 }
@@ -90,6 +98,7 @@ impl Default for Config {
             inactivity_timeout: Some(Duration::from_secs(600)),
             keepalive_interval: None,
             keepalive_max: 3,
+            login_grace_time: Some(Duration::from_secs(120)),
             nodelay: false,
         }
     }
@@ -181,9 +190,12 @@ pub trait Server {
         drop(error);
     }
 
-    /// Serves every connection to `socket` until accepting fails, or
-    /// until [`RunningServerHandle::shutdown`] or dropping the returned
-    /// [`RunningServer`] disconnects every session.
+    /// Serves every connection to `socket` until
+    /// [`RunningServerHandle::shutdown`] or dropping the returned
+    /// [`RunningServer`] disconnects every session. Failed accepts, as when
+    /// out of file descriptors, are retried after 100 ms rather than
+    /// returned, so that a connection flood can't stop the server; russh
+    /// returns them.
     fn run_on_socket(
         &mut self,
         config: Arc<Config>,
@@ -200,14 +212,24 @@ pub trait Server {
             loop {
                 let (stream, peer) = match first(shutdown_rx.recv(), socket.accept()).await {
                     Either::Left(_) => return Ok(()),
-                    Either::Right(accepted) => accepted?,
+                    Either::Right(Ok(accepted)) => accepted,
+                    // Out of descriptors (a connection flood) or a client
+                    // gone before accept: it passes, the server stays.
+                    Either::Right(Err(_)) => {
+                        let pause = tokio::time::sleep(ACCEPT_RETRY);
+                        if let Either::Left(_) = first(shutdown_rx.recv(), pause).await {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                 };
                 // Errors of ended sessions, reported at the next accept.
                 while let Ok(error) = errors_rx.try_recv() {
                     self.handle_session_error(error);
                 }
                 if config.nodelay {
-                    stream.set_nodelay(true)?;
+                    // Fails only for a connection already reset.
+                    drop(stream.set_nodelay(true));
                 }
                 let handler = self.new_client(Some(peer));
                 let (config, errors_tx) = (config.clone(), errors_tx.clone());
@@ -268,7 +290,7 @@ impl RunningServerHandle {
 }
 
 /// [`Server::run_on_socket`]'s accept loop. Awaiting it serves until
-/// accepting fails or [`RunningServerHandle::shutdown`].
+/// [`RunningServerHandle::shutdown`].
 pub struct RunningServer<F: Future<Output = std::io::Result<()>> + Unpin + Send> {
     inner: F,
     shutdown_tx: broadcast::Sender<String>,

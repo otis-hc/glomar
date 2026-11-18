@@ -274,13 +274,22 @@ impl TryFrom<&SecretKey> for EcdhPublicParams {
     }
 }
 
+impl SecretKey {
+    fn mpi(&self) -> Mpi {
+        match self {
+            Self::Curve448Legacy(k) => Mpi::sos(k.as_bytes()),
+            _ => Mpi::from_slice(&self.to_bytes()),
+        }
+    }
+}
+
 impl Serialize for SecretKey {
     fn to_writer<W: Write>(&self, w: &mut W) -> Result<()> {
-        Mpi::from_slice(&self.to_bytes()).to_writer(w)
+        self.mpi().to_writer(w)
     }
 
     fn write_len(&self) -> usize {
-        Mpi::from_slice(&self.to_bytes()).write_len()
+        self.mpi().write_len()
     }
 }
 
@@ -412,21 +421,27 @@ pub fn encrypt<R: rand_core::CryptoRng + rand_core::RngCore>(
         } => bail!("refusing to encrypt to a forwarding key"),
         _ => fingerprint,
     };
-    let (ephemeral, shared) = match params {
+    let (public_point, shared) = match params {
         EcdhPublicParams::Curve25519Legacy { p, .. } => {
             let (eph, shared) = Montgomery::X25519.encapsulate(p)?;
-            ([&[0x40], eph.as_slice()].concat(), shared)
+            (Mpi::from_slice(&[&[0x40], eph.as_slice()].concat()), shared)
         }
-        EcdhPublicParams::Curve448Legacy { p, .. } => Montgomery::X448.encapsulate(p)?,
-        other => Prime::from_curve(&other.curve())
-            .ok_or_else(|| unsupported_err!("ECDH on {}", other.curve()))?
-            .encapsulate(other.point().as_bytes())?,
+        EcdhPublicParams::Curve448Legacy { p, .. } => {
+            let (eph, shared) = Montgomery::X448.encapsulate(p)?;
+            (Mpi::sos(&eph), shared)
+        }
+        other => {
+            let (eph, shared) = Prime::from_curve(&other.curve())
+                .ok_or_else(|| unsupported_err!("ECDH on {}", other.curve()))?
+                .encapsulate(other.point().as_bytes())?;
+            (Mpi::from_slice(&eph), shared)
+        }
     };
     let param = build_ecdh_param(&params.curve().oid(), alg_sym, hash, fingerprint);
     let kek = Zeroizing::new(kdf(hash, &shared, alg_sym.key_size(), &param)?);
     let wrapped = aes_kw::wrap(&kek, &pad_pkcs5(plaintext))?;
     Ok(PkeskBytes::Ecdh {
-        public_point: Mpi::from_slice(&ephemeral),
+        public_point,
         encrypted_session_key: Bytes::from(wrapped),
     })
 }

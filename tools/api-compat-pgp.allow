@@ -13,7 +13,7 @@ pgp crypto::dsa::verify takes the hash and the MPIs, not num-bigint's r and s
 pgp types::DsaPublicParams::key p, q, g and y are Mpi, not RustCrypto's VerifyingKey
 pgp crypto::sym::StreamEncryptor::* legacy ciphers; RustCrypto cipher states
 pgp crypto::sym::StreamDecryptor::* legacy ciphers; RustCrypto cipher states
-pgp packet::Decompressor::Bzip2 BZip2 is refused
+pgp packet::Decompressor::Bzip2 bzip2-turbo-rs, not bzip2
 pgp packet::Decompressor::Zip deflate-turbo, not flate2
 pgp packet::Decompressor::Zlib deflate-turbo, not flate2
 

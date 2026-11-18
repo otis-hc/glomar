@@ -11,7 +11,7 @@ use crate::armor::{self, BlockType, Crc24};
 use crate::base64::Encoder;
 use crate::composed::RawSessionKey;
 use crate::composed::signature::{SubpacketConfig, document_config};
-use crate::compression::Deflater;
+use crate::compression::{Deflater, Format};
 use crate::crypto::aead::{AeadAlgorithm, ChunkSize, StreamEncryptor};
 use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
@@ -934,24 +934,16 @@ fn compressed<'r, R: Read + 'r>(
             None,
             chunk_size,
         )),
-        CompressionAlgorithm::ZIP => Box::new(PacketFramer::new(
-            Tag::CompressedData,
-            prefix,
-            Deflater::new(source, false),
-            None,
-            chunk_size,
-        )),
-        CompressionAlgorithm::ZLIB => Box::new(PacketFramer::new(
-            Tag::CompressedData,
-            prefix,
-            Deflater::new(source, true),
-            None,
-            chunk_size,
-        )),
         other => {
-            return Err(unsupported_err!(
-                "CompressionAlgorithm {other:?} is unsupported"
-            ));
+            let format = Format::of(other)
+                .ok_or_else(|| unsupported_err!("CompressionAlgorithm {other:?} is unsupported"))?;
+            Box::new(PacketFramer::new(
+                Tag::CompressedData,
+                prefix,
+                Deflater::new(source, format),
+                None,
+                chunk_size,
+            ))
         }
     })
 }

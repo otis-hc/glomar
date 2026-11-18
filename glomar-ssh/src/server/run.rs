@@ -59,6 +59,8 @@ pub(super) struct State<H: Handler> {
     pub(super) authenticated: bool,
     pub(super) banner_sent: bool,
     pub(super) failures: usize,
+    /// The `USERAUTH_REQUEST`s so far.
+    pub(super) requests: usize,
     /// The keyboard-interactive exchange in progress: its user, submethods
     /// and number of prompts.
     pub(super) keyboard: Option<(String, String, usize)>,
@@ -98,6 +100,7 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
         config.inactivity_timeout,
         config.keepalive_interval,
         config.keepalive_max,
+        config.login_grace_time,
     );
     let weak = sender.downgrade();
     let mut state = State {
@@ -115,6 +118,7 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
         authenticated: false,
         banner_sent: false,
         failures: 0,
+        requests: 0,
         keyboard: None,
         kex_key: None,
         liveness,
@@ -123,9 +127,18 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
     let mut io = Io::new(stream);
     let outcome: Result<(), H::Error> = async {
         loop {
+            state.conn().flush_stalled()?;
             let deadline = state.liveness.deadline();
+            let busy = state.session.conn.transport.is_busy();
             let output = state.session.conn.transport.output();
-            let wake = io.next(output, deadline, &mut receiver, &mut open_rx, &mut drained);
+            let wake = io.next(
+                output,
+                busy,
+                deadline,
+                &mut receiver,
+                &mut open_rx,
+                &mut drained,
+            );
             let flow = match wake.await.map_err(Error::from)? {
                 Wake::Read(0) | Wake::Command(None) => Flow::Stop,
                 Wake::Read(n) => {
@@ -172,7 +185,7 @@ impl<H: Handler + Send> State<H> {
     }
 
     fn tick(&mut self) -> Result<(), Error> {
-        if self.liveness.tick()? {
+        if self.liveness.tick(self.authenticated)? {
             self.conn()
                 .global_request("keepalive@openssh.com", &[], Some(GlobalReply::Ignore))?;
         }
@@ -267,7 +280,7 @@ impl<H: Handler + Send> State<H> {
             msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE => {
                 return Err(Error::NotAuthenticated.into());
             }
-            _ => {}
+            _ => self.conn().transport.unimplemented()?,
         }
         Ok(Flow::Continue)
     }
@@ -299,6 +312,9 @@ impl<H: Handler + Send> State<H> {
         remote: (u32, u32, u32),
         data: &[u8],
     ) -> Result<(), H::Error> {
+        if !self.session.conn.admit_open(remote.0)? {
+            return Ok(());
+        }
         let (id, read_half, win) = self.session.conn.new_channel(Some(remote));
         let channel = self.channel(id, read_half, win, remote.2)?;
         let reply = ChannelOpenHandle::new(self.open_tx.clone(), id);
@@ -398,11 +414,11 @@ impl<H: Handler + Send> State<H> {
                     .await?;
                 self.session
                     .conn
-                    .deliver(id, ChannelMsg::WindowAdjusted { new_size });
+                    .deliver(id, ChannelMsg::WindowAdjusted { new_size })?;
             }
             Incoming::Data { id, data } => {
                 self.handler.data(id, &data, &mut self.session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Data { data });
+                self.session.conn.deliver(id, ChannelMsg::Data { data })?;
                 let target = self.handler.adjust_window(id, window_size);
                 self.session.conn.refill(id, target)?;
             }
@@ -412,17 +428,17 @@ impl<H: Handler + Send> State<H> {
                     .await?;
                 self.session
                     .conn
-                    .deliver(id, ChannelMsg::ExtendedData { data, ext });
+                    .deliver(id, ChannelMsg::ExtendedData { data, ext })?;
                 let target = self.handler.adjust_window(id, window_size);
                 self.session.conn.refill(id, target)?;
             }
             Incoming::Eof(id) => {
                 self.handler.channel_eof(id, &mut self.session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Eof);
+                self.session.conn.deliver(id, ChannelMsg::Eof)?;
             }
             Incoming::Close(id) => {
                 self.handler.channel_close(id, &mut self.session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Close);
+                self.session.conn.deliver(id, ChannelMsg::Close)?;
                 self.session.conn.remove_channel(id);
             }
             Incoming::Request {
@@ -431,8 +447,8 @@ impl<H: Handler + Send> State<H> {
                 want_reply,
                 data,
             } => self.request(id, &kind, want_reply, &data).await?,
-            Incoming::Success(id) => self.session.conn.deliver(id, ChannelMsg::Success),
-            Incoming::Failure(id) => self.session.conn.deliver(id, ChannelMsg::Failure),
+            Incoming::Success(id) => self.session.conn.deliver(id, ChannelMsg::Success)?,
+            Incoming::Failure(id) => self.session.conn.deliver(id, ChannelMsg::Failure)?,
             Incoming::GlobalRequest {
                 name,
                 want_reply,
@@ -531,7 +547,7 @@ impl<H: Handler + Send> State<H> {
                 }
             }
         }
-        self.session.conn.deliver(id, parsed);
+        self.session.conn.deliver(id, parsed)?;
         Ok(())
     }
 

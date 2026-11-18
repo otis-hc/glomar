@@ -57,6 +57,7 @@ fn message_round_trip(key: &SignedSecretKey, public: &SignedPublicKey) {
         None,
         Some(CompressionAlgorithm::ZIP),
         Some(CompressionAlgorithm::ZLIB),
+        Some(CompressionAlgorithm::BZip2),
     ]);
     // RFC 9580 §5.2.3.2: ECDSA's digest is at least the curve size.
     let hash = pick(&[

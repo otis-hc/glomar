@@ -17,6 +17,8 @@ use crate::wire::{Reader, Writer as _};
 /// The cipher written, `ssh-keygen`'s default, and its KDF parameters.
 pub(super) const WRITTEN: (&str, Cipher) = ("aes256-ctr", Cipher::Ctr(&cipher::AES_256));
 pub(super) const ROUNDS: u32 = 16;
+/// 256 times ssh-keygen's default; more only stalls whoever opens the file.
+const MAX_ROUNDS: u32 = 1 << 12;
 pub(super) const SALT_LEN: usize = 16;
 
 /// The block size to pad to, encrypted (AES) or not.
@@ -139,6 +141,9 @@ impl<'a> Kdf<'a> {
             rounds: r.u32()?,
         };
         r.finish()?;
+        if kdf.rounds > MAX_ROUNDS {
+            return Err(Error::InvalidParameters);
+        }
         Ok(kdf)
     }
 
@@ -151,5 +156,23 @@ impl<'a> Kdf<'a> {
         out.put_string(self.salt);
         out.put_u32(self.rounds);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_are_capped() {
+        let parse = |rounds| {
+            Kdf::parse(b"bcrypt", &Kdf::new(&[3; SALT_LEN], rounds).encode()).map(|k| k.rounds)
+        };
+        let rounds = rand::random_range(0..=MAX_ROUNDS);
+        assert_eq!(parse(rounds).unwrap(), rounds);
+        assert!(matches!(
+            parse(rand::random_range(MAX_ROUNDS + 1..=u32::MAX)),
+            Err(Error::InvalidParameters)
+        ));
     }
 }

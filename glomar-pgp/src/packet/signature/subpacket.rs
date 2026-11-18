@@ -366,6 +366,10 @@ pub enum SubpacketData {
 }
 
 /// Parses a subpacket area.
+/// The most subpackets in one area. Each costs far more memory parsed than
+/// its two octets on the wire, and legitimate areas hold a few dozen.
+const MAX_SUBPACKETS: usize = 1024;
+
 pub(super) fn parse_area(
     mut r: Reader,
     packet_version: PacketHeaderVersion,
@@ -373,6 +377,10 @@ pub(super) fn parse_area(
 ) -> Result<Vec<Subpacket>> {
     let mut out = Vec::new();
     while !r.is_empty() {
+        ensure!(
+            out.len() < MAX_SUBPACKETS,
+            "more than {MAX_SUBPACKETS} subpackets in one area"
+        );
         let len = SubpacketLength::parse(&mut r)?;
         ensure!(!len.is_empty(), "empty subpacket is not allowed");
         let mut body = Reader::new(r.take(len.len(), "subpacket")?);

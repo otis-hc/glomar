@@ -14,8 +14,6 @@ pub(crate) mod cpu;
 pub(crate) mod ct;
 pub(crate) mod dit;
 pub(crate) mod hex;
-#[cfg(kani)]
-mod kani;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

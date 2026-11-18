@@ -10,6 +10,7 @@ use crate::wire::{Reader, Writer as _};
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum KeyData {
     Ed25519([u8; 32]),
+    Ed448([u8; 57]),
     /// An uncompressed SEC 1 point.
     Ecdsa {
         curve: EcdsaCurve,
@@ -119,6 +120,9 @@ impl PublicKey {
             Algorithm::Ed25519 => Ok(KeyData::Ed25519(
                 r.string()?.try_into().map_err(|_| Error::KeyIsCorrupt)?,
             )),
+            Algorithm::Ed448 => Ok(KeyData::Ed448(
+                r.string()?.try_into().map_err(|_| Error::KeyIsCorrupt)?,
+            )),
             Algorithm::Ecdsa { curve } => {
                 if EcdsaCurve::from_name(r.string()?)? != curve {
                     return Err(Error::KeyIsCorrupt);
@@ -171,6 +175,7 @@ impl PublicKey {
     pub(crate) fn put_key_fields(&self, out: &mut Vec<u8>) {
         match &self.key {
             KeyData::Ed25519(key) => out.put_string(key),
+            KeyData::Ed448(key) => out.put_string(key),
             KeyData::Ecdsa { curve, point } => {
                 out.put_string(curve.as_str());
                 out.put_string(point);
@@ -192,6 +197,7 @@ impl PublicKey {
     pub const fn algorithm(&self) -> Algorithm {
         match &self.key {
             KeyData::Ed25519(_) => Algorithm::Ed25519,
+            KeyData::Ed448(_) => Algorithm::Ed448,
             KeyData::Ecdsa { curve, .. } => Algorithm::Ecdsa { curve: *curve },
             KeyData::Rsa { .. } => Algorithm::Rsa { hash: None },
             KeyData::Dsa { .. } => Algorithm::Dsa,
@@ -224,8 +230,29 @@ impl PublicKey {
     }
 
     /// Verifies an SSH signature blob (`string` algorithm, `string`
-    /// signature) over `msg`.
+    /// signature) over `msg`. SHA-1 RSA (`ssh-rsa`) is refused.
     pub(crate) fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), Error> {
+        self.verify_inner(None, msg, signature)
+    }
+
+    /// [`Self::verify`] for a signature that must be of `negotiated`, an
+    /// algorithm from our [`Preferred::key`](crate::Preferred), which may
+    /// opt into `ssh-rsa`.
+    pub(crate) fn verify_as(
+        &self,
+        negotiated: Algorithm,
+        msg: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Error> {
+        self.verify_inner(Some(negotiated), msg, signature)
+    }
+
+    fn verify_inner(
+        &self,
+        negotiated: Option<Algorithm>,
+        msg: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Error> {
         let mut r = Reader::new(signature);
         let name = r.string()?;
         let sig = r.string()?;
@@ -233,25 +260,40 @@ impl PublicKey {
         let alg = Algorithm::from_bytes(name).map_err(|_| Error::UnknownSignatureType {
             sig_type: String::from_utf8_lossy(name).into_owned(),
         })?;
-        if alg.key_type() != self.algorithm() {
+        if alg.key_type() != self.algorithm() || negotiated.is_some_and(|n| n != alg) {
             return Err(Error::InvalidSignature);
         }
         let verified = match (&self.key, alg) {
             (KeyData::Ed25519(key), _) => {
                 UnparsedPublicKey::new(&signature::ED25519, key).verify(msg, sig)
             }
+            (KeyData::Ed448(key), _) => {
+                UnparsedPublicKey::new(&signature::ED448, key).verify(msg, sig)
+            }
             (KeyData::Ecdsa { curve, point }, _) => {
                 let fixed = ecdsa_fixed(*curve, sig)?;
                 UnparsedPublicKey::new(ecdsa_verification(*curve), point).verify(msg, &fixed)
             }
-            (KeyData::Rsa { e, n }, Algorithm::Rsa { hash: Some(hash) }) => {
+            (KeyData::Rsa { e, n }, _) => {
+                let params = match alg {
+                    Algorithm::Rsa {
+                        hash: Some(HashAlg::Sha256),
+                    } => &signature::RSA_PKCS1_2048_8192_SHA256,
+                    Algorithm::Rsa {
+                        hash: Some(HashAlg::Sha512),
+                    } => &signature::RSA_PKCS1_2048_8192_SHA512,
+                    _ if negotiated.is_some() => {
+                        &signature::RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY
+                    }
+                    _ => {
+                        return Err(Error::UnknownSignatureType {
+                            sig_type: alg.as_str().to_owned(),
+                        });
+                    }
+                };
                 // OpenSSH accepts signatures shorter than the modulus.
                 let mut padded = vec![0; n.len().saturating_sub(sig.len())];
                 padded.extend_from_slice(sig);
-                let params = match hash {
-                    HashAlg::Sha256 => &signature::RSA_PKCS1_2048_8192_SHA256,
-                    HashAlg::Sha512 => &signature::RSA_PKCS1_2048_8192_SHA512,
-                };
                 signature::RsaPublicKeyComponents { n, e }.verify(params, msg, &padded)
             }
             // RFC 4253 §6.6: SHA-1, and `r || s` of 20 bytes each.
@@ -263,12 +305,6 @@ impl PublicKey {
                     DsaSignatureFormat::Fixed,
                     sig,
                 ),
-            // `ssh-rsa`: SHA-1.
-            (KeyData::Rsa { .. }, _) => {
-                return Err(Error::UnknownSignatureType {
-                    sig_type: alg.as_str().to_owned(),
-                });
-            }
         };
         verified.map_err(|_| Error::InvalidSignature)
     }

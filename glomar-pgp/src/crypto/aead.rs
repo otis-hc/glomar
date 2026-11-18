@@ -6,10 +6,10 @@ use std::io::{self, BufRead, Read};
 
 use bytes::BytesMut;
 use glomar::aead::{self as gaead, Aad, LessSafeKey, Nonce, UnboundKey};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::sym::SymmetricKeyAlgorithm;
-use crate::util::code_enum;
+use crate::util::{code_enum, extend_wiped};
 
 code_enum! {
     /// An AEAD mode.
@@ -166,7 +166,12 @@ impl AeadAlgorithm {
         let key = self.key(*sym, key)?;
         let nonce =
             Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::Encrypt { alg: *self })?;
-        let mut data = Zeroizing::new(buffer.to_vec());
+        // Sized up front so neither plaintext copy is left behind by a
+        // reallocation.
+        let tag_len = self.tag_size().unwrap_or(16);
+        let mut data = Zeroizing::new(Vec::with_capacity(buffer.len().saturating_add(tag_len)));
+        data.extend_from_slice(buffer);
+        buffer.as_mut().zeroize();
         key.seal_in_place_append_tag(nonce, Aad::from(associated_data), &mut *data)
             .map_err(|_| Error::Encrypt { alg: *self })?;
         buffer.clear();
@@ -330,7 +335,10 @@ impl Chunks {
                 session_key_size: session_key.len(),
             }
         })?;
-        let (key, iv) = okm.split_at(sym.key_size());
+        // An unknown AEAD's nonce size is 0, leaving `okm` short of a key.
+        let (key, iv) = okm
+            .split_at_checked(sym.key_size())
+            .ok_or(Error::Decrypt { alg })?;
         Ok(Self {
             key: alg.key(sym, key)?,
             alg,
@@ -397,7 +405,8 @@ impl Chunks {
     }
 
     fn seal_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut data = plaintext.to_vec();
+        let mut data = Vec::with_capacity(plaintext.len().saturating_add(self.tag_len()));
+        data.extend_from_slice(plaintext);
         let alg = self.alg;
         self.key
             .seal_in_place_append_tag(self.nonce()?, Aad::from(self.aad(None)), &mut data)
@@ -544,11 +553,11 @@ impl AeadDecryption {
             source.consume(n);
         }
         if !eof {
-            let mut chunk: Vec<u8> = self.buffer.drain(..full).collect();
+            let mut chunk = Zeroizing::new(self.buffer.drain(..full).collect::<Vec<u8>>());
             self.chunks
                 .open_chunk(&mut chunk)
                 .map_err(io::Error::other)?;
-            self.plaintext.extend_from_slice(&chunk);
+            extend_wiped(&mut self.plaintext, &chunk);
             return Ok(());
         }
         let rest = std::mem::take(&mut self.buffer);
@@ -564,11 +573,11 @@ impl AeadDecryption {
                     alg: self.chunks.alg,
                 }));
             }
-            let mut chunk = last.to_vec();
+            let mut chunk = Zeroizing::new(last.to_vec());
             self.chunks
                 .open_chunk(&mut chunk)
                 .map_err(io::Error::other)?;
-            self.plaintext.extend_from_slice(&chunk);
+            extend_wiped(&mut self.plaintext, &chunk);
         }
         self.chunks
             .open_final(final_tag)

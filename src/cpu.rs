@@ -24,7 +24,7 @@
 //! its tier like this:
 //!
 //! 1. A feature the target enables (`-C target-cpu`, `-C target-feature`) is
-//!    used unconditionally, and lower tiers are not compiled in.
+//!    used unconditionally, and lower tiers are never chosen.
 //! 2. Otherwise features are detected once at runtime, without `std`: CPUID
 //!    on x86, `AT_HWCAP` on `AArch64` Linux and Android. Elsewhere (macOS,
 //!    Windows, the BSDs) only target features count; Apple's `AArch64` targets

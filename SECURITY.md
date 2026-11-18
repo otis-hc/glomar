@@ -51,36 +51,26 @@ never reads out of bounds.
 
 | Use | Location | Checked by |
 |---|---|---|
-| Entry into `#[target_feature]` functions: one `unsafe` call inside `kernel!`, behind a tier token | `src/platform/cpu/mod.rs` | Kani: every tier's detection |
-| `XGETBV`, after CPUID reports XSAVE and OSXSAVE | `src/platform/cpu/detect.rs` | Kani: the SDM's `#UD` conditions |
-| Unaligned vector loads and stores of whole arrays, sizes checked at compile time | `src/platform/simd.rs`, `src/platform/neon.rs` | Kani: each move |
 | One volatile store through `&mut T`, for wiping | `src/platform/zeroize.rs` | Kani |
 | Inline `asm!`: optimiser barriers, register and stack wipes, `PSTATE.DIT`, cycle counters | `src/platform/asm/` | asm-audit, the residue test |
 | Declaring libc's `getauxval`; calling `sysctlbyname` on Apple platforms | `src/platform/auxv.rs`, `src/platform/dit.rs` | Review |
 | s2n-bignum's P-256, P-384, P-521, X25519 and Ed25519 scalar multiplications, as naked functions | `src/platform/asm/s2n.rs` | Its HOL Light proofs; `tools/s2n-asm.py`, asm-audit's byte and table check |
 
-A tier token exists only once every feature of its tier is known present,
-either enabled by the target or reported at runtime (CPUID on x86 and x86-64,
-`AT_HWCAP` on AArch64). Each tier's features are listed once and `kernel!`
-enables exactly those. The compiler checks that a tier implies the tiers it
-claims to. Only `src/platform/cpu` can make a type prove a tier (the trait is
-sealed). A 512-bit x86 token also stands for AVX2, which its tails use, so
-AVX-512 counts as present only with AVX2.
+Dispatch, entry into `#[target_feature]` functions and the SIMD loads and
+stores are [cpu-dispatch](https://crates.io/crates/cpu-dispatch)'s, which
+glomar calls without `unsafe`. A tier token is its `Cpu` token for the tier's
+features: one exists only once every feature is known present, enabled by the
+target or reported at runtime (CPUID and XCR0 on x86 and x86-64, `AT_HWCAP`
+on AArch64), each with every feature rustc enables alongside it. Each tier's
+features are listed once (`src/platform/cpu.rs`) and `kernel!` enables
+exactly those; a wider tier's token enters a narrower tier's kernel only if
+its features cover it, checked at compile time. cpu-dispatch's own Kani
+proofs cover its detection, for any CPUID, XCR0 or `AT_HWCAP` values, and its
+moves.
 
 [Kani](https://github.com/model-checking/kani) proves the rest for every
 input (`cargo kani -p glomar --lib`, part of `scripts/check.sh`):
 
-- **Dispatch.** For any CPUID and XCR0 values, as a hypervisor or emulator may
-  report them, each tier is entered only if the CPU and OS support every
-  feature its kernels enable, rustc's implied ones included, and always if
-  they do. CPUID and XGETBV are modelled from the SDM's pseudocode, a leaf
-  above the highest one included, and XGETBV only where it can't raise `#UD`.
-  The same holds for each AArch64 tier from `AT_HWCAP`
-  (`src/platform/cpu/verify.rs`). Tests check the model and what each feature
-  needs against `std`'s detection on the host, and the implied features
-  against `rustc --print cfg`.
-- **Vector moves.** Each load and store reads or writes exactly its array and
-  moves its bytes. The AArch64 ones are proven on AArch64 hosts only.
 - **Wipes.** `zero` clears exactly its slice, `overwrite` writes exactly its
   value, and an `Option` is wiped whole.
 

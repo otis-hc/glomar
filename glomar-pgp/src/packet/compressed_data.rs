@@ -6,7 +6,7 @@ use bytes::Bytes;
 
 use super::simple::packet_trait;
 use super::{PacketHeader, parse_body};
-use crate::compression::Inflater;
+use crate::compression::{Format, Inflater};
 use crate::errors::Result;
 use crate::ser::Serialize;
 use crate::types::CompressionAlgorithm;
@@ -30,8 +30,8 @@ impl std::fmt::Debug for CompressedData {
     }
 }
 
-/// A decompressing reader (glomar: ZIP and ZLIB inflate through
-/// deflate-turbo; BZip2 is refused).
+/// A decompressing reader (glomar: ZIP and ZLIB through deflate-turbo,
+/// BZip2 through bzip2-turbo-rs).
 #[derive(Debug)]
 pub enum Decompressor<R> {
     /// Stored.
@@ -40,6 +40,8 @@ pub enum Decompressor<R> {
     Zip(Inflater<R>),
     /// zlib.
     Zlib(Inflater<R>),
+    /// BZip2.
+    Bzip2(Inflater<R>),
 }
 
 impl<R: BufRead> Decompressor<R> {
@@ -59,12 +61,13 @@ impl<R: BufRead> Decompressor<R> {
     ///
     /// # Errors
     ///
-    /// For BZip2 and unknown algorithms.
+    /// For unknown algorithms.
     pub fn from_algorithm(alg: CompressionAlgorithm, r: R) -> io::Result<Self> {
         match alg {
             CompressionAlgorithm::Uncompressed => Ok(Self::Uncompressed(r)),
-            CompressionAlgorithm::ZIP => Ok(Self::Zip(Inflater::new(r, false))),
-            CompressionAlgorithm::ZLIB => Ok(Self::Zlib(Inflater::new(r, true))),
+            CompressionAlgorithm::ZIP => Ok(Self::Zip(Inflater::new(r, Format::Deflate))),
+            CompressionAlgorithm::ZLIB => Ok(Self::Zlib(Inflater::new(r, Format::Zlib))),
+            CompressionAlgorithm::BZip2 => Ok(Self::Bzip2(Inflater::new(r, Format::Bzip2))),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("unsupported compression algorithm {alg:?}"),
@@ -76,7 +79,7 @@ impl<R: BufRead> Decompressor<R> {
     pub const fn get_ref(&self) -> &R {
         match self {
             Self::Uncompressed(r) => r,
-            Self::Zip(r) | Self::Zlib(r) => r.get_ref(),
+            Self::Zip(r) | Self::Zlib(r) | Self::Bzip2(r) => r.get_ref(),
         }
     }
 
@@ -84,7 +87,7 @@ impl<R: BufRead> Decompressor<R> {
     pub const fn get_mut(&mut self) -> &mut R {
         match self {
             Self::Uncompressed(r) => r,
-            Self::Zip(r) | Self::Zlib(r) => r.get_mut(),
+            Self::Zip(r) | Self::Zlib(r) | Self::Bzip2(r) => r.get_mut(),
         }
     }
 
@@ -92,7 +95,7 @@ impl<R: BufRead> Decompressor<R> {
     pub fn into_inner(self) -> R {
         match self {
             Self::Uncompressed(r) => r,
-            Self::Zip(r) | Self::Zlib(r) => r.into_inner(),
+            Self::Zip(r) | Self::Zlib(r) | Self::Bzip2(r) => r.into_inner(),
         }
     }
 }
@@ -101,14 +104,14 @@ impl<R: BufRead> BufRead for Decompressor<R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         match self {
             Self::Uncompressed(r) => r.fill_buf(),
-            Self::Zip(r) | Self::Zlib(r) => r.fill_buf(),
+            Self::Zip(r) | Self::Zlib(r) | Self::Bzip2(r) => r.fill_buf(),
         }
     }
 
     fn consume(&mut self, amt: usize) {
         match self {
             Self::Uncompressed(r) => r.consume(amt),
-            Self::Zip(r) | Self::Zlib(r) => r.consume(amt),
+            Self::Zip(r) | Self::Zlib(r) | Self::Bzip2(r) => r.consume(amt),
         }
     }
 }
@@ -117,7 +120,7 @@ impl<R: BufRead> Read for Decompressor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Uncompressed(r) => r.read(buf),
-            Self::Zip(r) | Self::Zlib(r) => r.read(buf),
+            Self::Zip(r) | Self::Zlib(r) | Self::Bzip2(r) => r.read(buf),
         }
     }
 }

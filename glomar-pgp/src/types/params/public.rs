@@ -657,7 +657,7 @@ impl EcdhPublicParams {
             | Self::Brainpool384 { p, .. }
             | Self::Brainpool512 { p, .. }
             | Self::Secp256k1 { p, .. } => p.clone(),
-            Self::Curve448Legacy { p, .. } => Mpi::from_slice(p),
+            Self::Curve448Legacy { p, .. } => Mpi::sos(p),
             Self::Unsupported { opaque, .. } => {
                 Mpi::parse(&mut Reader::new(opaque.clone())).unwrap_or_default()
             }
@@ -754,7 +754,7 @@ impl Serialize for EddsaLegacyPublicParams {
         write_u8_prefixed(w, &self.curve().oid())?;
         match self {
             Self::Ed25519 { key } => prefixed_25519(key).to_writer(w),
-            Self::Ed448 { key } => Mpi::from_slice(key).to_writer(w),
+            Self::Ed448 { key } => Mpi::sos(key).to_writer(w),
             Self::Unsupported { opaque, .. } => Ok(w.write_all(opaque)?),
         }
     }
@@ -762,7 +762,7 @@ impl Serialize for EddsaLegacyPublicParams {
     fn write_len(&self) -> usize {
         let body = match self {
             Self::Ed25519 { .. } => 35,
-            Self::Ed448 { key } => Mpi::from_slice(key).write_len(),
+            Self::Ed448 { key } => Mpi::sos(key).write_len(),
             Self::Unsupported { opaque, .. } => opaque.len(),
         };
         self.curve()

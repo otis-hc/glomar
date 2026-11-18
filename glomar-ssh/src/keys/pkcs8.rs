@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 use super::der::{self, INTEGER, NULL, OCTET_STRING, OID, Reader, SEQUENCE};
 use super::{Error, PrivateKey};
 
+/// Over 15 times OWASP's 600 000 for PBKDF2-HMAC-SHA-256.
+const MAX_ITERATIONS: u32 = 10_000_000;
 const PBES2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d];
 const PBKDF2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c];
 const HMAC_WITH_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x07];
@@ -111,17 +113,24 @@ pub fn encode_pkcs8_encrypted(
         .map_err(failed)?;
 
     let encode = || {
-        let prf = sequence(&[&element(OID, HMAC_WITH_SHA256)?, &element(NULL, &[])?])?;
-        let mut params = element(OCTET_STRING, &salt)?;
-        der::put_unsigned(&mut params, &rounds.to_be_bytes())?;
-        params.extend_from_slice(&prf);
-        let kdf = sequence(&[&element(OID, PBKDF2)?, &element(SEQUENCE, &params)?])?;
-        let scheme = sequence(&[&element(OID, AES256_CBC)?, &element(OCTET_STRING, &iv)?])?;
-        let pbes2 = sequence(&[&kdf, &scheme])?;
-        let algorithm = sequence(&[&element(OID, PBES2)?, &pbes2])?;
-        sequence(&[&algorithm, &element(OCTET_STRING, &data)?])
+        sequence(&[
+            &algorithm(rounds, &salt, &iv)?,
+            &element(OCTET_STRING, &data)?,
+        ])
     };
     encode().ok_or(Error::KeyIsCorrupt)
+}
+
+/// PBES2's `AlgorithmIdentifier`, as [`encode_pkcs8_encrypted`] writes it.
+fn algorithm(rounds: u32, salt: &[u8], iv: &[u8]) -> Option<Vec<u8>> {
+    let prf = sequence(&[&element(OID, HMAC_WITH_SHA256)?, &element(NULL, &[])?])?;
+    let mut params = element(OCTET_STRING, salt)?;
+    der::put_unsigned(&mut params, &rounds.to_be_bytes())?;
+    params.extend_from_slice(&prf);
+    let kdf = sequence(&[&element(OID, PBKDF2)?, &element(SEQUENCE, &params)?])?;
+    let scheme = sequence(&[&element(OID, AES256_CBC)?, &element(OCTET_STRING, iv)?])?;
+    let pbes2 = sequence(&[&kdf, &scheme])?;
+    sequence(&[&element(OID, PBES2)?, &pbes2])
 }
 
 fn element(tag: u8, contents: &[u8]) -> Option<Vec<u8>> {
@@ -161,6 +170,9 @@ impl<'a> Pbes2<'a> {
         let mut kdf_params = Reader::new(need(kdf.read(SEQUENCE))?);
         let salt = need(kdf_params.read(OCTET_STRING))?;
         let iterations = need(kdf_params.u32().and_then(NonZeroU32::new))?;
+        if iterations.get() > MAX_ITERATIONS {
+            return Err(Error::InvalidParameters);
+        }
         let key_len = if kdf_params.next_is(INTEGER) {
             Some(need(kdf_params.u32())?)
         } else {
@@ -208,4 +220,24 @@ impl<'a> Pbes2<'a> {
 
 fn need<T>(value: Option<T>) -> Result<T, Error> {
     value.ok_or(Error::KeyIsCorrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iteration_count_is_capped() {
+        let parse = |rounds| {
+            let der = algorithm(rounds, &[7; SALT_LEN], &[9; IV_LEN]).unwrap();
+            let contents = Reader::new(&der).read(SEQUENCE).unwrap();
+            Pbes2::parse(contents).map(|p| p.iterations.get())
+        };
+        let rounds = rand::random_range(1..=MAX_ITERATIONS);
+        assert_eq!(parse(rounds).unwrap(), rounds);
+        assert!(matches!(
+            parse(rand::random_range(MAX_ITERATIONS + 1..=u32::MAX)),
+            Err(Error::InvalidParameters)
+        ));
+    }
 }

@@ -101,18 +101,14 @@ impl<R: DebugBufRead> BufRead for CompressedDataReader<R> {
         if self.done {
             return Ok(&[]);
         }
-        let empty = match &mut self.source {
-            Source::Raw(r) => r.fill_buf()?.is_empty(),
-            Source::Decompress(r) => r.fill_buf()?.is_empty(),
+        let buf = match &mut self.source {
+            Source::Raw(r) => r.fill_buf()?,
+            Source::Decompress(r) => r.fill_buf()?,
         };
-        if empty {
+        if buf.is_empty() {
             self.done = true;
-            return Ok(&[]);
         }
-        match &mut self.source {
-            Source::Raw(r) => r.fill_buf(),
-            Source::Decompress(r) => r.fill_buf(),
-        }
+        Ok(buf)
     }
 
     fn consume(&mut self, amt: usize) {

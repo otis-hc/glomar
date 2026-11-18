@@ -57,11 +57,13 @@ impl SecretParams {
         if params == S2kParams::Unprotected {
             let plain = match counted {
                 Some(mut material) => {
+                    // Over the octets as sent: GnuPG's SOS keeps zero octets.
+                    let raw = material.snapshot();
                     let plain =
                         PlainSecretParams::parse(&mut material, version, alg, public, false)?;
                     ensure!(material.is_empty(), "trailing secret key material");
                     let sum = r.array::<2>("secret key checksum")?;
-                    checksum::simple(sum, &plain.material()?)?;
+                    checksum::simple(sum, &raw)?;
                     plain
                 }
                 None => PlainSecretParams::parse(r, version, alg, public, true)?,

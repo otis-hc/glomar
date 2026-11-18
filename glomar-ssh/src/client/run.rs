@@ -99,6 +99,7 @@ pub(crate) async fn run<H: Handler, R: AsyncRead + AsyncWrite + Unpin + Send>(
         config.inactivity_timeout,
         config.keepalive_interval,
         config.keepalive_max,
+        None,
     );
     let mut state = State {
         handler,
@@ -116,9 +117,18 @@ pub(crate) async fn run<H: Handler, R: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut io = Io::new(stream);
     let outcome: Result<Option<DisconnectReason<H::Error>>, H::Error> = async {
         loop {
+            state.conn().flush_stalled()?;
             let deadline = state.liveness.deadline();
+            let busy = state.session.conn.transport.is_busy();
             let output = state.session.conn.transport.output();
-            let wake = io.next(output, deadline, &mut receiver, &mut open_rx, &mut drained);
+            let wake = io.next(
+                output,
+                busy,
+                deadline,
+                &mut receiver,
+                &mut open_rx,
+                &mut drained,
+            );
             match wake.await.map_err(Error::from)? {
                 Wake::Read(0) => return Ok(Some(DisconnectReason::Error(Error::HUP.into()))),
                 Wake::Read(n) => {
@@ -171,7 +181,10 @@ impl<H: Handler> State<H> {
     }
 
     fn tick(&mut self) -> Result<(), Error> {
-        if self.liveness.tick()? {
+        if self
+            .liveness
+            .tick(self.session.conn.transport.is_authenticated())?
+        {
             self.conn()
                 .global_request("keepalive@openssh.com", &[], Some(GlobalReply::Ignore))?;
         }
@@ -284,11 +297,16 @@ impl<H: Handler> State<H> {
             msg::USERAUTH_FAILURE..=msg::USERAUTH_SUCCESS | 60..=79 => {
                 self.auth.message(&self.session.conn, payload)?;
             }
-            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE => {
+            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE
+                if self.session.conn.transport.is_authenticated() =>
+            {
                 let incoming = self.session.conn.incoming(payload)?;
                 self.incoming(incoming).await?;
             }
-            _ => {}
+            // RFC 4252 §5: the connection protocol starts after
+            // authentication.
+            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE => return Err(Error::Inconsistent.into()),
+            _ => self.session.conn.transport.unimplemented()?,
         }
         Ok(())
     }
@@ -320,6 +338,9 @@ impl<H: Handler> State<H> {
         remote: (u32, u32, u32),
         data: &[u8],
     ) -> Result<(), H::Error> {
+        if !self.session.conn.admit_open(remote.0)? {
+            return Ok(());
+        }
         let (id, read_half, win) = self.session.conn.new_channel(Some(remote));
         let channel = self.channel(id, read_half, win, remote.2)?;
         let reply = ChannelOpenHandle::new(self.open_tx.clone(), id);
@@ -442,7 +463,7 @@ impl<H: Handler> State<H> {
             }
         }
         if let Some(msg) = parsed {
-            self.session.conn.deliver(id, msg);
+            self.session.conn.deliver(id, msg)?;
         }
         Ok(())
     }
@@ -522,11 +543,11 @@ impl<H: Handler> State<H> {
                 self.handler.window_adjusted(id, new_size, session).await?;
                 session
                     .conn
-                    .deliver(id, ChannelMsg::WindowAdjusted { new_size });
+                    .deliver(id, ChannelMsg::WindowAdjusted { new_size })?;
             }
             Incoming::Data { id, data } => {
                 self.handler.data(id, &data, session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Data { data });
+                self.session.conn.deliver(id, ChannelMsg::Data { data })?;
                 let target = self.handler.adjust_window(id, self.config.window_size);
                 self.session.conn.refill(id, target)?;
             }
@@ -534,17 +555,17 @@ impl<H: Handler> State<H> {
                 self.handler.extended_data(id, ext, &data, session).await?;
                 self.session
                     .conn
-                    .deliver(id, ChannelMsg::ExtendedData { data, ext });
+                    .deliver(id, ChannelMsg::ExtendedData { data, ext })?;
                 let target = self.handler.adjust_window(id, self.config.window_size);
                 self.session.conn.refill(id, target)?;
             }
             Incoming::Eof(id) => {
                 self.handler.channel_eof(id, session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Eof);
+                self.session.conn.deliver(id, ChannelMsg::Eof)?;
             }
             Incoming::Close(id) => {
                 self.handler.channel_close(id, session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Close);
+                self.session.conn.deliver(id, ChannelMsg::Close)?;
                 self.session.conn.remove_channel(id);
             }
             Incoming::Request {
@@ -555,11 +576,11 @@ impl<H: Handler> State<H> {
             } => self.request(id, &kind, want_reply, &data).await?,
             Incoming::Success(id) => {
                 self.handler.channel_success(id, session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Success);
+                self.session.conn.deliver(id, ChannelMsg::Success)?;
             }
             Incoming::Failure(id) => {
                 self.handler.channel_failure(id, session).await?;
-                self.session.conn.deliver(id, ChannelMsg::Failure);
+                self.session.conn.deliver(id, ChannelMsg::Failure)?;
             }
             global @ (Incoming::GlobalRequest { .. }
             | Incoming::GlobalSuccess(_)

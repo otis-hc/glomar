@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use bytes::Bytes;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::aead::{AeadAlgorithm, hkdf_sha256};
 use crate::crypto::checksum;
@@ -108,13 +108,15 @@ impl EncryptedSecretParams {
                 let (kek, aad, nonce) =
                     aead_inputs(s2k, &passphrase, *sym_alg, *aead_mode, tag, public, nonce)?;
                 let mut buf = bytes::BytesMut::from(self.data.as_ref());
-                aead_mode
-                    .decrypt_in_place(sym_alg, &kek, nonce, &aad, &mut buf)
-                    .map_err(|_| format_err!("wrong passphrase or corrupt key"))?;
-                Zeroizing::new(buf.to_vec())
+                let opened = aead_mode.decrypt_in_place(sym_alg, &kek, nonce, &aad, &mut buf);
+                let plain = Zeroizing::new(buf.to_vec());
+                buf.as_mut().zeroize();
+                opened.map_err(|_| format_err!("wrong passphrase or corrupt key"))?;
+                plain
             }
         };
-        PlainSecretParams::parse(&mut Reader::from_slice(&plain), version, alg, params, false)
+        let mut r = Reader::new(Bytes::from_owner(plain));
+        PlainSecretParams::parse(&mut r, version, alg, params, false)
     }
 
     /// Encrypts `material`.
@@ -139,7 +141,8 @@ impl EncryptedSecretParams {
                     "v6 keys must use AEAD protection (RFC 9580 §3.7.2.1)"
                 );
                 let key = s2k.derive_key(passphrase, sym_alg.key_size())?;
-                let mut data = material.to_vec();
+                let mut data = Vec::with_capacity(material.len().saturating_add(20));
+                data.extend_from_slice(material);
                 data.extend_from_slice(&checksum::calculate_sha1([material])?);
                 sym_alg.encrypt_with_iv_regular(key.as_ref(), iv, &mut data)?;
                 data

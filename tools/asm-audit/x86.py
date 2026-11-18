@@ -112,7 +112,7 @@ REVIEWED = {
 # start with one of the given prefixes.
 SCOPED = {
     "xchg": (
-        ("glomar::platform::cpu::", "glomar::platform::valgrind::"),
+        ("cpu_dispatch::", "<cpu_dispatch::", "glomar::platform::valgrind::"),
         "saves rbx, which LLVM reserves, around CPUID; `xchg rbx, rbx` marks a Valgrind client request",
     ),
     "cmpxchg": (
@@ -122,6 +122,14 @@ SCOPED = {
     "vzeroall": (
         ("glomar::platform::asm::",),
         "zeroes ZMM0-15 after a scrub; it has no data operands",
+    ),
+    "vblendvpd": (
+        ("cpu_dispatch::detect::",),
+        "LLVM's vectorised feature-set fold, once per process over CPUID bits",
+    ),
+    "vorpd": (
+        ("cpu_dispatch::detect::",),
+        "LLVM's vectorised feature-set fold, once per process over CPUID bits",
     ),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}

@@ -3,6 +3,8 @@
 mod builder;
 mod decrypt;
 mod parser;
+
+pub(crate) use parser::MAX_SIGNATURES;
 mod reader;
 mod types;
 

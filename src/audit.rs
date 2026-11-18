@@ -43,10 +43,11 @@ use crate::{
 };
 use crate::{argon2, blake2};
 use crate::{hqc, mldsa, mlkem, ntruprime, slhdsa};
+use slhdsa::ParameterSet::{Sha2_128f, Sha2_192f, Shake128f};
 
 /// The bytes of [`run`]'s scratch buffer: SLH-DSA's largest signature here,
 /// too large for the stack.
-pub const SCRATCH_LEN: usize = slhdsa::ParameterSet::Sha2_192f.sig_len();
+pub const SCRATCH_LEN: usize = Sha2_192f.sig_len();
 
 /// Two P-521 and two p448 field elements from `secret`.
 fn wide_fields(secret: &[u8; 64]) -> ((p521::Fe, p521::Fe), (Fe448, Fe448)) {
@@ -63,18 +64,39 @@ fn wide_fields(secret: &[u8; 64]) -> ((p521::Fe, p521::Fe), (Fe448, Fe448)) {
     )
 }
 
-/// Runs every kernel and operation on `secret`, with `public` for the
-/// non-secret operands, and returns outputs that are meant to be revealed.
-/// `scratch` holds at least [`SCRATCH_LEN`] bytes.
+/// The array of `$entry`s, zeros for those not at `$shard` modulo
+/// `$shards`.
+macro_rules! sharded {
+    ($shard:expr, $shards:expr; $($entry:expr),+ $(,)?) => {{
+        let mut position = 0usize;
+        let mut mine = || {
+            let mine = position.checked_rem($shards) == Some($shard);
+            position = position.wrapping_add(1);
+            mine
+        };
+        [$(if mine() { $entry } else { [0; 32] }),+]
+    }};
+}
+
+/// Runs every kernel and operation on `secret`, and returns outputs that are
+/// meant to be revealed.
+///
+/// `public` holds the non-secret operands; `scratch`, at least
+/// [`SCRATCH_LEN`] bytes. So that Valgrind can check them in parallel
+/// processes, only the entries at `shard` modulo `shards` run; `(0, 1)` runs
+/// all.
 #[must_use]
-pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32]; 58] {
+pub fn run(
+    secret: &[u8; 64],
+    public: &[u8; 32],
+    scratch: &mut [u8],
+    (shard, shards): (usize, usize),
+) -> [[u8; 32]; 60] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
-    let (k0, k1) = (
-        Scalar::from_bytes_wide(secret),
-        Scalar::from_bytes_mod_order(&s1),
-    );
+    let k0 = Scalar::from_bytes_wide(secret);
+    let k1 = Scalar::from_bytes_mod_order(&s1);
     let (p0, p1) = (Point::mul_base(k0), Point::mul_base(k1));
     let ((x2, z2), _) = kernel_ladder_step(fe0, (fe1, fe0), (fe0, fe1));
     let (p256_a, p256_b) = (p256::Fe::from_be_ct(&s0).0, p256::Fe::from_be_ct(&s1).0);
@@ -90,7 +112,7 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
     let g256 = WPoint::<P256>::from_affine(&P256::G);
     let (wp, wq) = (g256.mul(&k256), g256.mul(&k256.square()));
 
-    [
+    sharded![shard, shards;
         kernel_fe_mul(fe0, fe1).to_bytes(),
         kernel_fe_square(fe0).to_bytes(),
         kernel_fe_add_sub(fe0, fe1).to_bytes(),
@@ -166,7 +188,9 @@ pub fn run(secret: &[u8; 64], public: &[u8; 32], scratch: &mut [u8]) -> [[u8; 32
         op_ntru_prime(secret, public),
         op_hqc(secret, public),
         op_ml_dsa(secret, public),
-        op_slh_dsa(secret, public, scratch),
+        op_slh_dsa(Sha2_128f, secret, public, scratch),
+        op_slh_dsa(Sha2_192f, secret, public, scratch),
+        op_slh_dsa(Shake128f, secret, public, scratch),
         op_drbg(secret),
     ]
 }
@@ -1400,31 +1424,33 @@ fn op_ml_dsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 }
 
 /// SLH-DSA key generation from secret `SK.seed` and `SK.prf` (`PK.seed` is
-/// public), and randomized signing of a public message: SHA-256, SHA-512
-/// and SHAKE256 instances, on the fast sets, as Valgrind is slow. Signs
-/// into `sig`.
+/// public), and randomized signing of a public message. [`run`] covers the
+/// SHA-256, SHA-512 and SHAKE256 instances, on the fast sets, as Valgrind is
+/// slow. Signs into `sig`.
 #[inline(never)]
-fn op_slh_dsa(secret: &[u8; 64], public: &[u8; 32], sig: &mut [u8]) -> [u8; 32] {
-    use slhdsa::ParameterSet::{Sha2_128f, Sha2_192f, Shake128f};
+fn op_slh_dsa(
+    set: slhdsa::ParameterSet,
+    secret: &[u8; 64],
+    public: &[u8; 32],
+    sig: &mut [u8],
+) -> [u8; 32] {
     let mut out = [0; 32];
-    for set in [Sha2_128f, Sha2_192f, Shake128f] {
-        let n = set.n();
-        let mut seed = cycled::<{ slhdsa::MAX_SEED_LEN }>(secret);
-        if let Some(pk_seed) = seed.get_mut(n.wrapping_mul(2)..) {
-            pk_seed.iter_mut().zip(public).for_each(|(s, &p)| *s = p);
-        }
-        let mut sk = [0; 128];
-        let sk = sk.get_mut(..set.sk_len()).unwrap_or_default();
-        set.keygen(
-            seed.get(..set.seed_len()).unwrap_or_default(),
-            sk,
-            &dit::enable(),
-        );
-        let sig = sig.get_mut(..set.sig_len()).unwrap_or_default();
-        let addrnd = secret.get(32..32usize.wrapping_add(n)).unwrap_or_default();
-        set.sign(sk, &[&[0, 0], public], addrnd, sig, &dit::enable());
-        fold(&mut out, sig);
+    let n = set.n();
+    let mut seed = cycled::<{ slhdsa::MAX_SEED_LEN }>(secret);
+    if let Some(pk_seed) = seed.get_mut(n.wrapping_mul(2)..) {
+        pk_seed.iter_mut().zip(public).for_each(|(s, &p)| *s = p);
     }
+    let mut sk = [0; 128];
+    let sk = sk.get_mut(..set.sk_len()).unwrap_or_default();
+    set.keygen(
+        seed.get(..set.seed_len()).unwrap_or_default(),
+        sk,
+        &dit::enable(),
+    );
+    let sig = sig.get_mut(..set.sig_len()).unwrap_or_default();
+    let addrnd = secret.get(32..32usize.wrapping_add(n)).unwrap_or_default();
+    set.sign(sk, &[&[0, 0], public], addrnd, sig, &dit::enable());
+    fold(&mut out, sig);
     out
 }
 

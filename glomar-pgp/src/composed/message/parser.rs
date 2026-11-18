@@ -48,6 +48,9 @@ fn parse(source: MessageReader<'_>, is_nested: bool) -> Result<Option<Message<'_
             | Tag::SymEncryptedData
             | Tag::SymEncryptedProtectedData
             | Tag::GnupgAeadData => encrypted(tag, packet, is_nested_now)?,
+            Tag::Signature | Tag::OnePassSignature if signatures.len() >= MAX_SIGNATURES => {
+                bail!("more than {MAX_SIGNATURES} signatures on one message")
+            }
             Tag::Signature => {
                 let header = packet.packet_header();
                 signatures.push(SignaturePacket::Signature {
@@ -82,7 +85,7 @@ fn parse(source: MessageReader<'_>, is_nested: bool) -> Result<Option<Message<'_
         if signatures.is_empty() {
             return Ok(Some(message));
         }
-        let reader = SignatureManyReader::new(signatures, Box::new(message))?;
+        let reader = SignatureManyReader::new(signatures, Box::new(message));
         return Ok(Some(Message::Signed { reader, is_nested }));
     }
 }
@@ -113,6 +116,10 @@ fn encrypted(
             .ok_or_else(|| format_err!("missing encrypted data packet"))??;
         match packet.packet_header().tag() {
             Tag::SymKeyEncryptedSessionKey | Tag::PublicKeyEncryptedSessionKey => {
+                ensure!(
+                    esks.len() < MAX_ESKS,
+                    "more than {MAX_ESKS} session key packets"
+                );
                 esks.push(Esk::try_from_reader(&mut packet)?);
             }
             Tag::SymEncryptedData | Tag::SymEncryptedProtectedData | Tag::GnupgAeadData => {
@@ -156,8 +163,25 @@ fn encrypted(
     }
 }
 
+/// Compressed or encrypted layers around a message. Every layer holds a
+/// decoder (a BZip2 one ~8 MiB, an AEAD one up to three 4 MiB chunks) and
+/// re-reads the data of the ones inside it; real messages use two or three.
+/// GnuPG allows 32 and Sequoia 16.
+const MAX_NESTING: usize = 8;
+
+/// Signatures on one layer: each hashes all of the data again.
+pub(crate) const MAX_SIGNATURES: usize = 16;
+
+/// Session key packets before one encrypted packet; a message to many
+/// recipients has one each.
+const MAX_ESKS: usize = 1024;
+
 impl<'a> Message<'a> {
-    fn from_source(source: MessageReader<'a>, is_nested: bool) -> Result<Self> {
+    fn from_source(mut source: MessageReader<'a>, is_nested: bool) -> Result<Self> {
+        ensure!(
+            source.depth() <= MAX_NESTING,
+            "message nested deeper than {MAX_NESTING} compressed or encrypted layers"
+        );
         parse(source, is_nested)?.ok_or_else(|| format_err!("no valid OpenPGP message found"))
     }
 

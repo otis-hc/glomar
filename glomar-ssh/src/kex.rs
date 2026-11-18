@@ -1,4 +1,5 @@
-//! Key exchange: the post-quantum hybrids, X25519, X448 and NIST ECDH.
+//! Key exchange: the post-quantum hybrids, pure ML-KEM, X25519, X448 and
+//! NIST ECDH.
 //!
 //! Finite-field Diffie-Hellman (`diffie-hellman-group*`) and its group
 //! exchange aren't supported, and neither are their names.
@@ -6,7 +7,8 @@
 use glomar::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
 use glomar::digest;
 use glomar::kem::{
-    self, Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768, ML_KEM_1024, SNTRUP_761,
+    self, Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_512, ML_KEM_768, ML_KEM_1024,
+    SNTRUP_761,
 };
 use glomar::rand::SystemRandom;
 use zeroize::Zeroizing;
@@ -29,6 +31,16 @@ pub const MLKEM768X25519_SHA256: Name = Name("mlkem768x25519-sha256");
 pub const MLKEM768NISTP256_SHA256: Name = Name("mlkem768nistp256-sha256");
 /// ML-KEM-1024 and P-384 with SHA-384 (RFC 10042). Not in russh.
 pub const MLKEM1024NISTP384_SHA384: Name = Name("mlkem1024nistp384-sha384");
+/// ML-KEM-512 alone with SHA-256 (draft-harrison-sshm-mlkem-02). Not in
+/// russh or OpenSSH, and not in [`crate::Preferred::DEFAULT`]: prefer a
+/// hybrid, which stays safe if ML-KEM falls.
+pub const MLKEM512_SHA256: Name = Name("mlkem512-sha256");
+/// ML-KEM-768 alone with SHA-256 (draft-harrison-sshm-mlkem-02). As
+/// [`MLKEM512_SHA256`].
+pub const MLKEM768_SHA256: Name = Name("mlkem768-sha256");
+/// ML-KEM-1024 alone with SHA-384 (draft-harrison-sshm-mlkem-02), CNSA
+/// 2.0's choice. As [`MLKEM512_SHA256`].
+pub const MLKEM1024_SHA384: Name = Name("mlkem1024-sha384");
 /// Streamlined NTRU Prime sntrup761 and X25519 with SHA-512
 /// (draft-ietf-sshm-ntruprime-ssh). Not in russh.
 pub const SNTRUP761X25519_SHA512: Name = Name("sntrup761x25519-sha512");
@@ -64,13 +76,44 @@ pub static ALL_KEX_ALGORITHMS: &[&Name] = &[
     &ECDH_SHA2_NISTP256,
     &ECDH_SHA2_NISTP384,
     &ECDH_SHA2_NISTP521,
+    &MLKEM1024_SHA384,
+    &MLKEM768_SHA256,
+    &MLKEM512_SHA256,
 ];
 
 #[derive(Clone, Copy)]
 enum Method {
     Ecdh(&'static agreement::Algorithm),
     Hybrid(&'static Hybrid),
+    Kem(&'static Kem),
 }
+
+/// A KEM alone: `C_INIT` is its encapsulation key, `S_REPLY` its
+/// ciphertext, and `K` its shared secret as an `mpint`
+/// (draft-harrison-sshm-mlkem-02 §3.1).
+struct Kem {
+    algorithm: &'static kem::Algorithm,
+    ek_len: usize,
+    ct_len: usize,
+}
+
+static MLKEM512: Kem = Kem {
+    algorithm: &ML_KEM_512,
+    ek_len: 800,
+    ct_len: 768,
+};
+
+static MLKEM768: Kem = Kem {
+    algorithm: &ML_KEM_768,
+    ek_len: 1184,
+    ct_len: 1088,
+};
+
+static MLKEM1024: Kem = Kem {
+    algorithm: &ML_KEM_1024,
+    ek_len: 1568,
+    ct_len: 1568,
+};
 
 /// A KEM and an ECDH, sent as `PQ || CL`, with `K = HASH(K_PQ || K_CL)`
 /// (RFC 10042 §2).
@@ -115,6 +158,9 @@ impl Name {
             "mlkem768x25519-sha256" => (Method::Hybrid(&MLKEM768_X25519), &digest::SHA256),
             "mlkem768nistp256-sha256" => (Method::Hybrid(&MLKEM768_P256), &digest::SHA256),
             "mlkem1024nistp384-sha384" => (Method::Hybrid(&MLKEM1024_P384), &digest::SHA384),
+            "mlkem512-sha256" => (Method::Kem(&MLKEM512), &digest::SHA256),
+            "mlkem768-sha256" => (Method::Kem(&MLKEM768), &digest::SHA256),
+            "mlkem1024-sha384" => (Method::Kem(&MLKEM1024), &digest::SHA384),
             "sntrup761x25519-sha512" | "sntrup761x25519-sha512@openssh.com" => {
                 (Method::Hybrid(&SNTRUP761_X25519), &digest::SHA512)
             }
@@ -149,6 +195,10 @@ enum ClientState {
         hybrid: &'static Hybrid,
         pq: Box<DecapsulationKey>,
         classical: EphemeralPrivateKey,
+    },
+    Kem {
+        kem: &'static Kem,
+        dk: Box<DecapsulationKey>,
     },
 }
 
@@ -204,6 +254,11 @@ impl ClientKex {
                 };
                 (state, q_c)
             }
+            Method::Kem(kem) => {
+                let dk = Box::new(DecapsulationKey::generate(kem.algorithm)?);
+                let q_c = dk.encapsulation_key()?.key_bytes()?.as_ref().to_vec();
+                (ClientState::Kem { kem, dk }, q_c)
+            }
         };
         Ok((Self { hash, state }, q_c))
     }
@@ -234,6 +289,15 @@ impl ClientKex {
                     &agree(classical, peer)?,
                 ))
             }
+            ClientState::Kem { kem, dk } => {
+                if q_s.len() != kem.ct_len {
+                    return Err(Error::Kex);
+                }
+                let k = dk
+                    .decapsulate(Ciphertext::from(q_s))
+                    .map_err(|_| Error::Kex)?;
+                Ok(mpint_secret(k.as_ref()))
+            }
         }
     }
 }
@@ -261,6 +325,14 @@ pub(crate) fn server_reply(
             q_s.extend_from_slice(&public);
             let k = hybrid_secret(hash, k_pq.as_ref(), &agree(private, peer)?);
             (q_s, k)
+        }
+        Method::Kem(kem) => {
+            if q_c.len() != kem.ek_len {
+                return Err(Error::Kex);
+            }
+            let ek = EncapsulationKey::new(kem.algorithm, q_c).map_err(|_| Error::Kex)?;
+            let (ct, k) = ek.encapsulate()?;
+            (ct.as_ref().to_vec(), mpint_secret(k.as_ref()))
         }
     };
     Ok((q_s, k, hash))
@@ -346,6 +418,23 @@ mod tests {
                 client.finish(&q_s).map_or(true, |k| *k != *k_server),
                 "{name}"
             );
+
+            // Shares of the wrong length, cut short or overlong.
+            let resize = |mut share: Vec<u8>| {
+                if rand::random() {
+                    share.truncate(rand::random_range(0..share.len()));
+                } else {
+                    share.extend((0..rand::random_range(1..64)).map(|_| rand::random::<u8>()));
+                }
+                share
+            };
+            let (client, q_c) = ClientKex::start(**name).unwrap();
+            assert!(
+                server_reply(**name, &resize(q_c.clone())).is_err(),
+                "{name}"
+            );
+            let (q_s, ..) = server_reply(**name, &q_c).unwrap();
+            assert!(client.finish(&resize(q_s)).is_err(), "{name}");
         }
     }
 }

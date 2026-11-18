@@ -299,7 +299,9 @@ impl SymEncryptedProtectedData {
                 )?
             }
         };
-        let mut out = Vec::new();
+        // The plaintext is shorter than the ciphertext, so `out` never grows
+        // and leaves no copy behind.
+        let mut out = Vec::with_capacity(self.data.len());
         decryptor.read_to_end(&mut out)?;
         Ok(out)
     }

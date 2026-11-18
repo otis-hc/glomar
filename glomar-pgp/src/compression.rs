@@ -1,20 +1,97 @@
-//! Streaming DEFLATE (RFC 1951) and zlib (RFC 1950) over deflate-turbo.
+//! Streaming DEFLATE (RFC 1951) and zlib (RFC 1950) over deflate-turbo, and
+//! BZip2 over bzip2-turbo-rs.
 
 use std::io::{self, BufRead, Read};
 
-use deflate_turbo::{CompressStream, DecompressStream, Flush, Format, Level, Status};
+use zeroize::Zeroizing;
+
+use crate::types::CompressionAlgorithm;
 
 const BUF_LEN: usize = 32 * 1024;
 
-const fn format(zlib: bool) -> Format {
-    if zlib { Format::Zlib } else { Format::Deflate }
+/// A compressed stream's format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Deflate,
+    Zlib,
+    Bzip2,
 }
 
-/// Inflates a raw DEFLATE or zlib stream from a `BufRead`.
+impl Format {
+    /// The format of `alg`, unless it is stored or unknown.
+    pub(crate) const fn of(alg: CompressionAlgorithm) -> Option<Self> {
+        match alg {
+            CompressionAlgorithm::ZIP => Some(Self::Deflate),
+            CompressionAlgorithm::ZLIB => Some(Self::Zlib),
+            CompressionAlgorithm::BZip2 => Some(Self::Bzip2),
+            _ => None,
+        }
+    }
+}
+
+const fn deflate_format(format: Format) -> deflate_turbo::Format {
+    match format {
+        Format::Zlib => deflate_turbo::Format::Zlib,
+        Format::Deflate | Format::Bzip2 => deflate_turbo::Format::Deflate,
+    }
+}
+
+/// One streaming step: input used, output written, whether the stream ended.
+struct Step {
+    consumed: usize,
+    written: usize,
+    end: bool,
+}
+
+enum Decoder {
+    Deflate(Box<deflate_turbo::DecompressStream>),
+    Bzip2(Box<bzip2_turbo_rs::DecompressStream>),
+}
+
+impl Decoder {
+    fn new(format: Format) -> Self {
+        match format {
+            Format::Bzip2 => Self::Bzip2(Box::default()),
+            other => Self::Deflate(Box::new(deflate_turbo::DecompressStream::new(
+                deflate_format(other),
+            ))),
+        }
+    }
+
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Option<Step> {
+        Some(match self {
+            Self::Deflate(d) => {
+                let r = d.decompress(input, output).ok()?;
+                Step {
+                    consumed: r.consumed,
+                    written: r.written,
+                    end: r.status == deflate_turbo::Status::StreamEnd,
+                }
+            }
+            Self::Bzip2(d) => {
+                let r = d.decompress(input, output).ok()?;
+                Step {
+                    consumed: r.consumed,
+                    written: r.written,
+                    end: r.status == bzip2_turbo_rs::Status::StreamEnd,
+                }
+            }
+        })
+    }
+}
+
+fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+/// Decompresses a raw DEFLATE, zlib or BZip2 stream from a `BufRead`.
+///
+/// The stream must end exactly where the source does: bytes after it,
+/// including a second concatenated stream, are an error.
 pub struct Inflater<R> {
     source: R,
-    state: Box<DecompressStream>,
-    out: Box<[u8]>,
+    state: Decoder,
+    out: Zeroizing<Box<[u8]>>,
     pos: usize,
     len: usize,
     done: bool,
@@ -29,11 +106,11 @@ impl<R> std::fmt::Debug for Inflater<R> {
 }
 
 impl<R: BufRead> Inflater<R> {
-    pub(crate) fn new(source: R, zlib: bool) -> Self {
+    pub(crate) fn new(source: R, format: Format) -> Self {
         Self {
             source,
-            state: Box::new(DecompressStream::new(format(zlib))),
-            out: vec![0; BUF_LEN].into_boxed_slice(),
+            state: Decoder::new(format),
+            out: Zeroizing::new(vec![0; BUF_LEN].into_boxed_slice()),
             pos: 0,
             len: 0,
             done: false,
@@ -50,7 +127,7 @@ impl<R: BufRead> Inflater<R> {
         &mut self.source
     }
 
-    /// The source, past what was inflated.
+    /// The source, past what was decompressed.
     pub fn into_inner(self) -> R {
         self.source
     }
@@ -61,21 +138,23 @@ impl<R: BufRead> BufRead for Inflater<R> {
         while self.pos >= self.len && !self.done {
             let input = self.source.fill_buf()?;
             let eof = input.is_empty();
-            let step = self.state.decompress(input, &mut self.out).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "invalid compressed data")
-            })?;
+            let step = self
+                .state
+                .step(input, &mut self.out)
+                .ok_or_else(|| invalid("invalid compressed data"))?;
             self.source.consume(step.consumed);
             self.pos = 0;
             self.len = step.written;
-            match step.status {
-                Status::StreamEnd => self.done = true,
-                Status::Ok if eof && step.written == 0 => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "truncated compressed data",
-                    ));
+            if step.end {
+                self.done = true;
+                if !self.source.fill_buf()?.is_empty() {
+                    return Err(invalid("data after the end of the compressed stream"));
                 }
-                Status::Ok => {}
+            } else if eof && step.written == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated compressed data",
+                ));
             }
         }
         Ok(self.out.get(self.pos..self.len).unwrap_or_default())
@@ -98,11 +177,44 @@ impl<R: BufRead> Read for Inflater<R> {
     }
 }
 
-/// Deflates a `Read` into a raw DEFLATE or zlib stream.
+enum Encoder {
+    Deflate(Box<deflate_turbo::CompressStream>),
+    Bzip2(Box<bzip2_turbo_rs::CompressStream>),
+}
+
+impl Encoder {
+    /// Returns the step and whether the stream ended.
+    fn step(&mut self, input: &[u8], output: &mut [u8], finish: bool) -> (usize, usize, bool) {
+        match self {
+            Self::Deflate(e) => {
+                let flush = if finish {
+                    deflate_turbo::Flush::Finish
+                } else {
+                    deflate_turbo::Flush::None
+                };
+                let r = e.compress(input, output, flush);
+                let end = r.status == deflate_turbo::Status::StreamEnd;
+                (r.consumed, r.written, end)
+            }
+            Self::Bzip2(e) => {
+                let flush = if finish {
+                    bzip2_turbo_rs::Flush::Finish
+                } else {
+                    bzip2_turbo_rs::Flush::None
+                };
+                let r = e.compress(input, output, flush);
+                let end = r.status == bzip2_turbo_rs::Status::StreamEnd;
+                (r.consumed, r.written, end)
+            }
+        }
+    }
+}
+
+/// Compresses a `Read` into a raw DEFLATE, zlib or BZip2 stream.
 pub(crate) struct Deflater<R> {
     source: R,
-    state: Box<CompressStream>,
-    input: Box<[u8]>,
+    state: Encoder,
+    input: Zeroizing<Box<[u8]>>,
     pos: usize,
     len: usize,
     eof: bool,
@@ -110,11 +222,20 @@ pub(crate) struct Deflater<R> {
 }
 
 impl<R: Read> Deflater<R> {
-    pub(crate) fn new(source: R, zlib: bool) -> Self {
+    pub(crate) fn new(source: R, format: Format) -> Self {
+        let state = match format {
+            Format::Bzip2 => Encoder::Bzip2(Box::new(bzip2_turbo_rs::CompressStream::new(
+                bzip2_turbo_rs::Level::DEFAULT,
+            ))),
+            other => Encoder::Deflate(Box::new(deflate_turbo::CompressStream::new(
+                deflate_turbo::Level::DEFAULT,
+                deflate_format(other),
+            ))),
+        };
         Self {
             source,
-            state: Box::new(CompressStream::new(Level::DEFAULT, format(zlib))),
-            input: vec![0; BUF_LEN].into_boxed_slice(),
+            state,
+            input: Zeroizing::new(vec![0; BUF_LEN].into_boxed_slice()),
             pos: 0,
             len: 0,
             eof: false,
@@ -134,13 +255,12 @@ impl<R: Read> Read for Deflater<R> {
                 self.pos = 0;
                 self.eof = self.len == 0;
             }
-            let flush = if self.eof { Flush::Finish } else { Flush::None };
             let input = self.input.get(self.pos..self.len).unwrap_or_default();
-            let step = self.state.compress(input, buf, flush);
-            self.pos = self.pos.saturating_add(step.consumed);
-            self.done = step.status == Status::StreamEnd;
-            if step.written > 0 {
-                return Ok(step.written);
+            let (consumed, written, end) = self.state.step(input, buf, self.eof);
+            self.pos = self.pos.saturating_add(consumed);
+            self.done = end;
+            if written > 0 {
+                return Ok(written);
             }
         }
         Ok(0)

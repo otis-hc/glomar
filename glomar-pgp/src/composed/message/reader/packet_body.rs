@@ -97,19 +97,26 @@ impl<R: BufRead> PacketBodyReader<R> {
     /// For a partial length on a packet that may not have one, or a first
     /// partial chunk shorter than 512 octets.
     pub fn new(packet_header: PacketHeader, source: R) -> io::Result<Self> {
+        let tag = packet_header.tag();
         let (chunk, remaining) = match packet_header.packet_length() {
-            PacketLength::Fixed(len) => (Chunk::Last, u64::from(len)),
-            PacketLength::Indeterminate => (Chunk::Indeterminate, 0),
+            PacketLength::Fixed(len) => {
+                if u64::from(len) > max_body_len(tag) {
+                    return Err(invalid(format!(
+                        "{tag:?} packet of {len} octets is too long"
+                    )));
+                }
+                (Chunk::Last, u64::from(len))
+            }
+            PacketLength::Indeterminate => {
+                if !is_data(tag) {
+                    return Err(invalid(format!(
+                        "Indeterminate length is not allowed for packet type {tag:?}"
+                    )));
+                }
+                (Chunk::Indeterminate, 0)
+            }
             PacketLength::Partial(len) => {
-                let tag = packet_header.tag();
-                if !matches!(
-                    tag,
-                    Tag::LiteralData
-                        | Tag::CompressedData
-                        | Tag::SymEncryptedData
-                        | Tag::SymEncryptedProtectedData
-                        | Tag::GnupgAeadData
-                ) {
+                if !is_data(tag) {
                     return Err(invalid(format!(
                         "Partial body length is not allowed for packet type {tag:?}"
                     )));
@@ -181,6 +188,43 @@ impl<R: BufRead> PacketBodyReader<R> {
     }
 }
 
+/// Whether `tag`'s body is streamed rather than read whole, so it may have a
+/// partial or indeterminate length.
+const fn is_data(tag: Tag) -> bool {
+    matches!(
+        tag,
+        Tag::LiteralData
+            | Tag::CompressedData
+            | Tag::SymEncryptedData
+            | Tag::SymEncryptedProtectedData
+            | Tag::GnupgAeadData
+    )
+}
+
+/// The longest body allowed for `tag`: GnuPG's `parse-packet.c` limits,
+/// raised where post-quantum keys and signatures need it. Packets inside a
+/// compressed layer cost an attacker next to nothing, so everything read
+/// whole is bounded here.
+const fn max_body_len(tag: Tag) -> u64 {
+    match tag {
+        Tag::PublicKey
+        | Tag::PublicSubkey
+        | Tag::SecretKey
+        | Tag::SecretSubkey
+        | Tag::Signature => 256 << 10,
+        Tag::UserAttribute => 16 << 20,
+        Tag::UserId => 64 << 10,
+        // ML-KEM-1024+X448's, the largest, is under 2 KiB.
+        Tag::PublicKeyEncryptedSessionKey
+        | Tag::SymKeyEncryptedSessionKey
+        | Tag::OnePassSignature
+        | Tag::Marker
+        | Tag::Trust
+        | Tag::ModDetectionCode => 16 << 10,
+        _ => u64::MAX,
+    }
+}
+
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -191,20 +235,21 @@ impl<R: BufRead> BufRead for PacketBodyReader<R> {
         match self.chunk {
             Chunk::Done => Ok(&[]),
             Chunk::Indeterminate => {
-                if self.source.fill_buf()?.is_empty() {
+                let buf = self.source.fill_buf()?;
+                if buf.is_empty() {
                     self.chunk = Chunk::Done;
                 }
-                self.source.fill_buf()
+                Ok(buf)
             }
             Chunk::Last | Chunk::Partial => {
-                if self.source.fill_buf()?.is_empty() {
+                let limit = usize::try_from(self.remaining).unwrap_or(usize::MAX);
+                let buf = self.source.fill_buf()?;
+                if buf.is_empty() {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "packet body shorter than its length",
                     ));
                 }
-                let limit = usize::try_from(self.remaining).unwrap_or(usize::MAX);
-                let buf = self.source.fill_buf()?;
                 Ok(buf.get(..limit.min(buf.len())).unwrap_or_default())
             }
         }

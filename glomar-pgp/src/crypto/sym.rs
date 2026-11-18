@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use crate::composed::RawSessionKey;
 use crate::errors::{Error, Result};
 use crate::types::Seipdv1ReadMode;
-use crate::util::code_enum;
+use crate::util::{code_enum, extend_wiped};
 
 code_enum! {
     /// A symmetric cipher.
@@ -498,16 +498,17 @@ impl CfbDecryption {
         let mut chunk = Zeroizing::new(chunk);
         self.cfb.apply(&mut chunk)?;
         if !self.protected {
-            self.ready.extend_from_slice(&chunk);
+            extend_wiped(&mut self.ready, &chunk);
             return Ok(());
         }
-        self.tail.extend_from_slice(&chunk);
+        extend_wiped(&mut self.tail, &chunk);
         let release = self.tail.len().saturating_sub(MDC_LEN);
-        let released: Vec<u8> = self.tail.drain(..release).collect();
+        let released = self.tail.get(..release).unwrap_or_default();
         if let Some(sha1) = self.sha1.as_mut() {
-            sha1.update(&released);
+            sha1.update(released);
         }
-        self.ready.extend_from_slice(&released);
+        extend_wiped(&mut self.ready, released);
+        self.tail.drain(..release);
         Ok(())
     }
 

@@ -17,7 +17,7 @@ src/der.rs 19 glue: DER reader and writer; private keys pass through as bytes of
 src/encoding.rs 65 glue: key-byte containers, their `Drop` wipes
 src/pkcs8.rs 33 glue: PKCS#8 and RFC 5915 parsing and writing; structure and lengths are public
 src/cpu.rs 6 public: backend reporting
-src/platform/cpu/mod.rs 33 public: tier names and reports
+src/platform/cpu.rs 33 public: tier names and reports
 src/platform/array.rs 8 glue: fixed buffers
 src/platform/buffer.rs 1 glue: block buffering
 src/platform/ct.rs 2 public: `is_zero_public`

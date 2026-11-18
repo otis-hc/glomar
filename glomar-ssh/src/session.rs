@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::channels::{ChannelMsg, ChannelReadHalf, Window};
@@ -111,7 +111,7 @@ impl OpenKind {
 
 pub(crate) struct ChannelState {
     pub(crate) remote_id: u32,
-    pub(crate) confirmed: bool,
+    awaiting: Awaiting,
     pub(crate) remote_max_packet: u32,
     pub(crate) window: Arc<Window>,
     local_window: u32,
@@ -122,6 +122,16 @@ pub(crate) struct ChannelState {
     pending: VecDeque<(Option<u32>, Bytes)>,
     eof: Phase,
     close: Phase,
+}
+
+/// Whose confirmation of a channel's open is still to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Awaiting {
+    /// We opened it.
+    Peer,
+    /// The peer opened it; the handler hasn't accepted it yet.
+    Us,
+    Nobody,
 }
 
 /// Where a channel's EOF or close is.
@@ -186,9 +196,22 @@ pub(crate) enum Incoming {
     GlobalFailure,
 }
 
+/// The most channel data a packet carries either way, whatever a side
+/// asks for: the rest of [`crate::packet::MAX_PACKET_LEN`] covers the
+/// message header, padding and compression's growth.
+pub(crate) const MAX_CHANNEL_PACKET: u32 = 255 * 1024;
+
+/// Open channels at most, OpenSSH's `CHANNELS_MAX_CHANNELS`. The peer's
+/// opens past it fail with [`ChannelOpenFailure::ResourceShortage`] before
+/// the handler hears of them.
+pub(crate) const MAX_CHANNELS: usize = 16 * 1024;
+
 pub(crate) struct Connection {
     pub(crate) transport: Transport,
     channels: BTreeMap<u32, ChannelState>,
+    /// Whether some channel's pending data waits for the transport to be
+    /// less busy.
+    stalled: bool,
     next_id: u32,
     pub(crate) window_size: u32,
     pub(crate) max_packet_size: u32,
@@ -215,6 +238,37 @@ fn hand_over(sender: &mpsc::Sender<ChannelMsg>, kept: &mut VecDeque<ChannelMsg>)
     true
 }
 
+/// Messages kept for a reader that's behind, past its buffer. Data, which
+/// our window bounds, and window changes merge into the last one kept, so
+/// only a flood of requests or replies gets here.
+const MAX_OVERFLOW: usize = 1024;
+
+fn keep(overflow: &mut VecDeque<ChannelMsg>, msg: ChannelMsg) -> Result<(), Error> {
+    let join = |kept: &mut Bytes, more: &[u8]| {
+        let mut joined = BytesMut::from(core::mem::take(kept));
+        joined.extend_from_slice(more);
+        *kept = joined.freeze();
+    };
+    let room = overflow.len() < MAX_OVERFLOW;
+    match (overflow.back_mut(), msg) {
+        (Some(ChannelMsg::Data { data }), ChannelMsg::Data { data: more }) => join(data, &more),
+        (
+            Some(ChannelMsg::ExtendedData { data, ext }),
+            ChannelMsg::ExtendedData {
+                data: more,
+                ext: more_ext,
+            },
+        ) if *ext == more_ext => join(data, &more),
+        (
+            Some(ChannelMsg::WindowAdjusted { new_size }),
+            ChannelMsg::WindowAdjusted { new_size: newer },
+        ) => *new_size = newer,
+        (_, msg) if room => overflow.push_back(msg),
+        _ => return Err(Error::Inconsistent),
+    }
+    Ok(())
+}
+
 fn utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -232,9 +286,10 @@ impl Connection {
         let conn = Self {
             transport,
             channels: BTreeMap::new(),
+            stalled: false,
             next_id: 0,
             window_size,
-            max_packet_size,
+            max_packet_size: max_packet_size.min(MAX_CHANNEL_PACKET),
             buffer_size: buffer_size.max(1),
             drained,
             draining: Vec::new(),
@@ -255,6 +310,17 @@ impl Connection {
         self.channels.get(&id.0)
     }
 
+    /// Whether the peer's `CHANNEL_OPEN` from `remote_id` fits under
+    /// [`MAX_CHANNELS`]; if not, it's refused here.
+    pub(crate) fn admit_open(&mut self, remote_id: u32) -> Result<bool, Error> {
+        if self.channels.len() < MAX_CHANNELS {
+            return Ok(true);
+        }
+        let reason = ChannelOpenFailure::ResourceShortage;
+        self.send_open_failure(remote_id, &reason, "too many channels")?;
+        Ok(false)
+    }
+
     /// A new channel entry; `remote` is the peer's id, window and maximum
     /// packet for channels the peer opened.
     pub(crate) fn new_channel(
@@ -273,7 +339,11 @@ impl Connection {
             id,
             ChannelState {
                 remote_id,
-                confirmed: remote.is_some(),
+                awaiting: if remote.is_some() {
+                    Awaiting::Us
+                } else {
+                    Awaiting::Peer
+                },
                 remote_max_packet,
                 window: window.clone(),
                 local_window: self.window_size,
@@ -305,6 +375,11 @@ impl Connection {
         &mut self,
         kind: &OpenKind,
     ) -> Result<(ChannelId, ChannelReadHalf, Arc<Window>), Error> {
+        if self.channels.len() >= MAX_CHANNELS {
+            return Err(Error::ChannelOpenFailure(
+                ChannelOpenFailure::ResourceShortage,
+            ));
+        }
         let (id, read_half, window) = self.new_channel(None);
         let (name, extra) = kind.encode();
         let mut p = vec![msg::CHANNEL_OPEN];
@@ -325,7 +400,9 @@ impl Connection {
 
     pub(crate) fn send_open_confirmation(&mut self, id: ChannelId) -> Result<(), Error> {
         let (window_size, max_packet) = (self.window_size, self.max_packet_size);
-        let remote = self.channel(id)?.remote_id;
+        let state = self.channel(id)?;
+        state.awaiting = Awaiting::Nobody;
+        let remote = state.remote_id;
         let mut p = vec![msg::CHANNEL_OPEN_CONFIRMATION];
         p.put_u32(remote);
         p.put_u32(id.0);
@@ -396,10 +473,15 @@ impl Connection {
     }
 
     /// Sends pending data, then any deferred EOF and close; how many bytes
-    /// went out.
+    /// went out. Data waits while the transport is busy:
+    /// [`Self::flush_stalled`] resumes it.
     pub(crate) fn flush_pending(&mut self, id: ChannelId) -> Result<usize, Error> {
         let mut sent = 0usize;
         loop {
+            if self.transport.is_busy() && self.has_pending_data(id) {
+                self.stalled = true;
+                return Ok(sent);
+            }
             let state = self.channel(id)?;
             let max = state.remote_max_packet.max(1);
             let Some((ext, front)) = state.pending.front_mut() else {
@@ -432,6 +514,25 @@ impl Connection {
             self.close(id)?;
         }
         Ok(sent)
+    }
+
+    /// Resumes the data [`Self::flush_pending`] held back, once the
+    /// transport isn't busy.
+    pub(crate) fn flush_stalled(&mut self) -> Result<(), Error> {
+        if !self.stalled || self.transport.is_busy() {
+            return Ok(());
+        }
+        self.stalled = false;
+        let ids: Vec<ChannelId> = self
+            .channels
+            .iter()
+            .filter(|(_, s)| !s.pending.is_empty())
+            .map(|(&id, _)| ChannelId(id))
+            .collect();
+        for id in ids {
+            self.flush_pending(id)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn has_pending_data(&self, id: ChannelId) -> bool {
@@ -569,17 +670,23 @@ impl Connection {
 
     /// Hands `msg` to the channel's reader, keeping it if the reader is
     /// full.
-    pub(crate) fn deliver(&mut self, id: ChannelId, msg: ChannelMsg) {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Inconsistent`] when the peer floods a reader that's behind.
+    pub(crate) fn deliver(&mut self, id: ChannelId, msg: ChannelMsg) -> Result<(), Error> {
         let Some(state) = self.channels.get_mut(&id.0) else {
-            return;
+            return Ok(());
         };
-        if !state.overflow.is_empty() {
-            state.overflow.push_back(msg);
-            return;
-        }
-        if let Err(mpsc::error::TrySendError::Full(msg)) = state.sender.try_send(msg) {
-            state.overflow.push_back(msg);
-        }
+        let msg = if state.overflow.is_empty() {
+            match state.sender.try_send(msg) {
+                Err(mpsc::error::TrySendError::Full(msg)) => msg,
+                _ => return Ok(()),
+            }
+        } else {
+            msg
+        };
+        keep(&mut state.overflow, msg)
     }
 
     /// Retries kept messages; the open channels that drained.
@@ -625,7 +732,7 @@ impl Connection {
                 kind: utf8(r.string()?),
                 remote_id: r.u32()?,
                 window: r.u32()?,
-                max_packet: r.u32()?,
+                max_packet: r.u32()?.min(MAX_CHANNEL_PACKET),
                 data: r.rest().to_vec(),
             },
             _ => {
@@ -644,15 +751,27 @@ impl Connection {
     ) -> Result<Incoming, Error> {
         let max_packet = self.max_packet_size;
         let state = self.channel(id)?;
+        // A channel the peer opened has no messages until we accept it, nor
+        // one we opened until the peer answers: a peer that guessed its id
+        // would reach the handler for a channel it never accepted.
+        let answer = matches!(
+            number,
+            msg::CHANNEL_OPEN_CONFIRMATION | msg::CHANNEL_OPEN_FAILURE
+        );
+        let expected = if answer {
+            Awaiting::Peer
+        } else {
+            Awaiting::Nobody
+        };
+        if state.awaiting != expected {
+            return Err(Error::Inconsistent);
+        }
         Ok(match number {
             msg::CHANNEL_OPEN_CONFIRMATION => {
-                if state.confirmed {
-                    return Err(Error::Inconsistent);
-                }
                 state.remote_id = r.u32()?;
                 let window = r.u32()?;
-                state.remote_max_packet = r.u32()?;
-                state.confirmed = true;
+                state.remote_max_packet = r.u32()?.min(MAX_CHANNEL_PACKET);
+                state.awaiting = Awaiting::Nobody;
                 state.window.grow(window);
                 Incoming::OpenConfirmation {
                     id,
@@ -661,9 +780,6 @@ impl Connection {
                 }
             }
             msg::CHANNEL_OPEN_FAILURE => {
-                if state.confirmed {
-                    return Err(Error::Inconsistent);
-                }
                 let code = r.u32()?;
                 let description = utf8(r.string()?);
                 let language = utf8(r.string()?);
@@ -916,4 +1032,34 @@ pub(crate) fn request_msg(
         },
         _ => return Ok(None),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overflow_merges_data_and_bounds_the_rest() {
+        let mut kept = VecDeque::new();
+        let mut sent = Vec::new();
+        for _ in 0..rand::random_range(MAX_OVERFLOW..4 * MAX_OVERFLOW) {
+            let chunk: Vec<u8> = (0..rand::random_range(0..8))
+                .map(|_| rand::random())
+                .collect();
+            sent.extend_from_slice(&chunk);
+            let data = Bytes::from(chunk);
+            keep(&mut kept, ChannelMsg::Data { data }).unwrap();
+        }
+        let new_size = rand::random();
+        for size in [rand::random(), new_size] {
+            keep(&mut kept, ChannelMsg::WindowAdjusted { new_size: size }).unwrap();
+        }
+        assert!(matches!(&kept[0], ChannelMsg::Data { data } if *data == sent));
+        assert!(matches!(kept[1], ChannelMsg::WindowAdjusted { new_size: n } if n == new_size));
+
+        while kept.len() < MAX_OVERFLOW {
+            keep(&mut kept, ChannelMsg::Success).unwrap();
+        }
+        assert!(keep(&mut kept, ChannelMsg::Success).is_err());
+    }
 }

@@ -2,6 +2,8 @@
 
 use std::io::{self, BufRead, Read};
 
+use zeroize::Zeroizing;
+
 use super::{MessageReader, PacketBodyReader};
 use crate::composed::{Message, RingResult, TheRing};
 use crate::errors::{Error, Result};
@@ -55,32 +57,27 @@ impl FullSignaturePacket {
 }
 
 impl SignaturePacket {
-    /// The hasher, unless the hash or version is unknown.
-    fn new_hasher(&self) -> Result<Option<DataHasher>> {
-        match self {
+    /// The hasher, unless the hash, version or salt is unusable; that
+    /// signature then fails to verify instead of failing the message.
+    fn new_hasher(&self) -> Option<DataHasher> {
+        let (hash, salt, typ) = match self {
             Self::Ops { signature } => {
                 let salt = match signature.version_specific() {
                     OpsVersionSpecific::V6 { salt, .. } => Some(salt.as_ref()),
                     _ => None,
                 };
-                let text = signature.typ() == SignatureType::Text;
-                Ok(DataHasher::new(signature.hash_algorithm(), salt, text).ok())
+                (signature.hash_algorithm(), salt, signature.typ())
             }
             Self::Signature { signature } => {
-                let Some(config) = signature.config() else {
-                    return Ok(None);
-                };
+                let config = signature.config()?;
                 let salt = match &config.version_specific {
                     SignatureVersionSpecific::V6 { salt } => Some(salt.as_slice()),
                     _ => None,
                 };
-                Ok(Some(DataHasher::new(
-                    config.hash_alg,
-                    salt,
-                    config.typ == SignatureType::Text,
-                )?))
+                (config.hash_alg, salt, config.typ)
             }
-        }
+        };
+        DataHasher::new(hash, salt, typ == SignatureType::Text).ok()
     }
 }
 
@@ -103,26 +100,23 @@ enum State {
 pub struct SignatureManyReader<'a> {
     state: State,
     source: Box<Message<'a>>,
-    buffer: Vec<u8>,
+    buffer: Zeroizing<Vec<u8>>,
     pos: usize,
 }
 
 impl<'a> SignatureManyReader<'a> {
-    pub(crate) fn new(packets: Vec<SignaturePacket>, source: Box<Message<'a>>) -> Result<Self> {
-        let hashers = packets
-            .iter()
-            .map(SignaturePacket::new_hasher)
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
+    pub(crate) fn new(packets: Vec<SignaturePacket>, source: Box<Message<'a>>) -> Self {
+        let hashers = packets.iter().map(SignaturePacket::new_hasher).collect();
+        Self {
             state: State::Reading {
                 packets,
                 hashers,
                 started: false,
             },
             source,
-            buffer: Vec::new(),
+            buffer: Zeroizing::new(Vec::new()),
             pos: 0,
-        })
+        }
     }
 
     /// The number of signatures.

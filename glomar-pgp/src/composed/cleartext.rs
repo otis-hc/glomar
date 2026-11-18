@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 
 use super::ArmorOptions;
+use super::message::MAX_SIGNATURES;
 use crate::armor::{self, BlockType, DearmorOptions, Headers};
 use crate::crypto::hash::HashAlgorithm;
 use crate::errors::{Error, Result, backtrace};
@@ -201,6 +202,9 @@ impl CleartextSignedMessage {
         let mut signatures = Vec::new();
         for packet in PacketParser::new(BufReader::new(&mut dearmor)) {
             match packet? {
+                Packet::Signature(_) if signatures.len() >= MAX_SIGNATURES => {
+                    bail!("more than {MAX_SIGNATURES} signatures on one message")
+                }
                 Packet::Signature(sig) => signatures.push(sig),
                 p => bail!("unexpected packet {:?}", p.tag()),
             }

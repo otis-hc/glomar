@@ -96,6 +96,20 @@ macro_rules! secret_key_packet {
                 }
             }
 
+            /// The session key of the first of `esks` this key decrypts,
+            /// unlocking it once: the outer error if it does not unlock.
+            pub(crate) fn decrypt_first(
+                &self,
+                key_pw: &Password,
+                esks: &[(&PkeskBytes, EskType)],
+            ) -> Result<Option<PlainSessionKey>> {
+                self.unlock(key_pw, |public, plain| {
+                    Ok(esks
+                        .iter()
+                        .find_map(|(values, typ)| plain.decrypt(public, values, *typ, &self.details).ok()))
+                })?
+            }
+
             /// Removes the passphrase protection.
             ///
             /// # Errors

@@ -2,6 +2,8 @@
 
 use std::io::{self, BufRead, Read};
 
+use zeroize::Zeroizing;
+
 use super::decrypt::decrypt_session_key_with_password;
 use super::reader::{
     CompressedDataReader, LiteralDataReader, PacketBodyReader, SignatureManyReader,
@@ -18,9 +20,10 @@ use crate::packet::{
 };
 use crate::ser::Serialize;
 use crate::types::{
-    DecryptionKey, EskType, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
-    SkeskVersion, StringToKey, Tag, VerifyingKey,
+    EskType, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode, SkeskVersion,
+    StringToKey, Tag, VerifyingKey,
 };
+use crate::util::extend_wiped;
 
 /// A `BufRead` that is `Debug` and `Send`.
 pub trait DebugBufRead: BufRead + std::fmt::Debug + Send {}
@@ -48,13 +51,26 @@ impl MessageReader<'_> {
         }
     }
 
+    /// How many compressed or decrypted layers wrap the input.
+    pub(super) fn depth(&mut self) -> usize {
+        let mut depth = 0_usize;
+        let mut reader = self;
+        loop {
+            reader = match reader {
+                Self::Compressed(r) => r.get_mut().get_mut(),
+                Self::Edata(r) => r.get_mut().get_mut(),
+                Self::Reader(_) => return depth,
+            };
+            depth = depth.saturating_add(1);
+        }
+    }
+
     /// Errs if anything but ignorable packets follows the message.
     fn check_trailing_data(&mut self) -> io::Result<()> {
         match self {
             Self::Compressed(r) => {
-                let body = r.get_mut();
-                io::copy(body, &mut io::sink())?;
-                body.get_mut().check_trailing_data()
+                check_next_packets(PacketParser::new(&mut **r))?;
+                r.get_mut().get_mut().check_trailing_data()
             }
             Self::Edata(e) => {
                 check_next_packets(PacketParser::new(&mut **e))?;
@@ -390,6 +406,28 @@ impl<'a> Edata<'a> {
         self.decrypt_with_options(key, DecryptionOptions::default())
     }
 
+    /// Decrypts with the first of `keys` that fits and authenticates,
+    /// returning its index; see [`SymEncryptedProtectedDataReader::decrypt_first`].
+    fn decrypt_first(
+        &mut self,
+        keys: &[&PlainSessionKey],
+        options: DecryptionOptions,
+    ) -> Result<usize> {
+        match (keys, self) {
+            ([], _) => Err(Error::MissingKey),
+            ([key], edata) => edata.decrypt_with_options(key, options).map(|()| 0),
+            (_, Self::SymEncryptedProtectedData { reader }) => {
+                reader.decrypt_first(keys, options.seipdv1_read_mode)
+            }
+            (_, Self::GnupgAeadData { reader }) if options.gnupg_aead => {
+                reader.decrypt_first(keys, Seipdv1ReadMode::default())
+            }
+            (_, Self::GnupgAeadData { .. } | Self::SymEncryptedData { .. }) => {
+                bail!("several session keys, and this packet cannot tell them apart")
+            }
+        }
+    }
+
     /// Decrypts with `key` from here on, the formats `options` allows.
     ///
     /// # Errors
@@ -639,13 +677,14 @@ impl<'a> Message<'a> {
         Ok(self.decrypt_the_ring(ring, true)?.0)
     }
 
-    /// Decrypts with whatever `ring` holds; unless `abort_early`, every
-    /// candidate is tried and their session keys must agree.
+    /// Decrypts with whatever `ring` holds; with `abort_early`, a given
+    /// session key is used without trying the others. Session keys that
+    /// disagree are told apart by the data (glomar: rPGP refuses them, but
+    /// a wrong passphrase may open a checksum-less v4 SKESK).
     ///
     /// # Errors
     ///
-    /// If the message is not encrypted, no candidate decrypts, or the
-    /// session keys disagree.
+    /// If the message is not encrypted, or no candidate decrypts it.
     pub fn decrypt_the_ring(
         self,
         ring: TheRing<'_>,
@@ -666,9 +705,17 @@ impl<'a> Message<'a> {
             } => {
                 let options = ring.decrypt_options;
                 let bare_sed = esk.is_empty() && matches!(edata, Edata::SymEncryptedData { .. });
-                let (session_key, result) = ring.find_session_key(&esk, bare_sed, abort_early)?;
-                let session_key = session_key.ok_or(Error::MissingKey)?;
-                edata.decrypt_with_options(&session_key, options)?;
+                let (candidates, mut result) =
+                    ring.find_session_key(&esk, bare_sed, abort_early)?;
+                let mut keys: Vec<&PlainSessionKey> = Vec::new();
+                for (_, key) in &candidates {
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+                let index = edata.decrypt_first(&keys, options)?;
+                let winner = keys.get(index).ok_or(Error::MissingKey)?;
+                result.settle(&candidates, winner);
                 Ok((Self::from_edata(edata, is_nested)?, result))
             }
         }
@@ -731,9 +778,16 @@ impl<'a> Message<'a> {
     ///
     /// If reading fails.
     pub fn as_data_vec(&mut self) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
-        self.read_to_end(&mut out)?;
-        Ok(out)
+        let mut out = Zeroizing::new(Vec::new());
+        loop {
+            let buf = self.fill_buf()?;
+            if buf.is_empty() {
+                return Ok(std::mem::take(&mut *out));
+            }
+            let n = buf.len();
+            extend_wiped(&mut out, buf);
+            self.consume(n);
+        }
     }
 
     /// The rest of the data, as UTF-8.
@@ -742,9 +796,10 @@ impl<'a> Message<'a> {
     ///
     /// If reading fails or the data is not UTF-8.
     pub fn as_data_string(&mut self) -> io::Result<String> {
-        let mut out = String::new();
-        self.read_to_string(&mut out)?;
-        Ok(out)
+        String::from_utf8(self.as_data_vec()?).map_err(|e| {
+            drop(Zeroizing::new(e.into_bytes()));
+            io::Error::new(io::ErrorKind::InvalidData, "message data is not UTF-8")
+        })
     }
 
     /// The innermost packet body.
@@ -875,28 +930,66 @@ pub enum InnerRingResult {
     Ok,
 }
 
-/// The first of `keys`, if all agree.
-fn consistent<T: PartialEq>(mut keys: Vec<T>) -> Result<Option<T>> {
-    if keys.is_empty() {
-        return Ok(None);
+/// Session key packets one secret key or subkey tries.
+const MAX_PKESK_TRIES: usize = 32;
+
+/// Session key packets the passphrases are tried on.
+const MAX_SKESK_TRIES: usize = 4;
+
+/// The packets of `pkesks` addressed to `key`, at most [`MAX_PKESK_TRIES`]:
+/// wildcard and forged key IDs match any key.
+fn addressed_to<'p>(
+    pkesks: &[(&PublicKeyEncryptedSessionKey, &'p PkeskBytes, EskType)],
+    key: &impl KeyDetails,
+) -> Vec<(&'p PkeskBytes, EskType)> {
+    pkesks
+        .iter()
+        .filter(|(pkesk, ..)| pkesk.match_identity(key))
+        .take(MAX_PKESK_TRIES)
+        .map(|&(_, values, typ)| (values, typ))
+        .collect()
+}
+
+/// The ring slot a session key came from.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    SecretKey(usize),
+    Password(usize),
+    SessionKey(usize),
+}
+
+impl RingResult {
+    /// A slot is `Ok` if one of its keys is `winner`, else inconsistent.
+    fn settle(&mut self, candidates: &[(Origin, PlainSessionKey)], winner: &PlainSessionKey) {
+        for agrees in [false, true] {
+            for (origin, _) in candidates.iter().filter(|(_, k)| (k == winner) == agrees) {
+                let slot = match *origin {
+                    Origin::SecretKey(i) => self.secret_keys.get_mut(i),
+                    Origin::Password(i) => self.message_password.get_mut(i),
+                    Origin::SessionKey(i) => self.session_keys.get_mut(i),
+                };
+                if let Some(slot) = slot {
+                    *slot = if agrees {
+                        InnerRingResult::Ok
+                    } else {
+                        InnerRingResult::InconsistentSessionKey
+                    };
+                }
+            }
+        }
     }
-    let first = keys.remove(0);
-    ensure!(
-        keys.iter().all(|k| *k == first),
-        "inconsistent session keys detected"
-    );
-    Ok(Some(first))
 }
 
 impl TheRing<'_> {
-    /// With `bare_sed`, an SED packet with no session key packets, the
-    /// first passphrase is PGP 2's: IDEA keyed with its MD5 (RFC 4880 §5.7).
+    /// Every session key the ring opens, by priority. With `bare_sed`, an
+    /// SED packet with no session key packets, the first passphrase is
+    /// PGP 2's: IDEA keyed with its MD5 (RFC 4880 §5.7).
     fn find_session_key(
         mut self,
         esk: &[Esk],
         bare_sed: bool,
         abort_early: bool,
-    ) -> Result<(Option<PlainSessionKey>, RingResult)> {
+    ) -> Result<(Vec<(Origin, PlainSessionKey)>, RingResult)> {
         let mut result = RingResult {
             secret_keys: vec![InnerRingResult::Unchecked; self.secret_keys.len()],
             message_password: vec![InnerRingResult::Unchecked; self.message_password.len()],
@@ -906,10 +999,13 @@ impl TheRing<'_> {
             if let Some(first) = result.session_keys.first_mut() {
                 *first = InnerRingResult::Ok;
             }
-            return Ok((Some(self.session_keys.remove(0)), result));
+            return Ok((
+                vec![(Origin::SessionKey(0), self.session_keys.remove(0))],
+                result,
+            ));
         }
 
-        let mut pkesk_keys = Vec::new();
+        let mut pkesks = Vec::new();
         for pkesk in esk.iter().filter_map(|e| match e {
             Esk::PublicKeyEncryptedSessionKey(k) => Some(k),
             Esk::SymKeyEncryptedSessionKey(_) => None,
@@ -919,63 +1015,72 @@ impl TheRing<'_> {
                 PkeskVersion::V6 => EskType::V6,
                 PkeskVersion::Other(_) => continue,
             };
-            let values = pkesk.values()?;
-            for (key, key_result) in self.secret_keys.iter().zip(&mut result.secret_keys) {
-                // An earlier PKESK may have matched this key already.
-                match key_result {
-                    InnerRingResult::Ok => continue,
-                    InnerRingResult::Unchecked => *key_result = InnerRingResult::NoMatch,
-                    _ => {}
+            pkesks.push((pkesk, pkesk.values()?, typ));
+        }
+
+        let mut candidates = Vec::new();
+        for (i, (key, key_result)) in self
+            .secret_keys
+            .iter()
+            .zip(&mut result.secret_keys)
+            .enumerate()
+        {
+            if pkesks.is_empty() {
+                break;
+            }
+            *key_result = InnerRingResult::NoMatch;
+            let primary = &key.primary_key;
+            let esks = addressed_to(&pkesks, primary.public_key());
+            if !esks.is_empty() {
+                let locked = primary.secret_params().is_encrypted();
+                let (res, sk) =
+                    self.try_decrypt(&esks, locked, |pw, esks| primary.decrypt_first(pw, esks));
+                *key_result = res;
+                candidates.extend(sk.map(|k| (Origin::SecretKey(i), k)));
+            }
+            for subkey in &key.secret_subkeys {
+                if *key_result == InnerRingResult::Ok {
+                    break;
                 }
-                if pkesk.match_identity(key.primary_key.public_key()) {
-                    let (res, sk) = self.try_decrypt(
-                        values,
-                        typ,
-                        &key.primary_key,
-                        key.primary_key.secret_params().is_encrypted(),
-                    );
-                    *key_result = res;
-                    pkesk_keys.extend(sk);
+                let esks = addressed_to(&pkesks, subkey.key.public_key());
+                if esks.is_empty() {
+                    continue;
                 }
-                for subkey in &key.secret_subkeys {
-                    if *key_result == InnerRingResult::Ok {
-                        break;
-                    }
-                    if !pkesk.match_identity(subkey.key.public_key()) {
-                        continue;
-                    }
-                    if !self.decrypt_options.draft_forwarding && is_forwardee(&subkey.key) {
-                        *key_result = InnerRingResult::Invalid;
-                        continue;
-                    }
-                    let (res, sk) = self.try_decrypt(
-                        values,
-                        typ,
-                        &subkey.key,
-                        subkey.key.secret_params().is_encrypted(),
-                    );
-                    *key_result = res;
-                    pkesk_keys.extend(sk);
+                if !self.decrypt_options.draft_forwarding && is_forwardee(&subkey.key) {
+                    *key_result = InnerRingResult::Invalid;
+                    continue;
                 }
+                let locked = subkey.key.secret_params().is_encrypted();
+                let (res, sk) =
+                    self.try_decrypt(&esks, locked, |pw, esks| subkey.key.decrypt_first(pw, esks));
+                *key_result = res;
+                candidates.extend(sk.map(|k| (Origin::SecretKey(i), k)));
             }
         }
 
         let skesk_keys = self.skesk_keys(esk, bare_sed, &mut result.message_password)?;
-
-        let pkesk_key = consistent(pkesk_keys)?;
-        let skesk_key = consistent(skesk_keys)?;
-        let given_key = consistent(std::mem::take(&mut self.session_keys))?;
-        Ok((pkesk_key.or(skesk_key).or(given_key), result))
+        candidates.extend(
+            skesk_keys
+                .into_iter()
+                .map(|(i, k)| (Origin::Password(i), k)),
+        );
+        let given = std::mem::take(&mut self.session_keys)
+            .into_iter()
+            .enumerate();
+        candidates.extend(given.map(|(i, k)| (Origin::SessionKey(i), k)));
+        Ok((candidates, result))
     }
 
-    /// The session keys the passphrases decrypt; see [`Self::find_session_key`].
+    /// The session keys the passphrases decrypt, by passphrase index; see
+    /// [`Self::find_session_key`].
     fn skesk_keys(
         &self,
         esk: &[Esk],
         bare_sed: bool,
         results: &mut [InnerRingResult],
-    ) -> Result<Vec<PlainSessionKey>> {
+    ) -> Result<Vec<(usize, PlainSessionKey)>> {
         let mut keys = Vec::new();
+        let mut tried = 0_usize;
         for skesk in esk.iter().filter_map(|e| match e {
             Esk::SymKeyEncryptedSessionKey(k) => Some(k),
             Esk::PublicKeyEncryptedSessionKey(_) => None,
@@ -990,12 +1095,19 @@ impl TheRing<'_> {
             if !self.decrypt_options.gnupg_aead && skesk.version() == SkeskVersion::V5 {
                 continue;
             }
-            for (pw, pw_result) in self.message_password.iter().zip(&mut *results) {
+            // Each runs the sender's S2K, which may be a 2 GiB Argon2.
+            if tried == MAX_SKESK_TRIES {
+                break;
+            }
+            tried = tried.saturating_add(1);
+            // No early exit: a wrong passphrase may open a checksum-less v4
+            // SKESK before the right one is tried.
+            for (i, (pw, pw_result)) in self.message_password.iter().zip(&mut *results).enumerate()
+            {
                 match decrypt_session_key_with_password(skesk, pw) {
                     Ok(sk) => {
-                        keys.push(sk);
+                        keys.push((i, sk));
                         *pw_result = InnerRingResult::Ok;
-                        break;
                     }
                     // It may have decrypted an earlier SKESK.
                     Err(_) if *pw_result != InnerRingResult::Ok => {
@@ -1008,31 +1120,34 @@ impl TheRing<'_> {
         if let (true, Some(pw), Some(pw_result)) =
             (bare_sed, self.message_password.first(), results.first_mut())
         {
-            keys.push(pgp2_session_key(pw)?);
+            keys.push((0, pgp2_session_key(pw)?));
             *pw_result = InnerRingResult::Ok;
         }
         Ok(keys)
     }
 
+    /// The session key the first decryptable of `esks` holds, unlocking
+    /// the key at most once per passphrase.
     fn try_decrypt(
         &self,
-        values: &PkeskBytes,
-        typ: EskType,
-        dec: &dyn DecryptionKey,
+        esks: &[(&PkeskBytes, EskType)],
         is_locked: bool,
+        decrypt_first: impl Fn(&Password, &[(&PkeskBytes, EskType)]) -> Result<Option<PlainSessionKey>>,
     ) -> (InnerRingResult, Option<PlainSessionKey>) {
-        if !is_locked {
-            return match dec.decrypt(&Password::empty(), values, typ) {
-                Ok(Ok(sk)) => (InnerRingResult::Ok, Some(sk)),
-                Ok(Err(_)) | Err(_) => (InnerRingResult::Invalid, None),
-            };
-        }
+        let empty = Password::empty();
+        let unlocked = [&empty];
+        let passwords: &[&Password] = if is_locked {
+            &self.key_passwords
+        } else {
+            &unlocked
+        };
         let mut res = InnerRingResult::Unchecked;
-        for pw in &self.key_passwords {
-            match dec.decrypt(pw, values, typ) {
-                Ok(Ok(sk)) => return (InnerRingResult::Ok, Some(sk)),
-                Ok(Err(_)) => return (InnerRingResult::Invalid, None),
-                Err(_) => res = InnerRingResult::InvalidPassword,
+        for pw in passwords {
+            match decrypt_first(pw, esks) {
+                Ok(Some(sk)) => return (InnerRingResult::Ok, Some(sk)),
+                Ok(None) => return (InnerRingResult::Invalid, None),
+                Err(_) if is_locked => res = InnerRingResult::InvalidPassword,
+                Err(_) => res = InnerRingResult::Invalid,
             }
         }
         (res, None)

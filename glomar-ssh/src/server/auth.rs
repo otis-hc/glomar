@@ -39,6 +39,7 @@ impl<H: Handler + Send> State<H> {
         }
         // A new request ends any keyboard-interactive exchange.
         self.keyboard = None;
+        self.requests = self.requests.saturating_add(1);
         let mut r = Reader::new(payload.get(1..).unwrap_or_default());
         let user = r.utf8()?.to_owned();
         let service = r.string()?;
@@ -74,7 +75,9 @@ impl<H: Handler + Send> State<H> {
             }
             _ => Auth::UnsupportedMethod,
         };
-        self.auth_verdict(auth, method == "none").await
+        // As OpenSSH, only a first request of `none` is a free probe.
+        self.auth_verdict(auth, method == "none" && self.requests == 1)
+            .await
     }
 
     /// A `publickey` request's verdict, or `None` after `USERAUTH_PK_OK`.
@@ -117,12 +120,18 @@ impl<H: Handler + Send> State<H> {
             return Ok(Some(Auth::reject()));
         }
         if signed {
+            // RFC 4252 §7: the request up to its signature is signed.
+            let unsigned = payload
+                .get(..payload.len().saturating_sub(r.rest().len()))
+                .unwrap_or_default();
             let signature = r.string()?;
+            r.finish()?;
             return self
-                .verified_publickey(user, payload, signature, &offered, algorithm)
+                .verified_publickey(user, unsigned, signature, &offered, algorithm)
                 .await
                 .map(Some);
         }
+        r.finish()?;
         let offer = PublicKeyOffer {
             public_key: offered.public_key(),
             algorithm: &algorithm,
@@ -141,22 +150,16 @@ impl<H: Handler + Send> State<H> {
     async fn verified_publickey(
         &mut self,
         user: &str,
-        payload: &[u8],
+        unsigned: &[u8],
         signature: &[u8],
         offered: &Offered,
         algorithm: Algorithm,
     ) -> Result<Auth, H::Error> {
-        // RFC 4252 §7: the session identifier, then the request without its
-        // signature.
-        let unsigned_len = payload
-            .len()
-            .saturating_sub(signature.len().saturating_add(4));
         let mut signed = Vec::new();
         signed.put_string(self.session.conn.transport.session_id());
-        signed.put_bytes(payload.get(..unsigned_len).unwrap_or_default());
-        let sig_alg = Reader::new(signature).string()?;
+        signed.put_bytes(unsigned);
         let key = offered.public_key();
-        if sig_alg != algorithm.as_str().as_bytes() || key.verify(&signed, signature).is_err() {
+        if key.verify_as(algorithm, &signed, signature).is_err() {
             return Ok(Auth::reject());
         }
         match offered {

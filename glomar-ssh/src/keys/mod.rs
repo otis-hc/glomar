@@ -2,12 +2,17 @@
 //! verification, shaped like `russh::keys` and the `ssh-key` types it
 //! re-exports.
 //!
-//! Supported: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
-//! `ecdsa-sha2-nistp521`, and RSA of 2048 to 8192 bits signing with
-//! `rsa-sha2-256` and `rsa-sha2-512`. `ssh-dss` public keys verify, where
-//! [`Preferred::key`](crate::Preferred) lists them; SSH's DSA is 1024 bits,
-//! which glomar does not sign with (SP 800-131A), so DSA private keys are
-//! refused. SHA-1 RSA signatures (`ssh-rsa`) are refused.
+//! Supported: `ssh-ed25519`, `ssh-ed448`, `ecdsa-sha2-nistp256`,
+//! `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, and RSA of 2048 to 8192
+//! bits signing with `rsa-sha2-256` and `rsa-sha2-512`. SHA-1 RSA
+//! (`ssh-rsa`) and `ssh-dss` signatures verify where
+//! [`Preferred::key`](crate::Preferred) lists them, and only there; SSH's
+//! DSA is 1024 bits, which glomar does not sign with (SP 800-131A), so DSA
+//! private keys are refused.
+//!
+//! Private keys are read from OpenSSH, PKCS#8, PKCS#1 and RFC 5915 files,
+//! the last two also under OpenSSL's legacy `Proc-Type: 4,ENCRYPTED`
+//! headers, and from `PuTTY`'s `.ppk` versions 2 and 3.
 
 use std::fmt;
 use std::path::Path;
@@ -21,6 +26,7 @@ mod encryption;
 pub mod known_hosts;
 mod pem;
 pub mod pkcs8;
+mod ppk;
 mod private;
 mod public;
 
@@ -287,6 +293,8 @@ pub enum Algorithm {
     },
     /// Ed25519.
     Ed25519,
+    /// Ed448 (`ssh-ed448`, RFC 8709). Not in `ssh-key`, nor in OpenSSH.
+    Ed448,
     /// RSA. As a key type `hash` is `None` (`ssh-rsa`); as a signature
     /// algorithm it selects `rsa-sha2-256` or `rsa-sha2-512`.
     Rsa {
@@ -309,6 +317,7 @@ impl Algorithm {
         Ok(match name {
             b"ssh-dss" => Self::Dsa,
             b"ssh-ed25519" => Self::Ed25519,
+            b"ssh-ed448" => Self::Ed448,
             b"ssh-rsa" => Self::Rsa { hash: None },
             b"rsa-sha2-256" => Self::Rsa {
                 hash: Some(HashAlg::Sha256),
@@ -342,6 +351,7 @@ impl Algorithm {
                 curve: EcdsaCurve::NistP521,
             } => "ecdsa-sha2-nistp521",
             Self::Ed25519 => "ssh-ed25519",
+            Self::Ed448 => "ssh-ed448",
             Self::Rsa { hash: None } => "ssh-rsa",
             Self::Rsa {
                 hash: Some(HashAlg::Sha256),
@@ -633,25 +643,32 @@ pub fn load_secret_key<P: AsRef<Path>>(
 ///   AES in CTR, CBC or GCM under `bcrypt_pbkdf`;
 /// - PKCS#8 (`PRIVATE KEY`), or encrypted as [`pkcs8::decode_pkcs8`]
 ///   reads (`ENCRYPTED PRIVATE KEY`);
-/// - PKCS#1 (`RSA PRIVATE KEY`) and RFC 5915 (`EC PRIVATE KEY`), not
-///   encrypted.
+/// - PKCS#1 (`RSA PRIVATE KEY`) and RFC 5915 (`EC PRIVATE KEY`), or
+///   encrypted with OpenSSL's legacy `Proc-Type` headers: AES-CBC or
+///   3DES-CBC under `EVP_BytesToKey`'s single MD5, which only a strong
+///   password protects.
 ///
 /// # Errors
 ///
 /// [`Error::KeyIsEncrypted`] for an encrypted key without `password` or
 /// with a wrong one, [`Error::UnsupportedKeyType`] for an unsupported
-/// encryption (`chacha20-poly1305@openssh.com`, or OpenSSL's legacy PKCS#5
-/// `Proc-Type` headers), and a parse error for malformed or unsupported
-/// keys.
+/// encryption (such as `chacha20-poly1305@openssh.com`), and a parse error
+/// for malformed or unsupported keys.
 pub fn decode_secret_key(secret: &str, password: Option<&str>) -> Result<PrivateKey, Error> {
     let password = password.map(str::as_bytes);
-    match pem::decode(secret)? {
-        (private::OPENSSH_LABEL, der) => PrivateKey::from_openssh_binary(&der, password),
-        ("PRIVATE KEY" | "EC PRIVATE KEY", der) => PrivateKey::from_pkcs8_der(&der),
-        ("ENCRYPTED PRIVATE KEY", der) => pkcs8::decode_pkcs8(&der, password),
-        ("RSA PRIVATE KEY", der) => PrivateKey::from_pkcs1_der(&der),
-        _ => Err(Error::CouldNotReadKey),
+    if secret.trim_start().starts_with(ppk::MAGIC) {
+        return ppk::decode(secret, password);
     }
+    let (label, der, encrypted) = pem::decode(secret, password)?;
+    let key = match label {
+        private::OPENSSH_LABEL => PrivateKey::from_openssh_binary(&der, password),
+        "PRIVATE KEY" | "EC PRIVATE KEY" => PrivateKey::from_pkcs8_der(&der),
+        "ENCRYPTED PRIVATE KEY" => pkcs8::decode_pkcs8(&der, password),
+        "RSA PRIVATE KEY" => PrivateKey::from_pkcs1_der(&der),
+        _ => Err(Error::CouldNotReadKey),
+    };
+    // A wrong password garbles the key.
+    key.map_err(|e| if encrypted { Error::KeyIsEncrypted } else { e })
 }
 
 /// Writes `key` as a PEM PKCS#8 document (`-----BEGIN PRIVATE KEY-----`).

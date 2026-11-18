@@ -116,7 +116,6 @@
 //!   protection still unlocks, and their signatures verify.
 //! - Signing with MD5, SHA-1 or RIPEMD-160, which RFC 9580 §9.5 forbids, and
 //!   the ECDH KDF with them (§11.5).
-//! - BZip2 compression.
 //! - Types of other crates (RustCrypto, dalek, num-bigint, `SmallVec`) in the
 //!   API: public keys are raw encodings or [`types::Mpi`]s, the `adapter`
 //!   signers are gone, and `SmallVec` parameters are `Vec` or

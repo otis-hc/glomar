@@ -65,9 +65,10 @@ the cycle counter and Arm's DIT flag, the only assembly is
 on P-256, P-384, P-521, X25519 and Ed25519 (x86-64 with BMI2 and ADX, and
 `AArch64`, on Unix other than Apple's),
 as the exact bytes its HOL Light proofs show correct, memory safe and
-constant time. Its only runtime dependency is `getrandom` (plus
-`wasm-bindgen` on `wasm32-unknown-unknown` with the `wasm-js` feature), so it
-cross-compiles to any target Rust supports. `unsafe` is denied across the
+constant time. Its runtime dependencies are `getrandom` (plus
+`wasm-bindgen` on `wasm32-unknown-unknown` with the `wasm-js` feature) and,
+on x86 and `AArch64`, [`cpu-dispatch`](https://crates.io/crates/cpu-dispatch)
+for feature detection, so it cross-compiles to any target Rust supports. `unsafe` is denied across the
 crate and allowed one item at a time, each with a stated reason and an
 automated check: a [Kani](https://github.com/model-checking/kani) proof, an
 audit of the inline `asm!`, or s2n-bignum's theorems.

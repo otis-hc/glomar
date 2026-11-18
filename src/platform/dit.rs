@@ -96,8 +96,7 @@ mod imp {
     /// `HWCAP_DIT` in `AT_HWCAP`.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn supported() -> bool {
-        const HWCAP_DIT: u64 = 1 << 24;
-        crate::platform::cpu::hwcap() & HWCAP_DIT != 0
+        cpu_dispatch::Cpu::<{ cpu_dispatch::features!("dit") }>::get().is_some()
     }
 }
 

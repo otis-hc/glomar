@@ -42,7 +42,7 @@ pub struct Config {
     pub limits: Limits,
     /// Our initial receive window per channel.
     pub window_size: u32,
-    /// The largest channel packet we accept.
+    /// The largest channel packet we accept, at most 255 KiB.
     pub maximum_packet_size: u32,
     /// Messages buffered per channel for its reader.
     pub channel_buffer_size: usize,
@@ -50,7 +50,8 @@ pub struct Config {
     pub preferred: Preferred,
     /// Disconnect after this long without traffic from the server.
     pub inactivity_timeout: Option<Duration>,
-    /// Send a keepalive after this long without traffic from the server.
+    /// Send a keepalive after this long without traffic from the server,
+    /// once authenticated.
     pub keepalive_interval: Option<Duration>,
     /// Disconnect after this many unanswered keepalives.
     pub keepalive_max: usize,

@@ -91,7 +91,7 @@ macro_rules! proven {
         $(#[$doc])*
         #[cfg($($cfg)*)]
         pub(crate) fn $name(
-            _: impl crate::platform::cpu::Proves<crate::platform::cpu::$tier>,
+            _: crate::platform::cpu::$tier,
             $($arg: &$ty),+
         ) -> $out {
             const SIZES: &[usize] = &include!(concat!(

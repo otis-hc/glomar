@@ -9,7 +9,7 @@ mod kernels;
 
 use super::{Block, MAX_ROUNDS};
 use crate::block::{Counter, Direction};
-use crate::platform::cpu::{self, Proof};
+use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_aesdec_si128, _mm_aesdeclast_si128, _mm_aesenc_si128,
     _mm_aesenclast_si128, _mm_aesimc_si128, _mm_cvtsi128_si32, _mm_set_epi8, _mm_set1_epi32,
@@ -207,8 +207,8 @@ pub(super) fn gctr_ghash(
     // The first eight powers, for a 128-bit cipher.
     let narrow = |ghash| match ghash {
         Wide::W128(p, c) => (p, c),
-        Wide::W256(p, c) => (p.first_chunk().unwrap_or(&[0; 8]), Proof::new(c)),
-        Wide::W512(p, c) => (p.first_chunk().unwrap_or(&[0; 8]), Proof::new(c)),
+        Wide::W256(p, c) => (p.first_chunk().unwrap_or(&[0; 8]), c.narrow()),
+        Wide::W512(p, c) => (p.first_chunk().unwrap_or(&[0; 8]), c.narrow()),
     };
     match (width, ghash) {
         (Width::W512(a), Wide::W512(p, c)) => {
@@ -244,20 +244,20 @@ pub(super) fn gctr_ghash(
 /// The register width of a hardware tier, with the proof that it is usable.
 #[derive(Clone, Copy)]
 pub(super) enum Width {
-    W128(Proof<cpu::AesNi>),
-    W128Avx(Proof<cpu::AesNiAvx>),
-    W256(Proof<cpu::Vaes256>),
-    W512(Proof<cpu::Vaes512>),
+    W128(cpu::AesNi),
+    W128Avx(cpu::AesNiAvx),
+    W256(cpu::Vaes256),
+    W512(cpu::Vaes512),
 }
 
 impl Width {
     /// AES-NI, which every width implies: for the key schedule.
-    const fn aes_ni(self) -> Proof<cpu::AesNi> {
+    const fn aes_ni(self) -> cpu::AesNi {
         match self {
-            Self::W128(t) => Proof::new(t),
-            Self::W128Avx(t) => Proof::new(t),
-            Self::W256(t) => Proof::new(t),
-            Self::W512(t) => Proof::new(t),
+            Self::W128(t) => t.narrow(),
+            Self::W128Avx(t) => t.narrow(),
+            Self::W256(t) => t.narrow(),
+            Self::W512(t) => t.narrow(),
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Splitting a stream into packets.
 
-use std::io::{BufRead, ErrorKind};
+use std::io::{self, BufRead};
 
 use super::{Packet, PacketHeader};
 use crate::composed::PacketBodyReader;
@@ -27,14 +27,23 @@ impl<R: BufRead> PacketParser<R> {
         self.reader
     }
 
+    /// The next header; `None` only at a clean end of the stream, so a
+    /// truncated header or a failing source is an error.
+    fn header(&mut self) -> Option<io::Result<PacketHeader>> {
+        match self.reader.fill_buf() {
+            Ok([]) => None,
+            Ok(_) => Some(PacketHeader::try_from_reader(&mut self.reader)),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
     /// The next packet's body, to stream.
     pub fn next_ref(&mut self) -> Option<Result<PacketBodyReader<&mut R>>> {
         if self.is_done {
             return None;
         }
-        let header = match PacketHeader::try_from_reader(&mut self.reader) {
+        let header = match self.header()? {
             Ok(header) => header,
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return None,
             Err(e) => {
                 self.is_done = true;
                 return Some(Err(e.into()));
@@ -63,11 +72,11 @@ impl<R: BufRead> Iterator for PacketParser<R> {
         if self.is_done {
             return None;
         }
-        let header = match PacketHeader::try_from_reader(&mut self.reader) {
+        let header = match self.header()? {
             Ok(header) => header,
             Err(e) => {
                 self.is_done = true;
-                return (e.kind() != ErrorKind::UnexpectedEof).then(|| Err(e.into()));
+                return Some(Err(e.into()));
             }
         };
         Some(

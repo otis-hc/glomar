@@ -5,14 +5,9 @@
 # reviewed here.
 #   <file> <sites> <what they are; what checks them>
 
-# Entering SIMD code and moving vectors: proven by Kani (`cargo kani`).
-src/platform/cpu/mod.rs 1 kernel!: enters a tier's target features with a proof of the tier; cpu::verify proves every tier's detection
-src/platform/cpu/detect.rs 2 XGETBV, only after CPUID reports XSAVE and OSXSAVE; cpu::verify proves it against the SDM's #UD conditions
-src/platform/simd.rs 4 moves!: an x86 vector load or store of exactly one array, and its proofs entering it
-src/platform/neon.rs 4 moves!: an Advanced SIMD load or store of exactly one array, and its proofs entering it (Kani on AArch64)
-src/platform/zeroize.rs 1 overwrite: one volatile store through `&mut T`
-src/platform/kani.rs 2 byte views of arrays and vectors, for the proofs only
-src/platform/cpu/verify.rs 1 test only: reads XCR0 to model the host CPU
+# Dispatch, entering SIMD code and moving vectors are cpu-dispatch's, which
+# proves them with Kani.
+src/platform/zeroize.rs 1 overwrite: one volatile store through `&mut T`; proven by Kani (`cargo kani`)
 
 # Inline asm: no memory access but the stack wipe's; checked by asm-audit and
 # the residue test (src/platform/stack/tests.rs).

@@ -1000,9 +1000,10 @@ fn signature_value(alg: PublicKeyAlgorithm, r: &mut Reader) -> Result<SignatureB
         | A::Private108
         | A::Private109
         | A::Private110 => SignatureBytes::Mpis(vec![Mpi::parse(r)?]),
-        A::DSA | A::ECDSA | A::EdDSALegacy | A::Elgamal => {
+        A::DSA | A::ECDSA | A::Elgamal => {
             SignatureBytes::Mpis(vec![Mpi::parse(r)?, Mpi::parse(r)?])
         }
+        A::EdDSALegacy => SignatureBytes::Mpis(vec![Mpi::parse_sos(r)?, Mpi::parse_sos(r)?]),
         A::Ed25519 => SignatureBytes::Native(r.take(64, "Ed25519 signature")?),
         A::ElgamalEncrypt => bail!("invalid signature algorithm, encryption only elgamal"),
         a if a.can_encrypt() && !a.can_sign() => {

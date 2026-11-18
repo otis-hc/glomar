@@ -219,6 +219,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
+name = "bzip2-turbo-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae130bec94733820e7012793c98e029fbe606373c564704518a984f093b9c4f3"
+
+[[package]]
 name = "camellia"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -340,6 +346,12 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
+
+[[package]]
+name = "cpu-dispatch"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cb1dfc8b2e54db7502c6eb8f43aeef784489402b081334a25cb0de668fdbc9a"
 
 [[package]]
 name = "cpubits"
@@ -617,6 +629,7 @@ dependencies = [
 name = "glomar"
 version = "0.4.0"
 dependencies = [
+ "cpu-dispatch",
  "getrandom 0.4.3",
 ]
 
@@ -679,6 +692,7 @@ name = "glomar-pgp"
 version = "0.4.0"
 dependencies = [
  "bytes",
+ "bzip2-turbo-rs",
  "deflate-turbo",
  "glomar",
  "rand_core 0.6.4",

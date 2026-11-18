@@ -138,6 +138,9 @@ impl Certificate {
             .ok_or(Error::KeyIsCorrupt)?;
         let signature = r.string()?;
         r.finish()?;
+        if signature_key.algorithm() == Algorithm::Dsa {
+            return Err(Error::InvalidSignature);
+        }
         signature_key
             .verify(signed, signature)
             .map_err(|_| Error::InvalidSignature)?;

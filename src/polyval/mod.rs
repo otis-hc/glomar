@@ -13,8 +13,6 @@ pub(crate) mod soft;
 pub(crate) mod x86;
 
 use crate::block::{BLOCK_LEN, Block};
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use crate::platform::cpu::Proof;
 use crate::platform::cpu::{self, ClmulTier};
 use crate::platform::ct::Choice;
 
@@ -33,9 +31,9 @@ pub(crate) enum Order {
 enum Tier {
     Soft(cpu::SoftClmul),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    Clmul(Proof<cpu::Clmul>),
+    Clmul(cpu::Clmul),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    Vpclmul256(Proof<cpu::Vpclmul256>),
+    Vpclmul256(cpu::Vpclmul256),
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Vpclmul512(cpu::Vpclmul512),
     #[cfg(target_arch = "aarch64")]
@@ -150,7 +148,7 @@ impl HashKey {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn new(h: u128, order: Order, tier: ClmulTier, blocks: usize) -> Self {
         let few = blocks.clamp(1, 8);
-        let (tier, clmul, n): (_, Proof<cpu::Clmul>, _) = match tier {
+        let (tier, clmul, n): (_, cpu::Clmul, _) = match tier {
             ClmulTier::SoftClmul(t) => {
                 return Self {
                     powers: only(h),
@@ -159,16 +157,16 @@ impl HashKey {
                     order,
                 };
             }
-            ClmulTier::Vpclmul512(t) if blocks >= 32 => (Tier::Vpclmul512(t), Proof::new(t), 32),
+            ClmulTier::Vpclmul512(t) if blocks >= 32 => (Tier::Vpclmul512(t), t.narrow(), 32),
             ClmulTier::Vpclmul512(t) if blocks >= 16 => {
-                (Tier::Vpclmul256(Proof::new(t)), Proof::new(t), 16)
+                (Tier::Vpclmul256(t.narrow()), t.narrow(), 16)
             }
             ClmulTier::Vpclmul256(t) if blocks >= 16 => {
-                (Tier::Vpclmul256(Proof::new(t)), Proof::new(t), 16)
+                (Tier::Vpclmul256(t.narrow()), t.narrow(), 16)
             }
-            ClmulTier::Vpclmul512(t) => (Tier::Clmul(Proof::new(t)), Proof::new(t), few),
-            ClmulTier::Vpclmul256(t) => (Tier::Clmul(Proof::new(t)), Proof::new(t), few),
-            ClmulTier::Clmul(t) => (Tier::Clmul(Proof::new(t)), Proof::new(t), few),
+            ClmulTier::Vpclmul512(t) => (Tier::Clmul(t.narrow()), t.narrow(), few),
+            ClmulTier::Vpclmul256(t) => (Tier::Clmul(t.narrow()), t.narrow(), few),
+            ClmulTier::Clmul(t) => (Tier::Clmul(t.narrow()), t.narrow(), few),
         };
         Self {
             powers: x86::powers(clmul, h, n),
@@ -195,9 +193,9 @@ impl HashKey {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Clone, Copy)]
 pub(crate) enum Wide<'a> {
-    W128(&'a [u128; 8], Proof<cpu::Clmul>),
-    W256(&'a [u128; 16], Proof<cpu::Vpclmul256>),
-    W512(&'a [u128; 32], Proof<cpu::Vpclmul512>),
+    W128(&'a [u128; 8], cpu::Clmul),
+    W256(&'a [u128; 16], cpu::Vpclmul256),
+    W512(&'a [u128; 32], cpu::Vpclmul512),
 }
 
 impl Hash<'_> {
@@ -258,7 +256,7 @@ impl<'a> Hash<'a> {
             Tier::Clmul(t) if key.n == 8 => Wide::W128(key.powers.first_chunk()?, t),
             Tier::Soft(_) | Tier::Clmul(_) => return None,
             Tier::Vpclmul256(t) => Wide::W256(key.sixteen(), t),
-            Tier::Vpclmul512(t) => Wide::W512(&key.powers, Proof::new(t)),
+            Tier::Vpclmul512(t) => Wide::W512(&key.powers, t.narrow()),
         };
         Some((wide, self.acc))
     }

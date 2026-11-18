@@ -50,6 +50,11 @@ pub trait Handler: Sized {
     /// whether to trust the authority
     /// ([`Certificate::validate`](crate::keys::Certificate::validate)), and
     /// that its principals name `user`, are for the handler to check.
+    ///
+    /// So are its
+    /// [`critical_options`](crate::keys::Certificate::critical_options),
+    /// such as `force-command` and `source-address`: as OpenSSH, reject a
+    /// certificate with one the handler doesn't enforce.
     fn auth_openssh_certificate(
         &mut self,
         user: &str,

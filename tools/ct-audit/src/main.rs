@@ -7,11 +7,18 @@
 //!
 //! With `--features probe` it adds deliberate leaks, which both checks must
 //! catch.
+//!
+//! Usage: `ct-audit [DECLASSIFIED [INDEX/COUNT]]`. With INDEX/COUNT it runs
+//! only that shard of the operations.
 
 use core::hint::black_box;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let shard = std::env::args().nth(2);
+    let Some(shard) = shard.map_or(Some((0, 1)), |arg| parse_shard(&arg)) else {
+        return ExitCode::FAILURE;
+    };
     if !glomar::audit::running_on_valgrind() {
         return ExitCode::FAILURE;
     }
@@ -21,7 +28,7 @@ fn main() -> ExitCode {
     }
     glomar::audit::poison(&mut secret);
     let mut scratch = vec![0; glomar::audit::SCRATCH_LEN];
-    let mut outputs = glomar::audit::run(&secret, &public, &mut scratch);
+    let mut outputs = glomar::audit::run(&secret, &public, &mut scratch, shard);
     glomar::audit::unpoison(&mut outputs);
     black_box(outputs);
 
@@ -35,6 +42,12 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn parse_shard(arg: &str) -> Option<(usize, usize)> {
+    let (shard, shards) = arg.split_once('/')?;
+    let (shard, shards) = (shard.parse().ok()?, shards.parse().ok()?);
+    (shard < shards).then_some((shard, shards))
 }
 
 #[cfg(feature = "probe")]

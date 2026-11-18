@@ -16,6 +16,7 @@ use common::vector_path;
 use glomar_pgp::composed::{
     CleartextSignedMessage, Deserializable, Message, SignedPublicKey, SignedSecretKey,
 };
+use glomar_pgp::ser::Serialize as _;
 use glomar_pgp::types::Password;
 
 const CASES: &[&str] = &[
@@ -116,4 +117,17 @@ fn pgp2_v3_secret_key() {
     };
     unlock("password").expect("unlocks");
     assert!(unlock("wrong").is_err());
+}
+
+/// GnuPG's Ed448 v5 key whose seed and subkey binding signature start with
+/// a zero octet, which its SOS encoding keeps: the checksum covers it, and
+/// the key writes back to the same octets.
+#[test]
+fn gnupg_ed448_sos_key() {
+    let Ok(bytes) = std::fs::read(vector_path("gnupg/ed448-sos.gpg")) else {
+        return;
+    };
+    let key = SignedSecretKey::from_bytes(bytes.as_slice()).expect("parses");
+    key.verify_bindings().expect("verifies");
+    assert_eq!(key.to_bytes().expect("writes"), bytes);
 }

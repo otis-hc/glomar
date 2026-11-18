@@ -79,7 +79,7 @@ pub(crate) fn to_vector(x: u128) -> __m128i {
 }
 
 #[target_feature(enable = "sse2")]
-pub(crate) fn from_vector(v: __m128i) -> u128 {
+pub(crate) const fn from_vector(v: __m128i) -> u128 {
     u128::from_le_bytes(store128(v))
 }
 

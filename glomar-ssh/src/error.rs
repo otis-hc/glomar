@@ -105,6 +105,10 @@ pub enum Error {
         /// Its sequence number.
         sequence_number: usize,
     },
+    /// The peer lacks strict key exchange and the exchange settled on a
+    /// cipher and MAC open to the Terrapin attack (CVE-2023-48795); see
+    /// [`crate::Preferred::allow_terrapin_vulnerable`]. Not in russh.
+    TerrapinVulnerable,
     /// The configuration is invalid.
     InvalidConfig(String),
     /// A reply channel closed.
@@ -142,6 +146,9 @@ impl fmt::Display for Error {
                 "strict key exchange violated by message {message_type} at sequence number {sequence_number}"
             ),
             Self::InvalidConfig(reason) => write!(f, "invalid configuration: {reason}"),
+            Self::TerrapinVulnerable => f.write_str(
+                "the peer lacks strict key exchange and the negotiated cipher is open to the Terrapin attack",
+            ),
             other => write!(f, "{other:?}"),
         }
     }

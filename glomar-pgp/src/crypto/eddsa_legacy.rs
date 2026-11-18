@@ -50,10 +50,7 @@ impl Signer for SecretKey {
                 let (r, s) = sig
                     .split_at_checked(ed448::KEY_LEN)
                     .ok_or_else(|| format_err!("Ed448 signature length"))?;
-                Ok(SignatureBytes::Mpis(vec![
-                    Mpi::from_slice(r),
-                    Mpi::from_slice(s),
-                ]))
+                Ok(SignatureBytes::Mpis(vec![Mpi::sos(r), Mpi::sos(s)]))
             }
             Self::Unsupported { curve, .. } => Err(unsupported_err!("EdDSA on {curve}")),
         }
@@ -64,7 +61,7 @@ impl Serialize for SecretKey {
     fn to_writer<W: Write>(&self, w: &mut W) -> Result<()> {
         match self {
             Self::Ed25519(k) => k.to_writer(w),
-            Self::Ed448(k) => Mpi::from_slice(k.as_bytes()).to_writer(w),
+            Self::Ed448(k) => Mpi::sos(k.as_bytes()).to_writer(w),
             Self::Unsupported { opaque, .. } => Ok(w.write_all(opaque)?),
         }
     }
@@ -72,7 +69,7 @@ impl Serialize for SecretKey {
     fn write_len(&self) -> usize {
         match self {
             Self::Ed25519(k) => k.write_len(),
-            Self::Ed448(k) => Mpi::from_slice(k.as_bytes()).write_len(),
+            Self::Ed448(k) => Mpi::sos(k.as_bytes()).write_len(),
             Self::Unsupported { opaque, .. } => opaque.len(),
         }
     }

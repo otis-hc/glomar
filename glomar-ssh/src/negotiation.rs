@@ -13,7 +13,10 @@ pub struct Preferred {
     /// Key exchange methods. Extension markers such as `ext-info-c` are
     /// added automatically.
     pub kex: Cow<'static, [kex::Name]>,
-    /// Host key and signature algorithms.
+    /// Host key and signature algorithms. `Algorithm::Rsa { hash: None }`
+    /// (`ssh-rsa`, SHA-1) and [`Algorithm::Dsa`] are not in
+    /// [`Self::DEFAULT`]; listed, peers' signatures with them verify, but
+    /// glomar never signs with them.
     pub key: Cow<'static, [Algorithm]>,
     /// Host key algorithms whose OpenSSH certificate types a client also
     /// offers, ahead of [`Self::key`]. Empty by default: a client should
@@ -27,6 +30,16 @@ pub struct Preferred {
     pub mac: Cow<'static, [mac::Name]>,
     /// Compression.
     pub compression: Cow<'static, [compression::Name]>,
+    /// Whether to go on with a peer that lacks strict key exchange
+    /// (OpenSSH's `PROTOCOL` §1.10, in every OpenSSH since 9.6) when the
+    /// exchange settles on `chacha20-poly1305@openssh.com`, or on a CBC
+    /// cipher with an `-etm` MAC. The Terrapin attack (CVE-2023-48795)
+    /// lets a man in the middle delete messages unnoticed from the start
+    /// of such a session, such as the `EXT_INFO` that announces
+    /// `server-sig-algs`. `false` by default: the exchange then fails with
+    /// [`Error::TerrapinVulnerable`]. A peer without strict key exchange
+    /// still connects over AES-GCM or CTR.
+    pub allow_terrapin_vulnerable: bool,
 }
 
 const DEFAULT_KEX: &[kex::Name] = &[
@@ -45,6 +58,7 @@ const DEFAULT_KEX: &[kex::Name] = &[
 
 pub(crate) const DEFAULT_KEYS: &[Algorithm] = &[
     Algorithm::Ed25519,
+    Algorithm::Ed448,
     Algorithm::Ecdsa {
         curve: EcdsaCurve::NistP256,
     },
@@ -90,10 +104,13 @@ impl Preferred {
         cipher: Cow::Borrowed(DEFAULT_CIPHERS),
         mac: Cow::Borrowed(DEFAULT_MACS),
         compression: Cow::Borrowed(&[compression::NONE]),
+        allow_terrapin_vulnerable: false,
     };
 
     /// [`Self::DEFAULT`] with compression first, `zlib@openssh.com` before
-    /// `zlib`. Without the `zlib` feature, the same as [`Self::DEFAULT`].
+    /// `zlib`. Servers never offer `zlib`, which compresses before
+    /// authentication. Without the `zlib` feature, the same as
+    /// [`Self::DEFAULT`].
     pub const COMPRESSED: Self = Self {
         compression: Cow::Borrowed(COMPRESSED),
         ..Self::DEFAULT
@@ -160,6 +177,22 @@ impl Names {
     pub const fn strict_kex(&self) -> bool {
         self.extensions.strict_kex
     }
+
+    /// Whether, without strict key exchange, either direction is open to
+    /// the Terrapin attack: ChaCha20-Poly1305, or CBC under an
+    /// encrypt-then-MAC MAC (Bäumer et al., USENIX Security 2024, §5).
+    pub(crate) fn terrapin_prone(&self) -> bool {
+        [
+            (self.cipher, self.client_mac),
+            (self.server_cipher, self.server_mac),
+        ]
+        .into_iter()
+        .any(|(cipher, mac)| match cipher.mode() {
+            Some(cipher::Mode::ChaCha20Poly1305) => true,
+            Some(cipher::Mode::Cbc(_)) => mac.mac().is_some_and(|m| m.etm),
+            _ => false,
+        })
+    }
 }
 
 /// The name lists of a `KEXINIT`.
@@ -199,12 +232,19 @@ impl<'a> KexInit<'a> {
     }
 }
 
-/// The host key algorithms a server can offer with `keys`, in `preferred`'s
-/// order.
-pub(crate) fn host_key_algorithms(preferred: &Preferred, keys: &[PrivateKey]) -> Vec<Algorithm> {
+/// [`Preferred::key`] without `ssh-rsa`, whose SHA-1 signatures are never
+/// made: what a server can sign with.
+pub(crate) fn signature_algorithms(preferred: &Preferred) -> impl Iterator<Item = &Algorithm> {
     preferred
         .key
         .iter()
+        .filter(|alg| **alg != Algorithm::Rsa { hash: None })
+}
+
+/// The host key algorithms a server can offer with `keys`, in `preferred`'s
+/// order.
+pub(crate) fn host_key_algorithms(preferred: &Preferred, keys: &[PrivateKey]) -> Vec<Algorithm> {
+    signature_algorithms(preferred)
         .filter(|alg| keys.iter().any(|k| k.algorithm() == alg.key_type()))
         .copied()
         .collect()
@@ -225,7 +265,7 @@ pub(crate) fn server_certificate_names(
         {
             continue;
         }
-        for alg in preferred.key.iter() {
+        for alg in signature_algorithms(preferred) {
             let name = alg.to_certificate_type();
             if alg.key_type() == cert.algorithm() && !names.contains(&name) {
                 names.push(name);
@@ -295,8 +335,11 @@ pub(crate) fn kexinit(
         Err(_) if !needs_mac => Vec::new(),
         macs => macs?,
     };
+    // A server inflates nothing before authentication: no `zlib`, as
+    // OpenSSH's sshd since 7.4.
     let compression = usable("compression", &preferred.compression, |n| {
         compression::ALL_COMPRESSION_ALGORITHMS.contains(&&n)
+            && (server_keys.is_none() || n != compression::ZLIB)
     })?;
 
     let mut out = vec![msg::KEXINIT];
@@ -390,9 +433,6 @@ pub(crate) fn negotiate(
         Algorithm::new(key)
     }
     .map_err(|_| Error::UnknownAlgo)?;
-    if key == (Algorithm::Rsa { hash: None }) {
-        return Err(Error::UnknownAlgo);
-    }
 
     let mut ciphers = [cipher::NONE; 2];
     let mut macs = [mac::NONE; 2];

@@ -91,6 +91,18 @@ pub(crate) fn left_pad(bytes: &[u8], len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Appends `data`, wiping the old allocation when `buf` has to grow.
+pub(crate) fn extend_wiped(buf: &mut zeroize::Zeroizing<Vec<u8>>, data: &[u8]) {
+    let needed = buf.len().saturating_add(data.len());
+    if needed > buf.capacity() {
+        let capacity = needed.max(buf.capacity().saturating_mul(2));
+        let mut grown = zeroize::Zeroizing::new(Vec::with_capacity(capacity));
+        grown.extend_from_slice(buf);
+        *buf = grown;
+    }
+    buf.extend_from_slice(data);
+}
+
 /// An array from a caller RNG.
 pub(crate) fn random_array<const N: usize, R: rand_core::RngCore + ?Sized>(rng: &mut R) -> [u8; N] {
     let mut out = [0; N];

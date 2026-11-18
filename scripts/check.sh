@@ -167,13 +167,10 @@ cargo audit -q -f fuzz/Cargo.lock
 # The workspace's rust-version.
 msrv="$(rg -o '^rust-version = "\K[^"]+' -P Cargo.toml)"
 CARGO_TARGET_DIR="$target/msrv" cargo "+$msrv" check -q --workspace --lib
-# Dispatch, the SIMD moves and the wipes, for every input
-# (src/platform/cpu/verify.rs). Fewer harnesses than this means some were
-# lost; raise it with each new one.
-case "$(uname -m)" in
-    x86_64) kani_harnesses=67 ;;
-    *) kani_harnesses=50 ;;
-esac
+# The wipes, for every input (src/platform/zeroize.rs); dispatch and the SIMD
+# moves are cpu-dispatch's, proven there. Fewer harnesses than this means
+# some were lost; raise it with each new one.
+kani_harnesses=3
 kani="$(cargo kani -p glomar --lib -j "$(parallel_jobs 1500)" --output-format terse 2>&1)" || {
     printf '%s\n' "$kani" | tail -40 >&2
     exit 1
@@ -184,7 +181,7 @@ if ((${verified:-0} < kani_harnesses)); then
     exit 1
 fi
 
-# Every lib test on the software tiers (src/platform/cpu/mod.rs).
+# Every lib test on the software tiers (src/platform/cpu.rs).
 CARGO_TARGET_DIR="$target/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \
     cargo clippy -p glomar --all-targets
 CARGO_TARGET_DIR="$target/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \

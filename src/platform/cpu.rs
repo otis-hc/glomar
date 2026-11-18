@@ -1,0 +1,518 @@
+//! Choosing hardware or software implementations.
+//!
+//! Each tier is a [`cpu_dispatch::Cpu`] token for its target features, or
+//! [`Never`] where it can't run. `families!` lists every tier once, best
+//! first: its architecture, its target features and what `crate::cpu`
+//! reports. A family's `get` takes the first tier whose token exists, else
+//! software:
+//!
+//! - A feature the target enables (e.g. `-C target-cpu=native`) is used
+//!   unconditionally.
+//! - Any other is detected once at runtime: with CPUID on x86, and on
+//!   `AArch64` Linux and Android with the kernel's `AT_HWCAP`. Elsewhere
+//!   (e.g. macOS, whose targets enable every feature used here) only target
+//!   features count.
+//! - `--cfg glomar_static_dispatch` turns runtime detection off: only what
+//!   the target enables is used.
+//!
+//! [`kernel!`] enters a tier's target features through cpu-dispatch, whose
+//! Kani proofs cover detection, so this module has no `unsafe`.
+
+use crate::cpu::{Accel, Backend};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+use cpu_dispatch::Cpu;
+
+/// A tier on a target it can't run on: it has no token.
+#[derive(Clone, Copy)]
+pub(crate) enum Never {}
+
+impl Never {
+    #[cfg(any(test, not(glomar_static_dispatch)))]
+    pub(crate) const fn get() -> Option<Self> {
+        None
+    }
+
+    #[cfg(glomar_static_dispatch)]
+    pub(crate) const fn target() -> Option<Self> {
+        None
+    }
+}
+
+/// A token for a tier, or for a wider one: what [`kernel!`] functions take,
+/// narrowed to their own tier at compile time.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) trait Token: Copy {
+    fn narrow<const G: u64>(self) -> Cpu<G>;
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+impl<const F: u64> Token for Cpu<F> {
+    #[inline]
+    fn narrow<const G: u64>(self) -> Cpu<G> {
+        Self::narrow(self)
+    }
+}
+
+/// Declares every tier family, the public report of each in `crate::cpu`,
+/// and the [`kernel!`] macro that enters a tier's target features. `$d` is a
+/// `$`, which `kernel!`'s own metavariables need.
+macro_rules! families {
+    ($d:tt $(
+        $(#[$doc:meta])* $family:ident $report:ident $label:literal {
+            $(
+                $(#[$tdoc:meta])*
+                $tier:ident: $arch:ident [$($feature:literal),+] $name:literal $accel:ident;
+            )+
+            _ => $soft:ident $soft_name:literal;
+        }
+    )+) => {
+        $(
+            $(#[$doc])*
+            #[derive(Clone, Copy)]
+            pub(crate) enum $family {
+                $($tier($tier),)+
+                $soft($soft),
+            }
+
+            $(tier!($arch $(#[$tdoc])* $tier [$($feature),+]);)+
+
+            /// The portable implementation.
+            #[derive(Clone, Copy)]
+            pub(crate) struct $soft;
+
+            impl $family {
+                detected! { [$($arch)+]
+                    {
+                        /// The best tier available.
+                        pub(crate) fn get() -> Self {
+                            $(
+                                if let Some(token) = $tier::get() {
+                                    return Self::$tier(token);
+                                }
+                            )+
+                            Self::$soft($soft)
+                        }
+                    }
+                    {
+                        /// Software: no tier is compiled for this target.
+                        pub(crate) const fn get() -> Self {
+                            $(
+                                if let Some(token) = $tier::get() {
+                                    return Self::$tier(token);
+                                }
+                            )+
+                            Self::$soft($soft)
+                        }
+                    }
+                }
+
+                /// The best tier the target enables.
+                #[cfg(glomar_static_dispatch)]
+                pub(crate) const fn get() -> Self {
+                    $(
+                        if let Some(token) = $tier::target() {
+                            return Self::$tier(token);
+                        }
+                    )+
+                    Self::$soft($soft)
+                }
+
+                pub(crate) const fn backend(self) -> Backend {
+                    match self {
+                        $(Self::$tier(_) => Backend::new($name, Accel::$accel),)+
+                        Self::$soft(_) => Backend::new($soft_name, Accel::Software),
+                    }
+                }
+
+                /// Every tier this build and CPU can run, for tests.
+                #[cfg(test)]
+                #[allow(dead_code, reason = "ML-KEM and ML-DSA test their one tier directly")]
+                pub(crate) fn available() -> std::vec::Vec<Self> {
+                    [$($tier::get().map(Self::$tier),)+ Some(Self::$soft($soft))]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }
+            }
+        )+
+
+        /// The public report, re-exported by `crate::cpu`.
+        #[allow(
+            clippy::missing_const_for_fn,
+            reason = "const only where detection is compiled out; the API must not depend on it"
+        )]
+        pub(crate) mod report {
+            use super::*;
+
+            $(
+                $(#[$doc])*
+                #[must_use]
+                pub fn $report() -> Backend {
+                    $family::get().backend()
+                }
+            )+
+
+            /// Every primitive above with its backend, for logs and diagnostics.
+            /// More primitives may appear in any release.
+            pub fn backends() -> impl Iterator<Item = (&'static str, Backend)> {
+                [$(($label, $report()),)+].into_iter()
+            }
+        }
+
+        /// Defines a function that runs its body with a tier's target
+        /// features, taking a [`Token`] of the tier, or of a wider one, as
+        /// its first argument (`Tier =>`), or a pair of them (`A + B =>`).
+        ///
+        /// ```ignore
+        /// cpu::kernel! { AesNi + Clmul =>
+        ///     fn gcm(keys: &Keys, blocks: &mut [Block]) -> u128 { ... }
+        /// }
+        /// gcm((aes_token, clmul_token), &keys, blocks);
+        /// ```
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        #[allow(unused_macro_rules, reason = "each architecture enters only its own tiers")]
+        macro_rules! kernel {
+            $($(
+                ([$d($d acc:literal),*] $tier + $d($d rest:tt)*) => {
+                    $crate::platform::cpu::kernel! { [$d($d acc,)* $($feature),+] $d($d rest)* }
+                };
+                ([$d($d acc:literal),*] $tier => $d($d item:tt)*) => {
+                    $crate::platform::cpu::kernel! { @emit [$d($d acc,)* $($feature),+] $d($d item)* }
+                };
+            )+)+
+            (@emit $d features:tt [$d tier:ident] $d($d item:tt)*) => {
+                $crate::platform::cpu::kernel! {
+                    @fn $d features (cpu: impl $crate::platform::cpu::Token) cpu.narrow(),
+                    $d($d item)*
+                }
+            };
+            (@emit $d features:tt [$d a:ident, $d b:ident] $d($d item:tt)*) => {
+                $crate::platform::cpu::kernel! {
+                    @fn $d features
+                    ((a, b): (impl $crate::platform::cpu::Token, impl $crate::platform::cpu::Token))
+                    {
+                        let a: $crate::platform::cpu::$d a = a.narrow();
+                        let b: $crate::platform::cpu::$d b = b.narrow();
+                        a.join(b)
+                    },
+                    $d($d item)*
+                }
+            };
+            (@fn [$d($d feature:literal),+] ($d($d token:tt)*) $d enter:expr,
+                $d(#[$d attr:meta])*
+                $d vis:vis fn $d name:ident $d(<const $d n:ident: usize>)?
+                ($d($d arg:ident: $d ty:ty),* $d(,)?) $d(-> $d ret:ty)?
+                $d body:block
+            ) => {
+                $d(#[$d attr])*
+                $d vis fn $d name $d(<const $d n: usize>)?(
+                    $d($d token)*,
+                    $d($d arg: $d ty),*
+                ) $d(-> $d ret)? {
+                    ::cpu_dispatch::kernel! { $d($d feature),+ =>
+                        #[inline]
+                        fn kernel $d(<const $d n: usize>)?($d($d arg: $d ty),*) $d(-> $d ret)? $d body
+                    }
+                    kernel $d(::<$d n>)?($d enter, $d($d arg),*)
+                }
+            };
+            ($d first:ident $d(+ $d more:ident)* => $d($d item:tt)*) => {
+                $crate::platform::cpu::kernel! {
+                    [] $d first $d(+ $d more)* => [$d first $d(, $d more)*] $d($d item)*
+                }
+            };
+        }
+
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        pub(crate) use kernel;
+    };
+}
+
+/// Passes `$cb!` the `cfg` predicate under which an architecture's tiers
+/// are compiled, after `$pre`.
+macro_rules! arch {
+    (x86 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
+        $cb! { $($pre)* (any(target_arch = "x86", target_arch = "x86_64")) $($post)* }
+    };
+    (arm => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
+        $cb! { $($pre)* (target_arch = "aarch64") $($post)* }
+    };
+    // x86-64 and little-endian `AArch64` with 64-bit pointers on Unix other
+    // than Apple's (ELF: Mach-O lacks the table relocations), but not under
+    // Kani, which cannot run assembly: s2n-bignum's (System V and AAPCS64,
+    // whose stack below the stack pointer holds nothing live).
+    (x64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
+        $cb! { $($pre)* (all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64", not(kani))) $($post)* }
+    };
+    (a64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
+        $cb! { $($pre)* (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", unix, not(target_vendor = "apple"), not(kani))) $($post)* }
+    };
+}
+
+/// A tier's token type where its architecture is compiled, else [`Never`].
+macro_rules! tier {
+    (@ ($($cfg:tt)*) $(#[$doc:meta])* $tier:ident [$($feature:literal),+]) => {
+        $(#[$doc])*
+        #[cfg($($cfg)*)]
+        pub(crate) type $tier = Cpu<{ cpu_dispatch::features!($($feature),+) }>;
+
+        $(#[$doc])*
+        #[cfg(not($($cfg)*))]
+        pub(crate) type $tier = Never;
+    };
+    ($arch:ident $($rest:tt)*) => {
+        arch!($arch => tier! { @ } $($rest)*);
+    };
+}
+
+/// The first items where any of the architectures' tiers are detected at
+/// runtime, else the second (`const`, as nothing is detected).
+macro_rules! detected {
+    (@ [$($cfg:tt)*] [$arch:ident $($archs:ident)*] $($rest:tt)*) => {
+        arch!($arch => detected! { @ [$($cfg)*] } [$($archs)*] $($rest)*);
+    };
+    (@ [$($cfg:tt)*] ($($new:tt)*) [$($archs:ident)*] $($rest:tt)*) => {
+        detected! { @ [$($cfg)* $($new)*,] [$($archs)*] $($rest)* }
+    };
+    (@ [$($cfg:tt)*] [] { $($runtime:tt)* } { $($const:tt)* }) => {
+        #[cfg(all(any($($cfg)*), not(glomar_static_dispatch)))]
+        $($runtime)*
+        #[cfg(all(not(any($($cfg)*)), not(glomar_static_dispatch)))]
+        $($const)*
+    };
+    ([$($arch:ident)+] $($rest:tt)*) => {
+        detected! { @ [] [$($arch)+] $($rest)* }
+    };
+}
+
+families!($
+    /// AES, for every AES-based algorithm.
+    AesTier aes "AES" {
+        /// VAES on 512-bit registers.
+        Vaes512: x86 ["aes", "ssse3", "avx512f", "avx512bw", "vaes"] "VAES (512-bit)" Hardware;
+        /// VAES on 256-bit registers.
+        Vaes256: x86 ["aes", "ssse3", "avx2", "vaes"] "VAES (256-bit)" Hardware;
+        /// AES-NI with AVX's three-operand encoding: no register copies
+        /// for the destructive SSE forms.
+        AesNiAvx: x86 ["aes", "ssse3", "avx"] "AES-NI (AVX)" Hardware;
+        /// AES-NI, one 128-bit block per instruction, with SSSE3 (which every
+        /// AES-NI CPU has) for byte shuffles.
+        AesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
+        /// The Armv8 Cryptographic Extension: AESE, AESD, AESMC, AESIMC.
+        ArmAes: arm ["aes"] "Armv8 AES" Hardware;
+        // Bitsliced AES.
+        _ => SoftAes "bitsliced";
+    }
+
+    /// GHASH and POLYVAL: the authenticators of AES-GCM and AES-GCM-SIV.
+    ClmulTier ghash "GHASH/POLYVAL" {
+        /// VPCLMULQDQ on 512-bit registers.
+        Vpclmul512: x86 ["pclmulqdq", "ssse3", "avx512f", "avx512bw", "vpclmulqdq"]
+            "VPCLMULQDQ (512-bit)" Hardware;
+        /// VPCLMULQDQ on 256-bit registers.
+        Vpclmul256: x86 ["pclmulqdq", "ssse3", "avx2", "vpclmulqdq"]
+            "VPCLMULQDQ (256-bit)" Hardware;
+        /// PCLMULQDQ on 128-bit registers.
+        Clmul: x86 ["pclmulqdq", "ssse3"] "PCLMULQDQ" Hardware;
+        /// PMULL and PMULL2 (64 x 64-bit carry-less products).
+        Pmull: arm ["aes"] "PMULL" Hardware;
+        // Carry-less multiplication with integer multiplies.
+        _ => SoftClmul "integer multiply";
+    }
+
+    /// `ChaCha20` and `XChaCha20`.
+    ChaChaTier chacha20 "ChaCha20" {
+        /// Sixteen blocks in 512-bit registers.
+        ChaChaAvx512: x86 ["avx512f", "avx512bw"] "AVX-512" Extension;
+        /// Eight blocks in 256-bit registers.
+        ChaChaAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// Four blocks in 128-bit registers, with PSHUFB for the byte rotations.
+        ChaChaSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// Four blocks in 128-bit Advanced SIMD registers.
+        ChaChaNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // One block at a time.
+        _ => SoftChaCha "portable";
+    }
+
+    /// Poly1305.
+    Poly1305Tier poly1305 "Poly1305" {
+        /// Four blocks in 256-bit registers, in 26-bit limbs.
+        Poly1305Avx2: x86 ["avx2"] "AVX2" Extension;
+        // fiat-crypto's 64-bit arithmetic, one block at a time.
+        _ => SoftPoly1305 "portable";
+    }
+
+    /// SHA-1.
+    Sha1Tier sha1 "SHA-1" {
+        /// SHA-NI (SHA1RNDS4, SHA1NEXTE, SHA1MSG1, SHA1MSG2).
+        Sha1Ni: x86 ["sha", "sse4.1"] "SHA-NI" Hardware;
+        /// SHA1C, SHA1P, SHA1M, SHA1H, SHA1SU0, SHA1SU1.
+        ArmSha1: arm ["sha2"] "Armv8 SHA-1" Hardware;
+        // Portable compression.
+        _ => SoftSha1 "portable";
+    }
+
+    /// SHA-224 and SHA-256.
+    Sha256Tier sha256 "SHA-256" {
+        /// SHA-NI (SHA256RNDS2, SHA256MSG1, SHA256MSG2).
+        ShaNi: x86 ["sha", "sse4.1"] "SHA-NI" Hardware;
+        /// The message schedule of two blocks in AVX2 registers, the rounds
+        /// with BMI2's RORX and BMI1's ANDN.
+        Sha256Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
+        /// SHA256H, SHA256H2, SHA256SU0, SHA256SU1.
+        ArmSha256: arm ["sha2"] "Armv8 SHA-256" Hardware;
+        // Portable compression.
+        _ => SoftSha256 "portable";
+    }
+
+    /// SHA-384, SHA-512 and SHA-512/256.
+    Sha512Tier sha512 "SHA-512" {
+        /// As `Sha256Avx2`.
+        Sha512Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
+        /// `FEAT_SHA512`: SHA512H, SHA512H2, SHA512SU0, SHA512SU1.
+        ArmSha512: arm ["sha3"] "Armv8 SHA-512" Hardware;
+        // Portable compression.
+        _ => SoftSha512 "portable";
+    }
+
+    /// SM3.
+    Sm3Tier sm3 "SM3" {
+        /// The portable rounds with BMI2's RORX and BMI1's ANDN.
+        Sm3Bmi2: x86 ["bmi1", "bmi2"] "BMI2" Extension;
+        /// SM3SS1, SM3TT1A/B, SM3TT2A/B, SM3PARTW1/2.
+        ArmSm3: arm ["sm4"] "Armv8 SM3" Hardware;
+        // Portable compression.
+        _ => SoftSm3 "portable";
+    }
+
+    /// SM4: the S-box is AES's inversion between two affine maps, so the
+    /// AES and GFNI instructions compute it.
+    Sm4Tier sm4 "SM4" {
+        /// Sixteen blocks in 512-bit registers, the S-box as two GF2P8AFFINE.
+        Sm4Gfni512: x86 ["gfni", "avx512f", "avx512bw"] "GFNI (512-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, the S-box as two GF2P8AFFINE.
+        Sm4Gfni256: x86 ["gfni", "avx2"] "GFNI (256-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, the S-box through VAES's
+        /// AESENCLAST.
+        Sm4VaesAvx2: x86 ["aes", "avx2", "vaes"] "VAES (256-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, the S-box through AESENCLAST
+        /// on each half.
+        Sm4AesNiAvx2: x86 ["aes", "avx2"] "AES-NI + AVX2" Hardware;
+        /// Four blocks in 128-bit registers, the S-box through AESENCLAST.
+        Sm4AesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
+        /// SM4E and SM4EKEY.
+        ArmSm4: arm ["sm4"] "Armv8 SM4" Hardware;
+        /// Eight blocks in four NEON registers per four, the S-box through
+        /// AESE between TBL lookups.
+        ArmAesSm4: arm ["aes"] "NEON + AES" Hardware;
+        // Bitsliced, through AES's S-box circuit.
+        _ => SoftSm4 "bitsliced";
+    }
+
+    /// `BLAKE2b`, `BLAKE2s`, and Argon2's compression `G`.
+    Blake2Tier blake2 "BLAKE2, Argon2" {
+        /// A `BLAKE2b` state, or two rows or columns of an Argon2 block, a
+        /// row per 256-bit register; a `BLAKE2s` state a row per 128-bit
+        /// one.
+        Blake2Avx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable rounds.
+        _ => SoftBlake2 "portable";
+    }
+
+    /// Keccak-f\[1600\], one state at a time: SHA-3, SHAKE, cSHAKE and KMAC.
+    KeccakScalarTier sha3 "SHA-3" {
+        /// ANDN for χ's `!a & b`.
+        KeccakBmi1: x86 ["bmi1"] "BMI1" Extension;
+        _ => SoftKeccakScalar "portable";
+    }
+
+    /// Keccak-f\[1600\], several states at once: the batched hashing inside
+    /// ML-KEM, ML-DSA and SLH-DSA, and the parallel XOFs.
+    KeccakTier keccak_parallel "Keccak (parallel)" {
+        /// Eight states in 512-bit registers; four in 256-bit ones with
+        /// AVX-512VL's VPROLQ and VPTERNLOGQ.
+        KeccakAvx512: x86 ["avx512f", "avx512bw", "avx512vl"] "AVX-512" Extension;
+        /// Four states in 256-bit registers.
+        KeccakAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// Two states in 128-bit registers, with `FEAT_SHA3`'s EOR3, RAX1,
+        /// XAR and BCAX.
+        KeccakSha3: arm ["sha3"] "Armv8 SHA-3" Hardware;
+        // One state at a time.
+        _ => SoftKeccak "portable";
+    }
+
+    /// ML-KEM's polynomial arithmetic.
+    MlKemTier ml_kem "ML-KEM" {
+        /// A row of sixteen 16-bit coefficients per 256-bit register.
+        MlKemAvx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable rows, which LLVM vectorises.
+        _ => SoftMlKem "portable";
+    }
+
+    /// ML-DSA's polynomial arithmetic.
+    MlDsaTier ml_dsa "ML-DSA" {
+        /// A row of eight 32-bit coefficients per 256-bit register.
+        MlDsaAvx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable coefficients.
+        _ => SoftMlDsa "portable";
+    }
+
+    /// NTRU Prime's polynomial products and inversions.
+    NtruPrimeTier ntru_prime "NTRU Prime" {
+        /// Sixteen 16-bit coefficients, or eight 32-bit sums, per 256-bit
+        /// register.
+        NtruPrimeAvx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable coefficients.
+        _ => SoftNtruPrime "portable";
+    }
+
+    /// Scalar multiplication on P-256, P-384, P-521, X25519 and Ed25519.
+    ///
+    /// ECDH, ECDSA signing and key generation on the NIST curves, X25519
+    /// agreement and key generation, and Ed25519 signing, key generation and
+    /// verification: s2n-bignum's assembly, whose machine code is proven
+    /// correct, constant time and memory safe (`platform::asm::s2n`).
+    CurveTier curves "P-256, P-384, P-521, X25519, Ed25519" {
+        /// MULX and ADCX/ADOX.
+        S2nAdx: x64 ["bmi2", "adx"] "s2n-bignum (BMI2 + ADX)" Extension;
+        S2nArm: a64 ["neon"] "s2n-bignum" Extension;
+        // fiat-crypto's field arithmetic.
+        _ => FiatCurve "fiat-crypto";
+    }
+);
+
+/// The widest x86 vector registers any tier may have written, for
+/// [`crate::platform::asm::clear_vector_registers`] to clear.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+pub(crate) enum VectorRegisters {
+    Sse,
+    Avx,
+    /// AVX-512F without VL (Xeon Phi, or a VM that hides VL).
+    Avx512,
+    Avx512Vl,
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) fn vector_registers() -> VectorRegisters {
+    use cpu_dispatch::features;
+    if usable::<{ features!("avx512f", "avx512vl") }>() {
+        VectorRegisters::Avx512Vl
+    } else if usable::<{ features!("avx512f") }>() {
+        VectorRegisters::Avx512
+    } else if usable::<{ features!("avx") }>() {
+        VectorRegisters::Avx
+    } else {
+        VectorRegisters::Sse
+    }
+}
+
+/// Whether the features `F` are usable, as a tier's would be.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn usable<const F: u64>() -> bool {
+    #[cfg(not(glomar_static_dispatch))]
+    let token = Cpu::<F>::get();
+    #[cfg(glomar_static_dispatch)]
+    let token = Cpu::<F>::target();
+    token.is_some()
+}

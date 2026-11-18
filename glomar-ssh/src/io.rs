@@ -30,6 +30,12 @@ pub(crate) enum Wake<M> {
 
 const SOURCES: usize = 6;
 
+/// Unsent output past which the peer's input waits until it reads. The
+/// application stops at 1 MiB ([`crate::transport::Transport::is_busy`]),
+/// so only replies to a peer that doesn't read get here; it then holds
+/// this much of our memory, not what it can make us answer.
+const READ_PAUSE: usize = 4 << 20;
+
 pub(crate) struct Io<R> {
     reader: ReadHalf<R>,
     writer: WriteHalf<R>,
@@ -55,9 +61,12 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
         self.buffer.get(..n).unwrap_or_default()
     }
 
+    /// The next wake. Commands wait while `busy`, so that the application
+    /// can't queue faster than the peer reads or past a key exchange.
     pub(crate) async fn next<M>(
         &mut self,
         output: &[u8],
+        busy: bool,
         deadline: Instant,
         commands: &mut mpsc::Receiver<M>,
         opens: &mut mpsc::UnboundedReceiver<OpenReply>,
@@ -77,6 +86,7 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
                     source = source.saturating_sub(SOURCES);
                 }
                 let ready = match source {
+                    0 if output.len() >= READ_PAUSE => None,
                     0 => {
                         let mut buf = ReadBuf::new(&mut self.buffer);
                         match Pin::new(&mut self.reader).poll_read(cx, &mut buf) {
@@ -90,6 +100,7 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
                             Poll::Pending => None,
                         }
                     }
+                    2 if busy => None,
                     2 => match commands.poll_recv(cx) {
                         Poll::Ready(m) => Some(Ok(Wake::Command(m))),
                         Poll::Pending => None,
@@ -147,11 +158,14 @@ pub(crate) async fn first<A: Future, B: Future>(a: A, b: B) -> Either<A::Output,
     .await
 }
 
-/// The inactivity timeout and keepalives, from the peer's last packet.
+/// The inactivity timeout and keepalives, from the peer's last packet,
+/// and the login grace time, from the start.
 pub(crate) struct Liveness {
     inactivity_timeout: Option<Duration>,
     keepalive_interval: Option<Duration>,
     keepalive_max: usize,
+    login_grace_time: Option<Duration>,
+    started: Instant,
     last_rx: Instant,
     last_keepalive: Instant,
     unanswered: usize,
@@ -162,12 +176,15 @@ impl Liveness {
         inactivity_timeout: Option<Duration>,
         keepalive_interval: Option<Duration>,
         keepalive_max: usize,
+        login_grace_time: Option<Duration>,
     ) -> Self {
         let now = Instant::now();
         Self {
             inactivity_timeout,
             keepalive_interval,
             keepalive_max,
+            login_grace_time,
+            started: now,
             last_rx: now,
             last_keepalive: now,
             unanswered: 0,
@@ -180,13 +197,14 @@ impl Liveness {
         self.unanswered = 0;
     }
 
-    fn timers(&self) -> [(Instant, Option<Duration>); 2] {
+    fn timers(&self) -> [(Instant, Option<Duration>); 3] {
         [
             (self.last_rx, self.inactivity_timeout),
             (
                 self.last_rx.max(self.last_keepalive),
                 self.keepalive_interval,
             ),
+            (self.started, self.login_grace_time),
         ]
     }
 
@@ -202,27 +220,39 @@ impl Liveness {
         deadline
     }
 
-    /// Whether a keepalive is due now.
+    /// Whether a keepalive is due now. As OpenSSH's, they start once
+    /// `authenticated`: its client drops a connection that gets a global
+    /// request during authentication.
     ///
     /// # Errors
     ///
-    /// When the session timed out.
-    pub(crate) fn tick(&mut self) -> Result<bool, Error> {
+    /// When the session timed out, or authentication outlasted the login
+    /// grace time ([`Error::ConnectionTimeout`]).
+    pub(crate) fn tick(&mut self, authenticated: bool) -> Result<bool, Error> {
         let elapsed = |(since, after): (Instant, Option<Duration>)| {
             after.is_some_and(|d| since.elapsed() >= d)
         };
-        let [inactivity, keepalive] = self.timers();
+        let [inactivity, keepalive, login] = self.timers();
         if elapsed(inactivity) {
             return Err(Error::InactivityTimeout);
         }
+        if !authenticated && elapsed(login) {
+            return Err(Error::ConnectionTimeout);
+        }
+        if authenticated {
+            self.login_grace_time = None;
+        }
         if !elapsed(keepalive) {
+            return Ok(false);
+        }
+        self.last_keepalive = Instant::now();
+        if !authenticated {
             return Ok(false);
         }
         if self.unanswered >= self.keepalive_max {
             return Err(Error::KeepaliveTimeout);
         }
         self.unanswered = self.unanswered.saturating_add(1);
-        self.last_keepalive = Instant::now();
         Ok(true)
     }
 }

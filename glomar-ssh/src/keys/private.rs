@@ -4,7 +4,7 @@ use std::sync::Arc;
 use glomar::encoding::{AsBigEndian as _, AsDer as _};
 use glomar::rand::SystemRandom;
 use glomar::rsa::{KeyPair as RsaKeyPair, KeySize};
-use glomar::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _};
+use glomar::signature::{self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair as _};
 use zeroize::Zeroizing;
 
 use super::encryption::{self, Cipher, Kdf};
@@ -22,6 +22,10 @@ enum Secret {
     Ed25519 {
         pair: Ed25519KeyPair,
         seed: Zeroizing<[u8; 32]>,
+    },
+    Ed448 {
+        pair: Ed448KeyPair,
+        seed: Zeroizing<[u8; 57]>,
     },
     Ecdsa {
         pair: EcdsaKeyPair,
@@ -71,6 +75,11 @@ impl PrivateKey {
                 let mut seed = Zeroizing::new([0u8; 32]);
                 glomar::rand::fill(seed.as_mut_slice()).map_err(rng_failed)?;
                 Self::ed25519(seed)
+            }
+            Algorithm::Ed448 => {
+                let mut seed = Zeroizing::new([0u8; 57]);
+                glomar::rand::fill(seed.as_mut_slice()).map_err(rng_failed)?;
+                Self::ed448(seed)
             }
             Algorithm::Ecdsa { curve } => {
                 let pair = EcdsaKeyPair::generate(ecdsa_signing(curve)).map_err(rng_failed)?;
@@ -133,6 +142,20 @@ impl PrivateKey {
         })
     }
 
+    fn ed448(seed: Zeroizing<[u8; 57]>) -> Result<Self, Error> {
+        let pair =
+            Ed448KeyPair::from_seed_unchecked(seed.as_slice()).map_err(|_| Error::KeyIsCorrupt)?;
+        let public = pair
+            .public_key()
+            .as_ref()
+            .try_into()
+            .map_err(|_| Error::KeyIsCorrupt)?;
+        Ok(Self {
+            public: PublicKey::new(KeyData::Ed448(public), String::new()),
+            secret: Arc::new(Secret::Ed448 { pair, seed }),
+        })
+    }
+
     fn ecdsa_pair(curve: EcdsaCurve, pair: EcdsaKeyPair) -> Result<Self, Error> {
         let scalar = pair
             .private_key()
@@ -161,8 +184,8 @@ impl PrivateKey {
     /// ones.
     pub fn from_openssh(pem: impl AsRef<[u8]>) -> Result<Self, Error> {
         let text = core::str::from_utf8(pem.as_ref()).map_err(|_| Error::CouldNotReadKey)?;
-        match pem::decode(text)? {
-            (OPENSSH_LABEL, der) => Self::from_openssh_binary(&der, None),
+        match pem::decode(text, None)? {
+            (OPENSSH_LABEL, der, _) => Self::from_openssh_binary(&der, None),
             _ => Err(Error::CouldNotReadKey),
         }
     }
@@ -181,6 +204,12 @@ impl PrivateKey {
             let mut stored = Zeroizing::new([0u8; 32]);
             stored.copy_from_slice(seed.as_ref().get(..32).ok_or(Error::KeyIsCorrupt)?);
             return Self::ed25519(stored);
+        }
+        if let Ok(pair) = Ed448KeyPair::from_pkcs8_maybe_unchecked(der) {
+            let seed = pair.seed_bytes().map_err(|_| Error::KeyIsCorrupt)?;
+            let mut stored = Zeroizing::new([0u8; 57]);
+            stored.copy_from_slice(seed.as_ref().get(..57).ok_or(Error::KeyIsCorrupt)?);
+            return Self::ed448(stored);
         }
         for curve in [
             EcdsaCurve::NistP256,
@@ -205,6 +234,7 @@ impl PrivateKey {
         let failed = |_| Error::KeyIsCorrupt;
         let der = match &*self.secret {
             Secret::Ed25519 { pair, .. } => pair.to_pkcs8v1().map_err(failed)?.as_ref().to_vec(),
+            Secret::Ed448 { pair, .. } => pair.to_pkcs8v1().map_err(failed)?.as_ref().to_vec(),
             Secret::Ecdsa { pair, .. } => pair.to_pkcs8v1().map_err(failed)?.as_ref().to_vec(),
             Secret::Rsa { pair, .. } => pair.as_der().map_err(failed)?.as_ref().to_vec(),
         };
@@ -260,25 +290,24 @@ impl PrivateKey {
 
     /// Reads the type and private fields, as in `openssh-key-v1` and the
     /// agent protocol (draft-ietf-sshm-ssh-agent §3.2.2).
-    #[allow(clippy::many_single_char_names, reason = "RFC 8017's names")]
     pub(crate) fn read_private(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let corrupt = |_| Error::KeyIsCorrupt;
         let name = r.string()?;
         match Algorithm::from_bytes(name)? {
             // 1024-bit DSA, which glomar does not sign with.
             Algorithm::Dsa => Err(Error::unsupported(name)),
             Algorithm::Ed25519 => {
-                let public = r.string()?;
-                let pair = r.string()?;
-                let (seed, rest) = pair.split_at_checked(32).ok_or(Error::KeyIsCorrupt)?;
-                if rest != public {
-                    return Err(Error::KeyIsCorrupt);
-                }
-                let mut stored = Zeroizing::new([0u8; 32]);
-                stored.copy_from_slice(seed);
-                let key = Self::ed25519(stored)?;
+                let (seed, public) = read_eddsa(r)?;
+                let key = Self::ed25519(seed)?;
                 match &key.public.key {
                     KeyData::Ed25519(derived) if derived.as_slice() == public => Ok(key),
+                    _ => Err(Error::KeyIsCorrupt),
+                }
+            }
+            Algorithm::Ed448 => {
+                let (seed, public) = read_eddsa(r)?;
+                let key = Self::ed448(seed)?;
+                match &key.public.key {
+                    KeyData::Ed448(derived) if derived.as_slice() == public => Ok(key),
                     _ => Err(Error::KeyIsCorrupt),
                 }
             }
@@ -287,52 +316,80 @@ impl PrivateKey {
                     return Err(Error::KeyIsCorrupt);
                 }
                 let point = r.string()?;
-                let value = r.mpint()?;
-                let size = curve.field_size();
-                let mut scalar = Zeroizing::new(vec![0; size]);
-                let start = size.checked_sub(value.len()).ok_or(Error::KeyIsCorrupt)?;
-                scalar
-                    .get_mut(start..)
-                    .ok_or(Error::KeyIsCorrupt)?
-                    .copy_from_slice(value);
-                let pair = EcdsaKeyPair::from_private_key_and_public_key(
-                    ecdsa_signing(curve),
-                    &scalar,
-                    point,
-                    &SystemRandom::new(),
-                )
-                .map_err(corrupt)?;
-                Ok(Self::ecdsa(curve, pair, scalar))
+                Self::ecdsa_parts(curve, point, r.mpint()?)
             }
-            Algorithm::Rsa { .. } => {
-                let n = r.mpint()?;
-                let e = r.mpint()?;
-                let secret = |v: &[u8]| Zeroizing::new(v.to_vec());
-                let (d, iqmp) = (secret(r.mpint()?), secret(r.mpint()?));
-                let (p, q) = (secret(r.mpint()?), secret(r.mpint()?));
-                let pair = Box::new(RsaKeyPair::from_primes(&p, &q).map_err(corrupt)?);
-                let derived = pair.public();
-                if derived.modulus().big_endian_without_leading_zero() != n
-                    || derived.exponent().big_endian_without_leading_zero() != e
-                {
-                    return Err(Error::KeyIsCorrupt);
-                }
-                let key = KeyData::Rsa {
-                    e: e.to_vec(),
-                    n: n.to_vec(),
-                };
-                Ok(Self {
-                    public: PublicKey::new(key, String::new()),
-                    secret: Arc::new(Secret::Rsa {
-                        pair,
-                        d,
-                        iqmp,
-                        p,
-                        q,
-                    }),
-                })
-            }
+            // n, e, d, iqmp, p, q; arguments evaluate left to right.
+            Algorithm::Rsa { .. } => Self::rsa_parts(
+                r.mpint()?,
+                r.mpint()?,
+                [r.mpint()?, r.mpint()?, r.mpint()?, r.mpint()?],
+            ),
         }
+    }
+
+    /// Reads `PuTTY`'s private blob for `public`: Ed25519's and Ed448's seed
+    /// as a `string`, ECDSA's `mpint` scalar, and RSA's `mpint d, p, q,
+    /// iqmp`.
+    pub(super) fn from_putty(public: &PublicKey, r: &mut Reader<'_>) -> Result<Self, Error> {
+        let key = match &public.key {
+            KeyData::Ed25519(_) => Self::ed25519(seed(r.string()?)?)?,
+            KeyData::Ed448(_) => Self::ed448(seed(r.string()?)?)?,
+            KeyData::Ecdsa { curve, point } => Self::ecdsa_parts(*curve, point, r.mpint()?)?,
+            KeyData::Rsa { e, n } => {
+                let (d, p, q, iqmp) = (r.mpint()?, r.mpint()?, r.mpint()?, r.mpint()?);
+                Self::rsa_parts(n, e, [d, iqmp, p, q])?
+            }
+            KeyData::Dsa { .. } => return Err(Error::unsupported(b"ssh-dss")),
+        };
+        if !key.public.same_key(public) {
+            return Err(Error::KeyIsCorrupt);
+        }
+        Ok(key)
+    }
+
+    fn ecdsa_parts(curve: EcdsaCurve, point: &[u8], value: &[u8]) -> Result<Self, Error> {
+        let size = curve.field_size();
+        let mut scalar = Zeroizing::new(vec![0; size]);
+        let start = size.checked_sub(value.len()).ok_or(Error::KeyIsCorrupt)?;
+        scalar
+            .get_mut(start..)
+            .ok_or(Error::KeyIsCorrupt)?
+            .copy_from_slice(value);
+        let pair = EcdsaKeyPair::from_private_key_and_public_key(
+            ecdsa_signing(curve),
+            &scalar,
+            point,
+            &SystemRandom::new(),
+        )
+        .map_err(|_| Error::KeyIsCorrupt)?;
+        Ok(Self::ecdsa(curve, pair, scalar))
+    }
+
+    #[allow(clippy::many_single_char_names, reason = "RFC 8017's names")]
+    fn rsa_parts(n: &[u8], e: &[u8], [d, iqmp, p, q]: [&[u8]; 4]) -> Result<Self, Error> {
+        let secret = |v: &[u8]| Zeroizing::new(v.to_vec());
+        let (d, iqmp, p, q) = (secret(d), secret(iqmp), secret(p), secret(q));
+        let pair = Box::new(RsaKeyPair::from_primes(&p, &q).map_err(|_| Error::KeyIsCorrupt)?);
+        let derived = pair.public();
+        if derived.modulus().big_endian_without_leading_zero() != n
+            || derived.exponent().big_endian_without_leading_zero() != e
+        {
+            return Err(Error::KeyIsCorrupt);
+        }
+        let key = KeyData::Rsa {
+            e: e.to_vec(),
+            n: n.to_vec(),
+        };
+        Ok(Self {
+            public: PublicKey::new(key, String::new()),
+            secret: Arc::new(Secret::Rsa {
+                pair,
+                d,
+                iqmp,
+                p,
+                q,
+            }),
+        })
     }
 
     /// The key in OpenSSH's format, unencrypted.
@@ -415,6 +472,12 @@ impl PrivateKey {
                 pair.extend_from_slice(public);
                 out.put_string(&*pair);
             }
+            (KeyData::Ed448(public), Secret::Ed448 { seed, .. }) => {
+                out.put_string(public);
+                let mut pair = Zeroizing::new(seed.to_vec());
+                pair.extend_from_slice(public);
+                out.put_string(&*pair);
+            }
             (KeyData::Ecdsa { curve, point }, Secret::Ecdsa { scalar, .. }) => {
                 out.put_string(curve.as_str());
                 out.put_string(point);
@@ -473,6 +536,7 @@ impl PrivateKey {
         let failed = |_| Error::InvalidSignature;
         let (alg, sig) = match &*self.secret {
             Secret::Ed25519 { pair, .. } => (Algorithm::Ed25519, pair.sign(msg).as_ref().to_vec()),
+            Secret::Ed448 { pair, .. } => (Algorithm::Ed448, pair.sign(msg).as_ref().to_vec()),
             Secret::Ecdsa { pair, .. } => {
                 let fixed = pair.sign(&rng, msg).map_err(failed)?;
                 let (r, s) = fixed.as_ref().split_at(fixed.as_ref().len() >> 1);
@@ -497,6 +561,29 @@ impl PrivateKey {
         out.put_string(sig);
         Ok(out)
     }
+}
+
+/// `string A`, `string k || A`: OpenSSH's Ed25519 private key, and Ed448's
+/// in draft-ietf-sshm-ssh-agent §3.2.2.
+fn read_eddsa<'a, const N: usize>(
+    r: &mut Reader<'a>,
+) -> Result<(Zeroizing<[u8; N]>, &'a [u8]), Error> {
+    let public = r.string()?;
+    let pair = r.string()?;
+    let (seed, rest) = pair.split_at_checked(N).ok_or(Error::KeyIsCorrupt)?;
+    if rest != public {
+        return Err(Error::KeyIsCorrupt);
+    }
+    Ok((self::seed(seed)?, public))
+}
+
+fn seed<const N: usize>(bytes: &[u8]) -> Result<Zeroizing<[u8; N]>, Error> {
+    let mut seed = Zeroizing::new([0u8; N]);
+    if bytes.len() != N {
+        return Err(Error::KeyIsCorrupt);
+    }
+    seed.copy_from_slice(bytes);
+    Ok(seed)
 }
 
 fn ecdsa_signing(curve: EcdsaCurve) -> &'static signature::EcdsaSigningAlgorithm {

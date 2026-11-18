@@ -307,6 +307,10 @@ impl ClientAuth {
         let (&number, rest) = payload.split_first().ok_or(Error::Inconsistent)?;
         let mut r = Reader::new(rest);
         let event = match (number, &self.method) {
+            // Only answers to a request.
+            (msg::USERAUTH_SUCCESS | msg::USERAUTH_FAILURE, Method::Idle) => {
+                return Err(Error::Inconsistent);
+            }
             (msg::USERAUTH_SUCCESS, _) => {
                 self.method = Method::Idle;
                 AuthEvent::Done(AuthResult::Success)

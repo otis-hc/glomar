@@ -23,6 +23,7 @@ pqc = []
 
 [dependencies]
 bytes.workspace = true
+bzip2-turbo-rs.workspace = true
 deflate-turbo.workspace = true
 glomar.workspace = true
 # rPGP's API takes rand 0.8's RNGs, whose traits are rand_core 0.6's.

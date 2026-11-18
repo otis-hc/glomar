@@ -154,6 +154,8 @@ a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499  ./blake2/COPYI
 61fc662f01996cd06d713dacf5e133167bd309a1f329442d53f1e21a47b3ede6  ./cfrg-hpke/test-vectors.json
 939f2b077b75c0fba8da45d576242e2670639b8979354e1f4bec58a0a1b88d77  ./concrete-hybrid-kems/draft-irtf-cfrg-concrete-hybrid-kems-03-appendix-a.txt
 c1df29dfde7f009273577f98f2a47a1ab303c5c6e547e2fe2485385cf1c1c1e4  ./concrete-hybrid-kems/NOTICE.md
+98039cc249a34967d904516ea4210539c062bf6248534544e4e7127461618ee1  ./gnupg/ed448-sos.gpg
+a15383cf63fbe78a9c48ae771c8caceacfdc514a1e10395a5881106f82e4c456  ./gnupg/info.txt
 54ef68a779b6cda5b9853ca90355999a17a6157bf2eb8cb79f8c6f1fd1c120d7  ./hpke-pq/CONTRIBUTING.md
 f2d139fc36f558a45f0ec2410e79edea167322fb4623173e493b8d75393f1ebf  ./hpke-pq/LICENSE.md
 35c59f4a0132e5631e50ac039d8ca3a72e99f5e92dfd94d45338d6ae243f613c  ./hpke-pq/test-vectors.json

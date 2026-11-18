@@ -56,7 +56,7 @@ the full example, decryption and verification included.
 | Ciphers and AEAD | AES-128/192/256; OCB, EAX, GCM with AES, GCM with Camellia-128/256; legacy Camellia-192 and Twofish without AEAD; legacy IDEA, Triple DES, CAST5 and Blowfish (CFB only) |
 | Hashes | SHA-224/256/384/512, SHA3-256/512; SHA-1 with collision detection, MD5 and RIPEMD-160, to verify and read old S2Ks only |
 | Passphrases | Argon2 (memory and passes bounded by `Argon2Limits`), iterated and salted S2K; reading PGP 2's MD5-keyed secret keys (v3 included) and conventional encryption |
-| Compression | ZIP, ZLIB |
+| Compression | ZIP, ZLIB, BZip2 |
 
 Version 4 and 6 keys and messages are read and written, with SEIPDv1 and
 SEIPDv2; LibrePGP's version 5 keys and signatures and its OCB Encrypted Data
@@ -78,7 +78,6 @@ Left out on purpose:
   than 65537, such as PGP 2's: their protection unlocks and their
   signatures verify, but glomar's RSA does not take them.
 - Signing with MD5, SHA-1 or RIPEMD-160 (RFC 9580 §9.5).
-- BZip2 compression.
 - Types of other crates (RustCrypto, dalek, num-bigint, `SmallVec`) in the
   API: public keys are raw encodings or `Mpi`s, the `adapter` signers are
   gone, and `SmallVec` parameters are `Vec` or `IntoIterator`.

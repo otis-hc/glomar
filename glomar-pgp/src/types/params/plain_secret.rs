@@ -172,7 +172,32 @@ impl PlainSecretParams {
             let sum = r.array::<2>("secret key checksum")?;
             checksum::simple(sum, &raw)?;
         }
+        params.ensure_matches(public)?;
         Ok(params)
+    }
+
+    /// Refuses material whose public key is not the packet's, against key
+    /// overwriting. RSA, DSA and ElGamal check theirs when loaded or used.
+    fn ensure_matches(&self, public: &PublicParams) -> Result<()> {
+        let derived = match self {
+            Self::RSA(_)
+            | Self::DSA(_)
+            | Self::Elgamal(_)
+            | Self::Unknown { .. }
+            | Self::ECDSA(ecdsa::SecretKey::Unsupported { .. })
+            | Self::ECDH(ecdh::SecretKey::Unsupported { .. })
+            | Self::EdDSALegacy(eddsa_legacy::SecretKey::Unsupported { .. }) => return Ok(()),
+            _ => self.public_params()?,
+        };
+        let matches = match (&derived, public) {
+            // The KDF parameters are the packet's own choice.
+            (PublicParams::ECDH(a), PublicParams::ECDH(b)) => {
+                a.curve() == b.curve() && a.point() == b.point()
+            }
+            (a, b) => a == b,
+        };
+        ensure!(matches, "secret key material does not match the public key");
+        Ok(())
     }
 
     fn parse_material(

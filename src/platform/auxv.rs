@@ -1,8 +1,5 @@
 //! The Linux and Android auxiliary vector (`getauxval(3)`).
 
-/// `AT_HWCAP`: the CPU features the kernel reports.
-#[cfg(target_arch = "aarch64")]
-pub(crate) const HWCAP: usize = 16;
 /// `AT_MINSIGSTKSZ`: the most a signal frame takes, with the vector state
 /// this CPU and kernel save in it (Linux 4.18 on `AArch64`, 5.14 on x86).
 pub(crate) const MINSIGSTKSZ: usize = 51;

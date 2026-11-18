@@ -12,7 +12,7 @@ code_enum! {
         ZIP = 1,
         /// ZLIB (RFC 1950).
         ZLIB = 2,
-        /// BZip2. Recognized, but not supported.
+        /// BZip2.
         BZip2 = 3,
         /// GnuPG's private code point 110.
         Private10 = 110,

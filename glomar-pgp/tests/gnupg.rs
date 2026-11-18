@@ -1,7 +1,7 @@
 //! Interoperability with GnuPG for the legacy algorithms no other sample
 //! covers: DSA, ElGamal, 1024-bit keys, the Brainpool curves, secp256k1,
-//! GnuPG's Ed448 and X448, the 64-bit ciphers, Camellia, Twofish, and MD5
-//! and RIPEMD-160. GnuPG makes the keys, as glomar generates neither DSA
+//! GnuPG's Ed448 and X448, the 64-bit ciphers, Camellia, Twofish, MD5,
+//! RIPEMD-160 and BZip2. GnuPG makes the keys, as glomar generates neither DSA
 //! nor ElGamal keys. Skipped without `/usr/bin/gpg`.
 #![allow(
     clippy::expect_used,
@@ -23,7 +23,7 @@ use glomar_pgp::composed::{
 };
 use glomar_pgp::crypto::hash::HashAlgorithm;
 use glomar_pgp::crypto::sym::SymmetricKeyAlgorithm;
-use glomar_pgp::types::{Password, StringToKey};
+use glomar_pgp::types::{CompressionAlgorithm, Password, StringToKey};
 
 const GPG: &str = "/usr/bin/gpg";
 
@@ -343,6 +343,53 @@ fn legacy_64bit_ciphers_both_ways() {
             false,
         );
     }
+}
+
+/// Signed and encrypted BZip2 both ways, past one 100k block.
+#[test]
+fn bzip2_both_ways() {
+    let Some(gpg) = Gpg::new() else {
+        return;
+    };
+    let uid = "z@example.org";
+    let key = gpg.generate(uid, "ed25519", Some("cv25519"));
+    let public = SignedPublicKey::from(key.clone());
+    let data: Vec<u8> = random_bytes(rand::random_range(1..300_000))
+        .iter()
+        .map(|b| b'a' + (b & 3))
+        .collect();
+    let path = gpg.file("plain", &data);
+    let theirs = gpg.run(&[
+        "--compress-algo",
+        "BZIP2",
+        "-u",
+        uid,
+        "-r",
+        uid,
+        "-s",
+        "-e",
+        "-o",
+        "-",
+        &path,
+    ]);
+    let listed = gpg.run(&["--list-packets", &gpg.file("theirs.gpg", &theirs)]);
+    assert!(String::from_utf8_lossy(&listed).contains("compressed packet: algo=3"));
+    open(&theirs, &key, None, Some(&public), &data);
+
+    let mut builder = MessageBuilder::from_bytes("", data.clone())
+        .seipd_v1(TestRng, SymmetricKeyAlgorithm::AES256);
+    builder
+        .sign(&key.primary_key, Password::empty(), HashAlgorithm::Sha256)
+        .compression(CompressionAlgorithm::BZip2)
+        .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
+        .expect("encrypts");
+    gpg_opens(
+        &gpg,
+        "",
+        &builder.to_vec(TestRng).expect("bzip2"),
+        &data,
+        true,
+    );
 }
 
 /// GnuPG's curves beyond RFC 9580: secp256k1 both ways, and Ed448 and X448
