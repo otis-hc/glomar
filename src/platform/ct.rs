@@ -98,6 +98,44 @@ pub(crate) trait Select: Copy {
     fn select(a: &Self, b: &Self, choice: Choice) -> Self;
 }
 
+/// Constant-time table lookup.
+pub(crate) trait Lookup: Copy {
+    /// `get(&table[index])` for a secret `index < N`, by [`lookup_words`].
+    fn lookup<T, const N: usize>(table: &[T; N], index: u8, get: impl Fn(&T) -> &Self) -> Self;
+}
+
+/// `words(&table[index])`, reading every word. They are gathered across the
+/// entries, two at a time, and stored once: selecting entry by entry stores
+/// the result unchanged until `index`, which deterministic memory encryption
+/// shows (TEE.fail). More than two at a time spill, with the same effect.
+#[inline]
+pub(crate) fn lookup_words<T, const N: usize, const L: usize>(
+    table: &[T; N],
+    index: u8,
+    words: impl Fn(&T) -> &[u64; L],
+) -> [u64; L] {
+    let mut out = [0; L];
+    // Not `enumerate`, whose overflow check survives.
+    let mut slots = out.iter_mut().zip(0..L);
+    while let Some((low, j)) = slots.next() {
+        let (mut a, mut b, mut left) = (0, 0, u64::from(index));
+        for entry in table {
+            let next = left.wrapping_sub(1);
+            // The sign changes only from 0 to -1, at `index`.
+            let mask = 0u64.wrapping_sub(asm::value((left ^ next) >> 63));
+            left = next;
+            let entry = words(entry);
+            a |= entry.get(j).copied().unwrap_or(0) & mask;
+            b |= entry.get(j | 1).copied().unwrap_or(0) & mask;
+        }
+        *low = a;
+        if let Some((high, _)) = slots.next() {
+            *high = b;
+        }
+    }
+    out
+}
+
 /// A secret bit `c` as `k = base + c` for an odd `base` that differs per
 /// use: unlike `c`, or any fixed encoding of it, `k` never repeats, so its
 /// stores show nothing under deterministic memory encryption (TEE.fail).

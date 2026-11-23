@@ -11,6 +11,8 @@ pub(crate) const KEXINIT: u8 = 20;
 pub(crate) const NEWKEYS: u8 = 21;
 pub(crate) const KEX_ECDH_INIT: u8 = 30;
 pub(crate) const KEX_ECDH_REPLY: u8 = 31;
+/// RFC 4250 §4.1.2: 30 to 49 are the key exchange method's own.
+pub(crate) const KEX_METHOD_LAST: u8 = 49;
 
 pub(crate) const USERAUTH_REQUEST: u8 = 50;
 pub(crate) const USERAUTH_FAILURE: u8 = 51;
@@ -44,8 +46,17 @@ pub(crate) const CHANNEL_REQUEST: u8 = 98;
 pub(crate) const CHANNEL_SUCCESS: u8 = 99;
 pub(crate) const CHANNEL_FAILURE: u8 = 100;
 
+/// The connection protocol's messages (RFC 4254 §9): the numbers between
+/// are unassigned.
+pub(crate) const fn is_connection(number: u8) -> bool {
+    matches!(
+        number,
+        GLOBAL_REQUEST..=REQUEST_FAILURE | CHANNEL_OPEN..=CHANNEL_FAILURE
+    )
+}
+
 /// Key exchange messages: allowed while a key exchange runs (RFC 4253
 /// §7.1).
 pub(crate) const fn is_kex(number: u8) -> bool {
-    matches!(number, KEXINIT..=49)
+    matches!(number, KEXINIT..=KEX_METHOD_LAST)
 }

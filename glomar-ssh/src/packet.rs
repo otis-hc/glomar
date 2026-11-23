@@ -4,12 +4,12 @@
 //! (OpenSSH's `PROTOCOL` §1.5) or RFC 4253's MAC-then-encrypt.
 
 use glomar::aead::chacha20_poly1305_openssh as chacha;
-use glomar::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
+use glomar::aead::{Aad, LessSafeKey, Nonce, Tag, UnboundKey};
 use glomar::cipher::{
     DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, UnboundCipherKey,
 };
 use glomar::{hmac, umac};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::cipher::Mode;
 use crate::{Error, cipher, mac};
@@ -17,6 +17,8 @@ use crate::{Error, cipher, mac};
 /// OpenSSH's `PACKET_MAX_SIZE`; RFC 4253 §6.1 requires 35000.
 pub(crate) const MAX_PACKET_LEN: usize = 256 * 1024;
 const MIN_PADDING: usize = 4;
+/// HMAC-SHA-512's.
+const MAX_TAG_LEN: usize = 64;
 
 /// RFC 4344 §3.2: rekey 64-bit block ciphers every `2^16` blocks.
 const SMALL_BLOCK_REKEY_BYTES: usize = 8 << 16;
@@ -107,6 +109,8 @@ pub(crate) struct Unauth {
     /// The counter or the last ciphertext block, in the first `block` bytes.
     iv: [u8; 16],
     mac: Mac,
+    /// A MAC failed and [`Self::discard`] is hiding which length it had.
+    failed: bool,
 }
 
 impl Unauth {
@@ -133,7 +137,21 @@ impl Unauth {
             block,
             iv,
             mac: Mac::new(keys.mac, &keys.mac_key)?,
+            failed: false,
         })
+    }
+
+    /// CVE-2008-5161: an encrypted length or its MAC must fail after as
+    /// many bytes whatever the length was, or CBC leaks plaintext bits.
+    const fn discard(&self, input: &[u8]) -> Result<(), Error> {
+        let discard = MAX_PACKET_LEN
+            .saturating_add(4)
+            .saturating_add(self.mac.len);
+        if input.len() < discard {
+            Ok(())
+        } else {
+            Err(Error::PacketAuth)
+        }
     }
 
     fn context(&self) -> Result<EncryptionContext, Error> {
@@ -315,6 +333,8 @@ impl Sealer {
             return Err(Error::PacketSize(packet_len));
         }
 
+        // All at once: growing later would free a copy of the plaintext.
+        out.reserve(packet_len.saturating_add(4).saturating_add(MAX_TAG_LEN));
         let start = out.len();
         out.extend_from_slice(&crate::wire::len_u32(packet_len).to_be_bytes());
         out.push(u8::try_from(padding).map_err(|_| Error::Inconsistent)?);
@@ -386,6 +406,11 @@ impl Opener {
     /// The packet length, without consuming anything, once enough of
     /// `input` is there to read it.
     fn packet_len(&self, seq: u32, input: &[u8]) -> Result<Option<usize>, Error> {
+        if let Self::Block(b) = self
+            && b.failed
+        {
+            return b.discard(input).map(|()| None);
+        }
         let (len, block, outside): ([u8; 4], usize, bool) = match self {
             Self::Clear | Self::Gcm(_) | Self::ChaCha(_) => {
                 let Some(len) = input.first_chunk::<4>() else {
@@ -420,17 +445,10 @@ impl Opener {
         if valid {
             return Ok(Some(len));
         }
-        // CVE-2008-5161: an encrypted length that fails must fail as a bad
-        // MAC would, after as many bytes, or CBC leaks plaintext bits.
         if let Self::Block(b) = self
             && !b.mac.etm
         {
-            let discard = MAX_PACKET_LEN.saturating_add(4).saturating_add(b.mac.len);
-            return if input.len() < discard {
-                Ok(None)
-            } else {
-                Err(Error::PacketAuth)
-            };
+            return b.discard(input).map(|()| None);
         }
         if len > MAX_PACKET_LEN {
             return Err(Error::PacketSize(len));
@@ -453,43 +471,61 @@ impl Opener {
         let (Some(packet), Some(tag)) = (input.get(..end), input.get(end..total)) else {
             return Ok(None);
         };
-        let mut plain = Zeroizing::new(packet.to_vec());
-        let body: &[u8] = match self {
-            Self::Clear => plain.get_mut(4..).ok_or(Error::Inconsistent)?,
+        let mut plain = packet.to_vec();
+        if let Err(e) = self.decrypt(seq, &mut plain, tag) {
+            plain.zeroize();
+            if let (Self::Block(b), Error::PacketAuth) = (self, &e)
+                && b.cbc
+                && !b.mac.etm
+            {
+                b.failed = true;
+                return b.discard(input).map(|()| None);
+            }
+            return Err(e);
+        }
+        let Some(payload_end) = plain
+            .get(4)
+            .map(|&padding| usize::from(padding))
+            .filter(|&padding| padding >= MIN_PADDING)
+            .and_then(|padding| end.checked_sub(padding))
+            .filter(|&payload_end| payload_end >= 5)
+        else {
+            plain.zeroize();
+            return Err(Error::Inconsistent);
+        };
+        // The payload keeps the packet's buffer, so there is one copy.
+        plain.truncate(payload_end);
+        plain.drain(..5);
+        Ok(Some((total, plain)))
+    }
+
+    /// Authenticates `packet` and decrypts it in place.
+    fn decrypt(&mut self, seq: u32, packet: &mut [u8], tag: &[u8]) -> Result<(), Error> {
+        match self {
+            Self::Clear => {}
             Self::ChaCha(key) => {
                 let tag = tag.try_into().map_err(|_| Error::Inconsistent)?;
-                key.open_in_place(seq, &mut plain, tag)
-                    .map_err(|_| Error::PacketAuth)?
+                key.open_in_place(seq, packet, tag)
+                    .map_err(|_| Error::PacketAuth)?;
             }
             Self::Gcm(gcm) => {
-                plain.extend_from_slice(tag);
+                let tag = Tag::try_from(tag).map_err(|_| Error::Inconsistent)?;
                 let nonce = gcm.next_nonce();
-                let (len, rest) = plain.split_at_mut(4);
-                &*gcm
-                    .key
-                    .open_in_place(nonce, Aad::from(&*len), rest)
-                    .map_err(|_| Error::PacketAuth)?
+                let (len, body) = packet.split_at_mut(4);
+                gcm.key
+                    .open_in_place_separate_tag(nonce, Aad::from(&*len), tag, body, 0..)
+                    .map_err(|_| Error::PacketAuth)?;
             }
             Self::Block(b) if b.mac.etm => {
                 b.mac.verify(seq, packet, tag)?;
-                let body = plain.get_mut(4..).ok_or(Error::Inconsistent)?;
-                b.apply(body)?;
-                body
+                b.apply(packet.get_mut(4..).ok_or(Error::Inconsistent)?)?;
             }
             Self::Block(b) => {
-                b.apply(&mut plain)?;
-                b.mac.verify(seq, &plain, tag)?;
-                plain.get_mut(4..).ok_or(Error::Inconsistent)?
+                b.apply(packet)?;
+                b.mac.verify(seq, packet, tag)?;
             }
-        };
-        let (&padding, rest) = body.split_first().ok_or(Error::Inconsistent)?;
-        let payload_len = rest
-            .len()
-            .checked_sub(usize::from(padding))
-            .filter(|_| usize::from(padding) >= MIN_PADDING)
-            .ok_or(Error::Inconsistent)?;
-        let payload = rest.get(..payload_len).ok_or(Error::Inconsistent)?.to_vec();
-        Ok(Some((total, payload)))
+        }
+        Ok(())
     }
 }
 
@@ -568,18 +604,31 @@ mod tests {
     }
 
     #[test]
-    fn bad_cbc_length_fails_like_bad_mac() {
-        let [_, rx] = keys(cipher::AES_128_CBC, mac::HMAC_SHA256);
-        let opener = Opener::new(&rx).unwrap();
+    fn cbc_failures_hide_the_length() {
+        let [tx, rx] = keys(cipher::AES_128_CBC, mac::HMAC_SHA256);
         let discard = MAX_PACKET_LEN + 4 + 32;
-        let wire = loop {
+
+        let bad_length = loop {
             let wire = random(discard);
-            if opener.packet_len(0, &wire).is_err() {
+            if Opener::new(&rx).unwrap().packet_len(0, &wire).is_err() {
                 break wire;
             }
         };
-        let mut opener = Opener::new(&rx).unwrap();
-        assert!(matches!(opener.open(0, &wire[..discard - 1]), Ok(None)));
-        assert!(matches!(opener.open(0, &wire), Err(Error::PacketAuth)));
+        let mut bad_mac = Vec::new();
+        Sealer::new(&tx)
+            .unwrap()
+            .seal(0, &random(rand::random_range(1..2000)), &mut bad_mac)
+            .unwrap();
+        let last = bad_mac.len() - 1;
+        bad_mac[last] ^= 1;
+        let sealed = bad_mac.len();
+        bad_mac.resize(discard, rand::random());
+
+        for (wire, first) in [(&*bad_length, discard - 1), (&bad_mac, sealed)] {
+            let mut opener = Opener::new(&rx).unwrap();
+            assert!(matches!(opener.open(0, &wire[..first]), Ok(None)));
+            assert!(matches!(opener.open(0, &wire[..discard - 1]), Ok(None)));
+            assert!(matches!(opener.open(0, wire), Err(Error::PacketAuth)));
+        }
     }
 }

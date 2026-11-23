@@ -92,7 +92,7 @@ fn rejects_modified_ciphertexts() {
         }
 
         assert!(p.check_ek(&ek), "{name}");
-        let mut bad = ek.clone();
+        let mut bad = ek;
         *bad.last_mut().unwrap() |= 0x80;
         assert!(!p.check_ek(&bad), "{name}");
     }

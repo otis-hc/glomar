@@ -128,7 +128,7 @@ fn draft_vectors() {
             let sealed = run_on(tier, &key, &nonce, &ad, &mut data, Direction::Encrypt);
             assert_eq!((data.clone(), sealed.to_vec()), (ct.clone(), tag.clone()));
             let expected = run_on(tier, &key, &nonce, &ad, &mut data, Direction::Decrypt);
-            assert_eq!((data, expected.to_vec()), (msg.clone(), tag.clone()));
+            assert_eq!((data, expected.to_vec()), (msg, tag.clone()));
 
             let flip = |v: &[u8]| -> Vec<u8> {
                 let mut v = v.to_vec();

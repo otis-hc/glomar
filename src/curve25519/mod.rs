@@ -1,5 +1,6 @@
-//! Curve25519 (RFC 7748) and edwards25519 (RFC 8032) over fiat-crypto's
-//! verified field and scalar arithmetic.
+//! Curve25519 (RFC 7748) and edwards25519 (RFC 8032): s2n-bignum's proven
+//! scalar multiplications where linked, over fiat-crypto's verified field
+//! and scalar arithmetic otherwise.
 
 pub(crate) mod ed25519;
 pub(crate) mod edwards;
@@ -19,28 +20,12 @@ use field::{Fe, Loose};
 use scalar::Scalar;
 
 /// RFC 7748 §5 X25519 by the Montgomery ladder, without the all-zero output
-/// check: s2n-bignum's where [`CurveTier`] has it, else fiat-crypto's.
+/// check: s2n-bignum's where linked, else fiat-crypto's.
 pub(crate) fn x25519(scalar: &[u8; 32], point: &[u8; 32], _: &Guard) -> [u8; 32] {
-    match CurveTier::get() {
-        #[cfg(all(
-            target_arch = "x86_64",
-            unix,
-            not(target_vendor = "apple"),
-            target_pointer_width = "64",
-            not(kani)
-        ))]
-        CurveTier::S2nAdx(t) => crate::platform::asm::s2n::x25519(t, scalar, point),
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_pointer_width = "64",
-            unix,
-            not(target_vendor = "apple"),
-            not(kani)
-        ))]
-        CurveTier::S2nArm(t) => crate::platform::asm::s2n::x25519(t, scalar, point),
-        CurveTier::FiatCurve(_) => fiat_x25519(scalar, point),
-    }
+    CurveTier::get().s2n().map_or_else(
+        || fiat_x25519(scalar, point),
+        |s2n| s2n.x25519(scalar, point),
+    )
 }
 
 fn fiat_x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
@@ -53,29 +38,12 @@ fn fiat_x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
     u.to_bytes()
 }
 
-/// RFC 7748 X25519 with the base point `u = 9`: s2n-bignum's where
-/// [`CurveTier`] has it, else [`fiat_x25519_base`].
+/// RFC 7748 X25519 with the base point `u = 9`: s2n-bignum's where linked,
+/// else [`fiat_x25519_base`].
 pub(crate) fn x25519_base(scalar: &[u8; 32], _: &Guard) -> [u8; 32] {
-    match CurveTier::get() {
-        #[cfg(all(
-            target_arch = "x86_64",
-            unix,
-            not(target_vendor = "apple"),
-            target_pointer_width = "64",
-            not(kani)
-        ))]
-        CurveTier::S2nAdx(t) => crate::platform::asm::s2n::x25519_base(t, scalar),
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_pointer_width = "64",
-            unix,
-            not(target_vendor = "apple"),
-            not(kani)
-        ))]
-        CurveTier::S2nArm(t) => crate::platform::asm::s2n::x25519_base(t, scalar),
-        CurveTier::FiatCurve(_) => fiat_x25519_base(scalar),
-    }
+    CurveTier::get()
+        .s2n()
+        .map_or_else(|| fiat_x25519_base(scalar), |s2n| s2n.x25519_base(scalar))
 }
 
 /// X25519 with the base point `u = 9`, as `[s]B` on edwards25519,

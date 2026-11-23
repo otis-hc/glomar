@@ -127,6 +127,11 @@ impl ClientAuth {
         request: AuthRequest,
         reply: Reply,
     ) -> Result<(), Error> {
+        // The server ignores requests from here on (RFC 4252 §5.1).
+        if conn.transport.is_authenticated() {
+            drop(reply.send(Err(Error::Inconsistent)));
+            return Ok(());
+        }
         if self.waiter.is_some() || self.queued.is_some() {
             drop(reply.send(Err(Error::Pending)));
             return Ok(());
@@ -174,6 +179,8 @@ impl ClientAuth {
             }
             AuthRequest::Password { user, password } => {
                 header(&mut p, &user, "password");
+                // Up front: growing would leave copies of the password.
+                p.reserve(password.len().saturating_add(5));
                 p.put_bool(false);
                 p.put_string(password.as_bytes());
                 Method::Plain
@@ -226,7 +233,7 @@ impl ClientAuth {
                 Method::Gssapi { user }
             }
         };
-        conn.transport.send(p.to_vec())?;
+        conn.transport.send(core::mem::take(&mut *p))?;
         self.wait(reply);
         Ok(())
     }
@@ -240,6 +247,8 @@ impl ClientAuth {
     ) -> Result<(), Error> {
         let packet = match (&mut self.method, step) {
             (_, AuthStep::Wait) => None,
+            // The server ended the method before hearing this step.
+            (Method::Idle, _) if !self.events.is_empty() => None,
             (Method::Signing(request), AuthStep::Signature(signature)) => {
                 let mut p = core::mem::take(request);
                 p.put_string(signature);
@@ -248,6 +257,10 @@ impl ClientAuth {
             }
             (Method::Keyboard, AuthStep::Responses(responses)) => {
                 let mut p = Zeroizing::new(vec![msg::USERAUTH_INFO_RESPONSE]);
+                let len = responses
+                    .iter()
+                    .fold(4_usize, |n, r| n.saturating_add(r.len()).saturating_add(4));
+                p.reserve(len);
                 p.put_u32(crate::wire::len_u32(responses.len()));
                 for response in &responses {
                     p.put_string(response.as_bytes());
@@ -280,8 +293,8 @@ impl ClientAuth {
                 return Ok(());
             }
         };
-        if let Some(p) = packet {
-            conn.transport.send(p.to_vec())?;
+        if let Some(mut p) = packet {
+            conn.transport.send(core::mem::take(&mut *p))?;
         }
         self.wait(reply);
         Ok(())

@@ -58,17 +58,19 @@ every host key by default. Servers implement `server::Handler` and run with
 | Kind | Algorithms |
 |---|---|
 | Key exchange | `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256`, `sntrup761x25519-sha512`, `curve25519-sha256`, `curve448-sha512`, `ecdh-sha2-nistp256/384/521` |
-| Keys | `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, `rsa-sha2-512`, `rsa-sha2-256` |
+| Keys | `ssh-ed25519`, `ssh-ed448`, `ecdsa-sha2-nistp256/384/521`, `rsa-sha2-512`, `rsa-sha2-256` |
 | Ciphers | `chacha20-poly1305@openssh.com`, `aes256/128-gcm@openssh.com`, `aes256/192/128-ctr` |
 | MACs | `hmac-sha2-512/256-etm@openssh.com`, `hmac-sha2-512/256`, `hmac-sha1(-etm)` |
 | Compression | `none` |
 
 These negotiate only when listed in `Preferred`, for peers that offer nothing
-better (`cipher::ALL_CIPHERS` and `mac::ALL_MAC_ALGORITHMS` have them all):
+better (`kex::ALL_KEX_ALGORITHMS`, `cipher::ALL_CIPHERS` and
+`mac::ALL_MAC_ALGORITHMS` have them all):
 
 | Kind | Algorithms |
 |---|---|
-| Keys | `ssh-dss`, verification only |
+| Key exchange | `mlkem1024-sha384`, `mlkem768-sha256`, `mlkem512-sha256` (ML-KEM alone) |
+| Keys | `ssh-rsa` (SHA-1) and `ssh-dss`, verification only |
 | Ciphers | `AEAD_AES_256/128_GCM`; `aes256/192/128-cbc`; Twofish, 3DES, Blowfish, CAST-128 and IDEA in CTR and CBC; `des-cbc` |
 | MACs | `umac-128/64(-etm)@openssh.com`; `hmac-sha1-96`, `hmac-md5(-96)`, `hmac-ripemd160`, each also `-etm@openssh.com` |
 | Compression | `zlib@openssh.com` and `zlib`, with the `zlib` feature |
@@ -91,8 +93,9 @@ Left out on purpose:
 
 - Signing with SHA-1 (`ssh-rsa`) or DSA (`ssh-dss`). An RSA key with no hash
   signs with `rsa-sha2-256`, where russh falls back to SHA-1. Peers'
-  `ssh-dss` host and user keys verify when `Preferred::key` lists
-  `Algorithm::Dsa`, which the defaults don't; DSA private keys are refused.
+  `ssh-rsa` and `ssh-dss` host and user keys verify when `Preferred::key`
+  lists `Algorithm::Rsa { hash: None }` or `Algorithm::Dsa`, which the
+  defaults don't; DSA private keys are refused.
 - Compression by default: `Preferred::DEFAULT` offers only `none`, where
   russh's accepts zlib from a peer that asks. The feature is `zlib`, not
   `flate2`, and isn't on by default.
@@ -109,21 +112,26 @@ Left out on purpose:
 Not supported:
 
 - Finite-field Diffie-Hellman and group exchange.
-- OpenSSL's legacy PKCS#5 key encryption (its key derivation is MD5),
-  `chacha20-poly1305@openssh.com`-encrypted OpenSSH keys, and PuTTY keys.
+- `chacha20-poly1305@openssh.com`-encrypted OpenSSH keys, PuTTY's version 1
+  keys, and writing `.ppk` or legacy PEM.
 
 Beyond russh: `sntrup761x25519-sha512`, `mlkem768nistp256-sha256`,
-`mlkem1024nistp384-sha384`, `curve448-sha512`, UMAC, RFC 5647's
+`mlkem1024nistp384-sha384`, ML-KEM alone, `curve448-sha512`, `ssh-ed448`,
+`.ppk` and legacy PEM keys, [limits] against hostile peers, UMAC, RFC 5647's
 `AEAD_AES_*_GCM`, the Twofish, Blowfish, CAST-128, IDEA and DES ciphers, the
 truncated, MD5 and RIPEMD-160 MACs, and writing encrypted OpenSSH keys
 (`PrivateKey::to_openssh_encrypted`). Private keys are read in OpenSSH's
 format (encrypted as `ssh-keygen` does), PKCS#8 (plain or PBES2), PKCS#1
-and RFC 5915.
+and RFC 5915 (both also under OpenSSL's legacy encryption, whose key
+derivation is one MD5), and PuTTY's `.ppk` versions 2 and 3.
+
+[limits]: https://docs.rs/glomar-ssh/latest/glomar_ssh/#limits
 
 ## Testing against OpenSSH
 
 `tests/openssh.rs` runs OpenSSH's `ssh` against our server and our client
-against `sshd -i`, over every key exchange, cipher family and host key type,
+against `sshd -i`, over the key exchanges, cipher families and host key
+types both have,
 and the legacy ciphers and MACs OpenSSH still builds (CBC, 3DES, UMAC, the
 truncated and MD5 HMACs).
 With `--features zlib`, every other run is compressed (`zlib@openssh.com`).

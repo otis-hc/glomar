@@ -21,7 +21,7 @@ license = "0BSD OR Apache-2.0"
 authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 
 [workspace.dependencies]
-bytes = "1"
+bytes = "1.9"
 bzip2-turbo-rs = "0.1"
 deflate-turbo = "0.1"
 futures-core = { version = "0.3", default-features = false }

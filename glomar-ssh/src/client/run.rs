@@ -11,10 +11,10 @@ use super::auth::{self, AuthRequest, AuthStep, ClientAuth};
 use super::{Config, DisconnectReason, Handler, Msg, RemoteDisconnectInfo, Session};
 use crate::channels::{ChannelReadHalf, ChannelWriteHalf, Window};
 use crate::io::{Io, Liveness, Wake};
+use crate::keys::PublicKey;
 use crate::keys::agent::AgentSessionBinding;
-use crate::keys::{HashAlg, PublicKey};
 use crate::open::{ChannelOpenHandle, OpenReply};
-use crate::session::{Connection, GlobalReply, Incoming, OpenKind, request_msg};
+use crate::session::{Connection, GlobalReply, Incoming, OpenKind, ignore_closed, request_msg};
 use crate::transport::{Event, Transport};
 use crate::wire::Reader;
 use crate::{Channel, ChannelId, ChannelMsg, Disconnect, Error, hostkeys, msg};
@@ -26,14 +26,13 @@ pub(crate) enum Command {
     Auth(AuthRequest, auth::Reply),
     AuthStep(AuthStep, auth::Reply),
     Open(OpenKind, Reply<Result<Channel<Msg>, Error>>),
-    #[allow(clippy::option_option, reason = "russh's `best_supported_rsa_hash`")]
-    BestRsaHash(Reply<Option<Option<HashAlg>>>),
+    BestRsaHash(Reply<Option<Vec<String>>>),
     Global {
         name: String,
         body: Vec<u8>,
         reply: Option<GlobalReply>,
     },
-    Disconnect(Disconnect, String),
+    Disconnect(Disconnect, String, String),
     Data(ChannelId, Option<u32>, Bytes),
     Rekey,
 }
@@ -71,6 +70,8 @@ struct State<H: Handler> {
     pending_opens: HashMap<ChannelId, PendingOpen>,
     auth: ClientAuth,
     ready: Option<oneshot::Sender<Option<AgentSessionBinding>>>,
+    /// Who waits for the server's `server-sig-algs`.
+    rsa_hash: Vec<Reply<Option<Vec<String>>>>,
     liveness: Liveness,
 }
 
@@ -110,6 +111,7 @@ pub(crate) async fn run<H: Handler, R: AsyncRead + AsyncWrite + Unpin + Send>(
         pending_opens: HashMap::new(),
         auth: ClientAuth::new(),
         ready: Some(ready),
+        rsa_hash: Vec::new(),
         liveness,
     };
     drop(sender);
@@ -118,8 +120,12 @@ pub(crate) async fn run<H: Handler, R: AsyncRead + AsyncWrite + Unpin + Send>(
     let outcome: Result<Option<DisconnectReason<H::Error>>, H::Error> = async {
         loop {
             state.conn().flush_stalled()?;
-            let deadline = state.liveness.deadline();
-            let busy = state.session.conn.transport.is_busy();
+            let deadline = state
+                .liveness
+                .deadline(state.session.conn.transport.deadline());
+            // Once every sender is gone, what's left is bounded, and then the
+            // session ends.
+            let busy = state.session.conn.is_busy() && state.sender.upgrade().is_some();
             let output = state.session.conn.transport.output();
             let wake = io.next(
                 output,
@@ -139,23 +145,21 @@ pub(crate) async fn run<H: Handler, R: AsyncRead + AsyncWrite + Unpin + Send>(
                     }
                 }
                 Wake::Written(n) => state.session.conn.transport.consume_output(n),
-                Wake::Command(Some(Msg(command))) => {
-                    if state.command(command)? {
-                        return Ok(None);
-                    }
-                }
+                Wake::Command(Some(Msg(command))) => state.command(command)?,
                 // Every handle and channel dropped.
                 Wake::Command(None) => {
                     state
-                        .session
-                        .conn
+                        .conn()
                         .transport
-                        .disconnect(Disconnect::ByApplication, "")?;
-                    return Ok(None);
+                        .disconnect(Disconnect::ByApplication, "", "")?;
                 }
                 Wake::Open(reply) => state.conn().open_reply(reply)?,
                 Wake::Drained => state.drained(),
                 Wake::Timer => state.tick()?,
+            }
+            // By a command or in any of the handler's callbacks.
+            if state.session.conn.transport.is_disconnected() {
+                return Ok(None);
             }
         }
     }
@@ -199,8 +203,7 @@ impl<H: Handler> State<H> {
         }
     }
 
-    /// Runs a command; `true` ends the session.
-    fn command(&mut self, command: Command) -> Result<bool, Error> {
+    fn command(&mut self, command: Command) -> Result<(), Error> {
         match command {
             Command::Channel(id, msg) => ignore_closed(self.conn().send_channel_msg(id, msg))?,
             Command::Data(id, ext, data) => ignore_closed(self.conn().data(id, ext, data))?,
@@ -210,40 +213,46 @@ impl<H: Handler> State<H> {
             Command::AuthStep(step, reply) => {
                 self.auth.step(&mut self.session.conn, step, reply)?;
             }
-            Command::Open(kind, reply) => {
-                let (id, read_half, window) = self.conn().open(&kind)?;
-                self.pending_opens.insert(
-                    id,
-                    PendingOpen {
+            Command::Open(kind, reply) => match self.conn().open(&kind) {
+                Ok((id, read_half, window)) => {
+                    let open = PendingOpen {
                         read_half,
                         window,
                         reply,
-                    },
-                );
-            }
+                    };
+                    self.pending_opens.insert(id, open);
+                }
+                // Too many channels: that's the caller's, not the session's.
+                Err(e @ Error::ChannelOpenFailure(_)) => drop(reply.send(Err(e))),
+                Err(e) => return Err(e),
+            },
             Command::BestRsaHash(reply) => {
-                let best = self.conn().transport.server_sig_algs().map(|algs| {
-                    let has = |name: &str| algs.iter().any(|a| a == name);
-                    if has("rsa-sha2-512") {
-                        Some(HashAlg::Sha512)
-                    } else if has("rsa-sha2-256") {
-                        Some(HashAlg::Sha256)
-                    } else {
-                        None
-                    }
-                });
-                let _ = reply.send(best);
+                self.rsa_hash.push(reply);
+                self.answer_rsa_hash();
             }
             Command::Global { name, body, reply } => {
                 self.conn().global_request(&name, &body, reply)?;
             }
-            Command::Disconnect(reason, description) => {
-                self.conn().transport.disconnect(reason, &description)?;
-                return Ok(true);
+            Command::Disconnect(reason, description, language) => {
+                self.conn()
+                    .transport
+                    .disconnect(reason, &description, &language)?;
             }
             Command::Rekey => self.conn().transport.rekey()?,
         }
-        Ok(false)
+        Ok(())
+    }
+
+    /// Answers those waiting, unless `server-sig-algs` may still come.
+    fn answer_rsa_hash(&mut self) {
+        let transport = &self.session.conn.transport;
+        let algs = transport.server_sig_algs();
+        if algs.is_none() && transport.may_get_ext_info() {
+            return;
+        }
+        for reply in self.rsa_hash.drain(..) {
+            drop(reply.send(algs.map(<[String]>::to_vec)));
+        }
     }
 
     /// Handles everything the transport has; `Some` ends the session.
@@ -265,18 +274,20 @@ impl<H: Handler> State<H> {
                 Event::Disconnect {
                     reason,
                     description,
+                    language,
                 } => {
                     let info = RemoteDisconnectInfo {
                         reason_code: Disconnect::try_from(reason)
                             .unwrap_or(Disconnect::ByApplication),
                         message: description,
-                        lang_tag: String::new(),
+                        lang_tag: language,
                     };
                     return Ok(Some(DisconnectReason::ReceivedDisconnect(info)));
                 }
                 Event::Message(payload) => self.message(&payload).await?,
             }
         }
+        self.answer_rsa_hash();
         Ok(None)
     }
 
@@ -290,6 +301,9 @@ impl<H: Handler> State<H> {
                 }
                 self.auth.service_accept(&mut self.session.conn)?;
             }
+            // RFC 4252 §5.4: only before authentication. Later it could
+            // pass for a local prompt.
+            msg::USERAUTH_BANNER if self.session.conn.transport.is_authenticated() => {}
             msg::USERAUTH_BANNER => {
                 let banner = String::from_utf8_lossy(r.string()?).into_owned();
                 self.handler.auth_banner(&banner, &mut self.session).await?;
@@ -297,15 +311,15 @@ impl<H: Handler> State<H> {
             msg::USERAUTH_FAILURE..=msg::USERAUTH_SUCCESS | 60..=79 => {
                 self.auth.message(&self.session.conn, payload)?;
             }
-            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE
-                if self.session.conn.transport.is_authenticated() =>
-            {
+            n if msg::is_connection(n) => {
+                // RFC 4252 §5: the connection protocol starts after
+                // authentication.
+                if !self.session.conn.transport.is_authenticated() {
+                    return Err(Error::Inconsistent.into());
+                }
                 let incoming = self.session.conn.incoming(payload)?;
                 self.incoming(incoming).await?;
             }
-            // RFC 4252 §5: the connection protocol starts after
-            // authentication.
-            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE => return Err(Error::Inconsistent.into()),
             _ => self.session.conn.transport.unimplemented()?,
         }
         Ok(())
@@ -486,13 +500,37 @@ impl<H: Handler> State<H> {
                     self.handler
                         .openssh_ext_host_keys_announced(keys, &mut self.session)
                         .await?;
-                } else if want_reply {
+                }
+                if want_reply {
                     self.session.conn.request_failure()?;
                 }
             }
             Incoming::GlobalSuccess(data) => self.session.conn.global_reply(Some(&data)),
             Incoming::GlobalFailure => self.session.conn.global_reply(None),
             _ => {}
+        }
+        Ok(())
+    }
+
+    async fn open_confirmed(
+        &mut self,
+        id: ChannelId,
+        max_packet: u32,
+        window: u32,
+    ) -> Result<(), H::Error> {
+        let abandoned = match self.pending_opens.remove(&id) {
+            Some(open) => {
+                let channel = self.channel(id, open.read_half, open.window, max_packet)?;
+                open.reply.send(Ok(channel)).is_err()
+            }
+            None => false,
+        };
+        self.handler
+            .channel_open_confirmation(id, max_packet, window, &mut self.session)
+            .await?;
+        // The caller stopped waiting: nobody else would close it.
+        if abandoned {
+            ignore_closed(self.session.conn.close(id))?;
         }
         Ok(())
     }
@@ -515,13 +553,7 @@ impl<H: Handler> State<H> {
                 max_packet,
                 window,
             } => {
-                if let Some(open) = self.pending_opens.remove(&id) {
-                    let channel = self.channel(id, open.read_half, open.window, max_packet)?;
-                    drop(open.reply.send(Ok(channel)));
-                }
-                self.handler
-                    .channel_open_confirmation(id, max_packet, window, &mut self.session)
-                    .await?;
+                self.open_confirmed(id, max_packet, window).await?;
             }
             Incoming::OpenFailure {
                 id,
@@ -546,13 +578,17 @@ impl<H: Handler> State<H> {
                     .deliver(id, ChannelMsg::WindowAdjusted { new_size })?;
             }
             Incoming::Data { id, data } => {
+                session.conn.answering = Some(id);
                 self.handler.data(id, &data, session).await?;
+                session.conn.answering = None;
                 self.session.conn.deliver(id, ChannelMsg::Data { data })?;
                 let target = self.handler.adjust_window(id, self.config.window_size);
                 self.session.conn.refill(id, target)?;
             }
             Incoming::ExtendedData { id, ext, data } => {
+                session.conn.answering = Some(id);
                 self.handler.extended_data(id, ext, &data, session).await?;
+                session.conn.answering = None;
                 self.session
                     .conn
                     .deliver(id, ChannelMsg::ExtendedData { data, ext })?;
@@ -589,14 +625,5 @@ impl<H: Handler> State<H> {
             }
         }
         Ok(())
-    }
-}
-
-/// Channel operations on a channel that's gone are dropped: the channel
-/// may close while a message to it is in flight.
-fn ignore_closed<T>(result: Result<T, Error>) -> Result<(), Error> {
-    match result {
-        Ok(_) | Err(Error::WrongChannel) => Ok(()),
-        Err(e) => Err(e),
     }
 }

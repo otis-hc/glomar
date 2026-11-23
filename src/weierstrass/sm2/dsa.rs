@@ -11,7 +11,7 @@ use crate::field::{Field, Scalar as _};
 use crate::platform::ct::Choice;
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
-use crate::weierstrass::ecdsa::{candidate, nonce_drbg};
+use crate::weierstrass::ecdsa::{candidate, field_to_scalar, nonce_drbg};
 use crate::weierstrass::point::Point;
 use crate::weierstrass::{Affine, Curve};
 
@@ -88,7 +88,7 @@ pub(crate) fn sign(
         let (mut k, in_range) = candidate::<Sm2>(&mut drbg);
         if in_range.declassify() {
             let (point, _) = Sm2::mul_base(&k);
-            let r = e.add(&x_mod_n(&point.x));
+            let r = e.add(&field_to_scalar::<Sm2>(&point.x));
             let rejected = r.is_zero().bit() | r.add(&k).is_zero().bit();
             let s = inverse.mul(&k.sub(&r.mul(&da)));
             if !Choice::from_bit(rejected | s.is_zero().bit()).declassify() {
@@ -122,16 +122,7 @@ pub(crate) fn verify(q: &Affine<Sm2>, e: &digest::Digest, r: &[u8], s: &[u8]) ->
     if t.is_zero().declassify() {
         return false;
     }
-    let (point, identity) =
-        Point::vartime_mul_double_base(&s, &t, &Point::from_affine(q)).to_affine();
+    let (point, identity) = Point::vartime_mul_double_base(&s, &t, q).to_affine();
     let e = Scalar::reduce_be(e.as_ref());
-    !identity.declassify() && e.add(&x_mod_n(&point.x)).vartime_eq(&r)
-}
-
-/// `x mod n` for a coordinate `x < p < 2n`.
-fn x_mod_n(x: &<Sm2 as Curve>::Fe) -> Scalar {
-    let mut bytes = x.to_be();
-    let v = Scalar::reduce_be(bytes.get(..32).unwrap_or_default());
-    bytes.zeroize();
-    v
+    !identity.declassify() && e.add(&field_to_scalar::<Sm2>(&point.x)).vartime_eq(&r)
 }

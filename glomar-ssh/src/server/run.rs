@@ -6,13 +6,14 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
+use zeroize::Zeroize as _;
 
 use super::{Config, Handle, Handler, Msg, Session};
 use crate::channels::{ChannelReadHalf, ChannelWriteHalf, Window};
 use crate::io::{Io, Liveness, Wake};
 use crate::keys::Algorithm;
 use crate::open::{ChannelOpenHandle, OpenReply};
-use crate::session::{Connection, GlobalReply, Incoming, OpenKind, request_msg};
+use crate::session::{Connection, GlobalReply, Incoming, OpenKind, ignore_closed, request_msg};
 use crate::transport::{Event, Transport};
 use crate::wire::{Reader, Writer as _};
 use crate::{Channel, ChannelId, ChannelMsg, ChannelOpenFailure, Disconnect, Error, hostkeys, msg};
@@ -27,7 +28,7 @@ pub(crate) enum Command {
         body: Vec<u8>,
         reply: GlobalReply,
     },
-    Disconnect(Disconnect, String),
+    Disconnect(Disconnect, String, String),
 }
 
 impl core::fmt::Debug for Command {
@@ -59,8 +60,10 @@ pub(super) struct State<H: Handler> {
     pub(super) authenticated: bool,
     pub(super) banner_sent: bool,
     pub(super) failures: usize,
-    /// The `USERAUTH_REQUEST`s so far.
+    /// The `USERAUTH_REQUEST`s and `USERAUTH_INFO_RESPONSE`s so far.
     pub(super) requests: usize,
+    /// Who a method partially succeeded for; they can't change after.
+    pub(super) partial_user: Option<String>,
     /// The keyboard-interactive exchange in progress: its user, submethods
     /// and number of prompts.
     pub(super) keyboard: Option<(String, String, usize)>,
@@ -119,6 +122,7 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
         banner_sent: false,
         failures: 0,
         requests: 0,
+        partial_user: None,
         keyboard: None,
         kex_key: None,
         liveness,
@@ -128,8 +132,10 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
     let outcome: Result<(), H::Error> = async {
         loop {
             state.conn().flush_stalled()?;
-            let deadline = state.liveness.deadline();
-            let busy = state.session.conn.transport.is_busy();
+            let deadline = state
+                .liveness
+                .deadline(state.session.conn.transport.deadline());
+            let busy = state.session.conn.is_busy();
             let output = state.session.conn.transport.output();
             let wake = io.next(
                 output,
@@ -139,32 +145,23 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
                 &mut open_rx,
                 &mut drained,
             );
-            let flow = match wake.await.map_err(Error::from)? {
-                Wake::Read(0) | Wake::Command(None) => Flow::Stop,
+            match wake.await.map_err(Error::from)? {
+                Wake::Read(0) | Wake::Command(None) => return Ok(()),
                 Wake::Read(n) => {
                     state.liveness.received();
                     state.session.conn.transport.feed(io.input(n));
-                    state.process().await?
+                    if matches!(state.process().await?, Flow::Stop) {
+                        return Ok(());
+                    }
                 }
-                Wake::Written(n) => {
-                    state.session.conn.transport.consume_output(n);
-                    Flow::Continue
-                }
+                Wake::Written(n) => state.session.conn.transport.consume_output(n),
                 Wake::Command(Some(Msg(command))) => state.command(command)?,
-                Wake::Open(reply) => {
-                    state.conn().open_reply(reply)?;
-                    Flow::Continue
-                }
-                Wake::Drained => {
-                    state.drained();
-                    Flow::Continue
-                }
-                Wake::Timer => {
-                    state.tick()?;
-                    Flow::Continue
-                }
-            };
-            if matches!(flow, Flow::Stop) {
+                Wake::Open(reply) => state.conn().open_reply(reply)?,
+                Wake::Drained => state.drained(),
+                Wake::Timer => state.tick()?,
+            }
+            // By a command or in any of the handler's callbacks.
+            if state.session.conn.transport.is_disconnected() {
                 return Ok(());
             }
         }
@@ -200,34 +197,40 @@ impl<H: Handler + Send> State<H> {
         }
     }
 
-    fn command(&mut self, command: Command) -> Result<Flow, Error> {
+    fn command(&mut self, command: Command) -> Result<(), Error> {
         let result = match command {
             Command::Channel(id, msg) => self.conn().send_channel_msg(id, msg),
             Command::Data(id, ext, data) => self.conn().data(id, ext, data),
             Command::Reply(id, true) => self.conn().channel_success(id),
             Command::Reply(id, false) => self.conn().channel_failure(id),
-            Command::Open(kind, reply) => {
-                let (id, read_half, window) = self.conn().open(&kind)?;
-                self.pending_opens.insert(
-                    id,
-                    PendingOpen {
+            Command::Open(kind, reply) => match self.conn().open(&kind) {
+                Ok((id, read_half, window)) => {
+                    let open = PendingOpen {
                         read_half,
                         window,
                         reply,
-                    },
-                );
-                Ok(())
-            }
+                    };
+                    self.pending_opens.insert(id, open);
+                    Ok(())
+                }
+                // Too many channels: that's the caller's, not the session's.
+                Err(e @ Error::ChannelOpenFailure(_)) => {
+                    drop(reply.send(Err(e)));
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
             Command::Global { name, body, reply } => {
                 self.conn().global_request(name, &body, Some(reply))
             }
-            Command::Disconnect(reason, description) => {
-                self.conn().transport.disconnect(reason, &description)?;
-                return Ok(Flow::Stop);
+            Command::Disconnect(reason, description, language) => {
+                self.conn()
+                    .transport
+                    .disconnect(reason, &description, &language)
             }
         };
         match result {
-            Ok(()) | Err(Error::WrongChannel) => Ok(Flow::Continue),
+            Ok(()) | Err(Error::WrongChannel) => Ok(()),
             Err(e) => Err(e),
         }
     }
@@ -238,8 +241,14 @@ impl<H: Handler + Send> State<H> {
                 Event::HostKey(_) => return Err(Error::Inconsistent.into()),
                 Event::KexDone(names) => self.kex_key = Some(names.key),
                 Event::Disconnect { .. } => return Ok(Flow::Stop),
-                Event::Message(payload) => {
-                    if matches!(self.message(&payload).await?, Flow::Stop) {
+                Event::Message(mut payload) => {
+                    // Until authentication it may hold a password.
+                    let secret = !self.authenticated;
+                    let flow = self.message(&payload).await;
+                    if secret {
+                        payload.zeroize();
+                    }
+                    if matches!(flow?, Flow::Stop) {
                         return Ok(Flow::Stop);
                     }
                 }
@@ -256,7 +265,7 @@ impl<H: Handler + Send> State<H> {
                 if r.string()? != b"ssh-userauth" || self.service_accepted {
                     self.conn()
                         .transport
-                        .disconnect(Disconnect::ServiceNotAvailable, "")?;
+                        .disconnect(Disconnect::ServiceNotAvailable, "", "")?;
                     return Ok(Flow::Stop);
                 }
                 self.service_accepted = true;
@@ -273,12 +282,12 @@ impl<H: Handler + Send> State<H> {
             msg::USERAUTH_INFO_RESPONSE if !self.authenticated => {
                 return self.info_response(payload).await;
             }
-            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE if self.authenticated => {
+            n if msg::is_connection(n) => {
+                if !self.authenticated {
+                    return Err(Error::NotAuthenticated.into());
+                }
                 let incoming = self.session.conn.incoming(payload)?;
                 self.incoming(incoming).await?;
-            }
-            msg::GLOBAL_REQUEST..=msg::CHANNEL_FAILURE => {
-                return Err(Error::NotAuthenticated.into());
             }
             _ => self.conn().transport.unimplemented()?,
         }
@@ -377,6 +386,29 @@ impl<H: Handler + Send> State<H> {
         Ok(())
     }
 
+    async fn open_confirmed(
+        &mut self,
+        id: ChannelId,
+        max_packet: u32,
+        window: u32,
+    ) -> Result<(), H::Error> {
+        let abandoned = match self.pending_opens.remove(&id) {
+            Some(open) => {
+                let channel = self.channel(id, open.read_half, open.window, max_packet)?;
+                open.reply.send(Ok(channel)).is_err()
+            }
+            None => false,
+        };
+        self.handler
+            .channel_open_confirmation(id, max_packet, window, &mut self.session)
+            .await?;
+        // The caller stopped waiting: nobody else would close it.
+        if abandoned {
+            ignore_closed(self.session.conn.close(id))?;
+        }
+        Ok(())
+    }
+
     async fn incoming(&mut self, incoming: Incoming) -> Result<(), H::Error> {
         let window_size = self.session.config.window_size;
         match incoming {
@@ -395,13 +427,7 @@ impl<H: Handler + Send> State<H> {
                 max_packet,
                 window,
             } => {
-                if let Some(open) = self.pending_opens.remove(&id) {
-                    let channel = self.channel(id, open.read_half, open.window, max_packet)?;
-                    drop(open.reply.send(Ok(channel)));
-                }
-                self.handler
-                    .channel_open_confirmation(id, max_packet, window, &mut self.session)
-                    .await?;
+                self.open_confirmed(id, max_packet, window).await?;
             }
             Incoming::OpenFailure { id, reason, .. } => {
                 if let Some(open) = self.pending_opens.remove(&id) {
@@ -417,15 +443,19 @@ impl<H: Handler + Send> State<H> {
                     .deliver(id, ChannelMsg::WindowAdjusted { new_size })?;
             }
             Incoming::Data { id, data } => {
+                self.session.conn.answering = Some(id);
                 self.handler.data(id, &data, &mut self.session).await?;
+                self.session.conn.answering = None;
                 self.session.conn.deliver(id, ChannelMsg::Data { data })?;
                 let target = self.handler.adjust_window(id, window_size);
                 self.session.conn.refill(id, target)?;
             }
             Incoming::ExtendedData { id, ext, data } => {
+                self.session.conn.answering = Some(id);
                 self.handler
                     .extended_data(id, ext, &data, &mut self.session)
                     .await?;
+                self.session.conn.answering = None;
                 self.session
                     .conn
                     .deliver(id, ChannelMsg::ExtendedData { data, ext })?;

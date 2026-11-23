@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{AgentIdentity, AgentSessionBinding, Constraint, MAX_FRAME_LEN, msg};
 use crate::keys::certificate::SUFFIX;
@@ -132,7 +132,8 @@ fn sign_flags(algorithm: Algorithm, hash_alg: Option<HashAlg>) -> (u32, Algorith
     }
 }
 
-fn put_constraints(out: &mut Vec<u8>, constraints: &[Constraint]) {
+fn encode_constraints(constraints: &[Constraint]) -> Vec<u8> {
+    let mut out = Vec::new();
     for constraint in constraints {
         match constraint {
             Constraint::KeyLifetime { seconds } => {
@@ -147,12 +148,20 @@ fn put_constraints(out: &mut Vec<u8>, constraints: &[Constraint]) {
             }
         }
     }
+    out
 }
 
 impl<S: AgentStream + Unpin> AgentClient<S> {
     /// Starts a request of type `number`.
     fn begin(&mut self, number: u8) {
-        self.buf.clear();
+        self.begin_secret(number, 0);
+    }
+
+    /// [`Self::begin`] for a request of at most `len` bytes after its type:
+    /// secrets in it mustn't be left behind by the buffer growing.
+    fn begin_secret(&mut self, number: u8, len: usize) {
+        self.buf.zeroize();
+        self.buf.reserve(len.saturating_add(5));
         self.buf.extend_from_slice(&[0; 4]);
         self.buf.push(number);
     }
@@ -173,7 +182,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
         if len == 0 || len > MAX_FRAME_LEN {
             return Err(Error::AgentProtocolError);
         }
-        self.buf.clear();
+        self.buf.zeroize();
         self.buf.resize(len, 0);
         self.stream.read_exact(&mut self.buf).await?;
         Ok(())
@@ -225,14 +234,16 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
         key: &PrivateKey,
         constraints: &[Constraint],
     ) -> Result<(), Error> {
-        self.begin(if constraints.is_empty() {
+        let number = if constraints.is_empty() {
             msg::ADD_IDENTITY
         } else {
             msg::ADD_ID_CONSTRAINED
-        });
+        };
+        let constraints = encode_constraints(constraints);
+        self.begin_secret(number, key.private_len().saturating_add(constraints.len()));
         key.put_private(&mut self.buf)?;
         self.buf.put_string(key.comment());
-        put_constraints(&mut self.buf, constraints);
+        self.buf.put_bytes(&constraints);
         self.expect_success().await
     }
 
@@ -247,14 +258,17 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
         pin: &[u8],
         constraints: &[Constraint],
     ) -> Result<(), Error> {
-        self.begin(if constraints.is_empty() {
+        let number = if constraints.is_empty() {
             msg::ADD_SMARTCARD_KEY
         } else {
             msg::ADD_SMARTCARD_KEY_CONSTRAINED
-        });
+        };
+        let constraints = encode_constraints(constraints);
+        let len = [id.len(), pin.len(), constraints.len(), 8].iter().sum();
+        self.begin_secret(number, len);
         self.buf.put_string(id);
         self.buf.put_string(pin);
-        put_constraints(&mut self.buf, constraints);
+        self.buf.put_bytes(&constraints);
         self.expect_success().await
     }
 
@@ -265,7 +279,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
     ///
     /// [`Error::AgentFailure`] if refused, or [`Error::IO`].
     pub async fn lock(&mut self, passphrase: &[u8]) -> Result<(), Error> {
-        self.begin(msg::LOCK);
+        self.begin_secret(msg::LOCK, passphrase.len().saturating_add(4));
         self.buf.put_string(passphrase);
         self.expect_success().await
     }
@@ -276,7 +290,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
     ///
     /// [`Error::AgentFailure`] for a wrong passphrase, or [`Error::IO`].
     pub async fn unlock(&mut self, passphrase: &[u8]) -> Result<(), Error> {
-        self.begin(msg::UNLOCK);
+        self.begin_secret(msg::UNLOCK, passphrase.len().saturating_add(4));
         self.buf.put_string(passphrase);
         self.expect_success().await
     }
@@ -426,7 +440,8 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
     ///
     /// [`Error::AgentFailure`] if refused, or [`Error::IO`].
     pub async fn remove_smartcard_key(&mut self, id: &str, pin: &[u8]) -> Result<(), Error> {
-        self.begin(msg::REMOVE_SMARTCARD_KEY);
+        let len = [id.len(), pin.len(), 8].iter().sum();
+        self.begin_secret(msg::REMOVE_SMARTCARD_KEY, len);
         self.buf.put_string(id);
         self.buf.put_string(pin);
         self.expect_success().await

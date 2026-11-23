@@ -1,7 +1,8 @@
 //! NIST P-521 (SP 800-186 §3.2.1.5), also SEC 2's secp521r1.
 
-use super::{Affine, CoefficientA, Comb, Curve};
+use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, s2n};
 use crate::field::{hex, montgomery};
+use crate::platform::cpu::CurveTier;
 
 mod fe {
     use crate::fiat::p521::{
@@ -11,7 +12,7 @@ mod fe {
         fiat_p521_tight_field_element as Tight, fiat_p521_to_bytes,
     };
     use crate::field::{Field, reversed};
-    use crate::platform::ct::{Choice, Select, bytes_equal};
+    use crate::platform::ct::{Choice, Lookup, Select, bytes_equal, lookup_words};
     use crate::platform::zeroize::{Zeroize, overwrite};
 
     /// GF(2^521 - 1) on fiat's unsaturated arithmetic. Every `Fe` is
@@ -150,6 +151,12 @@ mod fe {
         }
     }
 
+    impl Lookup for Fe {
+        fn lookup<T, const N: usize>(table: &[T; N], index: u8, get: impl Fn(&T) -> &Self) -> Self {
+            Self(Tight(lookup_words(table, index, |entry| &get(entry).0.0)))
+        }
+    }
+
     impl Zeroize for Fe {
         fn zeroize(&mut self) {
             overwrite(&mut self.0.0, [0; 9]);
@@ -199,5 +206,9 @@ impl Curve for P521 {
     /// `(p + 1) / 4 = 2^519`.
     const SQRT_EXP: &'static [u64] = &[0, 0, 0, 0, 0, 0, 0, 0, 0x80];
 
-    super::s2n::nist_mul!(9, p521_jscalarmul);
+    fn asm_mul() -> Option<impl JacobianMul<Self>> {
+        CurveTier::get()
+            .s2n()
+            .map(|tier| s2n::on_words::<Self, 9>(move |k, p| tier.p521_jscalarmul(k, p)))
+    }
 }

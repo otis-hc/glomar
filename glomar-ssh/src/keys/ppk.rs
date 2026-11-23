@@ -29,6 +29,7 @@ pub(super) fn decode(text: &str, password: Option<&[u8]>) -> Result<PrivateKey, 
     let mut lines = Lines(text.lines());
     let (head, algorithm) = lines
         .next()?
+        .trim_end()
         .split_once(": ")
         .ok_or(Error::CouldNotReadKey)?;
     let v3 = match head.strip_prefix(MAGIC) {
@@ -42,7 +43,8 @@ pub(super) fn decode(text: &str, password: Option<&[u8]>) -> Result<PrivateKey, 
         "aes256-cbc" => true,
         _ => return Err(Error::unsupported(encryption.as_bytes())),
     };
-    let comment = lines.field("Comment")?;
+    // The MAC covers its trailing blanks too.
+    let comment = lines.value("Comment")?;
     let public_blob = lines.blob("Public-Lines")?;
     let argon2 = if v3 && encrypted {
         Some(lines.argon2()?)
@@ -74,7 +76,7 @@ pub(super) fn decode(text: &str, password: Option<&[u8]>) -> Result<PrivateKey, 
         (Zeroizing::new(Vec::new()), &hmac::HMAC_SHA256)
     } else {
         if encrypted {
-            let mut key = Zeroizing::new(Vec::new());
+            let mut key = Zeroizing::new(Vec::with_capacity(2 * digest::SHA1_OUTPUT_LEN));
             for counter in [0u32, 1] {
                 let mut sha1 = digest::Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY);
                 sha1.update(&counter.to_be_bytes());
@@ -90,14 +92,16 @@ pub(super) fn decode(text: &str, password: Option<&[u8]>) -> Result<PrivateKey, 
         (mac_key, &hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY)
     };
 
-    let mut signed = Zeroizing::new(Vec::new());
-    for part in [
+    let parts = [
         algorithm.as_bytes(),
         encryption.as_bytes(),
         comment.as_bytes(),
         &public_blob,
         &private,
-    ] {
+    ];
+    let len = parts.iter().map(|part| part.len().saturating_add(4)).sum();
+    let mut signed = Zeroizing::new(Vec::with_capacity(len));
+    for part in parts {
         signed.put_string(part);
     }
     hmac::verify(&hmac::Key::new(*mac_alg, &mac_key), &signed, &mac).map_err(|_| {
@@ -131,18 +135,21 @@ struct Lines<'a>(core::str::Lines<'a>);
 
 impl<'a> Lines<'a> {
     fn next(&mut self) -> Result<&'a str, Error> {
-        self.0
-            .next()
-            .map(str::trim_end)
-            .ok_or(Error::CouldNotReadKey)
+        self.0.next().ok_or(Error::CouldNotReadKey)
     }
 
-    /// The value of the next line, which must be `name: value`.
+    /// The value of the next line, which must be `name: value`, exactly.
+    fn value(&mut self, name: &str) -> Result<&'a str, Error> {
+        let rest = self.next()?.strip_prefix(name);
+        match rest.and_then(|rest| rest.strip_prefix(':')) {
+            Some("") => Ok(""),
+            Some(rest) => rest.strip_prefix(' ').ok_or(Error::CouldNotReadKey),
+            None => Err(Error::CouldNotReadKey),
+        }
+    }
+
     fn field(&mut self, name: &str) -> Result<&'a str, Error> {
-        self.next()?
-            .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix(": "))
-            .ok_or(Error::CouldNotReadKey)
+        self.value(name).map(str::trim_end)
     }
 
     /// `name: <n>` and the base64 of the next `n` lines.
@@ -151,9 +158,10 @@ impl<'a> Lines<'a> {
             .field(name)?
             .parse()
             .map_err(|_| Error::CouldNotReadKey)?;
-        let mut text = Zeroizing::new(String::new());
+        let len = self.0.clone().take(count).map(str::len).sum();
+        let mut text = Zeroizing::new(String::with_capacity(len));
         for _ in 0..count {
-            text.push_str(self.next()?);
+            text.push_str(self.next()?.trim_end());
         }
         let blob = crate::base64::decode(text.as_bytes()).ok_or(Error::CouldNotReadKey)?;
         Ok(Zeroizing::new(blob))
@@ -263,6 +271,13 @@ Private-MAC: 5b1f6f4cc43eb0060d2c3e181bc0129343adba2b
                 ));
             }
         }
+        // The MAC covers a comment's every space.
+        let spaced = format!(" {:x}  ", rand::random::<u32>());
+        let header = format!("Comment: {spaced}\nComment:\n");
+        let mut lines = Lines(header.lines());
+        assert_eq!(lines.value("Comment").unwrap(), spaced);
+        assert_eq!(lines.value("Comment").unwrap(), "");
+
         // Any change to what the MAC covers.
         let file = FILES[rand::random_range(0..4)];
         let at = file.find("Comment: ").unwrap() + 9 + rand::random_range(0..20);

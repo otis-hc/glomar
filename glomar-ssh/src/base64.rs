@@ -53,7 +53,7 @@ pub(crate) fn encode(data: &[u8]) -> String {
 
 /// Decodes, skipping ASCII whitespace and accepting missing padding.
 pub(crate) fn decode(text: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len().saturating_mul(3) >> 2);
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(text.len().saturating_mul(3) >> 2));
     let (mut acc, mut bits, mut invalid, mut pad) = (0u32, 0u32, 0i16, 0usize);
     for &c in text {
         if c.is_ascii_whitespace() {
@@ -78,7 +78,7 @@ pub(crate) fn decode(text: &[u8]) -> Option<Vec<u8>> {
     // Leftover bits must be zero and the padding canonical.
     let leftover = acc & 1u32.checked_shl(bits).map_or(0, |b| b.wrapping_sub(1));
     let canonical = pad <= 2 && (pad == 0 || usize::try_from(bits >> 1).is_ok_and(|p| p == pad));
-    (invalid >= 0 && leftover == 0 && bits < 6 && canonical).then_some(out)
+    (invalid >= 0 && leftover == 0 && bits < 6 && canonical).then(|| core::mem::take(&mut *out))
 }
 
 #[cfg(test)]

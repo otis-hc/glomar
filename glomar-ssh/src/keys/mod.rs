@@ -64,7 +64,10 @@ pub mod key {
     pub use super::PrivateKeyWithHashAlg;
     use super::{Algorithm, Error, PublicKey};
 
-    /// Every supported key and signature algorithm.
+    /// The key and signature algorithms [`Preferred::DEFAULT`] offers.
+    /// `ssh-rsa` and `ssh-dss`, for verifying only, aren't among them.
+    ///
+    /// [`Preferred::DEFAULT`]: crate::Preferred::DEFAULT
     pub const ALL_KEY_TYPES: &[Algorithm] = crate::negotiation::DEFAULT_KEYS;
 
     /// Decoding of the SSH wire format (RFC 4253 §6.6).
@@ -194,6 +197,31 @@ impl Error {
             key_type_raw: name.to_vec(),
         }
     }
+}
+
+/// An OpenSSH key line's type, base64 and comment.
+fn split_line(line: &str) -> Result<(&str, &str, &str), Error> {
+    let line = line.trim();
+    if line.contains(['\n', '\r']) {
+        return Err(Error::CouldNotReadKey);
+    }
+    let (kind, rest) = line
+        .split_once(char::is_whitespace)
+        .ok_or(Error::CouldNotReadKey)?;
+    let rest = rest.trim_start();
+    let (encoded, comment) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    Ok((kind, encoded, comment.trim_start()))
+}
+
+/// [`split_line`]'s inverse. A line break in the comment would start
+/// another line, in `authorized_keys` another key, so it becomes a space.
+fn join_line(kind: &str, blob: &[u8], comment: &str) -> String {
+    let mut line = format!("{kind} {}", crate::base64::encode(blob));
+    if !comment.is_empty() {
+        line.push(' ');
+        line.push_str(&comment.replace(['\n', '\r'], " "));
+    }
+    line
 }
 
 /// A hash for RSA signatures and key fingerprints.
@@ -656,8 +684,9 @@ pub fn load_secret_key<P: AsRef<Path>>(
 /// for malformed or unsupported keys.
 pub fn decode_secret_key(secret: &str, password: Option<&str>) -> Result<PrivateKey, Error> {
     let password = password.map(str::as_bytes);
-    if secret.trim_start().starts_with(ppk::MAGIC) {
-        return ppk::decode(secret, password);
+    let trimmed = secret.trim_start();
+    if trimmed.starts_with(ppk::MAGIC) {
+        return ppk::decode(trimmed, password);
     }
     let (label, der, encrypted) = pem::decode(secret, password)?;
     let key = match label {

@@ -431,8 +431,9 @@ impl Session {
         description: &str,
         language_tag: &str,
     ) -> Result<(), Error> {
-        let _ = language_tag;
-        self.conn.transport.disconnect(reason, description)
+        self.conn
+            .transport
+            .disconnect(reason, description, language_tag)
     }
 
     /// Whether a channel has data waiting for window.

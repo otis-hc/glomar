@@ -8,7 +8,7 @@ russh client::GexParams::* group exchange
 russh client::Config::gex group exchange
 russh server::Handler::lookup_dh_gex_group group exchange
 
-# Not supported: OpenSSL's legacy PKCS#5 encryption (MD5 key derivation).
+# Left out: russh's PKCS#5 helpers; `decode_secret_key` reads such keys.
 russh keys::Encryption::* PKCS#5 encryption
 russh keys::pkcs5::* PKCS#5 encryption
 russh keys::decode_pkcs5 PKCS#5 encryption

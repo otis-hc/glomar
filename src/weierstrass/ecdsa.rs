@@ -121,7 +121,7 @@ pub(crate) fn verify<C: Curve>(q: &Affine<C>, h: &digest::Digest, r: &[u8], s: &
     };
     let e = hash_to_scalar::<C>(h.as_ref());
     let w = s.invert();
-    let sum = Point::vartime_mul_double_base(&e.mul(&w), &r.mul(&w), &Point::from_affine(q));
+    let sum = Point::vartime_mul_double_base(&e.mul(&w), &r.mul(&w), q);
     // `x mod n = r` almost always means `x = r`, which needs no inversion.
     let r_bytes = r.to_be();
     let r_as_x = C::Fe::from_be(r_bytes.get(..C::Fe::LEN).unwrap_or_default());
@@ -144,7 +144,7 @@ fn hash_to_scalar<C: Curve>(hash: &[u8]) -> C::Scalar {
 }
 
 /// `x mod n` for a coordinate `x < p < 2n`.
-fn field_to_scalar<C: Curve>(x: &C::Fe) -> C::Scalar {
+pub(crate) fn field_to_scalar<C: Curve>(x: &C::Fe) -> C::Scalar {
     let mut bytes = x.to_be();
     let v = C::Scalar::reduce_be(bytes.get(..C::Fe::LEN).unwrap_or_default());
     bytes.zeroize();

@@ -11,23 +11,6 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        unix,
-        not(target_vendor = "apple"),
-        target_pointer_width = "64",
-        not(kani)
-    ),
-    all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_pointer_width = "64",
-        unix,
-        not(target_vendor = "apple"),
-        not(kani)
-    ),
-))]
 pub(crate) mod s2n;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;

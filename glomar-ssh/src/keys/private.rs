@@ -58,7 +58,7 @@ impl fmt::Debug for PrivateKey {
 
 impl PrivateKey {
     /// Generates a key from glomar's system RNG. RSA keys are 4096 bits,
-    /// as `ssh-key` makes them, and take about a second.
+    /// as `ssh-key` makes them, and take about a second, varying severalfold.
     ///
     /// `rng` only keeps `ssh-key`'s call shape: per-key randomness never
     /// comes from the caller, so any other RNG is a compile error.
@@ -367,6 +367,15 @@ impl PrivateKey {
 
     #[allow(clippy::many_single_char_names, reason = "RFC 8017's names")]
     fn rsa_parts(n: &[u8], e: &[u8], [d, iqmp, p, q]: [&[u8]; 4]) -> Result<Self, Error> {
+        if e != [1, 0, 1] {
+            return Err(Error::unsupported(
+                b"ssh-rsa with a public exponent other than 65537",
+            ));
+        }
+        // They're kept as given, and written back within `private_len`.
+        if d.len() > n.len() || iqmp.len() > n.len() {
+            return Err(Error::KeyIsCorrupt);
+        }
         let secret = |v: &[u8]| Zeroizing::new(v.to_vec());
         let (d, iqmp, p, q) = (secret(d), secret(iqmp), secret(p), secret(q));
         let pair = Box::new(RsaKeyPair::from_primes(&p, &q).map_err(|_| Error::KeyIsCorrupt)?);
@@ -426,7 +435,7 @@ impl PrivateKey {
         let rng_failed = |_| Error::CouldNotReadKey;
         let mut check = [0u8; 4];
         glomar::rand::fill(&mut check).map_err(rng_failed)?;
-        let mut private = Zeroizing::new(Vec::new());
+        let mut private = Zeroizing::new(Vec::with_capacity(self.private_len()));
         private.put_bytes(&check);
         private.put_bytes(&check);
         self.put_private(&mut private)?;
@@ -441,7 +450,10 @@ impl PrivateKey {
             pad = pad.wrapping_add(1);
         }
 
-        let mut der = Zeroizing::new(MAGIC.to_vec());
+        let public = self.public.blob();
+        let len = public.len().saturating_add(private.len());
+        let mut der = Zeroizing::new(Vec::with_capacity(len.saturating_add(128)));
+        der.put_bytes(MAGIC);
         if let Some(password) = password {
             let mut salt = [0; encryption::SALT_LEN];
             glomar::rand::fill(&mut salt).map_err(rng_failed)?;
@@ -456,10 +468,23 @@ impl PrivateKey {
             der.put_string("");
         }
         der.put_u32(1);
-        der.put_string(self.public.blob());
+        der.put_string(public);
         der.put_string(&*private);
 
         pem::encode(OPENSSH_LABEL, &der, 70, line_ending)
+    }
+
+    /// At least what [`Self::put_private`], the comment and
+    /// `openssh-key-v1`'s framing take. A buffer of secrets mustn't grow: it
+    /// leaves copies behind.
+    pub(crate) fn private_len(&self) -> usize {
+        // RSA's d, p, q and iqmp are no longer than three moduli.
+        self.public
+            .blob()
+            .len()
+            .saturating_mul(4)
+            .saturating_add(self.comment().len())
+            .saturating_add(256)
     }
 
     /// Writes what [`Self::read_private`] reads.
@@ -468,14 +493,12 @@ impl PrivateKey {
         match (&self.public.key, &*self.secret) {
             (KeyData::Ed25519(public), Secret::Ed25519 { seed, .. }) => {
                 out.put_string(public);
-                let mut pair = Zeroizing::new(seed.to_vec());
-                pair.extend_from_slice(public);
+                let pair = Zeroizing::new([seed.as_slice(), public].concat());
                 out.put_string(&*pair);
             }
             (KeyData::Ed448(public), Secret::Ed448 { seed, .. }) => {
                 out.put_string(public);
-                let mut pair = Zeroizing::new(seed.to_vec());
-                pair.extend_from_slice(public);
+                let pair = Zeroizing::new([seed.as_slice(), public].concat());
                 out.put_string(&*pair);
             }
             (KeyData::Ecdsa { curve, point }, Secret::Ecdsa { scalar, .. }) => {

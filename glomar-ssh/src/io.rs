@@ -36,9 +36,15 @@ const SOURCES: usize = 6;
 /// this much of our memory, not what it can make us answer.
 const READ_PAUSE: usize = 4 << 20;
 
+/// [`Io::finish`] gives up after this long without progress, or in all.
+const FINISH_STALL: Duration = Duration::from_secs(1);
+const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) struct Io<R> {
     reader: ReadHalf<R>,
     writer: WriteHalf<R>,
+    /// Written since the last flush, which a buffered stream needs.
+    unflushed: bool,
     buffer: Vec<u8>,
     sleep: Pin<Box<Sleep>>,
     /// The source polled first, rotated so none starves.
@@ -51,6 +57,7 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
         Self {
             reader,
             writer,
+            unflushed: false,
             buffer: vec![0; 64 * 1024],
             sleep: Box::pin(tokio::time::sleep(Duration::ZERO)),
             turn: 0,
@@ -96,10 +103,22 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
                     }
                     1 if !output.is_empty() => {
                         match Pin::new(&mut self.writer).poll_write(cx, output) {
-                            Poll::Ready(r) => Some(r.map(Wake::Written)),
+                            Poll::Ready(Ok(0)) => Some(Err(io::ErrorKind::WriteZero.into())),
+                            Poll::Ready(r) => {
+                                self.unflushed = true;
+                                Some(r.map(Wake::Written))
+                            }
                             Poll::Pending => None,
                         }
                     }
+                    1 if self.unflushed => match Pin::new(&mut self.writer).poll_flush(cx) {
+                        Poll::Ready(Ok(())) => {
+                            self.unflushed = false;
+                            None
+                        }
+                        Poll::Ready(Err(e)) => Some(Err(e)),
+                        Poll::Pending => None,
+                    },
                     2 if busy => None,
                     2 => match commands.poll_recv(cx) {
                         Poll::Ready(m) => Some(Ok(Wake::Command(m))),
@@ -132,11 +151,22 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
 
     /// Writes what's left, best effort, and closes the stream.
     pub(crate) async fn finish(&mut self, output: &[u8]) {
-        let flush = async {
-            self.writer.write_all(output).await?;
-            self.writer.shutdown().await
+        let write = async {
+            let mut rest = output;
+            while !rest.is_empty() {
+                let n = tokio::time::timeout(FINISH_STALL, self.writer.write(rest)).await??;
+                if n == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                rest = rest.get(n..).unwrap_or_default();
+            }
+            let close = async {
+                self.writer.flush().await?;
+                self.writer.shutdown().await
+            };
+            tokio::time::timeout(FINISH_STALL, close).await?
         };
-        drop(tokio::time::timeout(Duration::from_secs(1), flush).await);
+        drop(tokio::time::timeout(FINISH_TIMEOUT, write).await);
     }
 }
 
@@ -208,10 +238,13 @@ impl Liveness {
         ]
     }
 
-    /// The next timer, and at most 60 s, to check the rekey time limit.
-    pub(crate) fn deadline(&self) -> Instant {
+    /// The next timer or `transport`'s, at most 60 s away.
+    pub(crate) fn deadline(&self, transport: Option<std::time::Instant>) -> Instant {
         let now = Instant::now();
         let mut deadline = now.checked_add(Duration::from_secs(60)).unwrap_or(now);
+        if let Some(at) = transport {
+            deadline = deadline.min(Instant::from_std(at));
+        }
         for (since, after) in self.timers() {
             if let Some(at) = after.and_then(|d| since.checked_add(d)) {
                 deadline = deadline.min(at);
@@ -249,7 +282,8 @@ impl Liveness {
         if !authenticated {
             return Ok(false);
         }
-        if self.unanswered >= self.keepalive_max {
+        // As russh, a maximum of 0 is none.
+        if self.keepalive_max != 0 && self.unanswered >= self.keepalive_max {
             return Err(Error::KeepaliveTimeout);
         }
         self.unanswered = self.unanswered.saturating_add(1);

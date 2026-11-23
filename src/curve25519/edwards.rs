@@ -12,6 +12,7 @@
 
 use super::field::{Fe, Loose};
 use super::scalar::Scalar;
+use crate::platform::asm::s2n::S2n;
 use crate::platform::cpu::CurveTier;
 use crate::platform::ct::{Choice, Select};
 use crate::platform::zeroize::{Zeroize, overwrite};
@@ -215,15 +216,21 @@ impl Point {
             .point()
     }
 
-    /// `[s]B`, constant time in `s`: s2n-bignum's where [`CurveTier`] has
-    /// it, else [`Self::fiat_mul_base`].
+    /// `[s]B`, constant time in `s`: s2n-bignum's where linked, else
+    /// [`Self::fiat_mul_base`].
     pub(crate) fn mul_base(s: Scalar) -> Self {
-        s2n_mul_base(s).map_or_else(|| Self::fiat_mul_base(s), Self::from_affine)
+        CurveTier::get().s2n().map_or_else(
+            || Self::fiat_mul_base(s),
+            |s2n| Self::from_affine(s2n_mul_base(s2n, s)),
+        )
     }
 
     /// [`Self::mul_base`], affine.
     pub(crate) fn mul_base_affine(s: Scalar) -> Affine {
-        s2n_mul_base(s).unwrap_or_else(|| Self::fiat_mul_base(s).to_affine())
+        CurveTier::get().s2n().map_or_else(
+            || Self::fiat_mul_base(s).to_affine(),
+            |s2n| s2n_mul_base(s2n, s),
+        )
     }
 
     /// `[s]B`, constant time in `s`. With signed radix-16 digits `e_i`,
@@ -246,42 +253,17 @@ impl Point {
         self.add_niels(entry).point()
     }
 
-    /// `[a]B + [b]Q` for `Q` on the curve: s2n-bignum's where [`CurveTier`]
-    /// has it, else [`Self::fiat_vartime_mul_double_base`]. Variable time:
-    /// public inputs only.
+    /// `[a]B + [b]Q` for `Q` on the curve: s2n-bignum's where linked, else
+    /// [`Self::fiat_vartime_mul_double_base`]. Variable time: public inputs
+    /// only.
     pub(crate) fn vartime_mul_double_base(a: Scalar, b: Scalar, q: Affine) -> Affine {
-        match CurveTier::get() {
-            #[cfg(all(
-                target_arch = "x86_64",
-                unix,
-                not(target_vendor = "apple"),
-                target_pointer_width = "64",
-                not(kani)
-            ))]
-            CurveTier::S2nAdx(t) => from_s2n(crate::platform::asm::s2n::ed25519_double_base(
-                t,
-                &b.to_bytes(),
-                &[q.0.to_bytes(), q.1.to_bytes()],
-                &a.to_bytes(),
-            )),
-            #[cfg(all(
-                target_arch = "aarch64",
-                target_endian = "little",
-                target_pointer_width = "64",
-                unix,
-                not(target_vendor = "apple"),
-                not(kani)
-            ))]
-            CurveTier::S2nArm(t) => from_s2n(crate::platform::asm::s2n::ed25519_double_base(
-                t,
-                &b.to_bytes(),
-                &[q.0.to_bytes(), q.1.to_bytes()],
-                &a.to_bytes(),
-            )),
-            CurveTier::FiatCurve(_) => {
-                Self::fiat_vartime_mul_double_base(a, b, &Self::from_affine(q)).to_affine()
-            }
-        }
+        CurveTier::get().s2n().map_or_else(
+            || Self::fiat_vartime_mul_double_base(a, b, &Self::from_affine(q)).to_affine(),
+            |s2n| {
+                let q = [q.0.to_bytes(), q.1.to_bytes()];
+                from_s2n(s2n.ed25519_double_base(&b.to_bytes(), &q, &a.to_bytes()))
+            },
+        )
     }
 
     /// `[a]B + [b]Q` by interleaved NAFs, of width 8 for `B` (from the
@@ -418,31 +400,12 @@ pub(crate) const fn encode_affine((x, y): Affine) -> [u8; 32] {
     out
 }
 
-/// `[s]B` by s2n-bignum's proven code, where [`CurveTier`] has it.
-fn s2n_mul_base(s: Scalar) -> Option<Affine> {
+/// `[s]B` by s2n-bignum's code.
+fn s2n_mul_base(s2n: S2n, s: Scalar) -> Affine {
     let mut scalar = s.to_bytes();
-    let out = match CurveTier::get() {
-        #[cfg(all(
-            target_arch = "x86_64",
-            unix,
-            not(target_vendor = "apple"),
-            target_pointer_width = "64",
-            not(kani)
-        ))]
-        CurveTier::S2nAdx(t) => Some(crate::platform::asm::s2n::ed25519_base(t, &scalar)),
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_pointer_width = "64",
-            unix,
-            not(target_vendor = "apple"),
-            not(kani)
-        ))]
-        CurveTier::S2nArm(t) => Some(crate::platform::asm::s2n::ed25519_base(t, &scalar)),
-        CurveTier::FiatCurve(_) => None,
-    };
+    let point = s2n.ed25519_base(&scalar);
     scalar.zeroize();
-    out.map(from_s2n)
+    from_s2n(point)
 }
 
 /// s2n-bignum's affine `(x, y)`, little-endian and below `p`.

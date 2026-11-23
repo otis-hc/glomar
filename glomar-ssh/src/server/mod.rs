@@ -34,6 +34,9 @@ pub use session::Session;
 /// while out of file descriptors.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
+/// How long a session has to end at shutdown, before it's aborted.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// Server configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -63,14 +66,16 @@ pub struct Config {
     pub event_buffer_size: usize,
     /// Algorithms in order of preference.
     pub preferred: Preferred,
-    /// Failed authentications before disconnecting.
+    /// Failed authentications before the next attempt disconnects; 0 for
+    /// no limit. A partial success isn't a failure. Either way, the 1025th
+    /// request disconnects.
     pub max_auth_attempts: usize,
     /// Disconnect after this long without traffic from the client.
     pub inactivity_timeout: Option<Duration>,
     /// Send a keepalive after this long without traffic from the client,
     /// once authenticated.
     pub keepalive_interval: Option<Duration>,
-    /// Disconnect after this many unanswered keepalives.
+    /// Disconnect after this many unanswered keepalives; 0 for never.
     pub keepalive_max: usize,
     /// Disconnect a client still unauthenticated after this long, as
     /// OpenSSH's `LoginGraceTime`. Not in russh.
@@ -192,10 +197,10 @@ pub trait Server {
 
     /// Serves every connection to `socket` until
     /// [`RunningServerHandle::shutdown`] or dropping the returned
-    /// [`RunningServer`] disconnects every session. Failed accepts, as when
-    /// out of file descriptors, are retried after 100 ms rather than
-    /// returned, so that a connection flood can't stop the server; russh
-    /// returns them.
+    /// [`RunningServer`] disconnects every session. Each then has 10
+    /// seconds to end before it's aborted. Failed accepts, as when out of
+    /// file descriptors, are retried after 100 ms rather than returned, so
+    /// that a connection flood can't stop the server; russh returns them.
     fn run_on_socket(
         &mut self,
         config: Arc<Config>,
@@ -204,18 +209,26 @@ pub trait Server {
     where
         Self: Send,
     {
-        let (shutdown_tx, _) = broadcast::channel(1);
+        // Two, so that dropping the server after a shutdown keeps its reason.
+        let (shutdown_tx, _) = broadcast::channel(2);
         let shutdown = shutdown_tx.clone();
         let inner = Box::pin(async move {
             let mut shutdown_rx = shutdown.subscribe();
             let (errors_tx, mut errors_rx) = mpsc::unbounded_channel();
             loop {
-                let (stream, peer) = match first(shutdown_rx.recv(), socket.accept()).await {
+                let event = first(shutdown_rx.recv(), first(errors_rx.recv(), socket.accept()));
+                let (stream, peer) = match event.await {
                     Either::Left(_) => return Ok(()),
-                    Either::Right(Ok(accepted)) => accepted,
+                    Either::Right(Either::Left(error)) => {
+                        if let Some(error) = error {
+                            self.handle_session_error(error);
+                        }
+                        continue;
+                    }
+                    Either::Right(Either::Right(Ok(accepted))) => accepted,
                     // Out of descriptors (a connection flood) or a client
                     // gone before accept: it passes, the server stays.
-                    Either::Right(Err(_)) => {
+                    Either::Right(Either::Right(Err(_))) => {
                         let pause = tokio::time::sleep(ACCEPT_RETRY);
                         if let Either::Left(_) = first(shutdown_rx.recv(), pause).await {
                             return Ok(());
@@ -223,10 +236,6 @@ pub trait Server {
                         continue;
                     }
                 };
-                // Errors of ended sessions, reported at the next accept.
-                while let Ok(error) = errors_rx.try_recv() {
-                    self.handle_session_error(error);
-                }
                 if config.nodelay {
                     // Fails only for a connection already reset.
                     drop(stream.set_nodelay(true));
@@ -235,23 +244,19 @@ pub trait Server {
                 let (config, errors_tx) = (config.clone(), errors_tx.clone());
                 let mut session_shutdown = shutdown.subscribe();
                 tokio::spawn(async move {
-                    let session = match run_stream(config, stream, handler).await {
+                    let mut session = match run_stream(config, stream, handler).await {
                         Ok(session) => session,
                         Err(e) => {
                             drop(errors_tx.send(e));
                             return;
                         }
                     };
-                    let handle = session.handle();
-                    match first(session_shutdown.recv(), session).await {
-                        Either::Left(reason) => {
-                            let reason = reason.unwrap_or_default();
-                            let disconnect =
-                                handle.disconnect(Disconnect::ByApplication, reason, String::new());
-                            drop(disconnect.await);
-                        }
-                        Either::Right(Err(e)) => drop(errors_tx.send(e)),
-                        Either::Right(Ok(())) => {}
+                    let outcome = match first(session_shutdown.recv(), &mut session).await {
+                        Either::Left(reason) => session.shut_down(reason.unwrap_or_default()).await,
+                        Either::Right(outcome) => outcome,
+                    };
+                    if let Err(e) = outcome {
+                        drop(errors_tx.send(e));
                     }
                 });
             }
@@ -317,6 +322,12 @@ impl<F: Future<Output = std::io::Result<()>> + Unpin + Send> Future for RunningS
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.inner).poll(cx)
+    }
+}
+
+impl<F: Future<Output = std::io::Result<()>> + Unpin + Send> Drop for RunningServer<F> {
+    fn drop(&mut self) {
+        drop(self.shutdown_tx.send(String::new()));
     }
 }
 
@@ -641,10 +652,11 @@ impl Handle {
         &self,
         reason: Disconnect,
         description: String,
-        _language_tag: String,
+        language_tag: String,
     ) -> Result<(), Error> {
+        let command = run::Command::Disconnect(reason, description, language_tag);
         self.sender
-            .send(Msg(run::Command::Disconnect(reason, description)))
+            .send(Msg(command))
             .await
             .map_err(|_| Error::SendError)
     }
@@ -667,6 +679,26 @@ impl<H: Handler> RunningSession<H> {
     #[must_use]
     pub fn handle(&self) -> Handle {
         self.handle.clone()
+    }
+
+    /// Disconnects, aborting a session that doesn't end in time: its peer
+    /// may not be reading, or its handler stuck.
+    async fn shut_down(&mut self, reason: String) -> Result<(), H::Error> {
+        let handle = self.handle.clone();
+        let ended = async {
+            // An error means it ended already.
+            drop(
+                handle
+                    .disconnect(Disconnect::ByApplication, reason, String::new())
+                    .await,
+            );
+            (&mut *self).await
+        };
+        if let Ok(outcome) = tokio::time::timeout(SHUTDOWN_GRACE, ended).await {
+            return outcome;
+        }
+        self.join.abort();
+        Ok(())
     }
 }
 

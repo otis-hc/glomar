@@ -33,6 +33,10 @@ pub use crate::open::ChannelOpenHandle;
 pub use handler::Handler;
 pub use session::Session;
 
+/// How long [`Handle::best_supported_rsa_hash`] waits for the server's
+/// `server-sig-algs`.
+const EXT_INFO_WAIT: Duration = Duration::from_secs(1);
+
 /// Client configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -53,7 +57,7 @@ pub struct Config {
     /// Send a keepalive after this long without traffic from the server,
     /// once authenticated.
     pub keepalive_interval: Option<Duration>,
-    /// Disconnect after this many unanswered keepalives.
+    /// Disconnect after this many unanswered keepalives; 0 for never.
     pub keepalive_max: usize,
     /// Set `TCP_NODELAY` on connections from [`connect`].
     pub nodelay: bool,
@@ -507,13 +511,25 @@ impl<H: Handler> Handle<H> {
 
     /// The best RSA signature hash the server announced: `Some(Some(_))`
     /// for `rsa-sha2-512` or `rsa-sha2-256`, `Some(None)` if it announced
-    /// neither, and `None` if it sent no `server-sig-algs`.
+    /// neither, and `None` if it sent no `server-sig-algs` within a second.
     ///
     /// # Errors
     ///
     /// If the session ended.
     pub async fn best_supported_rsa_hash(&self) -> Result<Option<Option<HashAlg>>, Error> {
-        self.call(run::Command::BestRsaHash).await
+        let algs = tokio::time::timeout(EXT_INFO_WAIT, self.call(run::Command::BestRsaHash))
+            .await
+            .unwrap_or(Ok(None))?;
+        Ok(algs.map(|algs| {
+            let has = |name: &str| algs.iter().any(|a| a == name);
+            if has("rsa-sha2-512") {
+                Some(HashAlg::Sha512)
+            } else if has("rsa-sha2-256") {
+                Some(HashAlg::Sha256)
+            } else {
+                None
+            }
+        }))
     }
 
     /// Opens a session channel.
@@ -670,7 +686,7 @@ impl<H: Handler> Handle<H> {
     /// which it announced with OpenSSH's `hostkeys-00@openssh.com` (see
     /// [`Handler::openssh_ext_host_keys_announced`]). RSA proofs signed
     /// with SHA-1 fail, as `sshd` makes when the key exchange used another
-    /// key type.
+    /// key type, and so do `ssh-dss` proofs: leave such keys out.
     ///
     /// # Errors
     ///
@@ -712,7 +728,9 @@ impl<H: Handler> Handle<H> {
         .await
     }
 
-    /// Disconnects.
+    /// Disconnects. Like writes it waits while the session is busy, as with
+    /// a server that doesn't read; dropping every handle and channel ends
+    /// the session regardless.
     ///
     /// # Errors
     ///
@@ -721,9 +739,10 @@ impl<H: Handler> Handle<H> {
         &self,
         reason: Disconnect,
         description: &str,
-        _language_tag: &str,
+        language_tag: &str,
     ) -> Result<(), Error> {
-        self.send(run::Command::Disconnect(reason, description.to_owned()))
+        let (description, language) = (description.to_owned(), language_tag.to_owned());
+        self.send(run::Command::Disconnect(reason, description, language))
             .await
     }
 

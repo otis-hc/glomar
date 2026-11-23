@@ -12,9 +12,9 @@
 //! doubling is cheaper and, on these curves of odd order, has no exception
 //! either.
 
-use super::{Affine, CoefficientA, Curve};
+use super::{Affine, CoefficientA, Curve, JacobianMul};
 use crate::field::{Field, MAX_LEN};
-use crate::platform::ct::{Choice, Select};
+use crate::platform::ct::{Choice, Lookup, Select};
 use crate::platform::zeroize::{Zeroize, overwrite};
 
 pub(crate) struct Point<C: Curve> {
@@ -387,15 +387,9 @@ impl<C: Curve> Point<C> {
 
         let mut acc = entry(windows.wrapping_sub(1));
         for window in (1..windows.wrapping_sub(1)).rev() {
-            for _ in 0..5 {
-                acc = acc.double();
-            }
-            acc = acc.add(&entry(window));
+            acc = acc.double_n(5).add(&entry(window));
         }
-        for _ in 0..5 {
-            acc = acc.double();
-        }
-        let sum = acc.to_point().add(&entry(0).to_point());
+        let sum = acc.double_n(5).to_point().add(&entry(0).to_point());
         let sum = Self::select(&sum, &sum.negate(), even);
         // Zero, being even, went through the windows as some other value.
         let zero = Choice::from_bit(k.is_zero().bit() | self.z.is_zero().bit());
@@ -413,8 +407,8 @@ impl<C: Curve> Point<C> {
     /// the identity and `d` doublings suffice.
     ///
     /// The static entries are first mapped onto the isomorphic curve
-    /// `(x, y) -> (λ^2 x, λ^3 y)` for a `blind` `λ`, so no selected entry is
-    /// the same bytes on two calls (TEE.fail). The sum before column `c`
+    /// `(x, y) -> (λ^2 x, λ^3 y)` for a `blind` `λ`, so a selected entry's
+    /// bytes differ between scalars (TEE.fail). The sum before column `c`
     /// is `[A]H` for an odd `|A| < 2^(6d - c)`, and so is the sum with the
     /// entry negated; while `2^(6d - c) <= 2^(N_BITS - 1) < n` neither is
     /// the identity, so Jacobian mixed additions have no exception there.
@@ -462,10 +456,20 @@ impl<C: Curve> Point<C> {
         out
     }
 
+    /// `[a]G + [b]Q` for `Q` on the curve: `[b]Q` by [`Curve::asm_mul`]
+    /// where linked, else [`Self::vartime_straus`]. Variable time: public
+    /// inputs only.
+    pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Affine<C>) -> Self {
+        C::asm_mul().map_or_else(
+            || Self::vartime_straus(a, b, &Self::from_affine(q)),
+            |asm| Self::vartime_mul_base(a).add(&vartime_mul_jacobian(b, q, asm)),
+        )
+    }
+
     /// `[a]G + [b]Q`: `b` by a width-5 NAF, `a` by [`Self::mul_base`]'s
     /// comb on its static entries, sharing doublings, in Jacobian
     /// coordinates. Variable time: public inputs only.
-    pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
+    pub(crate) fn vartime_straus(a: &C::Scalar, b: &C::Scalar, q: &Self) -> Self {
         let table: [_; 8] = odd_multiples(&Jacobian::from_point(q));
         let nb = wnaf::<C>(b);
         let comb = a.add(&C::COMB.offset).to_be();
@@ -473,8 +477,15 @@ impl<C: Curve> Point<C> {
         // `None` for the identity, which no table entry is: `n` is a prime
         // above 15 and `Q` is not the identity.
         let mut acc: Option<Jacobian<C>> = None;
+        let mut doublings = 0u32;
         for (position, &digit) in (0..NAF_LEN).zip(&nb).rev() {
-            acc = acc.map(|sum| sum.double());
+            doublings = doublings.wrapping_add(1);
+            let column = u32::try_from(position).unwrap_or(u32::MAX);
+            if digit == 0 && column >= spacing {
+                continue;
+            }
+            acc = acc.map(|sum| sum.double_n(doublings));
+            doublings = 0;
             let multiple = table.get(usize::from(digit.unsigned_abs() >> 1));
             if let Some(multiple) = multiple.filter(|_| digit != 0) {
                 let multiple = if digit < 0 {
@@ -484,19 +495,24 @@ impl<C: Curve> Point<C> {
                 };
                 acc = acc.map_or(Some(multiple), |sum| sum.vartime_add(&multiple));
             }
-            let column = u32::try_from(position).unwrap_or(u32::MAX);
             if column < spacing {
-                let (index, top) = comb_digit::<C>(&comb, column, spacing);
-                if let Some(entry) = C::COMB.table.get(usize::from(index)) {
-                    let entry = if top == 0 { entry.negate() } else { *entry };
-                    acc = acc.map_or_else(
-                        || Some(Jacobian::from_affine(&entry)),
-                        |sum| sum.vartime_add_affine(&entry),
-                    );
-                }
+                acc = vartime_add_column(acc, &comb, column, spacing);
             }
         }
         acc.map_or(Self::IDENTITY, Jacobian::to_point)
+    }
+
+    /// `[a]G` by the comb on its static entries. Variable time: public
+    /// inputs only.
+    pub(crate) fn vartime_mul_base(a: &C::Scalar) -> Self {
+        let comb = a.add(&C::COMB.offset).to_be();
+        let spacing = C::N_BITS.div_ceil(TEETH);
+        let sum = (0..spacing)
+            .rev()
+            .fold(None, |acc: Option<Jacobian<C>>, column| {
+                vartime_add_column(acc.map(|sum| sum.double()), &comb, column, spacing)
+            });
+        sum.map_or(Self::IDENTITY, Jacobian::to_point)
     }
 
     /// Whether this is not the identity and has x-coordinate `x`, with no
@@ -508,13 +524,12 @@ impl<C: Curve> Point<C> {
 
 /// `[k]P` by `asm`, which takes `k` and `P` in [`Jacobian`] coordinates and
 /// returns `[k]P` in them. `P` goes in as `(λ^2 x : λ^3 y : λ)` for a
-/// [`blind`] `λ`, as [`Point::mul`] scales its table, so the input is not
-/// the same bytes on every call. Constant time if `asm` is.
-#[allow(dead_code, reason = "s2n-bignum's caller, on the targets it links on")]
+/// [`blind`] `λ`, as [`Point::mul`] scales its table, so the input's bytes
+/// differ between scalars. Constant time if `asm` is.
 pub(crate) fn mul_jacobian<C: Curve>(
     k: &C::Scalar,
     p: &Affine<C>,
-    asm: impl FnOnce(&C::Scalar, &[C::Fe; 3]) -> [C::Fe; 3],
+    asm: impl JacobianMul<C>,
 ) -> (Affine<C>, Choice) {
     let mut bytes = k.to_be();
     let mut lambda = blind::<C>(&bytes);
@@ -543,6 +558,21 @@ pub(crate) fn mul_jacobian<C: Curve>(
     z_inv.zeroize();
     z_inv2.zeroize();
     (affine, identity)
+}
+
+/// [`mul_jacobian`] unblinded and without the inversion. Variable time:
+/// public inputs only.
+pub(crate) fn vartime_mul_jacobian<C: Curve>(
+    k: &C::Scalar,
+    point: &Affine<C>,
+    asm: impl JacobianMul<C>,
+) -> Point<C> {
+    let [x, y, z] = asm(k, &[point.x, point.y, C::Fe::ONE]);
+    // `asm`'s identity is any `Z = 0`, perhaps no valid `(t^2 : t^3 : 0)`.
+    if public_is_zero(&z) {
+        return Point::IDENTITY;
+    }
+    Jacobian { x, y, z }.to_point()
 }
 
 /// `(X : Y : Z)` with `x = X/Z^2`, `y = Y/Z^3`; the identity is
@@ -736,21 +766,51 @@ impl<C: Curve> Jacobian<C> {
         }
     }
 
-    /// dbl-2007-bl (any `a`), with the EFD's names.
-    fn double_any_a(&self, coefficient: &C::Fe) -> Self {
+    fn double_any_a(&self, a: &C::Fe) -> Self {
+        self.double_modified(&a.mul(&self.z.square().square())).0
+    }
+
+    /// `[2^times]self` for a public `times`. For any `a`, in modified Jacobian
+    /// coordinates (Cohen, Miyaji and Ono, "Efficient elliptic curve
+    /// exponentiation using mixed coordinates", ASIACRYPT 1998): carrying
+    /// `aZ^4` costs one product per doubling, where computing it costs three.
+    fn double_n(&self, times: u32) -> Self {
+        let CoefficientA::Other(a) = C::A else {
+            return (0..times).fold(*self, |sum, _| sum.double());
+        };
+        let mut w = a.mul(&self.z.square().square());
+        let mut sum = *self;
+        for done in 1..=times {
+            let (double, u) = sum.double_modified(&w);
+            sum = double;
+            if done < times {
+                w = u.add(&u).mul(&w);
+            }
+        }
+        sum
+    }
+
+    /// The modified-Jacobian doubling for `w = aZ^4`, and `u = 8Y^4`, with
+    /// which the double's `w` is `2uw`.
+    fn double_modified(&self, w: &C::Fe) -> (Self, C::Fe) {
         let xx = self.x.square();
         let yy = self.y.square();
         let yyyy = yy.square();
-        let zz = self.z.square();
         let s = self.x.add(&yy).square().sub(&xx).sub(&yyyy);
         let s = s.add(&s);
-        let m = xx.add(&xx).add(&xx).add(&coefficient.mul(&zz.square()));
-        let t = m.square().sub(&s.add(&s));
+        let m = xx.add(&xx).add(&xx).add(w);
+        let x3 = m.square().sub(&s.add(&s));
         let yyyy2 = yyyy.add(&yyyy);
         let yyyy4 = yyyy2.add(&yyyy2);
-        let y3 = m.mul(&s.sub(&t)).sub(&yyyy4.add(&yyyy4));
-        let z3 = self.y.add(&self.z).square().sub(&yy).sub(&zz);
-        Self { x: t, y: y3, z: z3 }
+        let u = yyyy4.add(&yyyy4);
+        let y3 = m.mul(&s.sub(&x3)).sub(&u);
+        let yz = self.y.mul(&self.z);
+        let double = Self {
+            x: x3,
+            y: y3,
+            z: yz.add(&yz),
+        };
+        (double, u)
     }
 
     /// [`Self::add`] for any points but the identity: `None` for their sum
@@ -808,16 +868,31 @@ fn comb_digit<C: Curve>(s: &[u8; MAX_LEN], column: u32, spacing: u32) -> (u8, u8
     (low ^ flip, top)
 }
 
+/// `acc` plus the static comb's entry for `column`, `None` being the
+/// identity. Variable time: public inputs only.
+fn vartime_add_column<C: Curve>(
+    acc: Option<Jacobian<C>>,
+    comb: &[u8; MAX_LEN],
+    column: u32,
+    spacing: u32,
+) -> Option<Jacobian<C>> {
+    let (index, top) = comb_digit::<C>(comb, column, spacing);
+    let Some(entry) = C::COMB.table.get(usize::from(index)) else {
+        return acc;
+    };
+    let entry = if top == 0 { entry.negate() } else { *entry };
+    acc.map_or_else(
+        || Some(Jacobian::from_affine(&entry)),
+        |sum| sum.vartime_add_affine(&entry),
+    )
+}
+
 /// The entry for a [`comb_digit`], reading every entry.
 fn comb_lookup<C: Curve>(table: &[Affine<C>; COMB_LEN], (index, top): (u8, u8)) -> Affine<C> {
-    let [first, rest @ ..] = table;
-    let p = (1u8..).zip(rest).fold(*first, |out, (i, p)| {
-        let choice = Choice::equal(i, index);
-        Affine {
-            x: C::Fe::select(&out.x, &p.x, choice),
-            y: C::Fe::select(&out.y, &p.y, choice),
-        }
-    });
+    let p = Affine::<C> {
+        x: C::Fe::lookup(table, index, |p| &p.x),
+        y: C::Fe::lookup(table, index, |p| &p.y),
+    };
     Affine {
         y: C::Fe::select(&p.y.negate(), &p.y, Choice::from_bit(top)),
         ..p
@@ -875,9 +950,10 @@ fn public_is_zero<F: Field>(x: &F) -> bool {
 }
 
 /// `k` as a nonzero field element (`n < p`, so nonzero for `k != 0`), by
-/// which each table is scaled: `(λX : λY : λZ)` is the same point, but the
-/// entries are no longer the same bytes on every call, which a bus observer
-/// of deterministic memory encryption could tabulate (TEE.fail).
+/// which each table is scaled: the same points in bytes that differ between
+/// scalars, so a bus observer of deterministic memory encryption can't
+/// tabulate them in advance (TEE.fail). It is not random: a repeated scalar
+/// repeats its bytes.
 fn blind<C: Curve>(k_be: &[u8; MAX_LEN]) -> C::Fe {
     const { assert!(C::Scalar::LEN == C::Fe::LEN) };
     let (blind, _) = C::Fe::from_be_ct(k_be.get(..C::Fe::LEN).unwrap_or_default());
@@ -927,10 +1003,11 @@ fn regular_digit<C: Curve>(k: &[u8; MAX_LEN], window: u32, windows: u32) -> i8 {
 fn lookup_odd<C: Curve>(table: &[Jacobian<C>; 16], digit: i8) -> Jacobian<C> {
     let sign = digit >> 7;
     let index = (digit ^ sign).wrapping_sub(sign).cast_unsigned() >> 1;
-    let [first, rest @ ..] = table;
-    let p = (1u8..).zip(rest).fold(*first, |out, (i, p)| {
-        Jacobian::select(&out, p, Choice::equal(i, index))
-    });
+    let p = Jacobian::<C> {
+        x: C::Fe::lookup(table, index, |p| &p.x),
+        y: C::Fe::lookup(table, index, |p| &p.y),
+        z: C::Fe::lookup(table, index, |p| &p.z),
+    };
     Jacobian::select(&p, &p.negate(), Choice::from_bit(sign.cast_unsigned() & 1))
 }
 

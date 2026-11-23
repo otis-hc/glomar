@@ -1,7 +1,8 @@
 //! NIST P-256 (SP 800-186 §3.2.1.3), also SEC 2's secp256r1.
 
-use super::{Affine, CoefficientA, Comb, Curve};
+use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, s2n};
 use crate::field::{hex, montgomery, sqrt_exponent, square_mul};
+use crate::platform::cpu::CurveTier;
 
 /// `x^(p - 2)`, `p - 2 = 2^256 - 2^224 + 2^192 + 2^96 - 3`; `xN` is
 /// `x^(2^N - 1)`.
@@ -75,5 +76,9 @@ impl Curve for P256 {
     const OID: &'static [u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
 
-    super::s2n::nist_mul!(4, p256_montjscalarmul);
+    fn asm_mul() -> Option<impl JacobianMul<Self>> {
+        CurveTier::get()
+            .s2n()
+            .map(|tier| s2n::on_words::<Self, 4>(move |k, p| tier.p256_montjscalarmul(k, p)))
+    }
 }

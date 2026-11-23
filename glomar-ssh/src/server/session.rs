@@ -118,13 +118,13 @@ impl Session {
         description: &str,
         language: &str,
     ) -> Result<(), Error> {
-        let _: &str = language;
         let remote = self
             .conn
             .channel_state(channel)
             .ok_or(Error::WrongChannel)?
             .remote_id;
-        self.conn.send_open_failure(remote, &reason, description)?;
+        self.conn
+            .send_open_failure(remote, &reason, description, language)?;
         self.conn.remove_channel(channel);
         Ok(())
     }
@@ -381,8 +381,9 @@ impl Session {
         description: &str,
         language_tag: &str,
     ) -> Result<(), Error> {
-        let _: &str = language_tag;
-        self.conn.transport.disconnect(reason, description)
+        self.conn
+            .transport
+            .disconnect(reason, description, language_tag)
     }
 
     /// Does nothing: messages are flushed as they're made.

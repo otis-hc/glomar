@@ -384,7 +384,8 @@ pub(crate) fn derive(
     ctx.update(h);
     ctx.update(&[letter]);
     ctx.update(session_id);
-    let mut out = Zeroizing::new(ctx.finish().as_ref().to_vec());
+    let mut out = Zeroizing::new(Vec::with_capacity(len.saturating_add(alg.output_len())));
+    out.extend_from_slice(ctx.finish().as_ref());
     while out.len() < len {
         let mut ctx = digest::Context::new(alg);
         ctx.update(k);

@@ -24,7 +24,7 @@ use cpu_dispatch::Cpu;
 
 /// A tier on a target it can't run on: it has no token.
 #[derive(Clone, Copy)]
-pub(crate) enum Never {}
+pub(crate) struct Never(pub(crate) core::convert::Infallible);
 
 impl Never {
     #[cfg(any(test, not(glomar_static_dispatch)))]
@@ -248,6 +248,8 @@ macro_rules! arch {
         $cb! { $($pre)* (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", unix, not(target_vendor = "apple"), not(kani))) $($post)* }
     };
 }
+
+pub(crate) use arch;
 
 /// A tier's token type where its architecture is compiled, else [`Never`].
 macro_rules! tier {

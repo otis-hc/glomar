@@ -84,8 +84,9 @@
 //! | Compression | `none` | RFC 4253 |
 //!
 //! These negotiate only when listed in [`Preferred`], for peers that offer
-//! nothing better ([`cipher::ALL_CIPHERS`] and [`mac::ALL_MAC_ALGORITHMS`]
-//! have them all; [`cipher`] and [`mac`] say what is weak about each):
+//! nothing better ([`kex::ALL_KEX_ALGORITHMS`], [`cipher::ALL_CIPHERS`] and
+//! [`mac::ALL_MAC_ALGORITHMS`] have them all; [`cipher`] and [`mac`] say
+//! what is weak about each):
 //!
 //! | Kind | Algorithms | Specification |
 //! |---|---|---|
@@ -126,16 +127,32 @@
 //!
 //! - At most 16 384 channels per connection; further opens are refused
 //!   with `SSH_OPEN_RESOURCE_SHORTAGE`.
-//! - Application writes wait, rather than queue, while 1 MiB is unsent or
-//!   a key exchange runs; past 64 MiB unsent (replies to a peer that never
-//!   reads) the session ends. A key exchange after the first must finish
-//!   within 120 seconds.
+//! - Application writes wait, rather than queue, while 1 MiB is unsent, a
+//!   key exchange runs, or 32 MiB wait for the peer's windows and
+//!   confirmations. The peer's input waits while 4 MiB is unsent, and past
+//!   64 MiB the session ends.
+//! - A handler's answers to a channel's data stop that channel's window
+//!   from refilling while more than a window of them, or 1 MiB, is unsent.
+//!   For a reader that's behind, 1024 messages and 1 MiB besides data are
+//!   kept.
+//! - A key exchange after the first must finish within 120 seconds. Before
+//!   authentication, only the packet count starts one automatically.
 //! - Servers end a session still unauthenticated after
-//!   [`server::Config::login_grace_time`], and count every `none`
-//!   request but the first toward [`server::Config::max_auth_attempts`].
+//!   [`server::Config::login_grace_time`] or 1024 authentication requests,
+//!   and count every `none` request but the first toward
+//!   [`server::Config::max_auth_attempts`].
 //! - `EXT_INFO` is accepted only where RFC 8308 §2.4 allows it.
 //! - Key files may not ask for more than 4096 bcrypt rounds, 10 million
 //!   PBKDF2 iterations, or Argon2 over 256 MiB or 1024 passes.
+//!
+//! Left to the application:
+//!
+//! - Memory for received data: `window_size` bounds it for each channel,
+//!   so a connection may make us hold that times its channels. Lower the
+//!   window, or limit the channels the handler accepts.
+//! - The number of connections, as OpenSSH's `MaxStartups` would.
+//! - A time limit on connecting and the first key exchange, for clients:
+//!   wrap [`client::connect`] in a timeout.
 //!
 //! # Differences from russh
 //!

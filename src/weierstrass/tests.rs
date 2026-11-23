@@ -36,8 +36,9 @@ fn affine<C: Curve>(p: &Point<C>) -> Option<Vec<u8>> {
 }
 
 /// `G` is on the curve with order `n`; doubling, adding and the scalar
-/// multiplications agree, the double one through its exceptional cases; `C::mul` matches `Point::mul`; and every SEC 1
-/// form of a point decodes to it.
+/// multiplications agree, the double one through its exceptional cases;
+/// `C::mul` matches `Point::mul`; and every SEC 1 form of a point decodes
+/// to it.
 fn group_laws<C: Curve>() {
     let g = Point::from_affine(&C::G);
     assert!(Affine::<C>::decode(&encoded(&C::G)).is_some());
@@ -66,19 +67,16 @@ fn group_laws<C: Curve>() {
     assert_eq!(affine(&ga.double()), affine(&ga.add(&ga)));
     assert_eq!(affine(&ga.add(&ga.negate())), None);
     assert_eq!(
-        affine(&Point::vartime_mul_double_base(&a, &b, &g.mul(&c))),
+        affine(&Point::vartime_straus(&a, &b, &g.mul(&c))),
         affine(&g.mul(&a.add(&b.mul(&c))))
     );
     // With `Q = G`, equal digits meet an equal point (doubling) and
     // opposite scalars cancel on the last addition (the identity).
     assert_eq!(
-        affine(&Point::vartime_mul_double_base(&a, &a, &g)),
+        affine(&Point::vartime_straus(&a, &a, &g)),
         affine(&g.mul(&a.add(&a)))
     );
-    assert_eq!(
-        affine(&Point::vartime_mul_double_base(&a, &a.negate(), &g)),
-        None
-    );
+    assert_eq!(affine(&Point::vartime_straus(&a, &a.negate(), &g)), None);
 
     let (pa, _) = ga.to_affine();
     let ours = |(p, identity): (Affine<C>, Choice)| (identity.bit() == 0).then(|| encoded(&p));
@@ -88,6 +86,21 @@ fn group_laws<C: Curve>() {
             affine(&Point::from_affine(&pa).mul(&k))
         );
         assert_eq!(ours(C::mul_base(&k)), affine(&g.mul(&k)));
+    }
+    // ECDSA's `[a]G + [b]P`, which may take another route: each half the
+    // identity, equal halves and opposite ones.
+    let zero = C::Scalar::ZERO;
+    for (u, v) in [
+        (b, c),
+        (zero, c),
+        (b, zero),
+        (c.mul(&a), c),
+        (c.mul(&a).negate(), c),
+    ] {
+        assert_eq!(
+            affine(&Point::vartime_mul_double_base(&u, &v, &pa)),
+            affine(&g.mul(&u.add(&v.mul(&a))))
+        );
     }
     sec1_forms::<C>(&encoded(&pa));
 }

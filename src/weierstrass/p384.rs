@@ -1,7 +1,8 @@
 //! NIST P-384 (SP 800-186 §3.2.1.4), also SEC 2's secp384r1.
 
-use super::{Affine, CoefficientA, Comb, Curve};
+use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, s2n};
 use crate::field::{hex, montgomery, sqrt_exponent, square_mul};
+use crate::platform::cpu::CurveTier;
 
 /// `x^(p - 2)`, `p - 2 = 2^384 - 2^128 - 2^96 + 2^32 - 3`; `xN` is
 /// `x^(2^N - 1)`.
@@ -77,5 +78,9 @@ impl Curve for P384 {
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
 
-    super::s2n::nist_mul!(6, p384_montjscalarmul);
+    fn asm_mul() -> Option<impl JacobianMul<Self>> {
+        CurveTier::get()
+            .s2n()
+            .map(|tier| s2n::on_words::<Self, 6>(move |k, p| tier.p384_montjscalarmul(k, p)))
+    }
 }

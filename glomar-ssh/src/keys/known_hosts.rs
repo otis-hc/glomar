@@ -19,6 +19,10 @@ pub fn check_known_hosts(host: &str, port: u16, pubkey: &PublicKey) -> Result<bo
 /// Whether `pubkey` is `host`'s key in the file at `path`: `Ok(false)` if
 /// the file lists no key of its type for the host.
 ///
+/// `Ok(false)` doesn't mean the host is new: it may be known by a key of
+/// another type, which a man in the middle can choose not to offer. See
+/// [`known_host_keys_path`] before trusting on first use.
+///
 /// # Errors
 ///
 /// [`Error::KeyChanged`] with the line of a different key of the same
@@ -85,10 +89,13 @@ pub fn learn_known_hosts(host: &str, port: u16, pubkey: &PublicKey) -> Result<()
 }
 
 /// Appends `pubkey` for `host` to the file at `path`, creating it and its
-/// directory if needed. The host name is written as is, not hashed.
+/// directory if needed. The host name is written in lowercase, not hashed.
 ///
 /// # Errors
 ///
+/// [`Error::InvalidParameters`] if `host` wouldn't read back as that one
+/// name: if it's empty, has whitespace, control characters or any of
+/// `,*?!`, starts with `|`, `#` or `@`, or has the form `[name]:port`.
 /// [`Error::IO`] if the file can't be written.
 pub fn learn_known_hosts_path<P: AsRef<Path>>(
     host: &str,
@@ -96,6 +103,9 @@ pub fn learn_known_hosts_path<P: AsRef<Path>>(
     pubkey: &PublicKey,
     path: P,
 ) -> Result<(), Error> {
+    if !is_plain_name(host) {
+        return Err(Error::InvalidParameters);
+    }
     let path = path.as_ref();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -129,13 +139,22 @@ fn known_hosts_path() -> Result<PathBuf, Error> {
         .ok_or(Error::NoHomeDir)
 }
 
-/// How a host is written: `[host]:port` unless the port is 22.
+/// How a host is written and hashed: in lowercase as `ssh` does, and as
+/// `[host]:port` unless the port is 22.
 fn host_pattern(host: &str, port: u16) -> String {
+    let host = host.to_ascii_lowercase();
     if port == 22 {
-        host.to_owned()
+        host
     } else {
         format!("[{host}]:{port}")
     }
+}
+
+/// Whether `host`, as the file's first field, is that name and nothing else.
+fn is_plain_name(host: &str) -> bool {
+    let special = |c: char| c.is_whitespace() || c.is_control() || ",*?!".contains(c);
+    let with_port = host.starts_with('[') && host.contains("]:");
+    !host.is_empty() && !with_port && !host.starts_with(['|', '#', '@']) && !host.contains(special)
 }
 
 struct Entry {
@@ -153,8 +172,10 @@ fn entries(host: &str, port: u16, path: &Path) -> Result<Vec<Entry>, Error> {
     };
     let name = host_pattern(host, port);
     let mut found = Vec::new();
-    for (i, line) in std::io::BufReader::new(file).lines().enumerate() {
+    for (i, line) in std::io::BufReader::new(file).split(b'\n').enumerate() {
         let line = line?;
+        // As OpenSSH, one stray byte doesn't take the file's other keys.
+        let line = String::from_utf8_lossy(&line);
         let mut fields = line.split_whitespace();
         let (revoked, hosts) = match fields.next() {
             Some("@revoked") => (true, fields.next()),
@@ -282,7 +303,14 @@ mod tests {
         let host = format!("h{:08x}.example", rand::random::<u32>());
 
         assert!(!check_known_hosts_path(&host, port, &ed, &file.0).unwrap());
-        learn_known_hosts_path(&host, port, &ed, &file.0).unwrap();
+        for bad in ["a\nb", "a,b", "*", "@revoked", "[a]:22", ""] {
+            assert!(matches!(
+                learn_known_hosts_path(bad, port, &ed, &file.0),
+                Err(Error::InvalidParameters)
+            ));
+        }
+        learn_known_hosts_path(&host.to_uppercase(), port, &ed, &file.0).unwrap();
+        assert!(std::fs::read_to_string(&file.0).unwrap().contains(&host));
         assert!(check_known_hosts_path(&host, port, &ed, &file.0).unwrap());
         // Another type isn't known, and another key of the type changed.
         assert!(!check_known_hosts_path(&host, port, &ecdsa, &file.0).unwrap());
@@ -304,13 +332,14 @@ mod tests {
             crate::base64::encode(mac.as_ref())
         );
         let line = |hosts: &str, k: &PublicKey| format!("{hosts} {}\n", k.to_openssh().unwrap());
-        let text = [
-            "# a comment\n".to_owned(),
+        let mut text = b"# a comment in Latin-1: caf\xe9\n".to_vec();
+        for entry in [
             line(&hashed, &ecdsa),
             line("*.wild.example,!bad.wild.example", &ecdsa),
             format!("@revoked {}", line("*.example", &other)),
-        ]
-        .concat();
+        ] {
+            text.extend_from_slice(entry.as_bytes());
+        }
         std::fs::write(&file.0, text).unwrap();
         assert!(check_known_hosts_path("hashed.example", 22, &ecdsa, &file.0).unwrap());
         assert!(!check_known_hosts_path("other.example", 22, &ecdsa, &file.0).unwrap());

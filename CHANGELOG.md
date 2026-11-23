@@ -8,6 +8,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Changed
+
+- s2n-bignum's code is reached only through one token, `S2n`, which
+  `CurveTier` hands out where it picks s2n-bignum; X25519, Ed25519 and the
+  NIST curves take fiat-crypto's code where it doesn't. The binding
+  compiles on every target, uninhabited where nothing links, so the
+  callers carry no `cfg`. Same machine code and symbols.
+- ECDSA verification on P-256, P-384 and P-521 multiplies the public key
+  with s2n-bignum where `cpu::curves` reports it.
+- Brainpool ECDH and verification are faster: runs of doublings use
+  modified Jacobian coordinates.
+- A curve supplies assembly through one hook, `Curve::asm_mul`, which
+  replaces the macro overriding its multiplications.
+- glomar-ssh: before authentication only the packet count starts an
+  automatic rekey. A partial success isn't a failed attempt, and
+  `max_auth_attempts` and `keepalive_max` of 0 mean no limit; the 1025th
+  authentication request disconnects regardless.
+- glomar-ssh: dropping a running server ends its sessions, which get 10 s
+  at shutdown before they're aborted.
+- glomar-ssh: `best_supported_rsa_hash` waits up to 1 s for the server's
+  `EXT_INFO`.
+- glomar-ssh: key and certificate parsers take one line, `learn_known_hosts`
+  writes host names in lowercase and refuses ones that aren't a single
+  plain name, and RSA private keys with an overlong `d` or `iqmp` are
+  refused.
+- glomar-ssh: received packets are opened without a second copy to wipe:
+  in 8–46% less time with the AEAD ciphers and 4–12% with AES-CTR and
+  HMAC, more the larger the packet.
+- `bytes` 1.9 or later is required.
+
+### Security
+
+- The weierstrass curves' secret table lookups stored the running result
+  entry by entry, so under deterministic memory encryption (TEE.fail) the
+  first store to change gave the index away. They now gather each word
+  across all entries and store it once. Brainpool signing and key
+  generation are 1–5% slower for it, as are P-256's and P-384's by up to
+  3% and P-521's by 5–10% where s2n-bignum isn't used.
+- SECURITY.md said s2n-bignum's input was blinded by a fresh `λ`. `λ` is
+  the scalar, so a repeated scalar repeats those bytes.
+- glomar-ssh: CBC with encrypt-and-MAC told a valid length from an invalid
+  one by when it failed (CVE-2008-5161).
+- glomar-ssh: after a partial success a client could change the user name
+  and authenticate as that user.
+- glomar-ssh: messages sent on a channel before its confirmation could
+  reach another channel, and messages followed `CHANNEL_CLOSE`.
+- glomar-ssh: `Session::disconnect` didn't end the session, and one more
+  authentication attempt was taken than `max_auth_attempts` allows.
+- glomar-ssh: more copies of packets and authentication secrets are wiped.
+- glomar-ssh: a peer that doesn't read could grow the send queues without
+  end, and authentication requests weren't all bounded. Both are capped.
+- glomar-ssh: a host name given to `learn_known_hosts` could add lines,
+  patterns or markers to the file, and one in uppercase didn't match its
+  hashed entries, so a changed key looked like a new host.
+- glomar-ssh: a comment with a line break written by `to_openssh` added a
+  line, in `authorized_keys` another key.
+- glomar-ssh: `ssh-dss` signatures verified where `Preferred::key` didn't
+  list them, as in host key rotation's proofs.
+- glomar-ssh: buffers of private keys, passphrases and PINs left copies
+  behind as they grew.
+
+### Fixed
+
+- Key generation and signing on P-256, P-384 and P-521 were slower with
+  s2n-bignum than without, as `[k]G` skipped the fixed-base comb. They
+  take the comb again.
+- glomar-ssh: rekey timers fired late, a cancelled connect or channel open
+  leaked, a write of zero bytes spun, and server shutdown left sessions
+  running.
+- glomar-ssh: channels could lose buffered data at close, window to a
+  cancelled write or to a dropped reader, and interleaved streams to the
+  overflow limit. Reading after EOF hung.
+- glomar-ssh: output wasn't flushed on buffered streams and could be cut
+  short at the end of a session.
+- glomar-ssh: exceeding the channel limit on an open ended the session,
+  client authentication could hang, and several negotiation, banner and
+  language-tag details didn't follow RFC 4253 and RFC 4254.
+- glomar-ssh: a certificate's far-future time could overflow `SystemTime`,
+  one byte that isn't UTF-8 made `known_hosts` unreadable, and `.ppk` files
+  with an empty comment or one ending in blanks didn't load.
+- glomar-ssh: RSA private keys with an exponent other than 65537 were
+  reported corrupt rather than unsupported.
+
 ## [0.4.0] - 2026-11-17
 
 ### Added

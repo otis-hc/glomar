@@ -187,28 +187,29 @@ impl Window {
         self.lock().available
     }
 
+    /// Waits for some window, taking none; `false` once the channel closed.
+    async fn ready(&self) -> bool {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let size = self.lock();
+                if size.closed {
+                    return false;
+                }
+                if size.available > 0 {
+                    return true;
+                }
+            }
+            notified.await;
+        }
+    }
+
     /// Takes up to `max` bytes of window without waiting.
     pub(crate) fn try_take(&self, max: u32) -> u32 {
         let mut size = self.lock();
         let n = size.available.min(max);
         size.available = size.available.saturating_sub(n);
         n
-    }
-
-    /// Takes up to `max` bytes of window, waiting for some. `None` once the
-    /// channel closed.
-    async fn take(&self, max: u32) -> Option<u32> {
-        loop {
-            let notified = self.notify.notified();
-            if self.lock().closed {
-                return None;
-            }
-            let n = self.try_take(max);
-            if n > 0 {
-                return Some(n);
-            }
-            notified.await;
-        }
     }
 
     /// Grows the window; `false` if it would pass `2^32 - 1`.
@@ -239,6 +240,16 @@ pub struct ChannelReadHalf {
     pub(crate) receiver: mpsc::Receiver<ChannelMsg>,
     /// Wakes the session when a stalled channel drains.
     pub(crate) drained: mpsc::Sender<()>,
+    /// Readers saw the end of the data.
+    pub(crate) eof: bool,
+}
+
+impl Drop for ChannelReadHalf {
+    fn drop(&mut self) {
+        // The session then drops what it kept and refills the window.
+        self.receiver.close();
+        self.drained.try_send(()).ok();
+    }
 }
 
 impl ChannelReadHalf {
@@ -246,6 +257,7 @@ impl ChannelReadHalf {
     pub async fn wait(&mut self) -> Option<ChannelMsg> {
         let msg = self.receiver.recv().await;
         self.drained.try_send(()).ok();
+        self.eof |= matches!(msg, Some(ChannelMsg::Eof | ChannelMsg::Close) | None);
         msg
     }
 
@@ -530,18 +542,27 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> ChannelWriteHalf<S> {
 
     async fn send_bytes(&self, ext: Option<u32>, mut data: Bytes) -> Result<(), Error> {
         while !data.is_empty() {
-            let want = u32::try_from(data.len())
-                .unwrap_or(u32::MAX)
-                .min(self.max_packet_size.max(1));
-            let n = self.window.take(want).await.ok_or(Error::WrongChannel)?;
-            let chunk = data.split_to(usize::try_from(n).unwrap_or(0));
-            let msg = match ext {
-                None => ChannelMsg::Data { data: chunk },
-                Some(ext) => ChannelMsg::ExtendedData { data: chunk, ext },
-            };
-            self.send_msg(msg).await?;
+            if !self.window.ready().await {
+                return Err(Error::WrongChannel);
+            }
+            // The slot first: window taken before an await is lost if
+            // cancelled there.
+            let permit = self.sender.reserve().await.map_err(|_| Error::SendError)?;
+            let n = self.take_window(data.len());
+            if n > 0 {
+                let msg = data_msg(ext, data.split_to(n));
+                permit.send(S::from((self.id, msg)));
+            }
         }
         Ok(())
+    }
+
+    /// Takes window for up to `len` bytes of a packet; how many it got.
+    fn take_window(&self, len: usize) -> usize {
+        let want = u32::try_from(len)
+            .unwrap_or(u32::MAX)
+            .min(self.max_packet_size.max(1));
+        usize::try_from(self.window.try_take(want)).unwrap_or(0)
     }
 
     /// Sends end of data.
@@ -583,7 +604,8 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> ChannelWriteHalf<S> {
         ChannelWriter {
             half: self.clone(),
             ext,
-            pending: None,
+            slot: None,
+            shutdown: None,
         }
     }
 }
@@ -650,9 +672,17 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> Channel<S> {
             writer: ChannelWriter {
                 half: self.write_half,
                 ext: None,
-                pending: None,
+                slot: None,
+                shutdown: None,
             },
         }
+    }
+}
+
+const fn data_msg(ext: Option<u32>, data: Bytes) -> ChannelMsg {
+    match ext {
+        None => ChannelMsg::Data { data },
+        Some(ext) => ChannelMsg::ExtendedData { data, ext },
     }
 }
 
@@ -665,10 +695,13 @@ fn poll_read_channel(
     buf: &mut ReadBuf<'_>,
 ) -> Poll<io::Result<()>> {
     while buffer.is_empty() {
+        if half.eof {
+            return Poll::Ready(Ok(()));
+        }
         match ready!(half.receiver.poll_recv(cx)) {
             Some(ChannelMsg::Data { data }) if ext.is_none() => *buffer = data,
             Some(ChannelMsg::ExtendedData { data, ext: e }) if ext == Some(e) => *buffer = data,
-            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return Poll::Ready(Ok(())),
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => half.eof = true,
             Some(_) => {}
         }
         half.drained.try_send(()).ok();
@@ -701,12 +734,15 @@ struct OwnedReader {
     buffer: Bytes,
 }
 
-type SendFuture = Pin<Box<dyn Future<Output = Result<usize, Error>> + Send>>;
+type Waiting<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
 struct ChannelWriter<S: From<(ChannelId, ChannelMsg)>> {
     half: ChannelWriteHalf<S>,
     ext: Option<u32>,
-    pending: Option<SendFuture>,
+    /// Waits for window and queue room, holding none of the caller's data,
+    /// so that a write can be cancelled.
+    slot: Option<Waiting<mpsc::OwnedPermit<S>>>,
+    shutdown: Option<Waiting<()>>,
 }
 
 impl<S: From<(ChannelId, ChannelMsg)>> core::fmt::Debug for ChannelWriter<S> {
@@ -721,21 +757,6 @@ fn to_io(e: Error) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, e)
 }
 
-impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> ChannelWriter<S> {
-    fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        let Some(pending) = self.pending.as_mut() else {
-            return Poll::Ready(Ok(0));
-        };
-        let result = ready!(pending.as_mut().poll(cx));
-        self.pending = None;
-        Poll::Ready(result.map_err(to_io))
-    }
-
-    fn start(&mut self, msg: impl FnOnce(ChannelWriteHalf<S>) -> SendFuture) {
-        self.pending = Some(msg(self.half.clone()));
-    }
-}
-
 impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> AsyncWrite for ChannelWriter<S> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -743,28 +764,47 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> AsyncWrite for ChannelWr
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.pending.is_none() {
-            let data = Bytes::copy_from_slice(buf);
-            let ext = this.ext;
-            this.start(|half| {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        loop {
+            let slot = this.slot.get_or_insert_with(|| {
+                let (window, sender) = (this.half.window.clone(), this.half.sender.clone());
                 Box::pin(async move {
-                    let len = data.len();
-                    half.send_bytes(ext, data).await.map(|()| len)
+                    if !window.ready().await {
+                        return Err(Error::WrongChannel);
+                    }
+                    sender.reserve_owned().await.map_err(|_| Error::SendError)
                 })
             });
+            let permit = ready!(slot.as_mut().poll(cx));
+            this.slot = None;
+            let permit = permit.map_err(to_io)?;
+            let n = this.half.take_window(buf.len());
+            if n > 0 {
+                let data = Bytes::copy_from_slice(buf.get(..n).unwrap_or_default());
+                permit.send(S::from((this.half.id, data_msg(this.ext, data))));
+                return Poll::Ready(Ok(n));
+            }
         }
-        this.poll_pending(cx)
     }
 
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut().poll_pending(cx).map_ok(|_| ())
+    /// A write returns once it's queued, so nothing is left to flush.
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().slot = None;
+        Poll::Ready(Ok(()))
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        ready!(this.poll_pending(cx))?;
-        this.start(|half| Box::pin(async move { half.eof().await.map(|()| 0) }));
-        this.poll_pending(cx).map_ok(|_| ())
+        this.slot = None;
+        let shutdown = this.shutdown.get_or_insert_with(|| {
+            let half = this.half.clone();
+            Box::pin(async move { half.eof().await })
+        });
+        let result = ready!(shutdown.as_mut().poll(cx));
+        this.shutdown = None;
+        Poll::Ready(result.map_err(to_io))
     }
 }
 

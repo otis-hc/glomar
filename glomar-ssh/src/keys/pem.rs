@@ -94,7 +94,7 @@ fn decrypt(headers: &str, data: &[u8], password: &[u8]) -> Result<Zeroizing<Vec<
         return Err(Error::CouldNotReadKey);
     };
     let salt = iv.get(..8).ok_or(Error::CouldNotReadKey)?;
-    let mut key = Zeroizing::new(Vec::new());
+    let mut key = Zeroizing::new(Vec::with_capacity(alg.key_len().saturating_add(16)));
     while key.len() < alg.key_len() {
         let mut md5 = digest::Context::new(&digest::MD5_FOR_LEGACY_USE_ONLY);
         md5.update(key.get(key.len().saturating_sub(16)..).unwrap_or_default());
@@ -140,7 +140,12 @@ pub(super) fn encode(
 ) -> Result<Zeroizing<String>, Error> {
     let eol = line_ending.as_str();
     let encoded = Zeroizing::new(crate::base64::encode(der));
-    let mut out = Zeroizing::new(String::with_capacity(encoded.len().saturating_add(128)));
+    let capacity = encoded
+        .len()
+        .saturating_add(label.len())
+        .saturating_mul(2)
+        .saturating_add(128);
+    let mut out = Zeroizing::new(String::with_capacity(capacity));
     for part in ["-----BEGIN ", label, "-----", eol] {
         out.push_str(part);
     }

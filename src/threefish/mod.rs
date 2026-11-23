@@ -286,15 +286,24 @@ macro_rules! threefish {
 
 threefish!(
     /// A Threefish-256 key: 32-byte blocks, 72 rounds.
-    Threefish256, 4, 32, P256
+    Threefish256,
+    4,
+    32,
+    P256
 );
 threefish!(
     /// A Threefish-512 key: 64-byte blocks, 72 rounds.
-    Threefish512, 8, 64, P512
+    Threefish512,
+    8,
+    64,
+    P512
 );
 threefish!(
     /// A Threefish-1024 key: 128-byte blocks, 80 rounds.
-    Threefish1024, 16, 128, P1024
+    Threefish1024,
+    16,
+    128,
+    P1024
 );
 
 #[cfg(test)]

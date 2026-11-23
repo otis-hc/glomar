@@ -322,6 +322,9 @@ pub(crate) fn kexinit(
             )
             .collect(),
     };
+    if keys.is_empty() {
+        return Err(Error::InvalidConfig("no usable host key algorithm".into()));
+    }
     let ciphers = usable("cipher", &preferred.cipher, |n| n.mode().is_some())?;
     // AEAD ciphers carry their own MAC, so only the others, and RFC 5647's
     // GCM names, need one.
@@ -388,15 +391,20 @@ fn first_common<'a>(
     kind: AlgorithmKind,
     client: &[&'a str],
     server: &[&str],
+    we_are_server: bool,
 ) -> Result<&'a str, Error> {
     client
         .iter()
         .find(|c| server.contains(c))
         .copied()
-        .ok_or_else(|| Error::NoCommonAlgo {
-            kind,
-            ours: client.iter().map(|s| (*s).to_owned()).collect(),
-            theirs: server.iter().map(|s| (*s).to_owned()).collect(),
+        .ok_or_else(|| {
+            let owned = |names: &[&str]| names.iter().map(|s| (*s).to_owned()).collect();
+            let (ours, theirs) = if we_are_server {
+                (owned(server), owned(client))
+            } else {
+                (owned(client), owned(server))
+            };
+            Error::NoCommonAlgo { kind, ours, theirs }
         })
 }
 
@@ -423,9 +431,9 @@ pub(crate) fn negotiate(
         .copied()
         .filter(|n| !is_marker(n))
         .collect();
-    let kex = first_common(AlgorithmKind::Kex, &client_kex, &server.kex)?;
+    let kex = first_common(AlgorithmKind::Kex, &client_kex, &server.kex, we_are_server)?;
     let kex = kex::Name::try_from(kex).map_err(|()| Error::UnknownAlgo)?;
-    let key = first_common(AlgorithmKind::Key, &client.key, &server.key)?;
+    let key = first_common(AlgorithmKind::Key, &client.key, &server.key, we_are_server)?;
     let host_key_certificate = key.ends_with(SUFFIX);
     let key = if host_key_certificate {
         Algorithm::new_certificate(key)
@@ -441,14 +449,14 @@ pub(crate) fn negotiate(
         let (Some(c), Some(s)) = (client.cipher.get(dir), server.cipher.get(dir)) else {
             return Err(Error::KexInit);
         };
-        let name = first_common(AlgorithmKind::Cipher, c, s)?;
+        let name = first_common(AlgorithmKind::Cipher, c, s, we_are_server)?;
         let cipher = cipher::Name::try_from(name).map_err(|()| Error::UnknownAlgo)?;
         let mode = cipher.mode().ok_or(Error::UnknownAlgo)?;
         if !mode.is_aead() || mode.is_rfc5647() {
             let (Some(c), Some(s)) = (client.mac.get(dir), server.mac.get(dir)) else {
                 return Err(Error::KexInit);
             };
-            let name = first_common(AlgorithmKind::Mac, c, s)?;
+            let name = first_common(AlgorithmKind::Mac, c, s, we_are_server)?;
             let mac = mac::Name::try_from(name).map_err(|()| Error::UnknownAlgo)?;
             // RFC 5647 §5.1: its GCM names are chosen as both or neither.
             if mode.is_rfc5647() != mac.is_rfc5647()
@@ -467,7 +475,7 @@ pub(crate) fn negotiate(
         let (Some(c), Some(s)) = (client.compression.get(dir), server.compression.get(dir)) else {
             return Err(Error::KexInit);
         };
-        let name = first_common(AlgorithmKind::Compression, c, s)?;
+        let name = first_common(AlgorithmKind::Compression, c, s, we_are_server)?;
         let name = compression::Name::try_from(name).map_err(|()| Error::UnknownAlgo)?;
         if let (Some(c), Some(z)) = (ciphers.get_mut(dir), compressions.get_mut(dir)) {
             *c = cipher;

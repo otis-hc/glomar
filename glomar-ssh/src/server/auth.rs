@@ -12,6 +12,10 @@ use crate::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use crate::wire::{Reader, Writer as _};
 use crate::{Disconnect, Error, hostkeys, msg};
 
+/// As OpenSSH, the most requests before authentication, counted or not:
+/// probes of keys and prompts are free otherwise.
+const MAX_AUTH_REQUESTS: usize = 1024;
+
 /// The key a `publickey` request offers: plain or certified.
 enum Offered {
     Key(PublicKey),
@@ -28,7 +32,24 @@ impl Offered {
 }
 
 impl<H: Handler + Send> State<H> {
+    fn out_of_attempts(&self) -> bool {
+        let max = self.session.config.max_auth_attempts;
+        (max != 0 && self.failures >= max) || self.requests >= MAX_AUTH_REQUESTS
+    }
+
+    fn refuse(&mut self, reason: Disconnect, description: &str) -> Result<Flow, H::Error> {
+        self.conn().transport.disconnect(reason, description, "")?;
+        Ok(Flow::Stop)
+    }
+
     pub(super) async fn userauth(&mut self, payload: &[u8]) -> Result<Flow, H::Error> {
+        // Checked first: a guess past the limit mustn't be evaluated.
+        if self.out_of_attempts() {
+            return self.refuse(
+                Disconnect::NoMoreAuthMethodsAvailable,
+                "too many authentication failures",
+            );
+        }
         if !core::mem::replace(&mut self.banner_sent, true)
             && let Some(banner) = self.handler.authentication_banner().await?
         {
@@ -44,6 +65,12 @@ impl<H: Handler + Send> State<H> {
         let user = r.utf8()?.to_owned();
         let service = r.string()?;
         let method = r.utf8()?.to_owned();
+        if self.partial_user.as_ref().is_some_and(|u| *u != user) {
+            return self.refuse(
+                Disconnect::ProtocolError,
+                "change of user after partial success",
+            );
+        }
         let config = self.session.config.clone();
         let offered = |kind| config.methods.contains(&kind);
         let auth = match method.as_str() {
@@ -76,7 +103,7 @@ impl<H: Handler + Send> State<H> {
             _ => Auth::UnsupportedMethod,
         };
         // As OpenSSH, only a first request of `none` is a free probe.
-        self.auth_verdict(auth, method == "none" && self.requests == 1)
+        self.auth_verdict(auth, &user, method == "none" && self.requests == 1)
             .await
     }
 
@@ -179,6 +206,13 @@ impl<H: Handler + Send> State<H> {
         let Some((user, submethods, prompts)) = self.keyboard.take() else {
             return Err(Error::Inconsistent.into());
         };
+        if self.out_of_attempts() {
+            return self.refuse(
+                Disconnect::NoMoreAuthMethodsAvailable,
+                "too many authentication failures",
+            );
+        }
+        self.requests = self.requests.saturating_add(1);
         let mut r = Reader::new(payload.get(1..).unwrap_or_default());
         let count = usize::try_from(r.u32()?).map_err(|_| Error::Inconsistent)?;
         // RFC 4256 §3.4: one response per prompt.
@@ -187,7 +221,8 @@ impl<H: Handler + Send> State<H> {
         }
         let mut responses = Vec::with_capacity(count);
         for _ in 0..count {
-            responses.push(Some(Bytes::copy_from_slice(r.string()?)));
+            let response = Zeroizing::new(r.string()?.to_vec());
+            responses.push(Some(Bytes::from_owner(response)));
         }
         r.finish()?;
         let mut responses = responses.into_iter();
@@ -212,7 +247,7 @@ impl<H: Handler + Send> State<H> {
             prompts,
         } = auth
         else {
-            return self.auth_verdict(auth, false).await;
+            return self.auth_verdict(auth, &user, false).await;
         };
         let mut p = vec![msg::USERAUTH_INFO_REQUEST];
         p.put_string(name.as_bytes());
@@ -228,7 +263,12 @@ impl<H: Handler + Send> State<H> {
         Ok(Flow::Continue)
     }
 
-    pub(super) async fn auth_verdict(&mut self, auth: Auth, probe: bool) -> Result<Flow, H::Error> {
+    async fn auth_verdict(
+        &mut self,
+        auth: Auth,
+        user: &str,
+        probe: bool,
+    ) -> Result<Flow, H::Error> {
         let config = self.session.config.clone();
         let (methods, partial) = match auth {
             Auth::Accept => {
@@ -257,15 +297,10 @@ impl<H: Handler + Send> State<H> {
                 )
             }
         };
-        if !probe {
+        if partial {
+            self.partial_user = Some(user.to_owned());
+        } else if !probe {
             self.failures = self.failures.saturating_add(1);
-        }
-        if self.failures > config.max_auth_attempts {
-            self.conn().transport.disconnect(
-                Disconnect::NoMoreAuthMethodsAvailable,
-                "too many authentication failures",
-            )?;
-            return Ok(Flow::Stop);
         }
         let mut p = vec![msg::USERAUTH_FAILURE];
         let mut names = methods.names();

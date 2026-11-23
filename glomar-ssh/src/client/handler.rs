@@ -12,7 +12,8 @@ pub trait Handler: Sized + Send {
     /// The error the handler's methods return.
     type Error: From<Error> + Send + core::fmt::Debug;
 
-    /// The server sent a banner during authentication.
+    /// The server sent a banner during authentication. It's untrusted text:
+    /// filter control characters before showing it on a terminal.
     fn auth_banner(
         &mut self,
         banner: &str,

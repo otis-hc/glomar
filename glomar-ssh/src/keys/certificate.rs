@@ -63,42 +63,31 @@ impl Certificate {
     ///
     /// # Errors
     ///
-    /// [`Error::CouldNotReadKey`] for a malformed line, or as
-    /// [`Self::from_bytes`].
+    /// [`Error::CouldNotReadKey`] for a malformed line or more than one, or
+    /// as [`Self::from_bytes`].
     pub fn from_openssh(line: &str) -> Result<Self, Error> {
-        let mut fields = line.trim().splitn(3, char::is_whitespace);
-        let (Some(kind), Some(encoded)) = (fields.next(), fields.next()) else {
-            return Err(Error::CouldNotReadKey);
-        };
+        let (kind, encoded, comment) = super::split_line(line)?;
         let blob = crate::base64::decode(encoded.as_bytes()).ok_or(Error::CouldNotReadKey)?;
         let mut cert = Self::from_bytes(&blob)?;
         if cert.algorithm().to_certificate_type() != kind {
             return Err(Error::KeyIsCorrupt);
         }
-        fields
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .clone_into(&mut cert.0.comment);
+        comment.clone_into(&mut cert.0.comment);
         Ok(cert)
     }
 
-    /// The certificate as an OpenSSH line.
+    /// The certificate as an OpenSSH line. Line breaks in the comment
+    /// become spaces.
     ///
     /// # Errors
     ///
     /// Never; the `Result` matches `ssh-key`.
     pub fn to_openssh(&self) -> Result<String, Error> {
-        let mut line = format!(
-            "{} {}",
-            self.algorithm().to_certificate_type(),
-            crate::base64::encode(&self.0.blob)
-        );
-        if !self.0.comment.is_empty() {
-            line.push(' ');
-            line.push_str(&self.0.comment);
-        }
-        Ok(line)
+        Ok(super::join_line(
+            &self.algorithm().to_certificate_type(),
+            &self.0.blob,
+            &self.0.comment,
+        ))
     }
 
     /// Parses a certificate blob and checks the authority's signature.
@@ -138,9 +127,6 @@ impl Certificate {
             .ok_or(Error::KeyIsCorrupt)?;
         let signature = r.string()?;
         r.finish()?;
-        if signature_key.algorithm() == Algorithm::Dsa {
-            return Err(Error::InvalidSignature);
-        }
         signature_key
             .verify(signed, signature)
             .map_err(|_| Error::InvalidSignature)?;
@@ -210,7 +196,8 @@ impl Certificate {
         &self.0.key_id
     }
 
-    /// The user or host names it's valid for; empty means any.
+    /// The user or host names it's valid for. An empty list matches no one
+    /// since OpenSSH 10.3, and matched anyone before: refuse it.
     #[must_use]
     pub fn valid_principals(&self) -> &[String] {
         &self.0.valid_principals
@@ -333,6 +320,8 @@ fn utf8(bytes: &[u8]) -> Result<String, Error> {
 }
 
 fn unix_time(secs: u64) -> SystemTime {
+    // The end of the year 9999: later, `SystemTime` may overflow.
+    let secs = secs.min(253_402_300_799);
     UNIX_EPOCH
         .checked_add(Duration::from_secs(secs))
         .unwrap_or(UNIX_EPOCH)
@@ -434,6 +423,7 @@ mod tests {
         assert_eq!(cert.valid_principals(), ["alice", "bob"]);
         assert_eq!(cert.critical_options()["force-command"], "true");
         assert_eq!(cert.extensions()["permit-pty"], "");
+        assert!(unix_time(u64::MAX - rand::random_range(1..1000)) > unix_time(now));
 
         let trusted = ca.public_key().fingerprint(HashAlg::Sha256);
         let other = key.public_key().fingerprint(HashAlg::Sha256);

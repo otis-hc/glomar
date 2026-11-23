@@ -19,7 +19,7 @@ pub(crate) mod sm2;
 
 use crate::error::Unspecified;
 use crate::field::{Field, MAX_LEN, Scalar};
-use crate::platform::ct::Choice;
+use crate::platform::ct::{Choice, Lookup};
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use crate::rand::SecureRandom;
@@ -27,7 +27,7 @@ use point::Point;
 
 /// A curve `y^2 = x^3 + ax + b` and its base point `G` of prime order `n`.
 pub(crate) trait Curve: Sized + 'static {
-    type Fe: Field;
+    type Fe: Field + Lookup;
     type Scalar: Scalar;
     const A: CoefficientA<Self::Fe>;
     const B: Self::Fe;
@@ -43,10 +43,19 @@ pub(crate) trait Curve: Sized + 'static {
     /// is a square root of `a` if `a` has one.
     const SQRT_EXP: &'static [u64];
 
+    /// Assembly for `[k]P` in Jacobian coordinates, constant time, where
+    /// linked. `[k]G` doesn't use it: the comb is faster.
+    fn asm_mul() -> Option<impl JacobianMul<Self>> {
+        None::<fn(&_, &_) -> _>
+    }
+
     /// `[k]P` for `P` on the curve, and whether it is the identity, in which
     /// case the point is `(0, 0)`. Constant time.
     fn mul(k: &Self::Scalar, p: &Affine<Self>) -> (Affine<Self>, Choice) {
-        Point::from_affine(p).mul(k).to_affine()
+        Self::asm_mul().map_or_else(
+            || Point::from_affine(p).mul(k).to_affine(),
+            |asm| point::mul_jacobian(k, p, asm),
+        )
     }
 
     /// [`Self::mul`] for `P = G`.
@@ -54,6 +63,14 @@ pub(crate) trait Curve: Sized + 'static {
         Point::mul_base(k).to_affine()
     }
 }
+
+/// `[k]P` on `C`, `P` and the result in Jacobian coordinates.
+pub(crate) trait JacobianMul<C: Curve>:
+    FnOnce(&C::Scalar, &[C::Fe; 3]) -> [C::Fe; 3]
+{
+}
+
+impl<C: Curve, F: FnOnce(&C::Scalar, &[C::Fe; 3]) -> [C::Fe; 3]> JacobianMul<C> for F {}
 
 /// A curve's `a`: `0` and `-3` have cheaper formulas than any other value.
 #[derive(Clone, Copy)]

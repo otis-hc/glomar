@@ -1,7 +1,7 @@
 //! The connection protocol (RFC 4254) shared by client and server: the
 //! channel table, flow control and message encoding.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
@@ -119,9 +119,29 @@ pub(crate) struct ChannelState {
     /// Messages the channel's reader hasn't room for yet.
     overflow: VecDeque<ChannelMsg>,
     /// Data sent through the session, waiting for window.
-    pending: VecDeque<(Option<u32>, Bytes)>,
+    pending: VecDeque<Pending>,
+    /// Messages waiting for the open to be confirmed.
+    held: Vec<Vec<u8>>,
+    /// What's still pending of the handler's answers to this channel's
+    /// data, and whether that holds its window back.
+    answers: usize,
+    withheld: bool,
+    /// Whether it's in [`Connection::stalled`].
+    stalled: bool,
     eof: Phase,
     close: Phase,
+}
+
+struct Pending {
+    ext: Option<u32>,
+    data: Bytes,
+    /// The channel whose data the handler was answering with it.
+    answers: Option<ChannelId>,
+}
+
+/// What a queued message costs, for the limits on queued bytes.
+const fn cost(len: usize) -> usize {
+    len.saturating_add(64)
 }
 
 /// Whose confirmation of a channel's open is still to come.
@@ -206,12 +226,30 @@ pub(crate) const MAX_CHANNEL_PACKET: u32 = 255 * 1024;
 /// the handler hears of them.
 pub(crate) const MAX_CHANNELS: usize = 16 * 1024;
 
+/// Bytes waiting for windows or confirmations, over all channels, past
+/// which the application's commands wait. Lower, and one channel whose peer
+/// doesn't read would stop the others; higher, and what a confirmation
+/// releases at once would overrun the transport's queue.
+const PENDING_MAX: usize = 32 << 20;
+/// A handler's unsent answers to a channel's data past which the channel's
+/// window isn't refilled, unless the window is larger: otherwise echoing
+/// to a peer that doesn't read queues without end.
+const ANSWERS_MAX: usize = 1 << 20;
+
 pub(crate) struct Connection {
     pub(crate) transport: Transport,
+    /// The channel whose data the handler is being given.
+    pub(crate) answering: Option<ChannelId>,
     channels: BTreeMap<u32, ChannelState>,
-    /// Whether some channel's pending data waits for the transport to be
-    /// less busy.
-    stalled: bool,
+    /// Channels whose pending data waits for the transport to be less
+    /// busy, in turn.
+    stalled: VecDeque<ChannelId>,
+    /// Channels with overflow.
+    backlogged: BTreeSet<ChannelId>,
+    /// Channels whose withheld window may be due.
+    refills: BTreeSet<ChannelId>,
+    /// The cost of every pending and held message.
+    queued: usize,
     next_id: u32,
     pub(crate) window_size: u32,
     pub(crate) max_packet_size: u32,
@@ -238,10 +276,72 @@ fn hand_over(sender: &mpsc::Sender<ChannelMsg>, kept: &mut VecDeque<ChannelMsg>)
     true
 }
 
-/// Messages kept for a reader that's behind, past its buffer. Data, which
-/// our window bounds, and window changes merge into the last one kept, so
-/// only a flood of requests or replies gets here.
+/// Channel operations on a channel that's gone are dropped: the channel
+/// may close while a message to it is in flight.
+pub(crate) fn ignore_closed<T>(result: Result<T, Error>) -> Result<(), Error> {
+    match result {
+        Ok(_) | Err(Error::WrongChannel) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Messages kept for a reader that's behind, past its buffer, and their
+/// bytes besides data. Data, which our window bounds, and window changes
+/// merge into the last of their kind, so only a flood of requests or
+/// replies gets here.
 const MAX_OVERFLOW: usize = 1024;
+const MAX_OVERFLOW_BYTES: usize = 1 << 20;
+
+/// The bytes a message other than data holds.
+fn weight(msg: &ChannelMsg) -> usize {
+    match msg {
+        ChannelMsg::RequestPty {
+            term,
+            terminal_modes,
+            ..
+        } => term
+            .len()
+            .saturating_add(terminal_modes.len().saturating_mul(8)),
+        ChannelMsg::Exec { command, .. } => command.len(),
+        ChannelMsg::RequestSubsystem { name, .. } => name.len(),
+        ChannelMsg::RequestX11 {
+            x11_authentication_protocol,
+            x11_authentication_cookie,
+            ..
+        } => x11_authentication_protocol
+            .len()
+            .saturating_add(x11_authentication_cookie.len()),
+        ChannelMsg::SetEnv {
+            variable_name,
+            variable_value,
+            ..
+        } => variable_name.len().saturating_add(variable_value.len()),
+        ChannelMsg::Signal { signal } => signal.name().len(),
+        ChannelMsg::ExitSignal {
+            signal_name,
+            error_message,
+            lang_tag,
+            ..
+        } => signal_name
+            .name()
+            .len()
+            .saturating_add(error_message.len())
+            .saturating_add(lang_tag.len()),
+        _ => 0,
+    }
+}
+
+/// Whether `a` and `b` are of one stream, so that one can join the other.
+fn mergeable(a: &ChannelMsg, b: &ChannelMsg) -> bool {
+    match (a, b) {
+        (ChannelMsg::Data { .. }, ChannelMsg::Data { .. })
+        | (ChannelMsg::WindowAdjusted { .. }, ChannelMsg::WindowAdjusted { .. }) => true,
+        (ChannelMsg::ExtendedData { ext: a, .. }, ChannelMsg::ExtendedData { ext: b, .. }) => {
+            a == b
+        }
+        _ => false,
+    }
+}
 
 fn keep(overflow: &mut VecDeque<ChannelMsg>, msg: ChannelMsg) -> Result<(), Error> {
     let join = |kept: &mut Bytes, more: &[u8]| {
@@ -249,22 +349,38 @@ fn keep(overflow: &mut VecDeque<ChannelMsg>, msg: ChannelMsg) -> Result<(), Erro
         joined.extend_from_slice(more);
         *kept = joined.freeze();
     };
-    let room = overflow.len() < MAX_OVERFLOW;
-    match (overflow.back_mut(), msg) {
-        (Some(ChannelMsg::Data { data }), ChannelMsg::Data { data: more }) => join(data, &more),
+    // Streams may pass each other, never another message.
+    let last = overflow
+        .iter_mut()
+        .rev()
+        .take_while(|kept| {
+            matches!(
+                kept,
+                ChannelMsg::Data { .. }
+                    | ChannelMsg::ExtendedData { .. }
+                    | ChannelMsg::WindowAdjusted { .. }
+            )
+        })
+        .find(|kept| mergeable(kept, &msg));
+    match (last, msg) {
         (
-            Some(ChannelMsg::ExtendedData { data, ext }),
-            ChannelMsg::ExtendedData {
-                data: more,
-                ext: more_ext,
-            },
-        ) if *ext == more_ext => join(data, &more),
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }),
+            ChannelMsg::Data { data: more } | ChannelMsg::ExtendedData { data: more, .. },
+        ) => join(data, &more),
         (
             Some(ChannelMsg::WindowAdjusted { new_size }),
             ChannelMsg::WindowAdjusted { new_size: newer },
         ) => *new_size = newer,
-        (_, msg) if room => overflow.push_back(msg),
-        _ => return Err(Error::Inconsistent),
+        (_, msg) => {
+            let bytes = overflow
+                .iter()
+                .map(weight)
+                .fold(weight(&msg), usize::saturating_add);
+            if overflow.len() >= MAX_OVERFLOW || bytes > MAX_OVERFLOW_BYTES {
+                return Err(Error::Inconsistent);
+            }
+            overflow.push_back(msg);
+        }
     }
     Ok(())
 }
@@ -285,8 +401,12 @@ impl Connection {
         let (drained, drained_rx) = mpsc::channel(1);
         let conn = Self {
             transport,
+            answering: None,
             channels: BTreeMap::new(),
-            stalled: false,
+            stalled: VecDeque::new(),
+            backlogged: BTreeSet::new(),
+            refills: BTreeSet::new(),
+            queued: 0,
             next_id: 0,
             window_size,
             max_packet_size: max_packet_size.min(MAX_CHANNEL_PACKET),
@@ -302,6 +422,83 @@ impl Connection {
         self.transport.send(payload)
     }
 
+    /// Whether the application's commands should wait.
+    pub(crate) const fn is_busy(&self) -> bool {
+        self.transport.is_busy() || self.queued >= PENDING_MAX
+    }
+
+    /// Sends `number` and what `body` writes on a channel. Until the open
+    /// is confirmed it's held; after our close it's dropped (RFC 4254
+    /// §5.3).
+    fn send_on(
+        &mut self,
+        id: ChannelId,
+        number: u8,
+        body_len: usize,
+        body: impl FnOnce(&mut Vec<u8>),
+    ) -> Result<(), Error> {
+        let state = self.channel(id)?;
+        if state.close == Phase::Sent {
+            return Ok(());
+        }
+        let mut p = Vec::with_capacity(body_len.saturating_add(5));
+        p.push(number);
+        p.put_u32(state.remote_id);
+        body(&mut p);
+        if state.awaiting == Awaiting::Nobody {
+            return self.send(p);
+        }
+        let cost = cost(p.len());
+        state.held.push(p);
+        self.queued = self.queued.saturating_add(cost);
+        Ok(())
+    }
+
+    /// Sends what was held for the open's confirmation.
+    fn confirmed(&mut self, id: ChannelId) -> Result<(), Error> {
+        let state = self.channel(id)?;
+        state.awaiting = Awaiting::Nobody;
+        let remote = state.remote_id.to_be_bytes();
+        for mut p in core::mem::take(&mut state.held) {
+            self.queued = self.queued.saturating_sub(cost(p.len()));
+            // The recipient wasn't known when it was made.
+            p.get_mut(1..5)
+                .ok_or(Error::Inconsistent)?
+                .copy_from_slice(&remote);
+            self.send(p)?;
+        }
+        self.flush_pending(id).map(|_| ())
+    }
+
+    /// Accounts for pending bytes that left the queue.
+    fn unqueue(&mut self, answers: Option<ChannelId>, bytes: usize) {
+        self.queued = self.queued.saturating_sub(bytes);
+        if let Some(id) = answers
+            && let Some(state) = self.channels.get_mut(&id.0)
+        {
+            state.answers = state.answers.saturating_sub(bytes);
+            if state.withheld {
+                self.refills.insert(id);
+                self.drained.try_send(()).ok();
+            }
+        }
+    }
+
+    fn drop_pending(&mut self, pending: VecDeque<Pending>) {
+        for entry in pending {
+            self.unqueue(entry.answers, cost(entry.data.len()));
+        }
+    }
+
+    /// Whether [`MAX_CHANNELS`] are open or still draining.
+    fn is_full(&mut self) -> bool {
+        if self.channels.len().saturating_add(self.draining.len()) < MAX_CHANNELS {
+            return false;
+        }
+        self.draining.retain(|(sender, _)| !sender.is_closed());
+        self.channels.len().saturating_add(self.draining.len()) >= MAX_CHANNELS
+    }
+
     fn channel(&mut self, id: ChannelId) -> Result<&mut ChannelState, Error> {
         self.channels.get_mut(&id.0).ok_or(Error::WrongChannel)
     }
@@ -313,11 +510,11 @@ impl Connection {
     /// Whether the peer's `CHANNEL_OPEN` from `remote_id` fits under
     /// [`MAX_CHANNELS`]; if not, it's refused here.
     pub(crate) fn admit_open(&mut self, remote_id: u32) -> Result<bool, Error> {
-        if self.channels.len() < MAX_CHANNELS {
+        if !self.is_full() {
             return Ok(true);
         }
         let reason = ChannelOpenFailure::ResourceShortage;
-        self.send_open_failure(remote_id, &reason, "too many channels")?;
+        self.send_open_failure(remote_id, &reason, "too many channels", "")?;
         Ok(false)
     }
 
@@ -350,6 +547,10 @@ impl Connection {
                 sender,
                 overflow: VecDeque::new(),
                 pending: VecDeque::new(),
+                held: Vec::new(),
+                answers: 0,
+                withheld: false,
+                stalled: false,
                 eof: Phase::Open,
                 close: Phase::Open,
             },
@@ -357,6 +558,7 @@ impl Connection {
         let read_half = ChannelReadHalf {
             receiver,
             drained: self.drained.clone(),
+            eof: false,
         };
         (ChannelId(id), read_half, window)
     }
@@ -364,6 +566,12 @@ impl Connection {
     pub(crate) fn remove_channel(&mut self, id: ChannelId) {
         if let Some(state) = self.channels.remove(&id.0) {
             state.window.close();
+            self.backlogged.remove(&id);
+            self.refills.remove(&id);
+            for p in &state.held {
+                self.queued = self.queued.saturating_sub(cost(p.len()));
+            }
+            self.drop_pending(state.pending);
             if !state.overflow.is_empty() {
                 self.draining.push((state.sender, state.overflow));
             }
@@ -375,7 +583,7 @@ impl Connection {
         &mut self,
         kind: &OpenKind,
     ) -> Result<(ChannelId, ChannelReadHalf, Arc<Window>), Error> {
-        if self.channels.len() >= MAX_CHANNELS {
+        if self.is_full() {
             return Err(Error::ChannelOpenFailure(
                 ChannelOpenFailure::ResourceShortage,
             ));
@@ -400,15 +608,14 @@ impl Connection {
 
     pub(crate) fn send_open_confirmation(&mut self, id: ChannelId) -> Result<(), Error> {
         let (window_size, max_packet) = (self.window_size, self.max_packet_size);
-        let state = self.channel(id)?;
-        state.awaiting = Awaiting::Nobody;
-        let remote = state.remote_id;
+        let remote = self.channel(id)?.remote_id;
         let mut p = vec![msg::CHANNEL_OPEN_CONFIRMATION];
         p.put_u32(remote);
         p.put_u32(id.0);
         p.put_u32(window_size);
         p.put_u32(max_packet);
-        self.send(p)
+        self.send(p)?;
+        self.confirmed(id)
     }
 
     /// Sends the handler's decision on a channel the peer opened.
@@ -419,7 +626,7 @@ impl Connection {
         match reply.result {
             Ok(()) => self.send_open_confirmation(reply.id),
             Err(reason) => {
-                self.send_open_failure(remote_id, &reason, reason.description())?;
+                self.send_open_failure(remote_id, &reason, reason.description(), "")?;
                 self.remove_channel(reply.id);
                 Ok(())
             }
@@ -431,12 +638,13 @@ impl Connection {
         remote_id: u32,
         reason: &ChannelOpenFailure,
         description: &str,
+        language: &str,
     ) -> Result<(), Error> {
         let mut p = vec![msg::CHANNEL_OPEN_FAILURE];
         p.put_u32(remote_id);
         p.put_u32(reason.code());
         p.put_string(description);
-        p.put_string("");
+        p.put_string(language);
         self.send(p)
     }
 
@@ -448,28 +656,34 @@ impl Connection {
         ext: Option<u32>,
         data: Bytes,
     ) -> Result<(), Error> {
+        let answers = self.answering;
+        let cost = cost(data.len());
         let state = self.channel(id)?;
         if state.eof != Phase::Open || state.close != Phase::Open {
             return Err(Error::WrongChannel);
         }
-        state.pending.push_back((ext, data));
+        state.pending.push_back(Pending { ext, data, answers });
+        self.queued = self.queued.saturating_add(cost);
+        if let Some(source) = answers
+            && let Some(source) = self.channels.get_mut(&source.0)
+        {
+            source.answers = source.answers.saturating_add(cost);
+        }
         self.flush_pending(id).map(|_| ())
     }
 
     /// Sends data whose window the channel already took.
     fn send_data_now(&mut self, id: ChannelId, ext: Option<u32>, data: &[u8]) -> Result<(), Error> {
-        let remote = self.channel(id)?.remote_id;
-        let mut p = Vec::with_capacity(data.len().saturating_add(16));
-        match ext {
-            None => p.push(msg::CHANNEL_DATA),
-            Some(_) => p.push(msg::CHANNEL_EXTENDED_DATA),
-        }
-        p.put_u32(remote);
-        if let Some(ext) = ext {
-            p.put_u32(ext);
-        }
-        p.put_string(data);
-        self.send(p)
+        let number = match ext {
+            None => msg::CHANNEL_DATA,
+            Some(_) => msg::CHANNEL_EXTENDED_DATA,
+        };
+        self.send_on(id, number, data.len().saturating_add(8), |p| {
+            if let Some(ext) = ext {
+                p.put_u32(ext);
+            }
+            p.put_string(data);
+        })
     }
 
     /// Sends pending data, then any deferred EOF and close; how many bytes
@@ -479,25 +693,31 @@ impl Connection {
         let mut sent = 0usize;
         loop {
             if self.transport.is_busy() && self.has_pending_data(id) {
-                self.stalled = true;
+                let state = self.channel(id)?;
+                if !core::mem::replace(&mut state.stalled, true) {
+                    self.stalled.push_back(id);
+                }
                 return Ok(sent);
             }
             let state = self.channel(id)?;
             let max = state.remote_max_packet.max(1);
-            let Some((ext, front)) = state.pending.front_mut() else {
+            let Some(front) = state.pending.front_mut() else {
                 break;
             };
-            let ext = *ext;
+            let (ext, answers) = (front.ext, front.answers);
             let n = state
                 .window
-                .try_take(u32::try_from(front.len()).unwrap_or(u32::MAX).min(max));
-            if n == 0 && !front.is_empty() {
+                .try_take(u32::try_from(front.data.len()).unwrap_or(u32::MAX).min(max));
+            if n == 0 && !front.data.is_empty() {
                 return Ok(sent);
             }
-            let chunk = front.split_to(usize::try_from(n).unwrap_or(0));
-            if front.is_empty() {
+            let chunk = front.data.split_to(usize::try_from(n).unwrap_or(0));
+            let mut freed = chunk.len();
+            if front.data.is_empty() {
                 state.pending.pop_front();
+                freed = cost(freed);
             }
+            self.unqueue(answers, freed);
             sent = sent.saturating_add(chunk.len());
             if !chunk.is_empty() {
                 self.send_data_now(id, ext, &chunk)?;
@@ -519,18 +739,17 @@ impl Connection {
     /// Resumes the data [`Self::flush_pending`] held back, once the
     /// transport isn't busy.
     pub(crate) fn flush_stalled(&mut self) -> Result<(), Error> {
-        if !self.stalled || self.transport.is_busy() {
-            return Ok(());
-        }
-        self.stalled = false;
-        let ids: Vec<ChannelId> = self
-            .channels
-            .iter()
-            .filter(|(_, s)| !s.pending.is_empty())
-            .map(|(&id, _)| ChannelId(id))
-            .collect();
-        for id in ids {
-            self.flush_pending(id)?;
+        for _ in 0..self.stalled.len() {
+            if self.transport.is_busy() {
+                break;
+            }
+            let Some(id) = self.stalled.pop_front() else {
+                break;
+            };
+            if let Some(state) = self.channels.get_mut(&id.0) {
+                state.stalled = false;
+                self.flush_pending(id)?;
+            }
         }
         Ok(())
     }
@@ -542,10 +761,7 @@ impl Connection {
     }
 
     fn simple(&mut self, id: ChannelId, number: u8) -> Result<(), Error> {
-        let remote = self.channel(id)?.remote_id;
-        let mut p = vec![number];
-        p.put_u32(remote);
-        self.send(p)
+        self.send_on(id, number, 0, |_| {})
     }
 
     pub(crate) fn eof(&mut self, id: ChannelId) -> Result<(), Error> {
@@ -570,9 +786,10 @@ impl Connection {
             state.close = Phase::Pending;
             return Ok(());
         }
-        state.close = Phase::Sent;
         state.window.close();
-        self.simple(id, msg::CHANNEL_CLOSE)
+        self.simple(id, msg::CHANNEL_CLOSE)?;
+        self.channel(id)?.close = Phase::Sent;
+        Ok(())
     }
 
     pub(crate) fn channel_success(&mut self, id: ChannelId) -> Result<(), Error> {
@@ -590,13 +807,12 @@ impl Connection {
         want_reply: bool,
         body: &[u8],
     ) -> Result<(), Error> {
-        let remote = self.channel(id)?.remote_id;
-        let mut p = vec![msg::CHANNEL_REQUEST];
-        p.put_u32(remote);
-        p.put_string(kind);
-        p.put_bool(want_reply);
-        p.put_bytes(body);
-        self.send(p)
+        let len = kind.len().saturating_add(body.len()).saturating_add(5);
+        self.send_on(id, msg::CHANNEL_REQUEST, len, |p| {
+            p.put_string(kind);
+            p.put_bool(want_reply);
+            p.put_bytes(body);
+        })
     }
 
     /// Sends a global request; with `reply`, it wants one.
@@ -650,7 +866,8 @@ impl Connection {
     }
 
     /// Tops our receive window up to `target` once below half, unless the
-    /// channel's reader is behind.
+    /// channel's reader is behind or the handler's answers to it haven't
+    /// gone out.
     pub(crate) fn refill(&mut self, id: ChannelId, target: u32) -> Result<(), Error> {
         let state = self.channel(id)?;
         if !state.overflow.is_empty()
@@ -659,13 +876,16 @@ impl Connection {
         {
             return Ok(());
         }
+        let limit = usize::try_from(target)
+            .unwrap_or(usize::MAX)
+            .max(ANSWERS_MAX);
+        state.withheld = state.answers >= limit;
+        if state.withheld {
+            return Ok(());
+        }
         let grow = target.saturating_sub(state.local_window);
         state.local_window = target;
-        let remote = state.remote_id;
-        let mut p = vec![msg::CHANNEL_WINDOW_ADJUST];
-        p.put_u32(remote);
-        p.put_u32(grow);
-        self.send(p)
+        self.send_on(id, msg::CHANNEL_WINDOW_ADJUST, 4, |p| p.put_u32(grow))
     }
 
     /// Hands `msg` to the channel's reader, keeping it if the reader is
@@ -686,17 +906,24 @@ impl Connection {
         } else {
             msg
         };
+        self.backlogged.insert(id);
         keep(&mut state.overflow, msg)
     }
 
-    /// Retries kept messages; the open channels that drained.
+    /// Retries kept messages; the open channels whose window may be due.
     pub(crate) fn flush_overflow(&mut self) -> Vec<ChannelId> {
-        let mut drained = Vec::new();
-        for (&id, state) in &mut self.channels {
-            if !state.overflow.is_empty() && hand_over(&state.sender, &mut state.overflow) {
-                drained.push(ChannelId(id));
+        let mut drained: Vec<_> = core::mem::take(&mut self.refills).into_iter().collect();
+        let channels = &mut self.channels;
+        self.backlogged.retain(|&id| {
+            let Some(state) = channels.get_mut(&id.0) else {
+                return false;
+            };
+            if hand_over(&state.sender, &mut state.overflow) {
+                drained.push(id);
+                return false;
             }
-        }
+            true
+        });
         self.draining
             .retain_mut(|(sender, kept)| !hand_over(sender, kept));
         drained
@@ -771,11 +998,12 @@ impl Connection {
                 state.remote_id = r.u32()?;
                 let window = r.u32()?;
                 state.remote_max_packet = r.u32()?.min(MAX_CHANNEL_PACKET);
-                state.awaiting = Awaiting::Nobody;
+                let max_packet = state.remote_max_packet;
                 state.window.grow(window);
+                self.confirmed(id)?;
                 Incoming::OpenConfirmation {
                     id,
-                    max_packet: state.remote_max_packet,
+                    max_packet,
                     window,
                 }
             }
@@ -823,8 +1051,9 @@ impl Connection {
             msg::CHANNEL_EOF => Incoming::Eof(id),
             msg::CHANNEL_CLOSE => {
                 if state.close != Phase::Sent {
-                    state.pending.clear();
+                    let unsent = core::mem::take(&mut state.pending);
                     state.close = Phase::Open;
+                    self.drop_pending(unsent);
                     self.close(id)?;
                 }
                 Incoming::Close(id)
@@ -841,11 +1070,36 @@ impl Connection {
         })
     }
 
-    /// Ends every channel, as when the session ends.
+    /// Ends every channel, as when the session ends. Readers still get what
+    /// was kept for them, then [`ChannelMsg::Close`].
     pub(crate) fn close_all(&mut self) {
-        for state in core::mem::take(&mut self.channels).into_values() {
+        let mut kept = core::mem::take(&mut self.draining);
+        for mut state in core::mem::take(&mut self.channels).into_values() {
             state.window.close();
-            state.sender.try_send(ChannelMsg::Close).ok();
+            state.overflow.push_back(ChannelMsg::Close);
+            kept.push((state.sender, state.overflow));
+        }
+        for (sender, mut messages) in kept {
+            if hand_over(&sender, &mut messages) {
+                continue;
+            }
+            // Ends when the reader has them all or is dropped.
+            tokio::spawn(async move {
+                for msg in messages {
+                    if sender.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// An aborted session's writers mustn't wait for window forever.
+impl Drop for Connection {
+    fn drop(&mut self) {
+        for state in self.channels.values() {
+            state.window.close();
         }
     }
 }

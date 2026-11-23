@@ -13,11 +13,14 @@ use crate::negotiation::{self, KexInit, Names, Preferred};
 use crate::packet::{DirectionKeys, Opener, Sealer};
 use crate::wire::{Reader, Writer as _};
 use crate::{Disconnect, Error, Limits, kex, msg};
+use zeroize::Zeroize as _;
 
 /// RFC 4253 §4.2: at most 255 bytes with CR LF.
 const MAX_ID_LEN: usize = 253;
-/// Lines a server may send before its version.
+/// Lines a server may send before its version, and their length, as
+/// OpenSSH's `SSH_MAX_PRE_BANNER_LINES` and `SSH_MAX_BANNER_LEN`.
 const MAX_BANNER_LINES: usize = 1024;
+const MAX_BANNER_LEN: usize = 8192;
 
 /// What the layers above need to act on.
 #[derive(Debug)]
@@ -30,7 +33,11 @@ pub(crate) enum Event {
     /// A key exchange finished; the first one makes the connection usable.
     KexDone(Box<Names>),
     /// The peer disconnected.
-    Disconnect { reason: u32, description: String },
+    Disconnect {
+        reason: u32,
+        description: String,
+        language: String,
+    },
 }
 
 /// OpenSSH's `MAX_PACKETS`: rekey after this many packets under one key.
@@ -46,6 +53,18 @@ const QUEUE_MAX: usize = 64 << 20;
 /// How long a key exchange after the first may take. Until it ends,
 /// nothing else is sent, so a peer that stalls one stalls the session.
 const REKEY_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy)]
+enum Link {
+    /// Until the first key exchange is done.
+    Connecting,
+    Connected,
+    /// We sent `SSH_MSG_DISCONNECT`: nothing more goes or is handled.
+    Disconnected,
+}
+
+/// What a deferred message costs besides its bytes.
+const DEFERRED_OVERHEAD: usize = 64;
 
 struct Direction<K, C> {
     keys: K,
@@ -150,6 +169,8 @@ pub(crate) struct Transport {
     /// when it runs dry: dropping each packet's moves the rest each time.
     opened: usize,
     output: Vec<u8>,
+    /// Bytes at the front of `output` already written, as `opened`.
+    written: usize,
     tx: Direction<Sealer, Deflate>,
     rx: Direction<Opener, Inflate>,
     kex: KexState,
@@ -158,7 +179,7 @@ pub(crate) struct Transport {
     /// The client's first `K_S` and the server's signature, for agents.
     first_exchange: Option<(Vec<u8>, Vec<u8>)>,
     strict_kex: bool,
-    connected: bool,
+    link: Link,
     authenticated: bool,
     deferred: VecDeque<Vec<u8>>,
     deferred_bytes: usize,
@@ -201,6 +222,7 @@ impl Transport {
             input: Vec::new(),
             opened: 0,
             output,
+            written: 0,
             tx: Direction::new(Sealer::Clear, Stream::none()),
             rx: Direction::new(Opener::Clear, Stream::none()),
             kex: KexState::idle(),
@@ -208,7 +230,7 @@ impl Transport {
             host_key: None,
             first_exchange: None,
             strict_kex: false,
-            connected: false,
+            link: Link::Connecting,
             authenticated: false,
             deferred: VecDeque::new(),
             deferred_bytes: 0,
@@ -250,26 +272,49 @@ impl Transport {
         self.server_sig_algs.as_deref()
     }
 
+    /// Whether the server's `EXT_INFO` may be the next packet.
+    pub(crate) fn may_get_ext_info(&self) -> bool {
+        self.ext_info == ExtInfo::Slot
+    }
+
     pub(crate) fn feed(&mut self, data: &[u8]) {
         self.input.extend_from_slice(data);
     }
 
     pub(crate) fn output(&self) -> &[u8] {
-        &self.output
+        self.output.get(self.written..).unwrap_or_default()
     }
 
     pub(crate) fn consume_output(&mut self, n: usize) {
-        self.output.drain(..n.min(self.output.len()));
+        self.written = self.written.saturating_add(n).min(self.output.len());
+        // Once at least as much was written as is left to move.
+        if self.written >= self.output.len().saturating_sub(self.written) {
+            self.output.drain(..self.written);
+            self.written = 0;
+        }
     }
 
-    /// Whether the application should hold back: a key exchange runs, or
-    /// the peer is behind on reading.
+    /// Whether the application should hold back: a rekey runs, or the peer
+    /// is behind on reading. The first key exchange doesn't count, so that
+    /// a dropped handle still ends it.
     pub(crate) const fn is_busy(&self) -> bool {
-        self.kex.running() || self.queued() >= QUEUE_HIGH
+        (self.is_connected() && self.kex.running()) || self.queued() >= QUEUE_HIGH
+    }
+
+    /// Whether [`Transport::disconnect`] ended the connection.
+    pub(crate) const fn is_disconnected(&self) -> bool {
+        matches!(self.link, Link::Disconnected)
+    }
+
+    const fn is_connected(&self) -> bool {
+        matches!(self.link, Link::Connected)
     }
 
     const fn queued(&self) -> usize {
-        self.output.len().saturating_add(self.deferred_bytes)
+        self.output
+            .len()
+            .saturating_sub(self.written)
+            .saturating_add(self.deferred_bytes)
     }
 
     /// Queues a message above the transport layer. It waits while a key
@@ -278,17 +323,33 @@ impl Transport {
     /// # Errors
     ///
     /// [`Error::Inconsistent`] past [`QUEUE_MAX`] bytes queued.
-    pub(crate) fn send(&mut self, payload: Vec<u8>) -> Result<(), Error> {
+    pub(crate) fn send(&mut self, mut payload: Vec<u8>) -> Result<(), Error> {
+        if self.is_disconnected() {
+            payload.zeroize();
+            return Ok(());
+        }
         if self.queued() >= QUEUE_MAX {
             return Err(Error::Inconsistent);
         }
-        if self.kex.running() || !self.connected {
-            self.deferred_bytes = self.deferred_bytes.saturating_add(payload.len());
+        if self.kex.running() || !self.is_connected() {
+            self.deferred_bytes = self
+                .deferred_bytes
+                .saturating_add(payload.len())
+                .saturating_add(DEFERRED_OVERHEAD);
             self.deferred.push_back(payload);
             return Ok(());
         }
-        self.seal(&payload)?;
+        self.seal_message(payload)?;
         self.maybe_rekey()
+    }
+
+    fn seal_message(&mut self, mut payload: Vec<u8>) -> Result<(), Error> {
+        let sealed = self.seal(&payload);
+        // Passwords travel before authentication.
+        if !self.authenticated {
+            payload.zeroize();
+        }
+        sealed
     }
 
     /// Answers the last [`Event::Message`] with `SSH_MSG_UNIMPLEMENTED`
@@ -299,35 +360,67 @@ impl Transport {
         self.send(payload)
     }
 
-    /// Sends `SSH_MSG_DISCONNECT` at once, even mid key exchange.
+    /// Sends `SSH_MSG_DISCONNECT` at once, even mid key exchange, and ends
+    /// the connection.
     pub(crate) fn disconnect(
         &mut self,
         reason: Disconnect,
         description: &str,
+        language: &str,
     ) -> Result<(), Error> {
+        if self.is_disconnected() {
+            return Ok(());
+        }
         let mut payload = vec![msg::DISCONNECT];
         payload.put_u32(reason.code());
         payload.put_string(description);
-        payload.put_string("");
-        self.seal(&payload)
+        payload.put_string(language);
+        self.seal(&payload)?;
+        self.link = Link::Disconnected;
+        Ok(())
     }
 
-    /// Starts a key exchange if the limits are reached.
+    /// When [`Transport::maybe_rekey`] next has work, packets or not.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        if !self.is_connected() {
+            None
+        } else if self.kex.running() {
+            self.kex_started.checked_add(REKEY_TIMEOUT)
+        } else if self.authenticated {
+            self.last_kex.checked_add(self.limits.rekey_time_limit)
+        } else {
+            None
+        }
+    }
+
+    /// Starts a key exchange if the limits are reached. Until
+    /// authentication only the packet count does, as OpenSSH: a server may
+    /// refuse a rekey before.
     ///
     /// # Errors
     ///
     /// [`Error::Kex`] if a key exchange after the first has run past
     /// [`REKEY_TIMEOUT`].
     pub(crate) fn maybe_rekey(&mut self) -> Result<(), Error> {
-        if self.connected && self.kex.running() && self.kex_started.elapsed() >= REKEY_TIMEOUT {
-            return Err(Error::Kex);
+        if !self.is_connected() {
+            return Ok(());
+        }
+        if self.kex.running() {
+            return if self.kex_started.elapsed() >= REKEY_TIMEOUT {
+                Err(Error::Kex)
+            } else {
+                Ok(())
+            };
         }
         let cap = |limit: usize, cipher: Option<usize>| cipher.map_or(limit, |c| limit.min(c));
-        let due = self.tx.bytes >= cap(self.limits.rekey_write_limit, self.tx.keys.rekey_bytes())
-            || self.rx.bytes >= cap(self.limits.rekey_read_limit, self.rx.keys.rekey_bytes())
-            || self.tx.packets.max(self.rx.packets) >= REKEY_PACKETS
-            || self.last_kex.elapsed() >= self.limits.rekey_time_limit;
-        if self.connected && !self.kex.running() && due {
+        let limit_reached = || {
+            self.tx.bytes >= cap(self.limits.rekey_write_limit, self.tx.keys.rekey_bytes())
+                || self.rx.bytes >= cap(self.limits.rekey_read_limit, self.rx.keys.rekey_bytes())
+                || self.last_kex.elapsed() >= self.limits.rekey_time_limit
+        };
+        if self.tx.packets.max(self.rx.packets) >= REKEY_PACKETS
+            || (self.authenticated && limit_reached())
+        {
             self.send_kexinit()?;
         }
         Ok(())
@@ -335,20 +428,23 @@ impl Transport {
 
     /// Starts a key exchange now (russh's `rekey_soon`).
     pub(crate) fn rekey(&mut self) -> Result<(), Error> {
-        if self.connected && !self.kex.running() {
+        if self.is_connected() && !self.kex.running() {
             self.send_kexinit()?;
         }
         Ok(())
     }
 
     fn seal(&mut self, payload: &[u8]) -> Result<(), Error> {
-        let compressed = self.tx.compression.run(payload)?;
+        let mut compressed = self.tx.compression.run(payload)?;
         let before = self.output.len();
         self.tx.keys.seal(
             self.tx.next_seq()?,
             compressed.as_deref().unwrap_or(payload),
             &mut self.output,
         )?;
+        if !self.authenticated {
+            compressed.zeroize();
+        }
         self.tx.count(self.output.len().saturating_sub(before));
         if self.is_server() && payload.first() == Some(&msg::USERAUTH_SUCCESS) {
             self.authenticated();
@@ -356,13 +452,13 @@ impl Transport {
         Ok(())
     }
 
-    /// Starts `zlib@openssh.com` both ways: after the server's
-    /// `USERAUTH_SUCCESS`, as OpenSSH does.
     /// Whether `USERAUTH_SUCCESS` went (server) or came (client).
     pub(crate) const fn is_authenticated(&self) -> bool {
         self.authenticated
     }
 
+    /// Starts `zlib@openssh.com` both ways: after the server's
+    /// `USERAUTH_SUCCESS`, as OpenSSH does.
     fn authenticated(&mut self) {
         if !self.authenticated {
             self.authenticated = true;
@@ -386,6 +482,9 @@ impl Transport {
     /// The next event, or `None` when more input is needed.
     pub(crate) fn poll(&mut self) -> Result<Option<Event>, Error> {
         loop {
+            if self.is_disconnected() {
+                return Ok(None);
+            }
             if self.remote_id.is_none() && !self.read_version()? {
                 return Ok(None);
             }
@@ -394,13 +493,19 @@ impl Transport {
             }
             let seq = self.rx.next_seq()?;
             let rest = self.input.get(self.opened..).unwrap_or_default();
-            let Some((used, payload)) = self.rx.keys.open(seq, rest)? else {
+            let Some((used, mut payload)) = self.rx.keys.open(seq, rest)? else {
                 self.input.drain(..self.opened);
                 self.opened = 0;
+                self.maybe_rekey()?;
                 return Ok(None);
             };
             self.opened = self.opened.saturating_add(used);
-            let payload = self.rx.compression.run(&payload)?.unwrap_or(payload);
+            if let Some(inflated) = self.rx.compression.run(&payload)? {
+                if !self.authenticated {
+                    payload.zeroize();
+                }
+                payload = inflated;
+            }
             if !self.is_server() && payload.first() == Some(&msg::USERAUTH_SUCCESS) {
                 self.authenticated();
             }
@@ -414,7 +519,11 @@ impl Transport {
     fn read_version(&mut self) -> Result<bool, Error> {
         loop {
             let Some(end) = self.input.iter().position(|&b| b == b'\n') else {
-                if self.input.len() > MAX_ID_LEN.saturating_add(2) {
+                let id = self.is_server()
+                    || self.input.starts_with(b"SSH-")
+                    || b"SSH-".starts_with(&self.input);
+                let max = if id { MAX_ID_LEN } else { MAX_BANNER_LEN };
+                if self.input.len() > max.saturating_add(2) {
                     return Err(Error::Version);
                 }
                 return Ok(false);
@@ -431,7 +540,10 @@ impl Transport {
                 return Ok(true);
             }
             self.banner_lines = self.banner_lines.saturating_add(1);
-            if self.is_server() || self.banner_lines > MAX_BANNER_LINES {
+            if self.is_server()
+                || self.banner_lines > MAX_BANNER_LINES
+                || line.len() > MAX_BANNER_LEN
+            {
                 return Err(Error::Version);
             }
         }
@@ -439,7 +551,7 @@ impl Transport {
 
     fn handle(&mut self, payload: Vec<u8>, seq: u32) -> Result<Option<Event>, Error> {
         let number = *payload.first().ok_or(Error::Inconsistent)?;
-        let strict_initial = self.strict_kex && !self.connected;
+        let strict_initial = self.strict_kex && !self.is_connected();
         let ext_info = core::mem::replace(&mut self.ext_info, ExtInfo::Elsewhere);
         if ext_info == ExtInfo::BeforeSuccess && number != msg::USERAUTH_SUCCESS {
             return Err(Error::Inconsistent);
@@ -449,15 +561,19 @@ impl Transport {
                 let mut r = Reader::new(payload.get(1..).unwrap_or_default());
                 let reason = r.u32()?;
                 let description = String::from_utf8_lossy(r.string()?).into_owned();
+                // Some peers leave the language tag out.
+                let language = r.string().unwrap_or_default();
                 Ok(Some(Event::Disconnect {
                     reason,
                     description,
+                    language: String::from_utf8_lossy(language).into_owned(),
                 }))
             }
             msg::IGNORE | msg::DEBUG | msg::UNIMPLEMENTED if !strict_initial => Ok(None),
             msg::KEXINIT => self.on_kexinit(payload, seq).map(|()| None),
             msg::NEWKEYS => self.on_newkeys(),
-            msg::KEX_ECDH_INIT | msg::KEX_ECDH_REPLY if self.kex.ignore_guess => {
+            // A wrong guess is some method's first message: any of 30 to 49.
+            msg::KEX_ECDH_INIT..=msg::KEX_METHOD_LAST if self.kex.ignore_guess => {
                 self.kex.ignore_guess = false;
                 if let Some(names) = &mut self.kex.names {
                     names.guessed_ignored = true;
@@ -466,12 +582,12 @@ impl Transport {
             }
             msg::KEX_ECDH_INIT => self.on_ecdh_init(&payload).map(|()| None),
             msg::KEX_ECDH_REPLY => self.on_ecdh_reply(&payload),
-            msg::EXT_INFO if self.connected => {
+            msg::EXT_INFO if self.is_connected() => {
                 self.on_ext_info(&payload, ext_info == ExtInfo::Slot)?;
                 Ok(None)
             }
             _ if strict_initial => Err(strict_violation(number, seq)),
-            _ if msg::is_kex(number) || !self.connected || self.kex.theirs.is_some() => {
+            _ if msg::is_kex(number) || !self.is_connected() || self.kex.theirs.is_some() => {
                 Err(Error::Inconsistent)
             }
             _ => {
@@ -488,7 +604,8 @@ impl Transport {
         // Each exchange costs a server a host key signature, 350 times the
         // client's work for RSA-4096; before authentication, the client
         // gets one.
-        if self.is_server() && self.connected && !self.authenticated && self.kex.ours.is_none() {
+        if self.is_server() && self.is_connected() && !self.authenticated && self.kex.ours.is_none()
+        {
             return Err(Error::Inconsistent);
         }
         if self.kex.ours.is_none() {
@@ -663,7 +780,15 @@ impl Transport {
             )
         } else {
             let key = PublicKey::from_bytes(k_s)?;
-            (key.clone(), PublicKeyOrCertificate::from(key))
+            let hash_alg = match names.key {
+                Algorithm::Rsa { hash } => hash,
+                _ => None,
+            };
+            let offered = PublicKeyOrCertificate::PublicKey {
+                key: key.clone(),
+                hash_alg,
+            };
+            (key, offered)
         };
         if host_key.algorithm() != names.key.key_type() {
             return Err(Error::WrongServerSig);
@@ -715,7 +840,7 @@ impl Transport {
         self.tx.rekeyed(keys, self.strict_kex);
         self.tx.compression.rekey(compression, self.authenticated);
         self.kex.step = Step::WaitNewKeys;
-        if !self.connected && peer_ext_info {
+        if !self.is_connected() && peer_ext_info {
             // RFC 8308 §2.4: the next packet after the first NEWKEYS.
             let mut ext = vec![msg::EXT_INFO];
             ext.put_u32(1);
@@ -741,14 +866,14 @@ impl Transport {
         self.rx.rekeyed(keys, self.strict_kex);
         self.rx.compression.rekey(compression, self.authenticated);
         self.kex = KexState::idle();
-        if !self.connected {
+        if !self.is_connected() {
             self.ext_info = ExtInfo::Slot;
         }
-        self.connected = true;
+        self.link = Link::Connected;
         self.last_kex = Instant::now();
         self.deferred_bytes = 0;
         while let Some(payload) = self.deferred.pop_front() {
-            self.seal(&payload)?;
+            self.seal_message(payload)?;
         }
         Ok(Some(Event::KexDone(Box::new(names))))
     }
@@ -792,6 +917,15 @@ enum ExtInfo {
     /// After a server's `EXT_INFO` outside the slot, which must have come
     /// right before `USERAUTH_SUCCESS`.
     BeforeSuccess,
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        // Unsent, they may hold passwords.
+        if !self.authenticated {
+            self.deferred.iter_mut().for_each(zeroize::Zeroize::zeroize);
+        }
+    }
 }
 
 fn strict_violation(message_type: u8, seq: u32) -> Error {
@@ -855,7 +989,7 @@ mod tests {
             .unwrap();
             client.send(vec![200, 1, 2, 3]).unwrap();
             let events = pump(&mut client, &mut server);
-            assert!(client.connected && server.connected, "{name}");
+            assert!(client.is_connected() && server.is_connected(), "{name}");
             assert_eq!(client.session_id(), server.session_id());
             assert!(client.strict_kex && server.strict_kex);
             assert!(client.server_sig_algs().is_some());

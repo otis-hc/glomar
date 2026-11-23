@@ -28,9 +28,10 @@ const AES256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a
 const SALT_LEN: usize = 16;
 const IV_LEN: usize = 16;
 
-/// Parses a DER PKCS#8 document, plain or, given `password`, encrypted
-/// with PBES2: PBKDF2 with HMAC-SHA-1, -256, -384 or -512, and AES-128,
-/// -192 or -256 in CBC mode. Ed25519, ECDSA and RSA keys are read.
+/// Parses a DER PKCS#8 document of an Ed25519, Ed448, ECDSA or RSA key.
+///
+/// It may be plain or, given `password`, encrypted with PBES2: PBKDF2 with
+/// HMAC-SHA-1, -256, -384 or -512, and AES-128, -192 or -256 in CBC mode.
 ///
 /// # Errors
 ///
@@ -107,7 +108,10 @@ pub fn encode_pkcs8_encrypted(
     let failed = |_| Error::KeyIsCorrupt;
     let cipher_key = UnboundCipherKey::new(&cipher::AES_256, &*cipher_key).map_err(failed)?;
     let cipher_key = PaddedBlockEncryptingKey::cbc_pkcs7(cipher_key).map_err(failed)?;
-    let mut data = key.to_pkcs8_der()?;
+    let plain = key.to_pkcs8_der()?;
+    // With room for the padding, so that the plaintext isn't moved.
+    let mut data = Zeroizing::new(Vec::with_capacity(plain.len().saturating_add(IV_LEN)));
+    data.extend_from_slice(&plain);
     cipher_key
         .less_safe_encrypt(&mut *data, EncryptionContext::Iv128(iv.into()))
         .map_err(failed)?;

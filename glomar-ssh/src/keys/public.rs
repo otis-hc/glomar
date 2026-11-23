@@ -57,41 +57,31 @@ impl PublicKey {
     ///
     /// # Errors
     ///
-    /// [`Error::CouldNotReadKey`] for a malformed line, or a blob error.
+    /// [`Error::CouldNotReadKey`] for a malformed line or more than one,
+    /// or a blob error.
     pub fn from_openssh(line: &str) -> Result<Self, Error> {
-        let mut fields = line.trim().splitn(3, char::is_whitespace);
-        let (Some(kind), Some(encoded)) = (fields.next(), fields.next()) else {
-            return Err(Error::CouldNotReadKey);
-        };
+        let (kind, encoded, comment) = super::split_line(line)?;
         let blob = crate::base64::decode(encoded.as_bytes()).ok_or(Error::CouldNotReadKey)?;
         let mut key = Self::from_bytes(&blob)?;
         if key.algorithm().as_str() != kind {
             return Err(Error::KeyIsCorrupt);
         }
-        fields
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .clone_into(&mut key.comment);
+        comment.clone_into(&mut key.comment);
         Ok(key)
     }
 
-    /// The key as an OpenSSH public key line.
+    /// The key as an OpenSSH public key line. Line breaks in the comment
+    /// become spaces.
     ///
     /// # Errors
     ///
     /// Never; the `Result` matches `ssh-key`.
     pub fn to_openssh(&self) -> Result<String, Error> {
-        let mut line = format!(
-            "{} {}",
-            self.algorithm(),
-            crate::base64::encode(&self.blob())
-        );
-        if !self.comment.is_empty() {
-            line.push(' ');
-            line.push_str(&self.comment);
-        }
-        Ok(line)
+        Ok(super::join_line(
+            self.algorithm().as_str(),
+            &self.blob(),
+            &self.comment,
+        ))
     }
 
     /// Parses an SSH public key blob.
@@ -230,14 +220,14 @@ impl PublicKey {
     }
 
     /// Verifies an SSH signature blob (`string` algorithm, `string`
-    /// signature) over `msg`. SHA-1 RSA (`ssh-rsa`) is refused.
+    /// signature) over `msg`. SHA-1's `ssh-rsa` and `ssh-dss` are refused.
     pub(crate) fn verify(&self, msg: &[u8], signature: &[u8]) -> Result<(), Error> {
         self.verify_inner(None, msg, signature)
     }
 
     /// [`Self::verify`] for a signature that must be of `negotiated`, an
     /// algorithm from our [`Preferred::key`](crate::Preferred), which may
-    /// opt into `ssh-rsa`.
+    /// opt into `ssh-rsa` and `ssh-dss`.
     pub(crate) fn verify_as(
         &self,
         negotiated: Algorithm,
@@ -295,6 +285,11 @@ impl PublicKey {
                 let mut padded = vec![0; n.len().saturating_sub(sig.len())];
                 padded.extend_from_slice(sig);
                 signature::RsaPublicKeyComponents { n, e }.verify(params, msg, &padded)
+            }
+            (KeyData::Dsa { .. }, _) if negotiated.is_none() => {
+                return Err(Error::UnknownSignatureType {
+                    sig_type: alg.as_str().to_owned(),
+                });
             }
             // RFC 4253 §6.6: SHA-1, and `r || s` of 20 bytes each.
             (KeyData::Dsa { p, q, g, y }, _) => DsaPublicKey::from_components(p, q, g, y)
@@ -406,6 +401,26 @@ mod tests {
         [vec![0; len - v.len()], v.to_vec()].concat()
     }
 
+    #[test]
+    fn key_lines_hold_one_key() {
+        let key = || {
+            crate::keys::PrivateKey::random(
+                &mut crate::keys::ssh_key::rand_core::OsRng,
+                Algorithm::Ed25519,
+            )
+            .unwrap()
+            .public_key()
+            .clone()
+        };
+        let (mut first, second) = (key(), key().to_openssh().unwrap());
+        first.set_comment(format!("comment\r\n{second}"));
+        let line = first.to_openssh().unwrap();
+        assert!(!line.trim_end().contains(['\r', '\n']));
+        assert!(PublicKey::from_openssh(&line).unwrap().same_key(&first));
+        let both = format!("{}\n{second}", line.trim_end());
+        assert!(PublicKey::from_openssh(&both).is_err());
+    }
+
     /// `ssh-dss` signatures by OpenSSL, over random data, verify; tampered
     /// data does not.
     #[test]
@@ -458,8 +473,10 @@ mod tests {
         let mut signature = Vec::new();
         signature.put_string("ssh-dss");
         signature.put_string(&rs);
-        assert!(key.verify(&msg, &signature).is_ok());
-        assert!(key.verify(b"other", &signature).is_err());
+        assert!(key.verify_as(Algorithm::Dsa, &msg, &signature).is_ok());
+        assert!(key.verify_as(Algorithm::Dsa, b"other", &signature).is_err());
+        // Only where it's listed, so not in host key proofs.
+        assert!(key.verify(&msg, &signature).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

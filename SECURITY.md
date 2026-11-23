@@ -215,11 +215,14 @@ without branching.
 P-256, P-384, P-521, X25519 and Ed25519 multiply by a secret scalar with
 s2n-bignum where `cpu::curves` reports it. Its constant time is a theorem (see
 [Memory safety and panics](#memory-safety-and-panics)). On the NIST curves
-the point still goes in blinded, as `(λ²x : λ³y : λ)` for a fresh `λ`, the
-base point included: that path doesn't use the comb. X25519 takes only the
-scalar and `u`, so its ladder has no blind; fiat's ladder scales by the
-clamped scalar, which is deterministic anyway. X25519 with the base point
-and Ed25519's `[s]B` (signing, key generation) take only the scalar too, as
+the point still goes in blinded, as `(λ²x : λ³y : λ)`, with the scalar as
+`λ`: the bytes differ between scalars, and a repeated scalar repeats them.
+`[k]G` (key generation, signing) takes the blinded comb on fiat's arithmetic
+instead, which is faster. ECDSA verification takes the same functions for
+`[u2]Q`, unblinded, on public inputs. X25519 takes only the scalar and `u`,
+so its ladder has no blind; fiat's ladder scales by the clamped scalar,
+which is deterministic anyway. X25519 with the base point and Ed25519's
+`[s]B` (signing, key generation) take only the scalar too, as
 fiat's comb does. Ed25519 verification uses `edwards25519_scalarmuldouble`,
 constant time on public inputs.
 

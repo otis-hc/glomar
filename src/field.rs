@@ -286,13 +286,13 @@ macro_rules! montgomery {
             }
 
             /// The Montgomery form, as s2n-bignum takes it.
-            #[allow(dead_code, reason = "s2n-bignum's operands, on the targets it links on")]
+            #[allow(dead_code, reason = "s2n-bignum's operands, which only P-256 and P-384 are")]
             pub(crate) const fn to_montgomery_words(self) -> [u64; $words] {
                 self.0.0
             }
 
             /// [`Self::to_montgomery_words`]'s inverse; `words` must be below `m`.
-            #[allow(dead_code, reason = "s2n-bignum's results, on the targets it links on")]
+            #[allow(dead_code, reason = "s2n-bignum's results, which only P-256 and P-384 are")]
             pub(crate) const fn from_montgomery_words(words: [u64; $words]) -> Self {
                 Self(Montgomery(words))
             }
@@ -388,6 +388,12 @@ macro_rules! montgomery {
                 let mut out = [0; $words];
                 selectznz(&mut out, choice.bit(), &a.0.0, &b.0.0);
                 Self(Montgomery(out))
+            }
+        }
+
+        impl $crate::platform::ct::Lookup for $name {
+            fn lookup<T, const N: usize>(table: &[T; N], index: u8, get: impl Fn(&T) -> &Self) -> Self {
+                Self(Montgomery($crate::platform::ct::lookup_words(table, index, |entry| &get(entry).0.0)))
             }
         }
 

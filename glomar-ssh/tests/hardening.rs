@@ -30,6 +30,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 
+#[path = "hardening/connection.rs"]
+mod connection;
+
 const VERSION: &[u8] = b"SSH-2.0-hostile";
 const PASSWORD: &str = "hunter2";
 const MAC_LEN: usize = 32;
