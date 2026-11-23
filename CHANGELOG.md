@@ -39,6 +39,11 @@ compatible.
   in 8–46% less time with the AEAD ciphers and 4–12% with AES-CTR and
   HMAC, more the larger the packet.
 - `bytes` 1.9 or later is required.
+- glomar-ssh: at most 1024 channels per connection, down from 16 384, so
+  unread channels hold at most 1024 windows: 2 GiB with the default one.
+- glomar-ssh: a server's host keys are taken from its first announcement
+  only, each key once, as OpenSSH does. `Handle::rekey_soon` does nothing
+  before authentication, when servers such as ours refuse a key exchange.
 
 ### Security
 
@@ -70,6 +75,15 @@ compatible.
   list them, as in host key rotation's proofs.
 - glomar-ssh: buffers of private keys, passphrases and PINs left copies
   behind as they grew.
+- glomar-ssh: a channel's window refilled while its data sat unread in
+  the reader's buffer, so each channel could hold `channel_buffer_size`
+  packets past its window: about 5 MiB by default, 27 MiB with the largest
+  packet size. Windows now refill only for data the reader took.
+- glomar-ssh: the agent server took keys without limit, also through a
+  forwarded agent. It stops where one identities answer couldn't list
+  them all.
+- glomar-ssh: data and EOF after the peer's EOF reached the handler and
+  the channel's reader; they're dropped, as by OpenSSH.
 
 ### Fixed
 
@@ -92,6 +106,11 @@ compatible.
   with an empty comment or one ending in blanks didn't load.
 - glomar-ssh: RSA private keys with an exponent other than 65537 were
   reported corrupt rather than unsupported.
+- glomar-ssh: an `AgentClient` request cancelled mid-exchange left its
+  answer to be read as the next request's; the requests after it fail
+  instead. Private keys and agent keys with a comment that isn't UTF-8
+  didn't load, and `learn_known_hosts` created `~/.ssh` with the umask's
+  mode rather than 0700.
 
 ## [0.4.0] - 2026-11-17
 

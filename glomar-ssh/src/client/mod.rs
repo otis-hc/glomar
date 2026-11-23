@@ -762,7 +762,8 @@ impl<H: Handler> Handle<H> {
             })
     }
 
-    /// Starts a key exchange now.
+    /// Starts a key exchange now; before authentication it does nothing,
+    /// as servers such as this crate's refuse one then.
     ///
     /// # Errors
     ///

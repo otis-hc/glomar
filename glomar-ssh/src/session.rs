@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::{Bytes, BytesMut};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::channels::{ChannelMsg, ChannelReadHalf, Window};
+use crate::channels::{ChannelMsg, ChannelReadHalf, Window, data_len};
 use crate::keys::PublicKey;
 use crate::open::OpenReply;
 use crate::transport::Transport;
@@ -116,6 +117,9 @@ pub(crate) struct ChannelState {
     pub(crate) window: Arc<Window>,
     local_window: u32,
     sender: mpsc::Sender<ChannelMsg>,
+    /// Data given to the reader, buffered or kept, and not yet taken: it
+    /// counts against the window we grant.
+    unread: Arc<AtomicUsize>,
     /// Messages the channel's reader hasn't room for yet.
     overflow: VecDeque<ChannelMsg>,
     /// Data sent through the session, waiting for window.
@@ -129,6 +133,7 @@ pub(crate) struct ChannelState {
     /// Whether it's in [`Connection::stalled`].
     stalled: bool,
     eof: Phase,
+    peer_eof: bool,
     close: Phase,
 }
 
@@ -199,6 +204,8 @@ pub(crate) enum Incoming {
     },
     Eof(ChannelId),
     Close(ChannelId),
+    /// Data or EOF after the peer's EOF, dropped as by OpenSSH.
+    Ignored,
     Request {
         id: ChannelId,
         kind: String,
@@ -221,10 +228,11 @@ pub(crate) enum Incoming {
 /// message header, padding and compression's growth.
 pub(crate) const MAX_CHANNEL_PACKET: u32 = 255 * 1024;
 
-/// Open channels at most, OpenSSH's `CHANNELS_MAX_CHANNELS`. The peer's
-/// opens past it fail with [`ChannelOpenFailure::ResourceShortage`] before
-/// the handler hears of them.
-pub(crate) const MAX_CHANNELS: usize = 16 * 1024;
+/// Open channels at most, so unread windows hold at most this many times
+/// `window_size`. The peer's opens past it fail with
+/// [`ChannelOpenFailure::ResourceShortage`] before the handler hears of
+/// them.
+pub(crate) const MAX_CHANNELS: usize = 1024;
 
 /// Bytes waiting for windows or confirmations, over all channels, past
 /// which the application's commands wait. Lower, and one channel whose peer
@@ -531,6 +539,7 @@ impl Connection {
         self.next_id = self.next_id.wrapping_add(1);
         let (remote_id, window, remote_max_packet) = remote.unwrap_or_default();
         let (sender, receiver) = mpsc::channel(self.buffer_size);
+        let unread = Arc::new(AtomicUsize::new(0));
         let window = Window::new(window);
         self.channels.insert(
             id,
@@ -545,6 +554,7 @@ impl Connection {
                 window: window.clone(),
                 local_window: self.window_size,
                 sender,
+                unread: unread.clone(),
                 overflow: VecDeque::new(),
                 pending: VecDeque::new(),
                 held: Vec::new(),
@@ -552,12 +562,14 @@ impl Connection {
                 withheld: false,
                 stalled: false,
                 eof: Phase::Open,
+                peer_eof: false,
                 close: Phase::Open,
             },
         );
         let read_half = ChannelReadHalf {
             receiver,
             drained: self.drained.clone(),
+            unread,
             eof: false,
         };
         (ChannelId(id), read_half, window)
@@ -865,15 +877,23 @@ impl Connection {
         self.send(vec![msg::REQUEST_FAILURE])
     }
 
-    /// Tops our receive window up to `target` once below half, unless the
-    /// channel's reader is behind or the handler's answers to it haven't
-    /// gone out.
+    /// Tops our receive window and the reader's unread data up to `target`
+    /// once below half, unless the channel's reader is behind or the
+    /// handler's answers to it haven't gone out.
     pub(crate) fn refill(&mut self, id: ChannelId, target: u32) -> Result<(), Error> {
         let state = self.channel(id)?;
-        if !state.overflow.is_empty()
-            || state.close == Phase::Sent
-            || state.local_window >= target >> 1
-        {
+        // A dropped reader's buffer is gone with it.
+        let unread = if state.sender.is_closed() {
+            0
+        } else {
+            u32::try_from(state.unread.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
+        };
+        let held = state.local_window.saturating_add(unread);
+        if !state.overflow.is_empty() || state.close == Phase::Sent || held >= target >> 1 {
+            if state.local_window < target >> 1 && unread > 0 {
+                // The reader's next read wakes us to try again.
+                self.refills.insert(id);
+            }
             return Ok(());
         }
         let limit = usize::try_from(target)
@@ -883,8 +903,8 @@ impl Connection {
         if state.withheld {
             return Ok(());
         }
-        let grow = target.saturating_sub(state.local_window);
-        state.local_window = target;
+        let grow = target.saturating_sub(held);
+        state.local_window = state.local_window.saturating_add(grow);
         self.send_on(id, msg::CHANNEL_WINDOW_ADJUST, 4, |p| p.put_u32(grow))
     }
 
@@ -898,10 +918,16 @@ impl Connection {
         let Some(state) = self.channels.get_mut(&id.0) else {
             return Ok(());
         };
+        let len = data_len(&msg);
+        state.unread.fetch_add(len, Ordering::Relaxed);
         let msg = if state.overflow.is_empty() {
             match state.sender.try_send(msg) {
+                Ok(()) => return Ok(()),
                 Err(mpsc::error::TrySendError::Full(msg)) => msg,
-                _ => return Ok(()),
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    state.unread.fetch_sub(len, Ordering::Relaxed);
+                    return Ok(());
+                }
             }
         } else {
             msg
@@ -1042,13 +1068,22 @@ impl Connection {
                     return Err(Error::Inconsistent);
                 }
                 state.local_window = state.local_window.saturating_sub(len);
+                if state.peer_eof {
+                    return Ok(Incoming::Ignored);
+                }
                 let data = Bytes::copy_from_slice(data);
                 match ext {
                     None => Incoming::Data { id, data },
                     Some(ext) => Incoming::ExtendedData { id, ext, data },
                 }
             }
-            msg::CHANNEL_EOF => Incoming::Eof(id),
+            msg::CHANNEL_EOF => {
+                if core::mem::replace(&mut state.peer_eof, true) {
+                    Incoming::Ignored
+                } else {
+                    Incoming::Eof(id)
+                }
+            }
             msg::CHANNEL_CLOSE => {
                 if state.close != Phase::Sent {
                     let unsent = core::mem::take(&mut state.pending);

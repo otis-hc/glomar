@@ -608,7 +608,7 @@ fn login_grace_time_ends_a_busy_unauthenticated_peer() {
 #[test]
 fn channel_flood_is_capped() {
     block_on(async {
-        const MAX_CHANNELS: u32 = 16384;
+        const MAX_CHANNELS: u32 = 1024;
         let extra = rand::random_range(1..64);
         let (stream, running) = serve(config(), Target::default()).await;
         let mut peer = Peer::connect(stream).await;

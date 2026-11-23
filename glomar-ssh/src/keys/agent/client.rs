@@ -16,11 +16,15 @@ pub trait AgentStream: AsyncRead + AsyncWrite {}
 impl<S: AsyncRead + AsyncWrite> AgentStream for S {}
 
 /// A connection to an agent. Requests take turns: each waits for its
-/// answer.
+/// answer, and after one is cancelled or fails on the stream the rest fail
+/// with [`Error::AgentProtocolError`].
 pub struct AgentClient<S: AgentStream> {
     stream: S,
     /// Requests can carry private keys and passphrases.
     buf: Zeroizing<Vec<u8>>,
+    /// An exchange was cut short, so the stream's next answer may be
+    /// another request's.
+    desynced: bool,
 }
 
 impl<S: AgentStream> core::fmt::Debug for AgentClient<S> {
@@ -39,6 +43,7 @@ impl<S: AgentStream + Send + Unpin> AgentClient<S> {
         AgentClient {
             stream: Box::new(self.stream),
             buf: self.buf,
+            desynced: self.desynced,
         }
     }
 
@@ -57,6 +62,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
         Self {
             stream,
             buf: Zeroizing::new(Vec::new()),
+            desynced: false,
         }
     }
 }
@@ -168,6 +174,9 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
 
     /// Sends the request and reads the answer into the buffer.
     async fn exchange(&mut self) -> Result<(), Error> {
+        if core::mem::replace(&mut self.desynced, true) {
+            return Err(Error::AgentProtocolError);
+        }
         let len = u32::try_from(self.buf.len().saturating_sub(4))
             .map_err(|_| Error::AgentProtocolError)?;
         if let Some(prefix) = self.buf.get_mut(..4) {
@@ -185,6 +194,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
         self.buf.zeroize();
         self.buf.resize(len, 0);
         self.stream.read_exact(&mut self.buf).await?;
+        self.desynced = false;
         Ok(())
     }
 
@@ -487,5 +497,35 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
             self.answer().0,
             msg::SUCCESS | msg::EXTENSION_RESPONSE
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer left behind by a cancelled request isn't taken as the
+    /// next one's.
+    #[test]
+    fn cancelled_request_desyncs() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (a, mut agent) = tokio::io::duplex(1 << 16);
+                let mut client = AgentClient::connect(a);
+                let cancelled = tokio::time::timeout(
+                    std::time::Duration::from_millis(50),
+                    client.request_identities(),
+                );
+                assert!(cancelled.await.is_err());
+                let mut request = [0; 5];
+                agent.read_exact(&mut request).await.unwrap();
+                assert_eq!(request, [0, 0, 0, 1, msg::REQUEST_IDENTITIES]);
+                agent.write_all(&[0, 0, 0, 1, msg::SUCCESS]).await.unwrap();
+                let lock = client.lock(&rand::random::<[u8; 16]>()).await;
+                assert!(matches!(lock, Err(Error::AgentProtocolError)), "{lock:?}");
+            });
     }
 }

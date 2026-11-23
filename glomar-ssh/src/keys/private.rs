@@ -275,7 +275,8 @@ impl PrivateKey {
             return Err(Error::KeyIsEncrypted);
         }
         let mut key = Self::read_private(&mut r)?;
-        key.public.set_comment(r.utf8()?);
+        // Bytes to OpenSSH, so not always UTF-8.
+        key.public.set_comment(String::from_utf8_lossy(r.string()?));
         // Padding is 1, 2, 3, ... up to the cipher block size.
         let padding = r.rest();
         let expected = (1..=u8::MAX).take(padding.len());
@@ -646,5 +647,23 @@ mod tests {
                 Err(Error::KeyIsEncrypted)
             ));
         }
+    }
+
+    /// A comment that isn't UTF-8 doesn't make the key unreadable.
+    #[test]
+    fn byte_comment() {
+        let mut key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let marker: String = (0..16).map(|_| rand::random_range('a'..='z')).collect();
+        key.set_comment(marker.as_str());
+        let pem = key.to_openssh(LineEnding::LF).unwrap();
+        let (_, mut der, _) = pem::decode(&pem, None).unwrap();
+        let at = der
+            .windows(marker.len())
+            .position(|w| w == marker.as_bytes())
+            .unwrap();
+        der[at..at + marker.len()].fill(0xff);
+        let read = PrivateKey::from_openssh_binary(&der, None).unwrap();
+        assert_eq!(read.public_key().blob(), key.public_key().blob());
+        assert_eq!(read.comment(), "\u{fffd}".repeat(marker.len()));
     }
 }

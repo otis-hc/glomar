@@ -209,10 +209,10 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
         let Ok(mut key) = PrivateKey::read_private(r) else {
             return false;
         };
-        let Ok(comment) = r.utf8() else {
+        let Ok(comment) = r.string() else {
             return false;
         };
-        key.set_comment(comment);
+        key.set_comment(String::from_utf8_lossy(comment));
         let (mut lifetime, mut confirm) = (None, false);
         while constrained && !r.rest().is_empty() {
             match r.u8() {
@@ -235,6 +235,18 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
         let Ok(mut keys) = self.state.keys.write() else {
             return false;
         };
+        // No more keys than one identities answer can list.
+        let listed = keys
+            .iter()
+            .filter(|(kept, _)| **kept != blob)
+            .chain([(&blob, &entry)])
+            .map(|(blob, entry)| blob.len().saturating_add(entry.key.comment().len()))
+            .fold(5_usize, |sum, len| {
+                sum.saturating_add(len).saturating_add(8)
+            });
+        if listed > MAX_FRAME_LEN {
+            return false;
+        }
         keys.insert(blob.clone(), entry);
         drop(keys);
         if let Some(seconds) = lifetime {
@@ -375,6 +387,31 @@ mod tests {
                 client.remove_identity(key.public_key()).await.unwrap();
                 assert!(client.request_identities().await.unwrap().is_empty());
                 assert!(client.sign_request(&identity, None, data).await.is_err());
+            });
+    }
+
+    /// Keys stop being added before their list would outgrow a frame.
+    #[test]
+    fn keys_fit_one_answer() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (a, b) = tokio::io::duplex(1 << 20);
+                tokio::spawn(serve(Once(Some(b)), ()));
+                let mut client = AgentClient::connect(a);
+                let mut added = 0;
+                loop {
+                    let mut key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+                    key.set_comment("c".repeat(rand::random_range(1 << 14..1 << 16)));
+                    if client.add_identity(&key, &[]).await.is_err() {
+                        break;
+                    }
+                    added += 1;
+                }
+                assert!(added > 0);
+                assert_eq!(client.request_identities().await.unwrap().len(), added);
             });
     }
 }

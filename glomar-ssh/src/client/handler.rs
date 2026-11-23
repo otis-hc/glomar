@@ -295,8 +295,8 @@ pub trait Handler: Sized + Send {
         window
     }
 
-    /// The server announced its host keys (OpenSSH's `hostkeys-00`). They
-    /// are unproven: before trusting one, have the server prove it holds
+    /// The server announced its host keys (OpenSSH's `hostkeys-00`), each
+    /// once; later announcements are ignored. They are unproven: before trusting one, have the server prove it holds
     /// it, with [`Handle::hostkeys_prove`](super::Handle::hostkeys_prove).
     fn openssh_ext_host_keys_announced(
         &mut self,

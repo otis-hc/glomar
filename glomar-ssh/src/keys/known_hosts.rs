@@ -89,7 +89,8 @@ pub fn learn_known_hosts(host: &str, port: u16, pubkey: &PublicKey) -> Result<()
 }
 
 /// Appends `pubkey` for `host` to the file at `path`, creating it and its
-/// directory if needed. The host name is written in lowercase, not hashed.
+/// directory (mode 0700 on Unix) if needed. The host name is written in
+/// lowercase, not hashed.
 ///
 /// # Errors
 ///
@@ -108,7 +109,12 @@ pub fn learn_known_hosts_path<P: AsRef<Path>>(
     }
     let path = path.as_ref();
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        // As `ssh` makes `~/.ssh`.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(parent)?;
     }
     let mut file = std::fs::OpenOptions::new()
         .read(true)

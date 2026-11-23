@@ -125,14 +125,16 @@
 //!
 //! Against peers that try to exhaust the other side:
 //!
-//! - At most 16 384 channels per connection; further opens are refused
-//!   with `SSH_OPEN_RESOURCE_SHORTAGE`.
+//! - At most 1024 channels per connection, counting closed ones whose
+//!   reader is still owed messages; further opens are refused with
+//!   `SSH_OPEN_RESOURCE_SHORTAGE`.
 //! - Application writes wait, rather than queue, while 1 MiB is unsent, a
 //!   key exchange runs, or 32 MiB wait for the peer's windows and
 //!   confirmations. The peer's input waits while 4 MiB is unsent, and past
 //!   64 MiB the session ends.
-//! - A handler's answers to a channel's data stop that channel's window
-//!   from refilling while more than a window of them, or 1 MiB, is unsent.
+//! - A channel's window refills only for data its reader took, and not
+//!   while the handler's answers to its data, past a window or 1 MiB, are
+//!   unsent.
 //!   For a reader that's behind, 1024 messages and 1 MiB besides data are
 //!   kept.
 //! - A key exchange after the first must finish within 120 seconds. Before
@@ -148,8 +150,12 @@
 //! Left to the application:
 //!
 //! - Memory for received data: `window_size` bounds it for each channel,
-//!   so a connection may make us hold that times its channels. Lower the
-//!   window, or limit the channels the handler accepts.
+//!   so a connection whose channels aren't read may make us hold 1024
+//!   times that, 2 GiB with the default window. Lower the window, or limit
+//!   the channels the handler accepts.
+//! - Text from the peer, such as banners, prompts and disconnect
+//!   descriptions, arrives as sent: strip control characters before
+//!   showing it in a terminal, as OpenSSH does.
 //! - The number of connections, as OpenSSH's `MaxStartups` would.
 //! - A time limit on connecting and the first key exchange, for clients:
 //!   wrap [`client::connect`] in a timeout.

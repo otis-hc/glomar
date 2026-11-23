@@ -2,7 +2,7 @@
 //! exchange: ordering, limits, cancellation and shutdown.
 
 use glomar_ssh::server::Server as _;
-use glomar_ssh::{ChannelId, Disconnect, client};
+use glomar_ssh::{ChannelId, ChannelMsg, Disconnect, client};
 use tokio::io::BufStream;
 
 use super::*;
@@ -261,6 +261,89 @@ fn slow_then_dropped_reader() {
         drop(reader);
         let refill = timeout(Duration::from_secs(5), peer.expect(CHANNEL_WINDOW_ADJUST)).await;
         assert!(refill.is_ok(), "no refill");
+    });
+}
+
+/// Data waiting in a reader's buffer counts against the window, which
+/// refills once the reader takes it.
+#[test]
+fn unread_data_holds_the_window() {
+    block_on(async {
+        let mut config = config();
+        let window: usize = rand::random_range(1 << 16..1 << 18);
+        config.window_size = u32::try_from(window).unwrap();
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let target = Target {
+            tell: Some(tell),
+            ..Default::default()
+        };
+        let (stream, _running) = serve(config, target).await;
+        let mut peer = Peer::connect(stream).await;
+        peer.login().await;
+        let (id, _) = peer.open_session(0).await;
+        let mut channel = told.recv().await.unwrap();
+
+        let mut sent = Vec::new();
+        while sent.len() < window {
+            let len = (window - sent.len()).min(rand::random_range(1..=32768));
+            let data = random_bytes(len);
+            let mut p = vec![CHANNEL_DATA];
+            p.u32(id);
+            p.string(&data);
+            peer.send(&p).await.unwrap();
+            sent.extend(data);
+        }
+        let early = timeout(Duration::from_millis(500), peer.recv()).await;
+        assert!(early.is_err(), "{early:?}");
+
+        let mut got = vec![0; sent.len()];
+        channel.make_reader().read_exact(&mut got).await.unwrap();
+        assert_eq!(got, sent);
+        let adjust = timeout(Duration::from_secs(5), peer.expect(CHANNEL_WINDOW_ADJUST))
+            .await
+            .expect("no refill");
+        let grow = usize::try_from(Cursor(&adjust[5..]).u32()).unwrap();
+        assert!(grow > window >> 1 && grow <= window, "{grow}");
+    });
+}
+
+/// Data and EOF after the peer's EOF don't reach the reader.
+#[test]
+fn nothing_after_peer_eof() {
+    block_on(async {
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let target = Target {
+            tell: Some(tell),
+            ..Default::default()
+        };
+        let (stream, _running) = serve(config(), target).await;
+        let mut peer = Peer::connect(stream).await;
+        peer.login().await;
+        let (id, _) = peer.open_session(0).await;
+        let mut channel = told.recv().await.unwrap();
+        let mut data = vec![CHANNEL_DATA];
+        data.u32(id);
+        data.string(&random_bytes(rand::random_range(1..1000)));
+        let mut eof = vec![CHANNEL_EOF];
+        eof.u32(id);
+        let mut close = vec![CHANNEL_CLOSE];
+        close.u32(id);
+        for p in [&data, &eof, &data, &eof, &close] {
+            peer.send(p).await.unwrap();
+        }
+        let mut seen = Vec::new();
+        while seen.last() != Some(&"close") {
+            let msg = timeout(Duration::from_secs(5), channel.wait())
+                .await
+                .unwrap();
+            seen.push(match msg.expect("a close") {
+                ChannelMsg::Data { .. } => "data",
+                ChannelMsg::Eof => "eof",
+                ChannelMsg::Close => "close",
+                other => panic!("{other:?}"),
+            });
+        }
+        assert_eq!(seen, ["data", "eof", "close"]);
     });
 }
 

@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 
@@ -234,12 +235,22 @@ impl Window {
     }
 }
 
+/// The bytes of data `msg` carries.
+pub(crate) const fn data_len(msg: &ChannelMsg) -> usize {
+    match msg {
+        ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => data.len(),
+        _ => 0,
+    }
+}
+
 /// The receiving half of a channel.
 #[derive(Debug)]
 pub struct ChannelReadHalf {
     pub(crate) receiver: mpsc::Receiver<ChannelMsg>,
     /// Wakes the session when a stalled channel drains.
     pub(crate) drained: mpsc::Sender<()>,
+    /// Data bytes the session handed over that haven't been taken.
+    pub(crate) unread: Arc<AtomicUsize>,
     /// Readers saw the end of the data.
     pub(crate) eof: bool,
 }
@@ -256,9 +267,17 @@ impl ChannelReadHalf {
     /// The next message, or `None` once the session ended.
     pub async fn wait(&mut self) -> Option<ChannelMsg> {
         let msg = self.receiver.recv().await;
-        self.drained.try_send(()).ok();
+        self.took(msg.as_ref());
         self.eof |= matches!(msg, Some(ChannelMsg::Eof | ChannelMsg::Close) | None);
         msg
+    }
+
+    /// Lets the session grant window for what `msg` held.
+    fn took(&self, msg: Option<&ChannelMsg>) {
+        if let Some(msg) = msg {
+            self.unread.fetch_sub(data_len(msg), Ordering::Relaxed);
+        }
+        self.drained.try_send(()).ok();
     }
 
     /// A reader of the channel's data.
@@ -698,13 +717,14 @@ fn poll_read_channel(
         if half.eof {
             return Poll::Ready(Ok(()));
         }
-        match ready!(half.receiver.poll_recv(cx)) {
+        let msg = ready!(half.receiver.poll_recv(cx));
+        half.took(msg.as_ref());
+        match msg {
             Some(ChannelMsg::Data { data }) if ext.is_none() => *buffer = data,
             Some(ChannelMsg::ExtendedData { data, ext: e }) if ext == Some(e) => *buffer = data,
             Some(ChannelMsg::Eof | ChannelMsg::Close) | None => half.eof = true,
             Some(_) => {}
         }
-        half.drained.try_send(()).ok();
     }
     let n = buffer.len().min(buf.remaining());
     buf.put_slice(&buffer.split_to(n));

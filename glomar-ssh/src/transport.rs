@@ -426,9 +426,10 @@ impl Transport {
         Ok(())
     }
 
-    /// Starts a key exchange now (russh's `rekey_soon`).
+    /// Starts a key exchange now (russh's `rekey_soon`), once
+    /// authenticated: servers such as ours refuse one before.
     pub(crate) fn rekey(&mut self) -> Result<(), Error> {
-        if self.is_connected() && !self.kex.running() {
+        if self.is_connected() && self.authenticated && !self.kex.running() {
             self.send_kexinit()?;
         }
         Ok(())
@@ -1121,6 +1122,8 @@ mod tests {
         let (mut client, mut server) = (new(None), new(Some((keys, Arc::from([])))));
         pump(&mut client, &mut server);
         client.rekey().unwrap();
+        assert!(client.output().is_empty());
+        client.send_kexinit().unwrap();
         server.feed(client.output());
         assert!(matches!(server.poll(), Err(Error::Inconsistent)));
     }

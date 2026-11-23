@@ -1,6 +1,6 @@
 //! The client's session task.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -72,6 +72,8 @@ struct State<H: Handler> {
     ready: Option<oneshot::Sender<Option<AgentSessionBinding>>>,
     /// Who waits for the server's `server-sig-algs`.
     rsa_hash: Vec<Reply<Option<Vec<String>>>>,
+    /// Whether the server announced its host keys, which it may do once.
+    announced: bool,
     liveness: Liveness,
 }
 
@@ -112,6 +114,7 @@ pub(crate) async fn run<H: Handler, R: AsyncRead + AsyncWrite + Unpin + Send>(
         auth: ClientAuth::new(),
         ready: Some(ready),
         rsa_hash: Vec::new(),
+        announced: false,
         liveness,
     };
     drop(sender);
@@ -489,11 +492,17 @@ impl<H: Handler> State<H> {
                 want_reply,
                 data,
             } => {
-                if name == hostkeys::ANNOUNCE {
+                // As OpenSSH: once a connection, each key once.
+                if name == hostkeys::ANNOUNCE && !core::mem::replace(&mut self.announced, true) {
                     let mut r = Reader::new(&data);
+                    let mut seen = BTreeSet::new();
                     let mut keys = Vec::new();
                     while !r.rest().is_empty() {
-                        if let Ok(key) = PublicKey::from_bytes(r.string()?) {
+                        let blob = r.string()?;
+                        if !seen.insert(blob) {
+                            continue;
+                        }
+                        if let Ok(key) = PublicKey::from_bytes(blob) {
                             keys.push(key);
                         }
                     }
@@ -595,6 +604,7 @@ impl<H: Handler> State<H> {
                 let target = self.handler.adjust_window(id, self.config.window_size);
                 self.session.conn.refill(id, target)?;
             }
+            Incoming::Ignored => {}
             Incoming::Eof(id) => {
                 self.handler.channel_eof(id, session).await?;
                 self.session.conn.deliver(id, ChannelMsg::Eof)?;

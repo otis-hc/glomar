@@ -462,6 +462,7 @@ impl<H: Handler + Send> State<H> {
                 let target = self.handler.adjust_window(id, window_size);
                 self.session.conn.refill(id, target)?;
             }
+            Incoming::Ignored => {}
             Incoming::Eof(id) => {
                 self.handler.channel_eof(id, &mut self.session).await?;
                 self.session.conn.deliver(id, ChannelMsg::Eof)?;
