@@ -19,6 +19,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "0BSD OR Apache-2.0"
 authors = ["Hacer-Bark <hacer.bark@proton.me>"]
+repository = "https://tee-git.com/hacer-bark/glomar"
 
 [workspace.dependencies]
 bytes = "1.9"
@@ -99,8 +100,6 @@ unnecessary_safety_comment = "forbid"
 unnecessary_safety_doc = "forbid"
 # Contradicts rustc's unreachable_pub.
 redundant_pub_crate = "allow"
-# Requires `repository`; there is no public one yet.
-cargo_common_metadata = "allow"
 
 [workspace.lints.rustdoc]
 all = "deny"
@@ -136,6 +135,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/glomar"
 readme = "README.md"
 keywords = ["crypto", "ring", "aws-lc-rs", "post-quantum", "constant-time"]

@@ -12,6 +12,8 @@ compatible.
 
 ### Changed
 
+- Every crate names its repository, https://tee-git.com/hacer-bark/glomar,
+  and the README and crate docs link `SECURITY.md` there.
 - s2n-bignum's code is reached only through one token, `S2n`, which
   `CurveTier` hands out where it picks s2n-bignum; X25519, Ed25519 and the
   NIST curves take fiat-crypto's code where it doesn't. The binding

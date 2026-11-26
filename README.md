@@ -89,7 +89,7 @@ any panic path survives optimisation.
 Compared with RustCrypto, you get one crate instead of one per algorithm. It's
 faster in most cases, and constant time is checked, not left to each crate.
 
-[SECURITY.md](https://docs.rs/crate/glomar/latest/source/SECURITY.md) says
+[SECURITY.md](https://tee-git.com/hacer-bark/glomar/src/branch/main/SECURITY.md) says
 exactly what is guaranteed, what is best effort and what is out of scope. Read
 it before depending on this crate.
 

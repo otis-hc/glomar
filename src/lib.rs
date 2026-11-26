@@ -195,7 +195,7 @@
 //!
 //! [`ring`]: https://docs.rs/ring
 //! [`aws-lc-rs`]: https://docs.rs/aws-lc-rs
-//! [`SECURITY.md`]: https://docs.rs/crate/glomar/latest/source/SECURITY.md
+//! [`SECURITY.md`]: https://tee-git.com/hacer-bark/glomar/src/branch/main/SECURITY.md
 //! [`glomar-rustls`]: https://docs.rs/glomar-rustls
 //! [`glomar-ssh`]: https://docs.rs/glomar-ssh
 //! [`glomar-pgp`]: https://docs.rs/glomar-pgp
