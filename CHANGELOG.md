@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Changed
+
+- The stack wipe checks its own bounds: a start at or above the stack
+  pointer wipes nothing, where it would have overwritten the live stack, and
+  on AArch64 the start is rounded down to 16 bytes, so the last 16-byte store
+  can't reach above the stack pointer. The library's depths never hit either
+  case; the checks keep it that way if a depth or caller changes.
+
+### Fixed
+
+- On 32-bit x86 targets without SSE (i586), the register wipe now clears
+  `XMM0`-`XMM7` when the CPU has SSE: tiers picked at run time use them
+  there, and the wipe used to clear them only where the target enabled SSE.
+
 ## [0.4.1] - 2026-11-26
 
 ### Changed

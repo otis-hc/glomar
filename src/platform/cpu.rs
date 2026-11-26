@@ -488,6 +488,9 @@ families!($
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Clone, Copy)]
 pub(crate) enum VectorRegisters {
+    /// No SSE (a target without it, e.g. i586, on a CPU without it): no
+    /// tier wrote a vector register.
+    None,
     Sse,
     Avx,
     /// AVX-512F without VL (Xeon Phi, or a VM that hides VL).
@@ -504,8 +507,10 @@ pub(crate) fn vector_registers() -> VectorRegisters {
         VectorRegisters::Avx512
     } else if usable::<{ features!("avx") }>() {
         VectorRegisters::Avx
-    } else {
+    } else if usable::<{ features!("sse") }>() {
         VectorRegisters::Sse
+    } else {
+        VectorRegisters::None
     }
 }
 

@@ -32,18 +32,22 @@ pub(crate) fn clear_vector_registers() {
 }
 
 /// Zeroes `X0`-`X17` but the two it works in (`X18` is the platform's),
-/// then the stack from `bottom` up to the stack pointer: `sp` steps down a
-/// page at a time with a store on each, as a stack probe does, then stays at
-/// `bottom` while `stp` clears upwards, so a signal taken meanwhile lands
-/// below the wipe.
+/// then the stack from `bottom`, rounded down to 16 bytes, up to the stack
+/// pointer, if that is below it: `sp` steps down a page at a time with a
+/// store on each, as a stack probe does, then stays at `bottom` while `stp`
+/// clears upwards, so a signal taken meanwhile lands below the wipe.
 pub(crate) fn wipe_stack(bottom: usize) {
     #[allow(unsafe_code, reason = "zeroes the dead stack below the stack pointer")]
     // SAFETY: writes only below `sp`, which inline asm may use as it is not
-    // `nostack`, and restores `sp`, which stays 16-byte aligned.
+    // `nostack`: `bottom` at or above `sp` writes nothing, and as `sp` and
+    // `bottom` are both 16-byte aligned, the 16-byte `stp`s end exactly at
+    // `sp`. Restores `sp`, which stays 16-byte aligned.
     unsafe {
         asm!(
             each!("mov" "x" [0 1 2 3 4 5 6 7 8 11 12 13 14 15 16 17] ", xzr"),
             "mov x9, sp",
+            "cmp x10, x9",
+            "b.hs 5f",
             "2:",
             "sub sp, sp, #4096",
             "cmp sp, x10",
@@ -57,7 +61,8 @@ pub(crate) fn wipe_stack(bottom: usize) {
             "cmp x10, x9",
             "b.lo 4b",
             "mov sp, x9",
-            inout("x10") bottom => _,
+            "5:",
+            inout("x10") bottom & !15 => _,
             out("x9") _,
             clobber_abi("C"),
         );

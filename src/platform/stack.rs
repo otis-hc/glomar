@@ -153,7 +153,9 @@ fn wipe<const DEPTH: usize>(_top: usize) {
 /// with every register in it, so one taken at a call's peak lands below
 /// that peak: Linux's `AT_MINSIGSTKSZ` and x86-64's 128-byte red zone, else
 /// 4 KiB (a frame with AVX-512 state takes about 3 KiB); in whole KiB, at
-/// most 64. Read once.
+/// most 64. Read once. `AT_MINSIGSTKSZ` is the frame with every state
+/// component the kernel enables, so AMX's tiles count even in a process
+/// that never asked for them.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 fn signal_frame() -> usize {
     use core::sync::atomic::{AtomicUsize, Ordering};

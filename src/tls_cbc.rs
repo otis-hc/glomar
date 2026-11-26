@@ -382,8 +382,8 @@ impl OpeningKey {
         );
         for (i, &b) in body.iter().rev().take(MAX_PADDING).enumerate() {
             let in_padding = lt(wide(i), pad.wrapping_add(1));
-            let mismatch = Choice::from_bit(!Choice::equal(b, pad_byte).bit());
-            good = and(good, Choice::from_bit(!and(in_padding, mismatch).bit()));
+            let mismatch = Choice::from_bit(Choice::equal(b, pad_byte).bit() ^ 1);
+            good = and(good, Choice::from_bit(and(in_padding, mismatch).bit() ^ 1));
         }
         // A bad padding counts as none, so the MAC still runs over `max`.
         let pad = pad & u64::from(good.mask());

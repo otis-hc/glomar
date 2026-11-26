@@ -807,9 +807,12 @@ call's peak writes every register just under it. On Linux and Android its
 size is the kernel's `AT_MINSIGSTKSZ` (plus x86-64's red zone), elsewhere
 4 KiB, rounded up to a KiB. The caller-saved general-purpose registers are
 zeroed before the stack, and the stack pointer stays below the region being
-cleared, so a signal during the wipe lands below it too. 32-bit x86 uses the
-same assembly. Vector registers are cleared before the stack; on AVX-512
-without VL (Xeon Phi, or a VM that hides VL) the 512-bit form is used.
+cleared, so a signal during the wipe lands below it too. A wipe asked to
+start at or above the stack pointer writes nothing, and on AArch64 the start
+is rounded down to 16 bytes, so no store reaches the live stack. 32-bit x86
+uses the same assembly. Vector registers are cleared before the stack; on AVX-512
+without VL (Xeon Phi, or a VM that hides VL) the 512-bit form is used, and on
+a target without SSE (i586), SSE's registers are cleared when the CPU has it.
 
 Elsewhere the wipe is a zeroed local of the same size, which starts below
 its own frame (on WebAssembly, in the shadow stack in linear memory), and

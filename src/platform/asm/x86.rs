@@ -60,7 +60,11 @@ pub(crate) fn clear_vector_registers() {
         #[allow(unsafe_code, reason = "enters AVX, which was detected")]
         // SAFETY: `vector_registers` found AVX.
         VectorRegisters::Avx => unsafe { ymm() },
-        VectorRegisters::Sse => xmm(),
+        // Detected, not assumed: tiers use SSE on targets without it (i586).
+        #[allow(unsafe_code, reason = "enters SSE, which was detected")]
+        // SAFETY: `vector_registers` found SSE.
+        VectorRegisters::Sse => unsafe { xmm() },
+        VectorRegisters::None => {}
     }
 }
 
@@ -113,10 +117,10 @@ fn ymm() {
     }
 }
 
-/// Without AVX there are no upper halves to clear; without SSE, no kernel
-/// wrote a vector register.
+/// Without AVX there are no upper halves to clear.
+#[target_feature(enable = "sse")]
 fn xmm() {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+    #[cfg(target_arch = "x86_64")]
     #[allow(unsafe_code, reason = "zeroes vector registers")]
     // SAFETY: writes only registers `clobber_abi("C")` declares.
     unsafe {
@@ -126,7 +130,7 @@ fn xmm() {
             options(nomem, nostack, preserves_flags),
         );
     }
-    #[cfg(all(target_arch = "x86", target_feature = "sse"))]
+    #[cfg(target_arch = "x86")]
     #[allow(unsafe_code, reason = "zeroes vector registers")]
     // SAFETY: writes only registers `clobber_abi("C")` declares.
     unsafe {
@@ -139,21 +143,27 @@ fn xmm() {
 }
 
 /// Zeroes the caller-saved general-purpose registers, then the stack from
-/// `bottom` up to the stack pointer. `rsp` first steps down a page at a
-/// time with a store on each, as a stack probe does, so a stack too short
-/// faults on its guard page; it then stays at `bottom` while `rep stosb`
-/// clears upwards, so a signal taken meanwhile lands below the wipe.
+/// `bottom` up to the stack pointer, if `bottom` is below it. `rsp` first
+/// steps down a page at a time with a store on each, as a stack probe does,
+/// so a stack too short faults on its guard page; it then stays at `bottom`
+/// while `rep stosb` clears upwards, so a signal taken meanwhile lands below
+/// the wipe.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn wipe_stack(bottom: usize) {
     #[allow(unsafe_code, reason = "zeroes the dead stack below the stack pointer")]
     // SAFETY: writes only below `rsp`, which inline asm may use as it is not
-    // `nostack`, and restores `rsp` (`rdi` ends where it started); `DF` stays
-    // clear.
+    // `nostack`: a `bottom` at or above `rsp` writes nothing, rather than a
+    // wrapped count over the live stack. Restores `rsp` (`rdi` ends where it
+    // started); `DF` stays clear.
     unsafe {
         asm!(
             zero!("xor" "r" 8 9 10 11),
+            "xor eax, eax",
             "xor esi, esi",
+            "xor edi, edi",
             "mov rcx, rsp",
+            "cmp rdx, rcx",
+            "jae 4f",
             "2:",
             "sub rsp, 4096",
             "cmp rsp, rdx",
@@ -164,9 +174,9 @@ pub(crate) fn wipe_stack(bottom: usize) {
             "mov rsp, rdx",
             "mov rdi, rdx",
             "sub rcx, rdx",
-            "xor eax, eax",
             "rep stosb",
             "mov rsp, rdi",
+            "4:",
             inout("rdx") bottom => _,
             out("rax") _, out("rcx") _, out("rsi") _, out("rdi") _,
             clobber_abi("C"),
@@ -182,7 +192,10 @@ pub(crate) fn wipe_stack(bottom: usize) {
     // SAFETY: as on x86-64, with `esp` and `edi`.
     unsafe {
         asm!(
+            "xor eax, eax",
             "mov ecx, esp",
+            "cmp edx, ecx",
+            "jae 4f",
             "2:",
             "sub esp, 4096",
             "cmp esp, edx",
@@ -193,9 +206,9 @@ pub(crate) fn wipe_stack(bottom: usize) {
             "mov esp, edx",
             "mov edi, edx",
             "sub ecx, edx",
-            "xor eax, eax",
             "rep stosb",
             "mov esp, edi",
+            "4:",
             inout("edx") bottom => _,
             out("eax") _, out("ecx") _, out("edi") _,
             clobber_abi("C"),
