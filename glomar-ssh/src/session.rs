@@ -969,8 +969,9 @@ impl Connection {
         }
     }
 
-    /// Parses a connection-layer message and does its bookkeeping.
-    pub(crate) fn incoming(&mut self, payload: &[u8]) -> Result<Incoming, Error> {
+    /// Parses a connection-layer message and does its bookkeeping. Channel
+    /// data is handed on as a slice of `payload`, not a copy.
+    pub(crate) fn incoming(&mut self, payload: &Bytes) -> Result<Incoming, Error> {
         let (&number, rest) = payload.split_first().ok_or(Error::Inconsistent)?;
         let mut r = Reader::new(rest);
         let incoming = match number {
@@ -990,7 +991,7 @@ impl Connection {
             },
             _ => {
                 let id = ChannelId(r.u32()?);
-                self.channel_message(number, id, &mut r)?
+                self.channel_message(number, id, &mut r, payload)?
             }
         };
         Ok(incoming)
@@ -1001,6 +1002,7 @@ impl Connection {
         number: u8,
         id: ChannelId,
         r: &mut Reader<'_>,
+        payload: &Bytes,
     ) -> Result<Incoming, Error> {
         let max_packet = self.max_packet_size;
         let state = self.channel(id)?;
@@ -1071,7 +1073,7 @@ impl Connection {
                 if state.peer_eof {
                     return Ok(Incoming::Ignored);
                 }
-                let data = Bytes::copy_from_slice(data);
+                let data = payload.slice_ref(data);
                 match ext {
                     None => Incoming::Data { id, data },
                     Some(ext) => Incoming::ExtendedData { id, ext, data },

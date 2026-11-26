@@ -241,6 +241,13 @@ impl<H: Handler + Send> State<H> {
                 Event::HostKey(_) => return Err(Error::Inconsistent.into()),
                 Event::KexDone(names) => self.kex_key = Some(names.key),
                 Event::Disconnect { .. } => return Ok(Flow::Stop),
+                Event::Message(payload)
+                    if self.authenticated
+                        && payload.first().is_some_and(|&n| msg::is_connection(n)) =>
+                {
+                    let incoming = self.session.conn.incoming(&payload.into())?;
+                    self.incoming(incoming).await?;
+                }
                 Event::Message(mut payload) => {
                     // Until authentication it may hold a password.
                     let secret = !self.authenticated;
@@ -282,13 +289,8 @@ impl<H: Handler + Send> State<H> {
             msg::USERAUTH_INFO_RESPONSE if !self.authenticated => {
                 return self.info_response(payload).await;
             }
-            n if msg::is_connection(n) => {
-                if !self.authenticated {
-                    return Err(Error::NotAuthenticated.into());
-                }
-                let incoming = self.session.conn.incoming(payload)?;
-                self.incoming(incoming).await?;
-            }
+            // Once authenticated, `process` takes these.
+            n if msg::is_connection(n) => return Err(Error::NotAuthenticated.into()),
             _ => self.conn().transport.unimplemented()?,
         }
         Ok(Flow::Continue)

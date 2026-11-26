@@ -62,20 +62,31 @@ impl Agent for () {}
 
 struct Entry {
     key: Arc<PrivateKey>,
-    added: Instant,
+    /// `None` for never, or past `Instant`'s range.
+    expires: Option<Instant>,
     confirm: bool,
 }
 
-/// Keys by public key blob, and the lock's passphrase.
+/// Keys by public key blob, the lock's passphrase, and failed unlocks.
 #[derive(Clone, Default)]
 struct State {
     keys: Arc<RwLock<HashMap<Vec<u8>, Entry>>>,
     lock: Arc<RwLock<Option<Zeroizing<Vec<u8>>>>>,
+    unlock_failures: Arc<tokio::sync::Mutex<u32>>,
 }
 
 impl State {
     fn locked(&self) -> bool {
         self.lock.read().map_or(true, |lock| lock.is_some())
+    }
+
+    /// Forgets keys past their lifetime: checked on use, as OpenSSH's
+    /// reaper, not a task per key that re-adding would pile up.
+    fn forget_expired(&self) {
+        let now = Instant::now();
+        if let Ok(mut keys) = self.keys.write() {
+            keys.retain(|_, entry| entry.expires.is_none_or(|at| at > now));
+        }
     }
 }
 
@@ -147,6 +158,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
             return false;
         };
         let mut r = Reader::new(rest);
+        self.state.forget_expired();
         let locked = self.state.locked();
         let kind = match number {
             msg::REQUEST_IDENTITIES => MessageType::RequestKeys,
@@ -226,10 +238,11 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
             }
         }
         let blob = key.public_key().blob();
-        let added = Instant::now();
+        let expires =
+            lifetime.and_then(|s| Instant::now().checked_add(Duration::from_secs(u64::from(s))));
         let entry = Entry {
             key: Arc::new(key),
-            added,
+            expires,
             confirm,
         };
         let Ok(mut keys) = self.state.keys.write() else {
@@ -247,19 +260,7 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
         if listed > MAX_FRAME_LEN {
             return false;
         }
-        keys.insert(blob.clone(), entry);
-        drop(keys);
-        if let Some(seconds) = lifetime {
-            let keys = self.state.keys.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(u64::from(seconds))).await;
-                if let Ok(mut keys) = keys.write()
-                    && keys.get(&blob).is_some_and(|e| e.added == added)
-                {
-                    keys.remove(&blob);
-                }
-            });
-        }
+        keys.insert(blob, entry);
         true
     }
 
@@ -280,7 +281,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
             };
             let (agent, ok) = agent.confirm(key.clone()).await;
             self.agent = Some(agent);
-            // The agent may have been locked, or the key removed, meanwhile.
+            // The agent may have been locked, or the key removed or expired,
+            // meanwhile.
+            self.state.forget_expired();
             let present = self
                 .state
                 .keys
@@ -306,31 +309,43 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin, A: Agent + Sync> Connection<S, A>
     }
 }
 
+/// As OpenSSH's agent, each failure delays by 100 ms more, up to 10 s, and
+/// guesses wait their turn across connections rather than run in parallel.
 async fn unlock(state: &State, r: &mut Reader<'_>) -> bool {
     let Ok(passphrase) = r.string() else {
         return false;
     };
-    let unlocked = state.lock.write().is_ok_and(|mut lock| {
-        let right = lock.as_ref().is_some_and(|expected| {
-            glomar::constant_time::verify_slices_are_equal(expected, passphrase).is_ok()
-        });
+    let mut failures = state.unlock_failures.lock().await;
+    let right = {
+        let Ok(mut lock) = state.lock.write() else {
+            return false;
+        };
+        let Some(expected) = lock.as_ref() else {
+            // Unlocked by another connection meanwhile.
+            return false;
+        };
+        let right = glomar::constant_time::verify_slices_are_equal(expected, passphrase).is_ok();
         if right {
             *lock = None;
         }
         right
-    });
-    if !unlocked {
-        // As OpenSSH's agent, against guessing.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    if right {
+        *failures = 0;
+    } else {
+        *failures = failures.saturating_add(1).min(100);
+        tokio::time::sleep(Duration::from_millis(100).saturating_mul(*failures)).await;
     }
-    unlocked
+    // Held through the delay, so that guesses take turns.
+    drop(failures);
+    right
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::agent::AgentIdentity;
     use crate::keys::agent::client::AgentClient;
+    use crate::keys::agent::{AgentIdentity, Constraint};
     use crate::keys::ssh_key::rand_core::OsRng;
 
     /// One connection's stream, as a listener.
@@ -387,6 +402,38 @@ mod tests {
                 client.remove_identity(key.public_key()).await.unwrap();
                 assert!(client.request_identities().await.unwrap().is_empty());
                 assert!(client.sign_request(&identity, None, data).await.is_err());
+            });
+    }
+
+    /// Lifetimes expire on use: re-adding a key leaves no timer task behind.
+    #[test]
+    fn lifetimes_spawn_nothing() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (a, b) = tokio::io::duplex(1 << 16);
+                tokio::spawn(serve(Once(Some(b)), ()));
+                let mut client = AgentClient::connect(a);
+                let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+                let forever = [Constraint::KeyLifetime { seconds: u32::MAX }];
+                client.add_identity(&key, &forever).await.unwrap();
+                let tasks = tokio::runtime::Handle::current()
+                    .metrics()
+                    .num_alive_tasks();
+                for _ in 0..rand::random_range(64..256) {
+                    client.add_identity(&key, &forever).await.unwrap();
+                }
+                let now = tokio::runtime::Handle::current()
+                    .metrics()
+                    .num_alive_tasks();
+                assert_eq!(now, tasks);
+                assert_eq!(client.request_identities().await.unwrap().len(), 1);
+
+                let gone = [Constraint::KeyLifetime { seconds: 0 }];
+                client.add_identity(&key, &gone).await.unwrap();
+                assert!(client.request_identities().await.unwrap().is_empty());
             });
     }
 

@@ -287,6 +287,13 @@ impl<H: Handler> State<H> {
                     };
                     return Ok(Some(DisconnectReason::ReceivedDisconnect(info)));
                 }
+                Event::Message(payload)
+                    if self.session.conn.transport.is_authenticated()
+                        && payload.first().is_some_and(|&n| msg::is_connection(n)) =>
+                {
+                    let incoming = self.session.conn.incoming(&payload.into())?;
+                    self.incoming(incoming).await?;
+                }
                 Event::Message(payload) => self.message(&payload).await?,
             }
         }
@@ -314,15 +321,9 @@ impl<H: Handler> State<H> {
             msg::USERAUTH_FAILURE..=msg::USERAUTH_SUCCESS | 60..=79 => {
                 self.auth.message(&self.session.conn, payload)?;
             }
-            n if msg::is_connection(n) => {
-                // RFC 4252 §5: the connection protocol starts after
-                // authentication.
-                if !self.session.conn.transport.is_authenticated() {
-                    return Err(Error::Inconsistent.into());
-                }
-                let incoming = self.session.conn.incoming(payload)?;
-                self.incoming(incoming).await?;
-            }
+            // RFC 4252 §5: the connection protocol starts after
+            // authentication; from then `process` takes these.
+            n if msg::is_connection(n) => return Err(Error::Inconsistent.into()),
             _ => self.session.conn.transport.unimplemented()?,
         }
         Ok(())

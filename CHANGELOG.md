@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
-## [Unreleased]
+## [0.4.1] - 2026-11-26
 
 ### Changed
 
@@ -38,6 +38,9 @@ compatible.
 - glomar-ssh: received packets are opened without a second copy to wipe:
   in 8–46% less time with the AEAD ciphers and 4–12% with AES-CTR and
   HMAC, more the larger the packet.
+- glomar-ssh: received channel data is handed on as a slice of its
+  packet, not a copy: a bulk transfer takes 3–4% less CPU with the AEAD
+  ciphers.
 - `bytes` 1.9 or later is required.
 - glomar-ssh: at most 1024 channels per connection, down from 16 384, so
   unread channels hold at most 1024 windows: 2 GiB with the default one.
@@ -94,6 +97,13 @@ compatible.
   them all.
 - glomar-ssh: data and EOF after the peer's EOF reached the handler and
   the channel's reader; they're dropped, as by OpenSSH.
+- glomar-ssh: the agent server started a sleeping task for each key added
+  with a lifetime, so re-adding one key with a long lifetime, also through
+  a forwarded agent, grew memory without bound. Expired keys are now
+  forgotten on the next request, as by OpenSSH's agent.
+- glomar-ssh: failed agent unlocks were delayed 100 ms per connection, so
+  guesses ran in parallel over many connections. As OpenSSH's agent, they
+  now wait their turn, each failure delaying by 100 ms more, up to 10 s.
 
 ### Fixed
 
