@@ -1,6 +1,6 @@
 //! What every algorithm stands on: CPU dispatch, constant-time selection,
 //! wiping, and the SIMD loads and stores. All of the library's `unsafe` is
-//! here (`tools/unsafe.allow` lists each site).
+//! here (`tools/allow/unsafe.allow` lists each site).
 
 pub(crate) mod array;
 pub(crate) mod asm;

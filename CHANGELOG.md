@@ -44,6 +44,16 @@ compatible.
 - glomar-ssh: a server's host keys are taken from its first announcement
   only, each key once, as OpenSSH does. `Handle::rekey_soon` does nothing
   before authentication, when servers such as ours refuse a key exchange.
+- Gate tooling: the Python checkers are one package, `tools/gate` (asm-audit,
+  api-compat, ct-coverage, declassify, panic-coverage, panic-scan), sharing
+  their binutils and symbol-name helpers; the allowlists live in
+  `tools/allow/`. The panic gate is its own script, `scripts/panic.sh`, which
+  `check.sh` runs and `status.sh` tracks. `src/audit.rs` is split by area
+  into `src/audit/`.
+- `tools/allow/ct-coverage.allow` has one count column per architecture, so
+  ct.sh's coverage check also holds on AArch64.
+- `check.sh` fails unless Kani verifies every `#[kani::proof]` in `src`,
+  instead of a fixed count.
 
 ### Security
 

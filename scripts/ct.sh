@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Constant-time gate: tools/ct-audit per configuration, through
-# tools/asm-audit and Valgrind. A probe with planted leaks must fail both.
+# Constant-time gate: tools/ct-audit per configuration, through asm-audit
+# (tools/gate) and Valgrind. A probe with planted leaks must fail both.
 # asm-audit checks x86-64 against Intel's DOIT table and AArch64 against
 # Arm's DIT list. The debug build also records which declassify sites run
-# and which functions ct-audit never links (tools/ct-coverage.allow).
+# (tools/allow/declassify.allow) and which functions ct-audit never links
+# (tools/allow/ct-coverage.allow).
 # Configurations run in parallel, each in its own target directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,7 +16,7 @@ logs="$root/logs"
 rm -rf "$logs"
 mkdir -p "$logs"
 
-declassify_gate
+gate declassify check tools/allow/declassify.allow
 
 # A block ending between `bt` and its `jcc` leaves VEX unable to fold the flags
 # thunk, so Memcheck taints the branch with the flags `bt` preserves. VEX's
@@ -129,9 +130,9 @@ build() {
 
 probe() {
     local bin="$root/probe/ct/ct-audit" report leaks status=0 planted probe reason
-    python3 -I tools/asm-audit --self-test
+    gate asm-audit --self-test
     build "$root/probe" 3 fat 1 "$base" --features probe
-    report="$(python3 -I tools/asm-audit "$bin" src/audit.rs tools/ct-audit/src/main.rs || true)"
+    report="$(gate asm-audit "$bin" src/audit/*.rs tools/ct-audit/src/main.rs || true)"
     for planted in "kernel_probe_branch:conditional branch" "op_probe_division:u?div " \
         "op_probe_indirect:unresolved indirect (call|jmp|br|blr)"; do
         probe=${planted%%:*} reason=${planted#*:}
@@ -181,7 +182,7 @@ audit() {
         # opt-levels 1 and z keep fixed-count loops.
         loops=()
         [[ $opt == 1 || $opt == z ]] && loops=(--loops)
-        if ! report="$(python3 -I tools/asm-audit "${loops[@]}" "$bin" src/audit.rs)"; then
+        if ! report="$(gate asm-audit "${loops[@]}" "$bin" src/audit/*.rs)"; then
             rg -v '^asm-audit: ok' <<<"$report" >&2
             exit 1
         fi
@@ -197,19 +198,8 @@ audit() {
         rm -f "$dir"/declassified.*
         run_parallel "$(nproc)" debug_shard $(seq 0 $((debug_shards - 1)))
         cat "$dir"/declassified.* >"$dir/declassified"
-        # The sites marked `ct` in tools/declassify.allow, exactly, ran.
-        if ! diff <(awk '!/^(#|$)/ && $4 == "ct" {print $1, $2}' tools/declassify.allow | LC_ALL=C sort) \
-            <(python3 -I tools/declassify-sites.py "$dir/declassified"); then
-            echo "ct: declassify sites run by ct-audit differ from those marked ct in tools/declassify.allow" >&2
-            exit 1
-        fi
-        coverage=tools/ct-coverage.allow
-        $x86 || coverage=tools/ct-coverage-aarch64.allow
-        if [[ ! -e $coverage ]]; then
-            echo "ct: no $coverage; write it from tools/ct-coverage.py --list" >&2
-            exit 1
-        fi
-        python3 -I tools/ct-coverage.py "$rlib" "$bin" "$coverage"
+        gate declassify ran tools/allow/declassify.allow "$dir/declassified"
+        gate ct-coverage "$rlib" "$bin" tools/allow/ct-coverage.allow
     else
         memcheck "$cpu"
     fi

@@ -1,7 +1,8 @@
 # Every value derived from secrets that glomar makes public on purpose
 # (`platform::ct::declassify` or `Choice::declassify`), per enclosing function
-# (tools/declassify-sites.py). scripts/ct.sh fails on any change until the new
-# site is reviewed here and, for a new kind, in SECURITY.md.
+# (`tools/gate declassify sites`). scripts/check.sh and scripts/ct.sh fail on
+# any change until the new site is reviewed here and, for a new kind, in
+# SECURITY.md.
 #   <file> <fn> <call sites> <ct|-> <what becomes public, and why that's safe>
 # `ct`: tools/ct-audit's debug build runs the function's sites, and ct.sh
 # fails if that set changes; `-`: outside the audit, reviewed only.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Drop-in API checks (nightly rustdoc JSON): glomar against the locked ring and
 # aws-lc-rs, glomar-ssh against russh, glomar-pgp against rPGP. Arguments go to
-# tools/api-compat.py.
+# `tools/gate api-compat`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
@@ -66,11 +66,11 @@ cargo +nightly doc -q --no-deps --manifest-path "$pgp_refs/Cargo.toml" -p pgp
 
 doc="$target/doc"
 status=0
-python3 -I tools/api-compat.py --allow tools/api-compat.allow "$@" \
+gate api-compat --allow tools/allow/api-compat.allow "$@" \
     "$doc/glomar.json" "$doc/ring.json" "$doc/aws_lc_rs.json" || status=1
-python3 -I tools/api-compat.py --allow tools/api-compat-ssh.allow "$@" \
+gate api-compat --allow tools/allow/api-compat-ssh.allow "$@" \
     "$doc/glomar_ssh.json" "$doc/russh.json" || status=1
-python3 -I tools/api-compat.py --allow tools/api-compat-pgp.allow "$@" \
+gate api-compat --allow tools/allow/api-compat-pgp.allow "$@" \
     "$doc/glomar_pgp.json" "$doc/pgp.json" || status=1
 # Only a run with the default checks counts as a pass.
 ((status == 0 && $# == 0)) && record_pass api-compat "$state"

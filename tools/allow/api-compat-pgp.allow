@@ -1,5 +1,5 @@
 # Deliberate differences of glomar-pgp from rPGP (pgp 0.21.1), read by
-# tools/api-compat.py:
+# `tools/gate api-compat`:
 #   pgp <public path> <reason>
 # The crate docs list the same under "Differences from rPGP".
 

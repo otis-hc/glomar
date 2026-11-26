@@ -87,7 +87,7 @@ peers never reach the decompressor; it's the only one OpenSSH still offers.
 ## Differences from russh
 
 `scripts/api-compat.sh` checks the API against russh's;
-`tools/api-compat-ssh.allow` lists every difference.
+`tools/allow/api-compat-ssh.allow` lists every difference.
 
 Left out on purpose:
 

@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """Whole-library panic scan.
 
-    tools/panic-scan.py [--any] FILE...
+    python3 -I tools/gate panic-scan [--any] FILE...
 
 Each FILE is an rlib or an ELF object. Fails, naming one path each, if any
 function another crate can call (a global symbol) reaches a panic through
@@ -21,12 +20,13 @@ tables are not followed; any other section is a node, and one with no
 symbol (`.init_array`) is an entry.
 """
 
-import os
+import argparse
 import re
-import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+
+from elf import closing, demangle, objects, run
 
 PANIC = re.compile(
     r"panic|_fail(ed)?\b|begin_unwind|handle_alloc_error|capacity_overflow"
@@ -50,37 +50,10 @@ def defined_in_glomar(name):
     its types or of one of its traits."""
     if not name.startswith("<"):
         return root(name) == "glomar"
-    depth = 0
-    for i, c in enumerate(name.replace("->", "~~")):
-        depth += {"<": 1, ">": -1}.get(c, 0)
-        if depth == 0:
-            break
-    self_ty, _, trait = name[1:i].partition(" as ")
+    self_ty, _, trait = name[1:closing(name)].partition(" as ")
     return "glomar" in (root(self_ty), trait and root(trait))
 
 
-def run(*args):
-    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
-
-
-def demangle(names):
-    out = subprocess.run(["c++filt"], input="\n".join(names), check=True,
-                         capture_output=True, text=True).stdout.splitlines()
-    return dict(zip(names, out))
-
-
-def objects(path, scratch):
-    if not path.endswith(".rlib"):
-        return [path]
-    found = []
-    for i, member in enumerate(run("ar", "t", path).split()):
-        if member.endswith(".o"):
-            target = os.path.join(scratch, f"{i}-{member}")
-            with open(target, "wb") as f:
-                f.write(subprocess.run(["ar", "p", path, member], check=True,
-                                       capture_output=True).stdout)
-            found.append(target)
-    return found
 
 
 def scan(obj, edges, defined, entries):
@@ -125,16 +98,20 @@ def scan(obj, edges, defined, entries):
                 edges[current].add(by_name.get(target, target))
 
 
-def main():
+def main(args):
+    parser = argparse.ArgumentParser(prog="tools/gate panic-scan", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--any", action="store_true", help="count every global function")
+    parser.add_argument("files", nargs="+", metavar="FILE")
+    args = parser.parse_args(args)
     edges, defined, entries = defaultdict(set), {}, set()
-    paths = sys.argv[1:]
-    any_crate = paths[:1] == ["--any"]
     with tempfile.TemporaryDirectory() as scratch:
-        for path in paths[any_crate:]:
+        for path in args.files:
             for obj in objects(path, scratch):
                 scan(obj, edges, defined, entries)
     outside = {t for ts in edges.values() for t in ts if isinstance(t, str)}
-    names = demangle(sorted(outside | set(defined.values())))
+    mangled = sorted(outside | set(defined.values()))
+    names = dict(zip(mangled, demangle(mangled)))
     panics = {t for t in outside if PANIC.search(names[t]) and not QUERY.search(names[t])}
 
     # The panic each node reaches, through which node.
@@ -154,7 +131,7 @@ def main():
         return names.get(defined.get(node), node[1])
 
     failing = sorted((label(n), n) for n in entries
-                     if n in via and (any_crate or defined_in_glomar(label(n))))
+                     if n in via and (args.any or defined_in_glomar(label(n))))
     for name, node in failing:
         path = [name]
         while via.get(node) is not None:
@@ -162,9 +139,6 @@ def main():
             path.append(label(node))
         print("panic-scan: " + "\n    -> ".join(path), file=sys.stderr)
     if failing:
-        sys.exit(1)
+        return 1
     print(f"panic-scan: ok ({len(defined)} functions)")
-
-
-if __name__ == "__main__":
-    main()
+    return 0

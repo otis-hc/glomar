@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """Public-API coverage of tools/panic-audit.
 
-    tools/panic-coverage.py GLOMAR.json OBJECT
+    python3 -I tools/gate panic-coverage GLOMAR.json OBJECT
 
 GLOMAR.json is rustdoc's `--output-format json` for glomar. OBJECT is
 panic-audit compiled at opt-level 0 with v0 symbol mangling, so every glomar
@@ -19,10 +18,12 @@ users cannot name (sealed), and trait methods left to their default body.
 reported uncovered; none are public today.
 """
 
+import argparse
 import json
 import re
-import subprocess
 import sys
+
+from elf import closing, run, strip_generics
 
 ANY = ("*",)
 # The self type of an impl of a foreign type, told apart by the trait's arguments.
@@ -33,32 +34,6 @@ NOT_PATHS = {
 }
 
 
-def matching(s, start=0):
-    """The index of the `>` closing the `<` at `start`."""
-    depth = 0
-    for i in range(start, len(s)):
-        if s[i] == "<":
-            depth += 1
-        elif s[i] == ">" and s[i - 1] != "-":
-            depth -= 1
-            if not depth:
-                return i
-    return len(s)
-
-
-def strip_generics(symbol):
-    """`symbol` without generic arguments, keeping `<T as Trait>` paths."""
-    out, depth = "", 0
-    for i, c in enumerate(symbol):
-        if c == "<" and (depth or out[-1:].isalnum() or out[-1:] in ("_", ":")):
-            if not depth:
-                out = out.removesuffix("::")
-            depth += 1
-        elif c == ">" and depth and symbol[i - 1] != "-":
-            depth -= 1
-        elif not depth:
-            out += c
-    return out
 
 
 def key(ty, trait, args, method):
@@ -72,13 +47,13 @@ def symbol_keys(symbol):
     if not symbol.startswith("<"):
         s = strip_generics(symbol)
         return {s} if s.startswith("glomar::") and "{" not in s else set()
-    end = matching(symbol)
+    end = closing(symbol)
     inner, method = symbol[1:end], strip_generics(symbol[end + 1 :])
     if not method.startswith("::") or "::" in method[2:] or "{" in method:
         return set()
     method = method[2:]
     split = next((i for i in range(len(inner)) if inner.startswith(" as ", i)
-                  and matching("<" + inner[:i] + ">") == i + 1), None)
+                  and closing("<" + inner[:i] + ">") == i + 1), None)
     ty = strip_generics(inner if split is None else inner[:split])
     ty = ty.removeprefix("&").removeprefix("mut ")
     if split is None:
@@ -202,21 +177,20 @@ class Api:
         return {key(ty, name, args, n) for n in names}
 
 
-def main():
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    api = Api(sys.argv[1])
-    nm = subprocess.run(["nm", "-C", "--format=just-symbols", sys.argv[2]],
-                        check=True, capture_output=True, text=True).stdout
+def main(args):
+    parser = argparse.ArgumentParser(prog="tools/gate panic-coverage", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("doc", metavar="GLOMAR.json")
+    parser.add_argument("object", metavar="OBJECT")
+    args = parser.parse_args(args)
+    api = Api(args.doc)
+    nm = run("nm", "-C", "--format=just-symbols", args.object)
     called = set().union(*map(symbol_keys, nm.splitlines()))
     expected = api.keys()
     uncovered = sorted(expected - called)
     for k in uncovered:
         print(f"panic-coverage: never called: {k}", file=sys.stderr)
     if uncovered:
-        sys.exit(1)
+        return 1
     print(f"panic-coverage: ok, {len(expected)} functions")
-
-
-if __name__ == "__main__":
-    main()
+    return 0

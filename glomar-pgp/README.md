@@ -67,7 +67,7 @@ fingerprints.
 ## Differences from rPGP
 
 `scripts/api-compat.sh` checks the API against rPGP's;
-`tools/api-compat-pgp.allow` lists every difference.
+`tools/allow/api-compat-pgp.allow` lists every difference.
 
 Left out on purpose:
 

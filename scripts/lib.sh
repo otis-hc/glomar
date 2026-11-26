@@ -82,12 +82,7 @@ artifact_rlib() {
     rg -o "\"[^\"]*/lib$1(-[0-9a-f]+)?\\.rlib\"" | tail -1 | tr -d '"'
 }
 
-# Each value made public on purpose is reviewed in tools/declassify.allow,
-# per function and call count.
-declassify_gate() {
-    if ! diff <(python3 -I tools/declassify-sites.py) \
-        <(rg -v '^(#|$)' tools/declassify.allow | awk '{print $1, $2, $3}' | LC_ALL=C sort); then
-        echo "declassify call sites differ from tools/declassify.allow" >&2
-        return 1
-    fi
+# tools/gate's checkers: `gate COMMAND ARG...`.
+gate() {
+    python3 -I tools/gate "$@"
 }

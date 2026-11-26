@@ -9,7 +9,7 @@
 //! access lies within the arguments and the frame below the stack pointer,
 //! of which only the output and the frame are written. `tools/s2n-asm.py`
 //! takes the bytes from the proof and refuses a theorem not in that form;
-//! `tools/asm-audit` checks that the binary holds them unchanged.
+//! `tools/gate asm-audit` checks that the binary holds them unchanged.
 //!
 //! A function reading a constant table addresses it through relocations,
 //! which its theorem quantifies over: the table is a private static of the

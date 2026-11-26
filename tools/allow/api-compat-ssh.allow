@@ -1,4 +1,4 @@
-# Deliberate differences of glomar-ssh from russh, read by tools/api-compat.py:
+# Deliberate differences of glomar-ssh from russh, read by `tools/gate api-compat`:
 #   russh <public path> <reason>
 # The crate docs list the same under "Differences from russh".
 

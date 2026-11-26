@@ -1122,7 +1122,7 @@ mod tests {
         let (mut client, mut server) = (new(None), new(Some((keys, Arc::from([])))));
         pump(&mut client, &mut server);
         client.rekey().unwrap();
-        assert!(client.output().is_empty());
+        assert_eq!(client.output(), []);
         client.send_kexinit().unwrap();
         server.feed(client.output());
         assert!(matches!(server.poll(), Err(Error::Inconsistent)));

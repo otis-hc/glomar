@@ -6,15 +6,15 @@ source scripts/lib.sh
 
 state="$(tree_state)"
 stamps="$(target_dir)/gate-stamps"
-for gate in check check-quick ct cross api-compat; do
-    if [[ ! -e $stamps/$gate ]]; then
-        printf '%-12s never\n' "$gate"
+for name in check check-quick panic ct cross api-compat; do
+    if [[ ! -e $stamps/$name ]]; then
+        printf '%-12s never\n' "$name"
         continue
     fi
-    read -r passed date <"$stamps/$gate"
+    read -r passed date <"$stamps/$name"
     if [[ $passed == "$state" ]]; then
-        printf '%-12s fresh  %s\n' "$gate" "$date"
+        printf '%-12s fresh  %s\n' "$name" "$date"
     else
-        printf '%-12s stale  %s\n' "$gate" "$date"
+        printf '%-12s stale  %s\n' "$name" "$date"
     fi
 done

@@ -286,7 +286,7 @@ fn refund(counter: &Counter, cost: u64, budget: u64) {
 }
 
 /// Replaces the count `c` with `f(c)` atomically; `false` if `f` refuses.
-/// Never inlined, so `tools/asm-audit.py` finds its CMPXCHG here, on
+/// Never inlined, so `tools/gate asm-audit` finds its CMPXCHG here, on
 /// public lengths only.
 #[inline(never)]
 fn update(counter: &Counter, f: impl Fn(Stored) -> Option<Stored>) -> bool {

@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
 """Drop-in API check of a crate (OURS) against the crates it replaces: glomar
 against ring and aws-lc-rs, glomar-ssh against russh.
 
-    tools/api-compat.py [--allow FILE] [--extra] OURS.json REF.json...
+    python3 -I tools/gate api-compat [--allow FILE] [--extra] OURS.json REF.json...
 
 Each JSON is rustdoc's `--output-format json` for one crate. Every public
 item of a REF (by its public path, re-exports included) must exist in
@@ -598,7 +597,3 @@ def main(argv):
     if not failed:
         print("api-compat: ok")
     return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

@@ -22,10 +22,10 @@ for target in wasm32-unknown-unknown thumbv7em-none-eabihf riscv32imac-unknown-n
 done
 CARGO_TARGET_DIR="$cross_dir" cargo clippy -p glomar --lib --features wasm-js \
     --target wasm32-unknown-unknown
-# Each build's whole rlib must be free of panic paths (tools/panic-scan.py);
-# panic-audit's link proves it for the host only.
+# Each build's whole rlib must be free of panic paths (panic-scan);
+# panic-audit's link proves it for the host only (scripts/panic.sh).
 panic_scan() {
-    python3 -I tools/panic-scan.py "$(artifact_rlib glomar)" >/dev/null
+    gate panic-scan "$(artifact_rlib glomar)" >/dev/null
 }
 for target in armv7-unknown-linux-gnueabihf riscv64gc-unknown-linux-gnu loongarch64-unknown-linux-gnu; do
     CARGO_TARGET_DIR="$cross_dir" cargo build -q -p glomar --lib --profile audit --target "$target" \

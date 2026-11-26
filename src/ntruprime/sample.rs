@@ -122,7 +122,7 @@ impl Params {
     /// `Expand`: `4p` bytes of AES-256-CTR under `key`, nonce 0, as `p`
     /// little-endian words.
     // One `ctr` call: in a loop, LLVM hoists the AES tier's jump table and
-    // jumps through a spilled target, which tools/asm-audit.py cannot follow.
+    // jumps through a spilled target, which tools/gate asm-audit cannot follow.
     fn expand(&self, key: &[u8; 32], list: &mut [u32; P_MAX]) {
         let mut stream = [0; 4 * P_MAX];
         let stream = stream.get_mut(..self.p.wrapping_mul(4)).unwrap_or_default();

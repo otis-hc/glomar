@@ -1,6 +1,6 @@
 //! Every inline `asm!` of the library but Valgrind's client requests
 //! (`super::valgrind`, audit builds only). Each block touches only the
-//! registers and memory it declares, and `tools/asm-audit` checks the
+//! registers and memory it declares, and `tools/gate asm-audit` checks the
 //! machine code around it.
 //!
 //! The optimiser barriers are empty `asm!` blocks where Rust has stable

@@ -1,7 +1,7 @@
 """Constant-time audit of the machine code in a linked ct-audit binary.
 
-    python3 -I tools/asm-audit [--loops] BINARY SOURCE...
-    python3 -I tools/asm-audit --self-test
+    python3 -I tools/gate asm-audit [--loops] BINARY SOURCE...
+    python3 -I tools/gate asm-audit --self-test
 
 Every `fn kernel_*` and `fn op_*` defined in the SOURCE files must exist in
 BINARY, an x86-64 or AArch64 ELF. From each such root, every function
@@ -43,16 +43,17 @@ this checks what Valgrind cannot see.
 whose timing depends on their operands, and common data-independent ones.
 """
 
+import argparse
 import bisect
 import collections
 import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass, field
 
 import aarch64
 import x86
+from elf import run
 
 FUNCTION = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 INSTRUCTION = re.compile(r"^\s+([0-9a-f]+):\t(.*)$")
@@ -107,10 +108,6 @@ class Function:
     name: str
     start: int
     instructions: list = field(default_factory=list)  # (address, mnemonic, operands, text)
-
-
-def run(*command):
-    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
 def disassemble(arch, binary):
@@ -351,8 +348,18 @@ class Audit:
 
 
 def main(args):
-    loops = "--loops" in args
-    binary, *sources = [a for a in args if a != "--loops"]
+    parser = argparse.ArgumentParser(prog="tools/gate asm-audit", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--self-test", action="store_true", help="check the instruction lists")
+    parser.add_argument("--loops", action="store_true", help="allow branches in kernel_*")
+    parser.add_argument("binary", metavar="BINARY", nargs="?")
+    parser.add_argument("sources", metavar="SOURCE", nargs="*")
+    args = parser.parse_args(args)
+    if args.self_test:
+        return self_test()
+    if args.binary is None or not args.sources:
+        parser.error("BINARY and at least one SOURCE are required")
+    loops, binary, sources = args.loops, args.binary, args.sources
     audit = Audit(binary)
     arch = audit.arch
     # Every function of a root's name is checked: two modules, or two
@@ -386,11 +393,3 @@ def main(args):
         print(f"asm-audit: proven {name} x{count}: s2n-bignum's {name.upper()}_SUBROUTINE_SAFE,"
               f" the vendored bytes{table}")
     return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    if sys.argv[1:] == ["--self-test"]:
-        sys.exit(self_test())
-    if len(sys.argv) < 3:
-        sys.exit(__doc__)
-    sys.exit(main(sys.argv[1:]))

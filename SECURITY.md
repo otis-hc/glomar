@@ -33,8 +33,8 @@ an SMT sibling, runs cache attacks and has precise timers.
 Claims in this document come in three levels:
 
 - **Guaranteed** claims are enforced by `scripts/check.sh`, `scripts/cross.sh`,
-  `scripts/ct.sh` and `scripts/fuzz.sh`. If no script checks it, it doesn't get
-  this label.
+  `scripts/ct.sh`, `scripts/panic.sh` and `scripts/fuzz.sh`. If no script checks
+  it, it doesn't get this label.
 - **Best effort** means it's built to hold, but no machine checks it.
 - **Out of scope** means it isn't defended against.
 
@@ -47,7 +47,7 @@ never reads out of bounds.
 
 `unsafe` is denied crate-wide. It's allowed per item, with a reason, only in
 `src/platform`, and `scripts/check.sh` fails unless each site is listed in
-`tools/unsafe.allow`:
+`tools/allow/unsafe.allow`:
 
 | Use | Location | Checked by |
 |---|---|---|
@@ -69,7 +69,8 @@ proofs cover its detection, for any CPUID, XCR0 or `AT_HWCAP` values, and its
 moves.
 
 [Kani](https://github.com/model-checking/kani) proves the rest for every
-input (`cargo kani -p glomar --lib`, part of `scripts/check.sh`):
+input (`cargo kani -p glomar --lib`, part of `scripts/check.sh`, which fails
+unless every `#[kani::proof]` in `src` verifies):
 
 - **Wipes.** `zero` clears exactly its slice, `overwrite` writes exactly its
   value, and an `Option` is wiped whole.
@@ -138,22 +139,22 @@ Lints deny panicking constructs, indexing, unchecked arithmetic, `as` casts and
 integer division. Only the vendored fiat-crypto modules may use `as`.
 
 `tools/panic-audit` links the whole public API only if no panic path survives
-optimisation. It runs natively on x86-64 and AArch64, with 1 and 16 codegen
-units, software-only dispatch, opt-level `s`, and fixed CPU targets
-(`x86-64-v3` and `x86-64-v4` on x86-64, `neoverse-v2` on AArch64), each with
-overflow checks off and on. Counters over public lengths are
-bounded ranges (`(0..len).zip(..)`, `0..=u32::MAX`) rather than `enumerate` or
-open ranges, whose increments keep an overflow check the optimiser can't remove.
-A probe with a deliberate panic must fail to link.
+optimisation (`scripts/panic.sh`, part of `scripts/check.sh`). It runs natively
+on x86-64 and AArch64, with 1 and 16 codegen units, software-only dispatch,
+opt-level `s`, and fixed CPU targets (`x86-64-v3` and `x86-64-v4` on x86-64,
+`neoverse-v2` on AArch64), each with overflow checks off and on. Counters over
+public lengths are bounded ranges (`(0..len).zip(..)`, `0..=u32::MAX`) rather
+than `enumerate` or open ranges, whose increments keep an overflow check the
+optimiser can't remove. A probe with a deliberate panic must fail to link.
 
-The link proves only what panic-audit calls, with no `std`. `tools/panic-scan.py`
-also follows the relocations of each config's whole glomar rlib, of a `std`
-build, and of the ELF cross targets' builds, and fails if any function another
-crate can call reaches a panic. It can't see generic functions, which their
-callers instantiate; those are panic-audit's.
+The link proves only what panic-audit calls, with no `std`. `tools/gate
+panic-scan` also follows the relocations of each config's whole glomar rlib, of
+a `std` build, and of the ELF cross targets' builds, and fails if any function
+another crate can call reaches a panic. It can't see generic functions, which
+their callers instantiate; those are panic-audit's.
 
 Every public function and trait-impl method (`Drop`, `TryFrom`, `Debug`, …) must
-be called there. `tools/panic-coverage.py` takes the list from rustdoc's JSON
+be called there. `tools/gate panic-coverage` takes the list from rustdoc's JSON
 and matches it, by definition path and trait arguments, against the symbols of
 panic-audit built at opt-level 0. Derived and blanket impls don't count.
 
@@ -336,7 +337,7 @@ a no-op otherwise:
 | Streaming CBC and ECB decryption's unpadded length, once the padding is valid | The caller gets it as the plaintext's length |
 | Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g`, a batch of HQC key generation's fixed-weight candidates that fell short | Independent of the draw that's kept |
 
-Every call site is listed, per function, in `tools/declassify.allow`, and
+Every call site is listed, per function, in `tools/allow/declassify.allow`, and
 `scripts/ct.sh` fails if they change. Those `tools/ct-audit` runs are marked:
 its debug build records the sites it reaches, and that set must match.
 
@@ -368,15 +369,15 @@ on an ADX target) does run s2n-bignum's code under Valgrind, but
 `scripts/ct.sh` doesn't include such a build yet. The theorem makes the
 address trace the same for every input, so a clean run would cover them all.
 
-Functions `tools/ct-audit` never links are checked by neither tool.
-`tools/ct-coverage.py` counts them per file, in the debug build, against
-`tools/ct-coverage.allow`, where each file is tagged: public (public values
-only), glue (moves secrets in and out of audited kernels) or GAP (computes on
-secrets outside the audit: key import and generation glue, some KDFs, HPKE,
-and others listed there). A new function outside the audit fails until it is
-reviewed there.
+Functions `tools/ct-audit` never links are checked by neither tool. `tools/gate
+ct-coverage` counts them per file, in the debug build of each architecture,
+against `tools/allow/ct-coverage.allow`, where each file is tagged: public
+(public values only), glue (moves secrets in and out of audited kernels) or GAP
+(computes on secrets outside the audit: key import and generation glue, some
+KDFs, HPKE, and others listed there). A new function outside the audit fails
+until it is reviewed there.
 
-`tools/asm-audit` requires every function reachable from a secret-handling
+`tools/gate asm-audit` requires every function reachable from a secret-handling
 entry point to use only data-independent-timing instructions: Intel's DOIT
 table on x86-64, Arm's `PSTATE.DIT` list (2026-09, SVE included) on AArch64.
 Anything else must be a reviewed exception, which every run prints:

@@ -1,4 +1,4 @@
-# Deliberate API differences, read by tools/api-compat.py:
+# Deliberate API differences, read by `tools/gate api-compat`:
 #   <crate as rustdoc names it> <public path> <reason>
 
 # Crate docs, "Differences": EcdsaKeyPair follows ring 0.17 and takes an RNG.

@@ -3,7 +3,7 @@
 //! Under Valgrind, it runs every kernel and operation of
 //! `glomar::audit` with tainted secrets: memcheck then reports any
 //! branch, memory address or syscall argument computed from them.
-//! `tools/asm-audit.py` inspects the same binary's machine code.
+//! `tools/gate asm-audit` inspects the same binary's machine code.
 //!
 //! With `--features probe` it adds deliberate leaks, which both checks must
 //! catch.
