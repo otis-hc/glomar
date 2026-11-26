@@ -12,6 +12,11 @@ compatible.
 
 ### Changed
 
+- ChaCha20 under AVX2 and AVX-512 runs the last one to four blocks in row
+  form, two blocks to a register, instead of four lanes that spilled: a
+  ChaCha20-Poly1305 seal of 64 bytes takes about 16% fewer cycles, 256
+  bytes 11%, and a bare ChaCha20 call of up to four blocks about a third
+  fewer.
 - The stack wipe checks its own bounds: a start at or above the stack
   pointer wipes nothing, where it would have overwritten the live stack, and
   on AArch64 the start is rounded down to 16 bytes, so the last 16-byte store

@@ -12,15 +12,20 @@ use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_or_si128, _mm_set1_epi32, _mm_setr_epi32,
     _mm_slli_epi32, _mm_srli_epi32, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64, _mm_xor_si128, _mm256_add_epi32, _mm256_or_si256, _mm256_set1_epi32,
-    _mm256_setr_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_unpackhi_epi32,
+    _mm_unpacklo_epi64, _mm_xor_si128, _mm256_add_epi32, _mm256_broadcastsi128_si256,
+    _mm256_or_si256, _mm256_permute2x128_si256, _mm256_set1_epi32, _mm256_setr_epi32,
+    _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_unpackhi_epi32,
     _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
     _mm512_add_epi32, _mm512_or_si512, _mm512_set1_epi32, _mm512_setr_epi32, _mm512_slli_epi32,
     _mm512_srli_epi32, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi32,
     _mm512_unpacklo_epi64, _mm512_xor_si512,
 };
-use crate::platform::simd::{load128, load256, load512, store128, store256, store512};
+use crate::platform::simd::{
+    load_u8x32, load_u32x4, load_u32x8, load128, load256, load512, store_u8x32, store128, store256,
+    store512,
+};
 use crate::platform::zeroize::overwrite;
+use cpu_dispatch::cast;
 
 type Block = [u8; 16];
 
@@ -81,35 +86,106 @@ fn apply8(state: &mut [u32; 16], in_out: &mut [u8]) {
         load256,
         store256
     );
-    apply4_vex(state, rest);
+    apply_rows(state, rest);
 }
 
-/// Four blocks at a time: in SSE encodings for the SSSE3 tier, and in VEX
-/// ones, which need no register copies, under the wider tiers.
-macro_rules! apply4 {
-    ($name:ident, $feature:literal) => {
-        #[target_feature(enable = $feature)]
-        fn $name(state: &mut [u32; 16], in_out: &mut [u8]) {
-            let offsets = _mm_setr_epi32(0, 1, 2, 3);
-            xor_lanes!(
-                state,
-                in_out,
-                0,
-                1,
-                _mm_set1_epi32,
-                offsets,
-                add128,
-                xor128,
-                rotl128,
-                transpose128,
-                load1,
-                store1
-            );
-        }
-    };
+/// Four blocks at a time, for the SSSE3 tier.
+#[target_feature(enable = "ssse3")]
+fn apply4(state: &mut [u32; 16], in_out: &mut [u8]) {
+    let offsets = _mm_setr_epi32(0, 1, 2, 3);
+    xor_lanes!(
+        state,
+        in_out,
+        0,
+        1,
+        _mm_set1_epi32,
+        offsets,
+        add128,
+        xor128,
+        rotl128,
+        transpose128,
+        load1,
+        store1
+    );
 }
-apply4!(apply4, "ssse3");
-apply4!(apply4_vex, "avx2");
+
+/// Four blocks at a time in row form, for the at most four that the wide
+/// kernels leave: a register holds one row of two consecutive blocks, and
+/// two such pairs run side by side. Eight live vectors fit the registers,
+/// so a short input waits only on the rounds' latency, where a four-lane
+/// pass, with 32 live vectors, spills.
+#[target_feature(enable = "avx2")]
+fn apply_rows(state: &mut [u32; 16], in_out: &mut [u8]) {
+    if in_out.is_empty() {
+        return;
+    }
+    let rows: [[u32; 4]; 4] = cast(*state);
+    let [a, b, c, d] = rows.map(|row| _mm256_broadcastsi128_si256(load_u32x4(&row)));
+    let d = add256(d, load_u32x8(&[0, 0, 0, 0, 1, 0, 0, 0]));
+    let mut inputs = [
+        [a, b, c, d],
+        [a, b, c, add256(d, load_u32x8(&[2, 0, 0, 0, 2, 0, 0, 0]))],
+    ];
+    let step = load_u32x8(&[4, 0, 0, 0, 4, 0, 0, 0]);
+    xor_chunks::<{ 4 * BLOCK_LEN }>(state, in_out, 0, |chunk| {
+        let mut keystream = keystream_rows(inputs);
+        let pieces = chunk.as_chunks_mut::<32>().0;
+        for (piece, k) in pieces.iter_mut().zip(keystream.as_flattened()) {
+            *piece = store_u8x32(xor256(load_u8x32(piece), *k));
+        }
+        overwrite(&mut keystream, [[_mm256_set1_epi32(0); 4]; 2]);
+        for [.., d] in &mut inputs {
+            *d = add256(*d, step);
+        }
+    });
+    overwrite(&mut inputs, [[_mm256_set1_epi32(0); 4]; 2]);
+}
+
+/// The keystream of the two pairs of blocks whose rows are `inputs`, in
+/// order. Both pairs share one round loop, so their latencies overlap.
+#[target_feature(enable = "avx2")]
+fn keystream_rows(inputs: [[__m256i; 4]; 2]) -> [[__m256i; 4]; 2] {
+    let mut pairs = inputs;
+    for _ in 0..10 {
+        pairs = pairs.map(|rows| double_round_rows(rows));
+    }
+    let mut keystream = [[_mm256_set1_epi32(0); 4]; 2];
+    for (out, (rows, input)) in keystream.iter_mut().zip(pairs.into_iter().zip(inputs)) {
+        let ([a, b, c, d], [ia, ib, ic, id]) = (rows, input);
+        let [a, b, c, d] = [add256(a, ia), add256(b, ib), add256(c, ic), add256(d, id)];
+        // Low lanes hold the first block, high lanes the second.
+        *out = [
+            _mm256_permute2x128_si256::<0x20>(a, b),
+            _mm256_permute2x128_si256::<0x20>(c, d),
+            _mm256_permute2x128_si256::<0x31>(a, b),
+            _mm256_permute2x128_si256::<0x31>(c, d),
+        ];
+    }
+    keystream
+}
+
+/// A column round, then a diagonal one, on rows `[a, b, c, d]`: rotating
+/// `b`, `c` and `d` by one, two and three words lines the diagonals up as
+/// columns.
+#[target_feature(enable = "avx2")]
+fn double_round_rows(mut rows: [__m256i; 4]) -> [__m256i; 4] {
+    quarter_round!(rows, 0, 1, 2, 3, add256, xor256, rotl256);
+    let [a, b, c, d] = rows;
+    rows = [
+        a,
+        _mm256_shuffle_epi32::<0x39>(b),
+        _mm256_shuffle_epi32::<0x4e>(c),
+        _mm256_shuffle_epi32::<0x93>(d),
+    ];
+    quarter_round!(rows, 0, 1, 2, 3, add256, xor256, rotl256);
+    let [a, b, c, d] = rows;
+    [
+        a,
+        _mm256_shuffle_epi32::<0x93>(b),
+        _mm256_shuffle_epi32::<0x4e>(c),
+        _mm256_shuffle_epi32::<0x39>(d),
+    ]
+}
 
 #[target_feature(enable = "ssse3")]
 fn add128(a: __m128i, b: __m128i) -> __m128i {
