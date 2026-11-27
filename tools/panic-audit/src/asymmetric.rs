@@ -12,7 +12,8 @@ use glomar::encoding::{
 use glomar::rand::{SecureRandom, SystemRandom};
 use glomar::signature::{
     self, DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat, EcdsaKeyPair, Ed448KeyPair,
-    Ed25519KeyPair, KeyPair, ParsedPublicKey, Red25519KeyPair, RsaKeyPair, RsaPssSaltLength,
+    Ed25519ExpandedKeyPair, Ed25519KeyPair, KeyPair, ParsedPublicKey, Red25519KeyPair, RsaKeyPair,
+    RsaPssSaltLength,
 };
 use glomar::{dhe, elgamal, rsa, sm2};
 
@@ -93,6 +94,7 @@ pub(super) fn exercise_signature() {
     eddsa::<Ed448KeyPair>(&signature::ED448);
     eddsa_seeds();
     red25519();
+    ed25519_expanded();
     elligator2();
 
     for alg in [
@@ -600,6 +602,31 @@ fn red25519() {
         }
     }
     let _ = black_box(Red25519KeyPair::blind_public_key(opaque_slice(&junk), alpha).is_ok());
+}
+
+fn ed25519_expanded() {
+    let junk = [0x5au8; 300];
+    let param = black_box(&[0x5a; 32]);
+    for key_pair in [
+        Ed25519ExpandedKeyPair::generate().ok(),
+        Ed25519ExpandedKeyPair::from_expanded_secret(opaque_len(&junk, 64)).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        debug(&key_pair);
+        if let Ok(bytes) = key_pair.expanded_secret_bytes() {
+            let _ = black_box(bytes.as_ref().len());
+        }
+        let blinded = key_pair.blind(param);
+        let _ = black_box(blinded.sign(opaque_slice(&junk)).as_ref().len());
+        let public_key = key_pair.public_key().as_ref();
+        if let Ok(blinded) = Ed25519ExpandedKeyPair::blind_public_key(black_box(public_key), param)
+        {
+            debug(&blinded);
+        }
+    }
+    let _ = black_box(Ed25519ExpandedKeyPair::blind_public_key(opaque_slice(&junk), param).is_ok());
 }
 
 fn elligator2() {

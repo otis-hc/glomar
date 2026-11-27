@@ -184,7 +184,7 @@ variable-latency instructions.
 | 64-bit xor, and, not and rotations only (bitsliced S-box) | Ascon-AEAD128, Ascon-Hash256 |
 | AES's field inversion through an isomorphism (GFNI, AES-NI, Arm SM4, or the bitsliced AES circuit) | SM4 |
 | Additions, rotations and logic only | SM3 |
-| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4), ANDN, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2 and fused AES kernels |
+| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4), ANDN, RORX, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2, SHA-1, SHA-2 and fused AES kernels |
 | Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, SM3 / SM4 instructions, EOR3, RAX1, XAR, BCAX |
 | Vector arithmetic, never branches | Fused kernels' counters and tweaks |
 

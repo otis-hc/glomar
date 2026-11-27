@@ -6,6 +6,8 @@ use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
 use crate::sha2::sha512;
 
+pub(crate) mod blind;
+
 /// The secret half of a key pair, derived from a 32-byte seed. Wiped on drop
 /// (best effort).
 #[derive(Clone)]
@@ -27,6 +29,26 @@ impl ExpandedSecret {
         let scalar = Scalar::from_bytes_mod_order(&clamped);
         clamped.zeroize();
         Self { scalar, prefix }
+    }
+
+    /// An expanded secret key as Tor stores it: the scalar (little-endian,
+    /// reduced mod L here), then the prefix. `None` if the scalar is 0 mod L.
+    pub(crate) fn from_bytes(bytes: &[u8; 64], _: &Guard) -> Option<Self> {
+        let [mut scalar, prefix] = halves(bytes);
+        let secret = Self {
+            scalar: Scalar::from_bytes_mod_order(&scalar),
+            prefix,
+        };
+        scalar.zeroize();
+        let mut reduced = secret.scalar.to_bytes();
+        let zero = crate::platform::ct::is_zero_public(&reduced);
+        reduced.zeroize();
+        (!zero).then_some(secret)
+    }
+
+    /// The inverse of [`Self::from_bytes`], with the scalar reduced mod L.
+    pub(crate) fn to_bytes(&self) -> [u8; 64] {
+        concat(self.scalar.to_bytes(), self.prefix)
     }
 
     /// RFC 8032 §5.1.5 step 4: `A = [s]B`, encoded.

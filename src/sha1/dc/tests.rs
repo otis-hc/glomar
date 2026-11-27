@@ -55,12 +55,33 @@ fn plain_sha1_otherwise() {
     }
 }
 
-/// `step_back` undoes `step` at every step.
+/// Under an unchanged message, recompression from either saved state walks
+/// back to the input chaining value and forward to the output.
 #[test]
-fn steps_invert() {
-    for t in 0..80 {
-        let v: [u32; 5] = rand::random();
-        let w: u32 = rand::random();
-        assert_eq!(step_back(step(v, t, w), t, w), v, "step {t}");
+fn recompression_inverts() {
+    let (ihv, w): ([u32; 5], [u32; 80]) = (rand::random(), expand(&rand::random()));
+    let out = &mut ihv.clone();
+    let states = forward!(out, w);
+    let same = [0; 80];
+    assert_eq!(recompress::<58>(states[0], &w, &same), *out);
+    assert_eq!(recompress::<65>(states[1], &w, &same), *out);
+}
+
+/// The AVX2 expansion, of block pairs and of a lone block, and the portable
+/// one compress alike and both catch `SHAttered`.
+#[test]
+fn tiers_agree() {
+    let random: Vec<u8> = (0..64 * rand::random_range(1..8))
+        .map(|_| rand::random())
+        .collect();
+    for (msg, attack) in [(prefix(1), true), (prefix(2), true), (random, false)] {
+        let blocks = msg.as_chunks::<64>().0;
+        let run = |avx2| {
+            let mut ihv = IV;
+            (compress_blocks(avx2, &mut ihv, blocks), ihv)
+        };
+        let portable = run(None);
+        assert_eq!(portable.0, attack);
+        assert_eq!(run(Sha1Avx2::get()), portable);
     }
 }

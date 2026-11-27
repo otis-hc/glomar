@@ -11,8 +11,8 @@ use crate::rsa::{
 use crate::signature::{
     DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat, ECDSA_P256_SHA256_FIXED_SIGNING,
     ECDSA_P384_SHA384_FIXED_SIGNING, ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, Ed448KeyPair,
-    Ed25519KeyPair, KeyPair, ML_DSA_44_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, RSA_PSS_SHA256,
-    SLH_DSA_SHA2_128F_SIGNING, SM2_SM3_FIXED_SIGNING,
+    Ed25519ExpandedKeyPair, Ed25519KeyPair, KeyPair, ML_DSA_44_SIGNING, ML_DSA_87_SIGNING,
+    PqdsaKeyPair, RSA_PSS_SHA256, SLH_DSA_SHA2_128F_SIGNING, SM2_SM3_FIXED_SIGNING,
 };
 use crate::test_vectors::hex;
 use crate::{
@@ -133,6 +133,42 @@ pub(super) fn eddsa_cases(scan: &mut Scan) {
         "Ed25519 generate_pkcs8",
         &memory,
         &[("seed", &fresh[16..48])],
+    );
+
+    let expanded = random_bytes(64);
+    let key = Box::new(Ed25519ExpandedKeyPair::from_expanded_secret(&expanded).unwrap());
+    let param: [u8; 32] = rand::random();
+    let blinded = Box::new(key.blind(&param));
+    let (exported, blinded_secret) = (
+        key.expanded_secret_bytes().unwrap(),
+        blinded.expanded_secret_bytes().unwrap(),
+    );
+    let secrets = [
+        ("expanded secret", &expanded[..]),
+        ("reduced secret", exported.as_ref()),
+        ("blinded secret", blinded_secret.as_ref()),
+    ];
+    scan.check("Ed25519 from_expanded_secret", &secrets, || {
+        black_box(&Ed25519ExpandedKeyPair::from_expanded_secret(&expanded));
+    });
+    scan.check("Ed25519 expanded export", &secrets, || {
+        black_box(&key.expanded_secret_bytes());
+    });
+    scan.check("Ed25519 blind", &secrets, || {
+        black_box(&key.blind(&param));
+    });
+    scan.check("Ed25519 blinded sign", &secrets, || {
+        black_box(&blinded.sign(msg));
+    });
+    let memory = scan.left_behind(|| {
+        let key = Ed25519ExpandedKeyPair::generate();
+        let bytes = black_box(&key).as_ref().unwrap().expanded_secret_bytes();
+        fresh = copy_out(black_box(&bytes).as_ref().unwrap().as_ref());
+    });
+    scan.report(
+        "Ed25519 expanded generate",
+        &memory,
+        &[("expanded secret", &fresh)],
     );
 
     let seed = random_bytes(57);
@@ -509,6 +545,9 @@ pub(super) fn symmetric_cases(scan: &mut Scan) {
     });
     scan.check("HMAC key", secrets, || {
         black_box(&hmac::Key::new(hmac::HMAC_SHA256, &key));
+    });
+    scan.check("HMAC-SHA1 key", secrets, || {
+        black_box(&hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key));
     });
     let cbc = &tls_cbc::AES_256_CBC_SHA256;
     let header = tls_cbc::Header {

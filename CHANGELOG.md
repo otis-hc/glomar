@@ -8,7 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
-## [Unreleased]
+## [0.4.2] - 2026-11-27
+
+### Added
+
+- `signature::Ed25519ExpandedKeyPair`: Ed25519 keys held as Tor's 64-byte
+  expanded secret (`hs_ed25519_secret_key`), with Tor's multiplicative key
+  blinding (rend-spec-v3): `blind` (`h·a`, rehashed prefix) and
+  `blind_public_key` (`[h]A`), checked against C tor's
+  `ed25519_vectors.inc`. `encoding::Ed25519ExpandedSecretBin` holds the
+  exported key. Signing hedges the nonce, as `Ed25519KeyPair` does.
 
 ### Changed
 
@@ -22,6 +31,13 @@ compatible.
   on AArch64 the start is rounded down to 16 bytes, so the last 16-byte store
   can't reach above the stack pointer. The library's depths never hit either
   case; the checks keep it that way if a depth or caller changes.
+- SHA-1 on x86 without SHA-NI gets an AVX2 + BMI2 tier, which expands two
+  blocks' messages at once and runs the rounds on general registers: about
+  5.3 times faster than before on long messages (20.3 to 3.8 cycles per
+  byte on a Coffee Lake i7-8750H), and the portable compression is 3 times
+  faster (6.7). The collision-detecting `Sha1CheckedContext` unrolls its
+  rounds and recompressions and expands messages with AVX2 where present:
+  27 to 8.2 cycles per byte, ahead of the `sha1-checked` crate (10.3).
 
 ### Fixed
 

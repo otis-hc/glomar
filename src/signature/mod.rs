@@ -4,6 +4,7 @@
 //! |---|---|---|---|
 //! | Ed25519 | RFC 8032 | PKCS#8 v1 and v2, raw seed | |
 //! | Ed448 | RFC 8032 | PKCS#8, raw seed | Empty context |
+//! | Ed25519, expanded key | Tor's `hs_ed25519_secret_key`, rend-spec-v3 key blinding | 64-byte expanded secret | [`Ed25519ExpandedKeyPair`]; verify with [`ED25519`] |
 //! | Red25519 | I2P sig type 11 | Raw scalar, Ed25519 seed | [`Red25519KeyPair`]; verify with [`ED25519`] |
 //! | ECDSA P-256, P-384, P-521 | FIPS 186-5 | PKCS#8, RFC 5915, raw scalar | Fixed-length (`r \|\| s`) or ASN.1 DER |
 //! | ECDSA secp256k1 | SEC 1 | PKCS#8, RFC 5915, raw scalar | As above; accepts high `s` |
@@ -54,6 +55,7 @@
 
 pub(crate) mod dsa;
 mod ecdsa;
+mod ed25519_expanded;
 mod eddsa;
 mod pqdsa;
 mod red25519;
@@ -78,6 +80,7 @@ pub use dsa::{DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat};
 pub use ecdsa::algorithms::*;
 pub use ecdsa::sm2_algorithms::*;
 pub use ecdsa::{EcdsaKeyPair, EcdsaPrivateKey, EcdsaSigningAlgorithm, EcdsaVerificationAlgorithm};
+pub use ed25519_expanded::Ed25519ExpandedKeyPair;
 pub use eddsa::{
     ED448, ED25519, ED25519_PUBLIC_KEY_LEN, Ed448KeyPair, Ed25519KeyPair, Ed25519Seed,
     EdDSAParameters,

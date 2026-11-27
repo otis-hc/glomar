@@ -1,10 +1,12 @@
 //! SHA-1, transcribed from FIPS 180-4 §6.1, for legacy protocols only: it is
 //! broken for collision resistance (`SHAttered`, 2017). Only add, rotate and
 //! logic ops: constant time by construction. Uses SHA-NI or the Armv8 SHA-1
-//! instructions where available.
+//! instructions where available; x86 without them schedules with AVX2.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod avx2;
 pub(crate) mod dc;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
@@ -85,61 +87,121 @@ pub(crate) fn compress_blocks(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
     compress_with(Sha1Tier::get(), state, blocks);
 }
 
-/// FIPS 180-4 §6.1.2. `v` holds `[a, b, c, d, e]`; the schedule is a 16-word
-/// window in which `w[0]` is `W_t`.
+/// FIPS 180-4 §6.1.2.
 fn compress_with(tier: Sha1Tier, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
     match tier {
         Sha1Tier::SoftSha1(_) => blocks.iter().for_each(|block| compress(state, block)),
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Sha1Tier::Sha1Avx2(t) => avx2::sha1(t, state, blocks),
         #[cfg(target_arch = "aarch64")]
         Sha1Tier::ArmSha1(t) => aarch64::sha1(t, state, blocks),
     }
 }
 
+/// `w` is the schedule window: once round `t` has used `W_t` in
+/// `w[t % 16]`, it becomes `W_{t+16}`.
 fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut w = [0u32; 16];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);
     }
     let mut v = *state;
-    // The round function by quarter, matched rather than taken from an
-    // array of function pointers, which asm-audit cannot follow.
-    for (quarter, &k) in K.iter().enumerate() {
-        for _ in 0..20 {
-            let f = match quarter {
-                0 => ch(v[1], v[2], v[3]),
-                2 => maj(v[1], v[2], v[3]),
-                _ => parity(v[1], v[2], v[3]),
-            };
-            let t = v[0]
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(v[4])
-                .wrapping_add(k)
-                .wrapping_add(w[0]);
-            v = [t, v[0], v[1].rotate_left(30), v[2], v[3]];
-
-            // W_{t+16} = ROTL^1(W_{t+13} ^ W_{t+8} ^ W_{t+2} ^ W_t)
-            let next = (w[13] ^ w[8] ^ w[2] ^ w[0]).rotate_left(1);
-            w = core::array::from_fn(|i| w.get(i.wrapping_add(1)).copied().unwrap_or(next));
-        }
+    macro_rules! step {
+        ($t:expr; $($x:literal),+) => {
+            if $t >= 16 {
+                w[$t & 15] = (w[($t + 13) & 15] ^ w[($t + 8) & 15] ^ w[($t + 2) & 15] ^ w[$t & 15])
+                    .rotate_left(1);
+            }
+            round!(v, $t, k($t).wrapping_add(w[$t & 15]); $($x),+);
+        };
     }
+    rounds80!(step);
     for (word, add) in state.iter_mut().zip(v) {
         *word = word.wrapping_add(add);
     }
 }
 
+/// Round `$t` on the working variables `$v[$a]`..`$v[$e]`, adding `$x`
+/// (`W_t + K_t`). The new `a` lands in `$v[$e]` and `ROTL^30(b)` in `$v[$b]`,
+/// so callers rotate the indices instead of moving values.
+macro_rules! round {
+    ($v:ident, $t:expr, $x:expr; $a:literal, $b:literal, $c:literal, $d:literal, $e:literal) => {
+        let b = $v[$b];
+        $v[$b] = b.rotate_left(30);
+        $v[$e] = $v[$e]
+            .wrapping_add($x)
+            .wrapping_add(f($t, b, $v[$c], $v[$d]))
+            .wrapping_add($v[$a].rotate_left(5));
+    };
+}
+use round;
+
+/// `$step!(args.., t; a, b, c, d, e)` for rounds `t` in `0..80`, with the
+/// working-variable indices for [`round`] rotated one place per round; with
+/// `rev`, from round 79 down.
+macro_rules! rounds80 {
+    (rev $step:ident $(, $arg:tt)*) => {
+        rounds80!(@rev $step [$($arg),*] 75 70 65 60 55 50 45 40 35 30 25 20 15 10 5 0);
+    };
+    ($step:ident $(, $arg:tt)*) => {
+        rounds80!(@ $step [$($arg),*] 0 5 10 15 20 25 30 35 40 45 50 55 60 65 70 75);
+    };
+    (@ $step:ident $args:tt $($t:literal)+) => {$(
+        rounds80!(@5 $step $args $t);
+    )+};
+    (@5 $step:ident [$($arg:tt),*] $t:literal) => {
+        $step!($($arg,)* $t; 0, 1, 2, 3, 4);
+        $step!($($arg,)* $t + 1; 4, 0, 1, 2, 3);
+        $step!($($arg,)* $t + 2; 3, 4, 0, 1, 2);
+        $step!($($arg,)* $t + 3; 2, 3, 4, 0, 1);
+        $step!($($arg,)* $t + 4; 1, 2, 3, 4, 0);
+    };
+    (@rev $step:ident $args:tt $($t:literal)+) => {$(
+        rounds80!(@5rev $step $args $t);
+    )+};
+    (@5rev $step:ident [$($arg:tt),*] $t:literal) => {
+        $step!($($arg,)* $t + 4; 1, 2, 3, 4, 0);
+        $step!($($arg,)* $t + 3; 2, 3, 4, 0, 1);
+        $step!($($arg,)* $t + 2; 3, 4, 0, 1, 2);
+        $step!($($arg,)* $t + 1; 4, 0, 1, 2, 3);
+        $step!($($arg,)* $t; 0, 1, 2, 3, 4);
+    };
+}
+use rounds80;
+
+/// `K_t`. Callers pass a constant `t`.
+const fn k(t: usize) -> u32 {
+    match t {
+        0..20 => K[0],
+        20..40 => K[1],
+        40..60 => K[2],
+        _ => K[3],
+    }
+}
+
+/// `f_t` of FIPS 180-4 §4.1.1. Callers pass a constant `t`.
+const fn f(t: usize, b: u32, c: u32, d: u32) -> u32 {
+    match t {
+        0..20 => ch(b, c, d),
+        40..60 => maj(b, c, d),
+        _ => parity(b, c, d),
+    }
+}
+
+/// `(x & y) ^ (!x & z)`; the two halves are disjoint, so this adds them.
 const fn ch(x: u32, y: u32, z: u32) -> u32 {
-    (x & y) ^ (!x & z)
+    (x & y).wrapping_add(!x & z)
 }
 
 const fn parity(x: u32, y: u32, z: u32) -> u32 {
     x ^ y ^ z
 }
 
+/// `(x & y) ^ (x & z) ^ (y & z)`, as `(x & y) + (z & (x ^ y))`: disjoint.
 const fn maj(x: u32, y: u32, z: u32) -> u32 {
-    (x & y) ^ (x & z) ^ (y & z)
+    (x & y).wrapping_add(z & (x ^ y))
 }
 
 #[cfg(test)]

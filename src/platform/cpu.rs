@@ -348,6 +348,9 @@ families!($
     Sha1Tier sha1 "SHA-1" {
         /// SHA-NI (SHA1RNDS4, SHA1NEXTE, SHA1MSG1, SHA1MSG2).
         Sha1Ni: x86 ["sha", "sse4.1"] "SHA-NI" Hardware;
+        /// The message schedule of two blocks in AVX2 registers, the rounds
+        /// with BMI2's RORX and BMI1's ANDN.
+        Sha1Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
         /// SHA1C, SHA1P, SHA1M, SHA1H, SHA1SU0, SHA1SU1.
         ArmSha1: arm ["sha2"] "Armv8 SHA-1" Hardware;
         // Portable compression.

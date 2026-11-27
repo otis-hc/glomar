@@ -122,6 +122,9 @@ encodings! {
     PublicKeyX509Der: MAX_SPKI_LEN, public;
     /// An Ed25519 seed (RFC 8032 §5.1.5), or an X25519 private key.
     Curve25519SeedBin: 32, secret;
+    /// An expanded Ed25519 secret key as Tor stores it: the scalar
+    /// (little-endian), then the nonce prefix.
+    Ed25519ExpandedSecretBin: 64, secret;
     /// An Ed448 seed (RFC 8032 §5.2.5, 57 bytes), or an X448 private key
     /// (56 bytes).
     Curve448SeedBin: 57, secret;
