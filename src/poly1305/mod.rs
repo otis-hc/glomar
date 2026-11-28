@@ -1,8 +1,9 @@
 //! Poly1305 (RFC 8439 §2.5), a one-time authenticator. Neither `ring` nor
 //! `aws-lc-rs` exposes it.
 //!
-//! The arithmetic modulo `2^130 - 5` is fiat-crypto's, verified; with AVX2,
-//! long inputs run four blocks at once in hand-written vector arithmetic.
+//! The arithmetic modulo `2^130 - 5` is fiat-crypto's, verified. Long inputs
+//! run four blocks at once with AVX2, or two with SSE2, in hand-written vector
+//! arithmetic.
 //!
 //! **A key authenticates one message.** Two tags under the same key reveal
 //! it, and with it forgeries of any message. [`Key`] is consumed by
@@ -28,8 +29,9 @@ mod x86;
 
 use crate::error::Unspecified;
 use crate::fiat::poly1305::{
-    fiat_poly1305_add, fiat_poly1305_carry_mul, fiat_poly1305_loose_field_element as Loose,
-    fiat_poly1305_relax, fiat_poly1305_tight_field_element as Tight, fiat_poly1305_to_bytes,
+    fiat_poly1305_add, fiat_poly1305_carry, fiat_poly1305_carry_mul, fiat_poly1305_carry_square,
+    fiat_poly1305_loose_field_element as Loose, fiat_poly1305_relax,
+    fiat_poly1305_tight_field_element as Tight, fiat_poly1305_to_bytes,
 };
 use crate::platform::cpu::Poly1305Tier;
 use crate::platform::ct;
@@ -45,10 +47,12 @@ pub const TAG_LEN: usize = 16;
 
 type Block = [u8; TAG_LEN];
 
-/// Fewer blocks than this cost more to vectorise, with the powers of `r`
-/// to compute and the lanes to sum, than they save.
+/// Fewer blocks than these cost more to vectorise, with the powers of `r`
+/// to compute and the lanes to sum, than they save (measured, Coffee Lake).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-const WIDE_MIN_BLOCKS: usize = 16;
+const AVX2_MIN_BLOCKS: usize = 20;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const SSE2_MIN_BLOCKS: usize = 28;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
 pub struct Key([u8; KEY_LEN]);
@@ -60,7 +64,7 @@ impl Key {
     ///
     /// [`Unspecified`] if `key_value` is not [`KEY_LEN`] bytes.
     pub fn new(key_value: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_OP }, _>(|| {
             <[u8; KEY_LEN]>::try_from(key_value)
                 .map(Self)
                 .map_err(|_| Unspecified)
@@ -194,6 +198,7 @@ fn check(mac: Poly1305, tag: &[u8]) -> Result<(), Unspecified> {
 /// with a partial block buffered. Wiped on drop (best effort).
 pub(crate) struct Poly1305 {
     r: Loose,
+    r2: Loose,
     h: Tight,
     s: u128,
     buffer: [u8; TAG_LEN],
@@ -215,9 +220,13 @@ impl Poly1305 {
         let mut r = Loose([0; 3]);
         fiat_poly1305_relax(&mut r, &tight);
         overwrite(&mut r_bytes, [0; 16]);
+        let mut r2 = Loose([0; 3]);
+        fiat_poly1305_carry_square(&mut tight, &r);
+        fiat_poly1305_relax(&mut r2, &tight);
         overwrite(&mut tight.0, [0; 3]);
         Self {
             r,
+            r2,
             h: Tight([0; 3]),
             s,
             buffer: [0; TAG_LEN],
@@ -246,15 +255,24 @@ impl Poly1305 {
         let (blocks, tail) = data.as_chunks::<16>();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let blocks = match tier {
-            Poly1305Tier::Poly1305Avx2(t) if blocks.len() >= WIDE_MIN_BLOCKS => {
+            Poly1305Tier::Poly1305Avx2(t) if blocks.len() >= AVX2_MIN_BLOCKS => {
                 let (groups, rest) = blocks.as_chunks::<4>();
-                x86::absorb(t, &mut self.h, &self.r, groups);
+                x86::absorb_avx2(t, &mut self.h, &self.r, &self.r2, groups);
+                rest
+            }
+            Poly1305Tier::Poly1305Sse2(t) if blocks.len() >= SSE2_MIN_BLOCKS => {
+                let (pairs, rest) = blocks.as_chunks::<2>();
+                x86::absorb_sse2(t, &mut self.h, &self.r, &self.r2, pairs);
                 rest
             }
             _ => blocks,
         };
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let Poly1305Tier::SoftPoly1305(_) = tier;
+        let (pairs, blocks) = blocks.as_chunks::<2>();
+        if !pairs.is_empty() {
+            self.absorb2(pairs);
+        }
         for block in blocks {
             self.absorb(block, 1);
         }
@@ -313,6 +331,26 @@ impl Poly1305 {
         overwrite(&mut m.0, [0; 3]);
         overwrite(&mut sum.0, [0; 3]);
     }
+
+    /// `h = (h + b0) * r^2 + b1 * r` per pair: two independent products,
+    /// where block by block each waits on the last.
+    /// Out of line, its frame sits beside the vector kernels', not under it.
+    #[inline(never)]
+    fn absorb2(&mut self, pairs: &[[Block; 2]]) {
+        let (mut s0, mut s1) = (Loose([0; 3]), Loose([0; 3]));
+        let (mut p0, mut p1) = (Tight([0; 3]), Tight([0; 3]));
+        for [b0, b1] in pairs {
+            fiat_poly1305_add(&mut s0, &self.h, &tight(b0, 1));
+            fiat_poly1305_relax(&mut s1, &tight(b1, 1));
+            fiat_poly1305_carry_mul(&mut p0, &s0, &self.r2);
+            fiat_poly1305_carry_mul(&mut p1, &s1, &self.r);
+            fiat_poly1305_add(&mut s0, &p0, &p1);
+            fiat_poly1305_carry(&mut self.h, &s0);
+        }
+        for limbs in [&mut s0.0, &mut s1.0, &mut p0.0, &mut p1.0] {
+            overwrite(limbs, [0; 3]);
+        }
+    }
 }
 
 /// `block + top * 2^128` in fiat's 44, 43 and 43-bit limbs: what
@@ -330,6 +368,7 @@ fn tight(block: &Block, top: u8) -> Tight {
 impl Drop for Poly1305 {
     fn drop(&mut self) {
         overwrite(&mut self.r.0, [0; 3]);
+        overwrite(&mut self.r2.0, [0; 3]);
         overwrite(&mut self.h.0, [0; 3]);
         overwrite(&mut self.s, 0);
         overwrite(&mut self.buffer, [0; TAG_LEN]);

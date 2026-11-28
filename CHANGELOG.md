@@ -18,6 +18,21 @@ compatible.
   are allowed because some directory authorities still have 1024-bit
   signing keys. Checked against the live authority key certificates.
 
+### Changed
+
+- Poly1305 has an SSE2 tier, two blocks at once in 26-bit limbs; the
+  AVX2 tier sums two groups' products before each carry, and the scalar
+  code absorbs blocks in pairs, by `r^2` and `r`, as two independent
+  products. A one-shot MAC wipes the 4 KiB the stack-depth table lists,
+  not 24 KiB. On an i7-8750H, 8 KiB takes 30% fewer cycles with AVX2 and
+  59% fewer with SSE2 alone; 64 bytes about 45% fewer.
+- ChaCha20 leaves each batch's state to the stack wipe that ends every
+  call, instead of wiping it on the stack per batch, which kept it there;
+  and a barrier stops LLVM splitting each byte rotation into two
+  shuffles. 8 KiB takes 10% fewer cycles with AVX2 and 20% with SSSE3;
+  a ChaCha20-Poly1305 seal or open of 8 KiB 13% and 35% fewer, of 1 KiB
+  3% and 22%.
+
 ## [0.4.2] - 2026-11-27
 
 ### Added

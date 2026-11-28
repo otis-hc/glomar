@@ -20,15 +20,16 @@ fn rfc8439() {
 
 /// Agrees with `RustCrypto` on random messages fed in random pieces, short
 /// ones through the buffer and long ones vectorised, on every tier; `verify`
-/// accepts the tag and rejects any other.
+/// accepts the tag and rejects any other. A quarter of the runs take the
+/// largest `r` and all-ones blocks, the limb bounds' worst case.
 #[test]
 fn matches_rustcrypto() {
     let tiers = Poly1305Tier::available();
     for _ in 0..64 {
-        let key: [u8; KEY_LEN] = rand::random();
-        let msg: Vec<u8> = (0..rand::random_range(0..1200))
-            .map(|_| rand::random())
-            .collect();
+        let extreme = rand::random_range(0..4) == 0;
+        let byte = || if extreme { 0xff } else { rand::random() };
+        let key: [u8; KEY_LEN] = core::array::from_fn(|_| byte());
+        let msg: Vec<u8> = (0..rand::random_range(0..1200)).map(|_| byte()).collect();
         let expected = ::poly1305::Poly1305::new_from_slice(&key)
             .unwrap()
             .compute_unpadded(&msg);

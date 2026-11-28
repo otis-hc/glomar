@@ -20,7 +20,7 @@ macro_rules! zero {
 }
 
 /// [`opaque256`] on a 128-bit register.
-#[target_feature(enable = "avx")]
+#[target_feature(enable = "sse2")]
 pub(crate) fn opaque128(mut v: __m128i) -> __m128i {
     #[allow(unsafe_code, reason = "an empty asm block")]
     // SAFETY: claims to read and write one register; touches no memory,

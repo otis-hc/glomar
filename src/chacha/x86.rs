@@ -1,7 +1,9 @@
 //! `ChaCha20` on four, eight or sixteen blocks at once in SSSE3, AVX2 or
 //! AVX-512 registers (Intel Intrinsics Guide), a block per 32-bit lane: the
 //! portable rounds on vectors. Rotations are shifts and OR, which LLVM turns
-//! into PSHUFB for 8 and 16 bits, and into VPROLD on AVX-512.
+//! into PSHUFB for 8 and 16 bits, and into VPROLD on AVX-512. A barrier after
+//! each PSHUFB keeps LLVM from pushing it through the next XOR, which costs
+//! a second shuffle on port 5.
 //!
 //! Back in block order, each group of four words is transposed with in-lane
 //! unpacks only, so 128-bit lane `l` of transposed row `r` is block `4l + r`,
@@ -21,8 +23,8 @@ use crate::platform::simd::arch::{
     _mm512_unpacklo_epi64, _mm512_xor_si512,
 };
 use crate::platform::simd::{
-    load_u8x32, load_u32x4, load_u32x8, load128, load256, load512, store_u8x32, store128, store256,
-    store512,
+    load_u8x32, load_u32x4, load_u32x8, load128, load256, load512, opaque128, opaque256,
+    store_u8x32, store128, store256, store512,
 };
 use crate::platform::zeroize::overwrite;
 use cpu_dispatch::cast;
@@ -200,7 +202,12 @@ fn xor128(a: __m128i, b: __m128i) -> __m128i {
 macro_rules! rotl128 {
     ($x:expr, $n:literal) => {{
         let x = $x;
-        _mm_or_si128(_mm_slli_epi32::<$n>(x), _mm_srli_epi32::<{ 32 - $n }>(x))
+        let r = _mm_or_si128(_mm_slli_epi32::<$n>(x), _mm_srli_epi32::<{ 32 - $n }>(x));
+        if matches!($n, 8 | 16) {
+            opaque128(r)
+        } else {
+            r
+        }
     }};
 }
 use rotl128;
@@ -241,10 +248,15 @@ fn xor256(a: __m256i, b: __m256i) -> __m256i {
 macro_rules! rotl256 {
     ($x:expr, $n:literal) => {{
         let x = $x;
-        _mm256_or_si256(
+        let r = _mm256_or_si256(
             _mm256_slli_epi32::<$n>(x),
             _mm256_srli_epi32::<{ 32 - $n }>(x),
-        )
+        );
+        if matches!($n, 8 | 16) {
+            opaque256(r)
+        } else {
+            r
+        }
     }};
 }
 use rotl256;

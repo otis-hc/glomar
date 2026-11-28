@@ -340,6 +340,8 @@ families!($
     Poly1305Tier poly1305 "Poly1305" {
         /// Four blocks in 256-bit registers, in 26-bit limbs.
         Poly1305Avx2: x86 ["avx2"] "AVX2" Extension;
+        /// Two blocks in 128-bit registers, in 26-bit limbs.
+        Poly1305Sse2: x86 ["sse2"] "SSE2" Extension;
         // fiat-crypto's 64-bit arithmetic, one block at a time.
         _ => SoftPoly1305 "portable";
     }

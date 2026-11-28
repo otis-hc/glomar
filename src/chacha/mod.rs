@@ -122,7 +122,8 @@ macro_rules! xor_lanes {
                         }
                     }
                 }
-                overwrite(&mut x, [$splat(0); 16]);
+                // `x`, like the rounds' spills, is left to the scrub that ends
+                // every public call: a wipe per chunk kept it on the stack.
                 input[12] = $add(input[12], step);
             });
             overwrite(&mut input, [$splat(0); 16]);
