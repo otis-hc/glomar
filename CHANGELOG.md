@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Added
+
+- `signature::RSA_PKCS1_1024_8192_SHA1_RAW_DIGEST_FOR_LEGACY_USE_ONLY`:
+  PKCS#1 v1.5 verification over the bare SHA-1 digest, for Tor's netdoc
+  signatures (`dir-key-certification`, `dir-key-crosscert`). 1024-bit moduli
+  are allowed because some directory authorities still have 1024-bit
+  signing keys. Checked against the live authority key certificates.
+
 ## [0.4.2] - 2026-11-27
 
 ### Added

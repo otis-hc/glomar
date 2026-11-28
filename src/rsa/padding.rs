@@ -123,6 +123,7 @@ encodings! {
     /// PKCS#1 v1.5 padding around the bare digest, with no `DigestInfo`
     /// (Java's `NONEwithRSA` over the digest), as I2P signs su3 files.
     /// Verification only.
+    pub(super) RSA_PKCS1_SHA1_RAW_DIGEST: SHA1_FOR_LEGACY_USE_ONLY, Scheme::Pkcs1(&[]);
     pub(super) RSA_PKCS1_SHA256_RAW_DIGEST: SHA256, Scheme::Pkcs1(&[]);
     pub(super) RSA_PKCS1_SHA384_RAW_DIGEST: SHA384, Scheme::Pkcs1(&[]);
     pub(super) RSA_PKCS1_SHA512_RAW_DIGEST: SHA512, Scheme::Pkcs1(&[]);

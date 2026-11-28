@@ -161,6 +161,17 @@ parameters! {
     RSA_PKCS1_2048_8192_SHA3_512: 2048, RSA_PKCS1_SHA3_512;
     /// PKCS#1 v1.5 with SHA-384, moduli of 3072 to 8192 bits.
     RSA_PKCS1_3072_8192_SHA384: 3072, RSA_PKCS1_SHA384;
+    /// PKCS#1 v1.5 over the bare SHA-1 digest, moduli of 1024 to 8192 bits.
+    ///
+    /// Tor's netdoc signatures (dir-spec), such as `dir-key-certification`
+    /// and `dir-key-crosscert` on authority key certificates. As
+    /// [`RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST`] says.
+    ///
+    /// # Security
+    ///
+    /// **Legacy.** SHA-1 collisions are practical (`SHAttered`, 2017), so a
+    /// signature over SHA-1 proves little about which message was signed.
+    RSA_PKCS1_1024_8192_SHA1_RAW_DIGEST_FOR_LEGACY_USE_ONLY: 1024, RSA_PKCS1_SHA1_RAW_DIGEST;
     /// PKCS#1 v1.5 over the bare SHA-256 digest, moduli of 2048 to 8192 bits:
     /// I2P's su3 signature type `RSA_SHA256_2048`. As
     /// [`RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST`] says.

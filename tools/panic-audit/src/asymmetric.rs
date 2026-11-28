@@ -187,6 +187,7 @@ pub(super) fn exercise_rsa() {
         &signature::RSA_PKCS1_2048_8192_SHA384,
         &signature::RSA_PKCS1_2048_8192_SHA512,
         &signature::RSA_PKCS1_3072_8192_SHA384,
+        &signature::RSA_PKCS1_1024_8192_SHA1_RAW_DIGEST_FOR_LEGACY_USE_ONLY,
         &signature::RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST,
         &signature::RSA_PKCS1_2048_8192_SHA384_RAW_DIGEST,
         &signature::RSA_PKCS1_2048_8192_SHA512_RAW_DIGEST,

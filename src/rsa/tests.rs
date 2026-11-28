@@ -496,8 +496,8 @@ fn acvp_primitives() {
     }
 }
 
-/// I2P's su3 signatures, made as the `rsa` crate's unprefixed PKCS#1 v1.5
-/// (Java's `NONEwithRSA`) over the digest, verify only without `DigestInfo`.
+/// Tor's netdoc and I2P's su3 signatures, made as the `rsa` crate's
+/// unprefixed PKCS#1 v1.5 over the digest, verify only without `DigestInfo`.
 #[test]
 fn raw_digest_matches_unprefixed_pkcs1() {
     use ::rsa::pkcs8::DecodePrivateKey as _;
@@ -508,6 +508,12 @@ fn raw_digest_matches_unprefixed_pkcs1() {
     let ours = KeyPair::from_pkcs8(&pkcs8).unwrap();
     let public_key = ours.public_key().as_ref();
     for (raw, standard, encoding, digest) in [
+        (
+            &RSA_PKCS1_1024_8192_SHA1_RAW_DIGEST_FOR_LEGACY_USE_ONLY,
+            &RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
+            &padding::RSA_PKCS1_SHA1,
+            &digest::SHA1_FOR_LEGACY_USE_ONLY,
+        ),
         (
             &RSA_PKCS1_2048_8192_SHA256_RAW_DIGEST,
             &RSA_PKCS1_2048_8192_SHA256,
