@@ -1,5 +1,5 @@
-//! Poly1305 on four blocks at once in AVX2 registers, or two in SSE2 ones
-//! (Goll and Gueron, "Vectorization of Poly1305 Message Authentication
+//! Poly1305 on eight blocks at once in AVX-512 registers, four in AVX2 ones
+//! or two in SSE2 ones (Goll and Gueron, "Vectorization of Poly1305 Message Authentication
 //! Code", 2015): each 64-bit lane runs Horner's rule by `r^n`, for `n`
 //! lanes, over every `n`th block, in five 26-bit limbs that PMULUDQ
 //! multiplies 32 x 32 bits. The last group is multiplied by `r^n` down to
@@ -21,6 +21,40 @@ use crate::platform::zeroize::overwrite;
 type Limbs = [u64; 5];
 
 const MASK: u64 = (1 << 26) - 1;
+
+/// Absorbs `groups` of eight blocks into `h`, with `r` the clamped key and
+/// `r2` its square.
+#[inline(never)]
+pub(super) fn absorb_avx512(
+    cpu: impl cpu::Token,
+    h: &mut Tight,
+    r: &Loose,
+    r2: &Loose,
+    groups: &[[Block; 8]],
+) {
+    absorb_avx512_powers(cpu, h, &mut powers_to_16(r, r2), groups);
+}
+
+cpu::kernel! { Poly1305Avx512 =>
+    fn absorb_avx512_powers(h: &mut Tight, powers: &mut [Limbs; 9], groups: &[[Block; 8]]) {
+        avx512::absorb(h, powers, groups);
+    }
+}
+
+/// `r` to `r^8`, then `r^16`. Never inlined, so its scratch and the
+/// kernel's spills are not on the stack at once.
+#[inline(never)]
+fn powers_to_16(r: &Loose, r2: &Loose) -> [Limbs; 9] {
+    let [mut t1, mut t2, mut t3] = [const { Tight([0; 3]) }; 3];
+    fiat_poly1305_carry(&mut t1, r);
+    fiat_poly1305_carry(&mut t2, r2);
+    fiat_poly1305_carry_mul(&mut t3, r2, r);
+    let t4 = square(&t2);
+    let [t5, t7] = [&t1, &t3].map(|t| product(&t4, t));
+    let [t6, t8] = [&t3, &t4].map(square);
+    let t16 = square(&t8);
+    to_limbs_wiped([t1, t2, t3, t4, t5, t6, t7, t8, t16])
+}
 
 cpu::kernel! { Poly1305Avx2 =>
     /// Absorbs `groups` of four blocks into `h`, with `r` the clamped key
@@ -53,8 +87,18 @@ cpu::kernel! { Poly1305Sse2 =>
 /// `powers`, fully reduced, in radix `2^26`; wipes them.
 fn to_limbs_wiped<const N: usize>(mut powers: [Tight; N]) -> [Limbs; N] {
     let limbs = powers.each_ref().map(to_limbs);
-    overwrite(&mut powers, [const { Tight([0; 3]) }; N]);
+    for p in &mut powers {
+        overwrite(&mut p.0, [0; 3]);
+    }
     limbs
+}
+
+/// Wipes `powers` one value at a time: one volatile store of the whole
+/// array is a `memcpy` from a zeroed copy, which takes as much stack again.
+fn wipe(powers: &mut [Limbs]) {
+    for p in powers {
+        overwrite(p, [0; 5]);
+    }
 }
 
 /// `x^2`, with `x` loose; wipes the tight copy.
@@ -64,6 +108,17 @@ fn square(x: &Tight) -> Tight {
     fiat_poly1305_relax(&mut loose, x);
     fiat_poly1305_carry_square(&mut out, &loose);
     overwrite(&mut loose.0, [0; 3]);
+    out
+}
+
+/// `x * y`, both tight; wipes the loose copies.
+fn product(x: &Tight, y: &Tight) -> Tight {
+    let mut loose = [Loose([0; 3]), Loose([0; 3])];
+    let mut out = Tight([0; 3]);
+    fiat_poly1305_relax(&mut loose[0], x);
+    fiat_poly1305_relax(&mut loose[1], y);
+    fiat_poly1305_carry_mul(&mut out, &loose[0], &loose[1]);
+    overwrite(&mut loose, [const { Loose([0; 3]) }; 2]);
     out
 }
 
@@ -118,9 +173,9 @@ fn from_limbs(l: &Limbs) -> Tight {
 /// `$v`, under `$feature`; the same for every width. `message`, defined
 /// beside it, loads a group of blocks, one per lane.
 macro_rules! lanes {
-    ($feature:literal, $v:ty, $group:ty, $add:ident, $and:ident, $or:ident, $mul:ident,
+    ($feature:literal, $v:ty, $lanes:literal, $add:ident, $and:ident, $or:ident, $mul:ident,
      $slli:ident, $srli:ident, $set1:ident) => {
-        use super::{Limbs, MASK, from_limbs, to_limbs};
+        use super::{Limbs, MASK, from_limbs, to_limbs, wipe};
         use crate::platform::zeroize::overwrite;
 
         type Lanes = [$v; 5];
@@ -133,17 +188,18 @@ macro_rules! lanes {
         }
 
         /// `start` begins the lanes, which then run Horner's rule by
-        /// `step`, two groups a round by `step2`, its square; `last`
-        /// multiplies the lanes' last blocks, in the order `message` puts
-        /// them, by the powers that finish the sum. It is built after the
-        /// loop, which keeps it off the stack the loop spills to.
+        /// `step`, two groups a round by `step2`, its square; `last` are
+        /// the powers that finish the sum, by which the lanes' last blocks
+        /// are multiplied, in the order `message` puts them. Its lanes are
+        /// built after the loop, which keeps them off the stack the loop
+        /// spills to.
         #[target_feature(enable = $feature)]
         fn horner(
             h: &mut Tight,
-            groups: &[$group],
+            groups: &[[Block; $lanes]],
             start: Lanes,
             [step, step2]: [&Multiplier; 2],
-            last: Lanes,
+            last: [&Limbs; $lanes],
         ) {
             let Some((first, rest)) = groups.split_first() else {
                 return;
@@ -168,7 +224,7 @@ macro_rules! lanes {
             if let [g] = single {
                 acc = add(carry(products(acc, step)), message(g));
             }
-            let mut sum = sum_lanes(carry(products(acc, &multiplier(last))));
+            let mut sum = sum_lanes(&carry(products(acc, &multiplier(per_lane(last)))));
             *h = from_limbs(&sum);
             overwrite(&mut sum, [0; 5]);
         }
@@ -216,6 +272,7 @@ macro_rules! lanes {
         #[inline]
         #[target_feature(enable = $feature)]
         fn products(h: Lanes, m: &Multiplier) -> Lanes {
+            let h = h.map(|x| opaque(x));
             let [r0, r1, r2, r3, r4] = m.r.map(|r| opaque(r));
             let [s1, s2, s3, s4] = m.r5.map(|s| opaque(s));
             [
@@ -267,6 +324,83 @@ macro_rules! lanes {
     };
 }
 
+mod avx512 {
+    use super::{Block, Tight};
+    use crate::platform::ct;
+    use crate::platform::simd::arch::{
+        __m512i, _mm512_add_epi64, _mm512_and_si512, _mm512_mul_epu32, _mm512_or_si512,
+        _mm512_reduce_add_epi64, _mm512_set1_epi64, _mm512_setr_epi64, _mm512_slli_epi64,
+        _mm512_srli_epi64, _mm512_unpackhi_epi64, _mm512_unpacklo_epi64,
+    };
+    use crate::platform::simd::{load512, opaque512 as opaque};
+
+    lanes!(
+        "avx512f",
+        __m512i,
+        8,
+        _mm512_add_epi64,
+        _mm512_and_si512,
+        _mm512_or_si512,
+        _mm512_mul_epu32,
+        _mm512_slli_epi64,
+        _mm512_srli_epi64,
+        _mm512_set1_epi64
+    );
+
+    /// `powers` are `r` to `r^8`, then `r^16`; wiped after.
+    #[target_feature(enable = "avx512f")]
+    pub(super) fn absorb(h: &mut Tight, powers: &mut [Limbs; 9], groups: &[[Block; 8]]) {
+        // Lanes are built in registers: through arrays, each costs 320 bytes
+        // of frame and eight stores that one load waits on.
+        let [r1, r2, r3, r4, r5, r6, r7, r8, r16] = &*powers;
+        let mut start = to_limbs(h);
+        horner(
+            h,
+            groups,
+            start.map(|l| _mm512_setr_epi64(ct::opaque(l).cast_signed(), 0, 0, 0, 0, 0, 0, 0)),
+            [
+                &multiplier(r8.map(|l| _mm512_set1_epi64(l.cast_signed()))),
+                &multiplier(r16.map(|l| _mm512_set1_epi64(l.cast_signed()))),
+            ],
+            // `message` puts blocks 0, 4, 1, 5, 2, 6, 3 and 7 in lanes 0 to 7.
+            [r8, r4, r7, r3, r6, r2, r5, r1],
+        );
+        wipe(powers);
+        overwrite(&mut start, [0; 5]);
+    }
+
+    /// Value `i` of `values` in lane `i`.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn per_lane(values: [&Limbs; 8]) -> Lanes {
+        // Through general registers, as in `sse2::per_lane`.
+        let mut columns = values.map(|v| v.iter().map(|l| ct::opaque(*l).cast_signed()));
+        // `from_fn` runs in index order, so row `i` takes limb `i` of each.
+        core::array::from_fn(|_| {
+            let [l0, l1, l2, l3, l4, l5, l6, l7] =
+                columns.each_mut().map(|c| c.next().unwrap_or(0));
+            _mm512_setr_epi64(l0, l1, l2, l3, l4, l5, l6, l7)
+        })
+    }
+
+    /// Blocks 0, 4, 1, 5, 2, 6, 3 and 7 of `group`, one per lane.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn message(group: &[Block; 8]) -> Lanes {
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = group;
+        let a = load512(&[*b0, *b1, *b2, *b3]);
+        let b = load512(&[*b4, *b5, *b6, *b7]);
+        split(_mm512_unpacklo_epi64(a, b), _mm512_unpackhi_epi64(a, b))
+    }
+
+    /// The eight lanes of each limb, added.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn sum_lanes(h: &Lanes) -> Limbs {
+        h.map(|limb| _mm512_reduce_add_epi64(limb).cast_unsigned())
+    }
+}
+
 mod avx2 {
     use super::{Block, Tight};
     use crate::platform::simd::arch::{
@@ -279,7 +413,7 @@ mod avx2 {
     lanes!(
         "avx2",
         __m256i,
-        [Block; 4],
+        4,
         _mm256_add_epi64,
         _mm256_and_si256,
         _mm256_or_si256,
@@ -306,9 +440,9 @@ mod avx2 {
                 &multiplier(per_lane([r8; 4])),
             ],
             // `message` puts blocks 0, 2, 1 and 3 in lanes 0 to 3.
-            per_lane([r4, r2, r3, r1]),
+            [r4, r2, r3, r1],
         );
-        overwrite(powers, [[0; 5]; 5]);
+        wipe(powers);
         overwrite(&mut start, [0; 5]);
     }
 
@@ -341,10 +475,10 @@ mod avx2 {
     /// The four lanes of each limb, added.
     #[inline]
     #[target_feature(enable = "avx2")]
-    fn sum_lanes(h: Lanes) -> Limbs {
+    fn sum_lanes(h: &Lanes) -> Limbs {
         let mut out = [0; 5];
         for (o, limb) in out.iter_mut().zip(h) {
-            let mut lanes = store_u64x4(limb);
+            let mut lanes = store_u64x4(*limb);
             *o = lanes.iter().fold(0u64, |s, l| s.wrapping_add(*l));
             overwrite(&mut lanes, [0; 4]);
         }
@@ -364,7 +498,7 @@ mod sse2 {
     lanes!(
         "sse2",
         __m128i,
-        [Block; 2],
+        2,
         _mm_add_epi64,
         _mm_and_si128,
         _mm_or_si128,
@@ -387,9 +521,9 @@ mod sse2 {
                 &multiplier(per_lane([r2; 2])),
                 &multiplier(per_lane([r4; 2])),
             ],
-            per_lane([r2, r1]),
+            [r2, r1],
         );
-        overwrite(powers, [[0; 5]; 3]);
+        wipe(powers);
         overwrite(&mut start, [0; 5]);
     }
 
@@ -419,10 +553,10 @@ mod sse2 {
     /// The two lanes of each limb, added.
     #[inline]
     #[target_feature(enable = "sse2")]
-    fn sum_lanes(h: Lanes) -> Limbs {
+    fn sum_lanes(h: &Lanes) -> Limbs {
         let mut out = [0; 5];
         for (o, limb) in out.iter_mut().zip(h) {
-            let mut lanes = store_u64x2(limb);
+            let mut lanes = store_u64x2(*limb);
             *o = lanes.iter().fold(0u64, |s, l| s.wrapping_add(*l));
             overwrite(&mut lanes, [0; 2]);
         }

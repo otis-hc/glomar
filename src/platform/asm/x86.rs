@@ -1,9 +1,9 @@
 //! x86 and x86-64: vector barriers, the register and stack wipes, RDTSC.
 
 #[cfg(target_arch = "x86")]
-use core::arch::x86::{__m128i, __m256i, _rdtsc};
+use core::arch::x86::{__m128i, __m256i, __m512i, _rdtsc};
 #[cfg(target_arch = "x86_64")]
-use core::arch::x86_64::{__m128i, __m256i, _rdtsc};
+use core::arch::x86_64::{__m128i, __m256i, __m512i, _rdtsc};
 
 use crate::platform::cpu::{VectorRegisters, vector_registers};
 use core::arch::asm;
@@ -41,6 +41,17 @@ pub(crate) fn opaque256(mut v: __m256i) -> __m256i {
     // SAFETY: as `opaque128`.
     unsafe {
         asm!("/* {0} */", inout(ymm_reg) v, options(pure, nomem, nostack, preserves_flags));
+    }
+    v
+}
+
+/// [`opaque256`] on a 512-bit register.
+#[target_feature(enable = "avx512f")]
+pub(crate) fn opaque512(mut v: __m512i) -> __m512i {
+    #[allow(unsafe_code, reason = "an empty asm block")]
+    // SAFETY: as `opaque128`.
+    unsafe {
+        asm!("/* {0} */", inout(zmm_reg) v, options(pure, nomem, nostack, preserves_flags));
     }
     v
 }

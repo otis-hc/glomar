@@ -340,6 +340,9 @@ pub(super) fn keyed_hash_doors(scan: &mut Scan) {
     });
 
     let key = random_bytes(32);
+    // Past AVX-512's 2 KiB threshold, with blocks and bytes left over for
+    // the narrower code after it.
+    let data = random_bytes(2100);
     let poly = || poly1305::Key::new(&key).unwrap();
     let secrets = [("key", &key[..])];
     let tag = poly1305::sign(poly(), &data);

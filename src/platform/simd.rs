@@ -7,7 +7,7 @@ pub(crate) use core::arch::x86 as arch;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use core::arch::x86_64 as arch;
 
-pub(crate) use super::asm::{opaque128, opaque256};
+pub(crate) use super::asm::{opaque128, opaque256, opaque512};
 use arch::{__m128i, __m256i, __m512i};
 use cpu_dispatch::cast;
 

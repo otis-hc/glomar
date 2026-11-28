@@ -23,7 +23,9 @@ pub(crate) use aarch64::dit;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use aarch64::{clear_vector_registers, counter, sm, wipe_stack};
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(crate) use x86::{clear_vector_registers, counter, opaque128, opaque256, wipe_stack};
+pub(crate) use x86::{
+    clear_vector_registers, counter, opaque128, opaque256, opaque512, wipe_stack,
+};
 
 /// The stack pointer of the function this expands in: a macro, as a
 /// function would read its own.

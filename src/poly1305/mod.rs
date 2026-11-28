@@ -48,7 +48,10 @@ pub const TAG_LEN: usize = 16;
 type Block = [u8; TAG_LEN];
 
 /// Fewer blocks than these cost more to vectorise, with the powers of `r`
-/// to compute and the lanes to sum, than they save (measured, Coffee Lake).
+/// to compute and the lanes to sum, than they save (measured on Coffee Lake;
+/// AVX-512 against AVX2 on Sapphire Rapids).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const AVX512_MIN_BLOCKS: usize = 128;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const AVX2_MIN_BLOCKS: usize = 20;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -255,6 +258,16 @@ impl Poly1305 {
         let (blocks, tail) = data.as_chunks::<16>();
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let blocks = match tier {
+            Poly1305Tier::Poly1305Avx512(t) if blocks.len() >= AVX512_MIN_BLOCKS => {
+                let (groups, rest) = blocks.as_chunks::<8>();
+                x86::absorb_avx512(t, &mut self.h, &self.r, &self.r2, groups);
+                rest
+            }
+            Poly1305Tier::Poly1305Avx512(t) if blocks.len() >= AVX2_MIN_BLOCKS => {
+                let (groups, rest) = blocks.as_chunks::<4>();
+                x86::absorb_avx2(t, &mut self.h, &self.r, &self.r2, groups);
+                rest
+            }
             Poly1305Tier::Poly1305Avx2(t) if blocks.len() >= AVX2_MIN_BLOCKS => {
                 let (groups, rest) = blocks.as_chunks::<4>();
                 x86::absorb_avx2(t, &mut self.h, &self.r, &self.r2, groups);

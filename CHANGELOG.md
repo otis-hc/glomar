@@ -17,6 +17,10 @@ compatible.
   signatures (`dir-key-certification`, `dir-key-crosscert`). 1024-bit moduli
   are allowed because some directory authorities still have 1024-bit
   signing keys. Checked against the live authority key certificates.
+- Poly1305 has an AVX-512 tier, eight blocks at once in 26-bit limbs, for
+  2 KiB and up; shorter input runs the AVX2 tier. On a Sapphire Rapids
+  Xeon, 8 KiB takes 25% fewer cycles than AVX2 and 16 KiB 30% fewer; a
+  ChaCha20-Poly1305 seal of 16 KiB 12% fewer.
 
 ### Changed
 
@@ -32,6 +36,11 @@ compatible.
   shuffles. 8 KiB takes 10% fewer cycles with AVX2 and 20% with SSSE3;
   a ChaCha20-Poly1305 seal or open of 8 KiB 13% and 35% fewer, of 1 KiB
   3% and 22%.
+- Poly1305's AVX2 tier keeps one 32-bit multiply per product before and
+  after its loop, where LLVM had emitted a 64-bit multiply emulation for
+  45 of them, and builds its lanes without going through the stack: 512
+  bytes to 1 KiB take 6–9% fewer cycles on Sapphire Rapids. The AVX2 and
+  SSE2 kernels' frames are 480 and 112 bytes smaller.
 
 ## [0.4.2] - 2026-11-27
 

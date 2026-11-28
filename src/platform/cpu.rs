@@ -338,6 +338,8 @@ families!($
 
     /// Poly1305.
     Poly1305Tier poly1305 "Poly1305" {
+        /// Eight blocks in 512-bit registers, in 26-bit limbs.
+        Poly1305Avx512: x86 ["avx512f"] "AVX-512" Extension;
         /// Four blocks in 256-bit registers, in 26-bit limbs.
         Poly1305Avx2: x86 ["avx2"] "AVX2" Extension;
         /// Two blocks in 128-bit registers, in 26-bit limbs.

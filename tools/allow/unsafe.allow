@@ -12,7 +12,7 @@ src/platform/zeroize.rs 1 overwrite: one volatile store through `&mut T`; proven
 # Inline asm: no memory access but the stack wipe's; checked by asm-audit and
 # the residue test (src/platform/stack/tests.rs).
 src/platform/asm/mod.rs 6 the stack pointer; empty barrier asm; volatile reads where there is no asm
-src/platform/asm/x86.rs 14 vector barriers; vector and mask register clears, entered by detected width (SSE too where the target lacks it); the stack wipe; RDTSC
+src/platform/asm/x86.rs 15 vector barriers (128, 256 and 512-bit); vector and mask register clears, entered by detected width (SSE too where the target lacks it); the stack wipe; RDTSC
 src/platform/asm/aarch64.rs 7 vector and SVE predicate register clear; the stack wipe; PSTATE.DIT read and write; CNTVCT_EL0; the SM3 and SM4 instructions, whose intrinsics are unstable
 
 # Machine code proven memory safe and constant time (HOL Light): bound as is.
