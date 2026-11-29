@@ -418,6 +418,19 @@ families!($
         _ => SoftSm4 "bitsliced";
     }
 
+    /// Twofish: `h`'s 4-bit S-boxes as byte-shuffle lookups.
+    TwofishTier twofish "Twofish" {
+        /// Four blocks in 256-bit registers.
+        TwofishAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// Two blocks in 128-bit registers, PSHUFB for the S-boxes.
+        TwofishSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// Two blocks in 128-bit Advanced SIMD registers, TBL for the
+        /// S-boxes.
+        TwofishNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // A block at a time, the S-boxes scanned.
+        _ => SoftTwofish "portable";
+    }
+
     /// `BLAKE2b`, `BLAKE2s`, and Argon2's compression `G`.
     Blake2Tier blake2 "BLAKE2, Argon2" {
         /// A `BLAKE2b` state, or two rows or columns of an Argon2 block, a

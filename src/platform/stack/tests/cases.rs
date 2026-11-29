@@ -774,8 +774,9 @@ fn aead_op_cases_of_len(scan: &mut Scan, nonce: &[u8; 12], plaintext: &[u8]) {
 /// Every `cipher` mode both ways.
 pub(super) fn cipher_op_cases(scan: &mut Scan) {
     use cipher::{DecryptingKey, EncryptingKey, UnboundCipherKey};
+    type Constructor = fn(UnboundCipherKey) -> Result<EncryptingKey, Unspecified>;
     type Constructors = (
-        fn(UnboundCipherKey) -> Result<EncryptingKey, Unspecified>,
+        Constructor,
         fn(UnboundCipherKey) -> Result<DecryptingKey, Unspecified>,
     );
     let plaintext = random_bytes(1024);
@@ -833,26 +834,29 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
         });
     }
 
-    // The 64-bit ciphers, whose key schedules run inside `new`.
-    for alg in [
-        &cipher::DES_FOR_LEGACY_USE_ONLY,
-        &cipher::DES_EDE3_FOR_LEGACY_USE_ONLY,
-        &cipher::CAST5_128_FOR_LEGACY_USE_ONLY,
-        &cipher::IDEA_128_FOR_LEGACY_USE_ONLY,
-        &cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+    // The 64-bit ciphers and Twofish, whose key schedules run inside `new`.
+    let cfb64: Constructor = EncryptingKey::cfb64;
+    let cfb128: Constructor = EncryptingKey::cfb128;
+    for (alg, cfb) in [
+        (&cipher::DES_FOR_LEGACY_USE_ONLY, cfb64),
+        (&cipher::DES_EDE3_FOR_LEGACY_USE_ONLY, cfb64),
+        (&cipher::CAST5_128_FOR_LEGACY_USE_ONLY, cfb64),
+        (&cipher::IDEA_128_FOR_LEGACY_USE_ONLY, cfb64),
+        (&cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY, cfb64),
+        (&cipher::TWOFISH_256, cfb128),
     ] {
         let key = random_bytes(alg.key_len());
         let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
         let mut encrypting = None;
         scan.check(&format!("{alg:?} key"), &secrets, || {
             encrypting = Some(Box::new(
-                EncryptingKey::cfb64(UnboundCipherKey::new(alg, &key).unwrap()).unwrap(),
+                cfb(UnboundCipherKey::new(alg, &key).unwrap()).unwrap(),
             ));
         });
         let decrypting =
             Box::new(DecryptingKey::cbc(UnboundCipherKey::new(alg, &key).unwrap()).unwrap());
         let (mut data, mut context) = (plaintext.clone(), None);
-        scan.check(&format!("{alg:?} CFB64 encrypt"), &secrets, || {
+        scan.check(&format!("{alg:?} CFB encrypt"), &secrets, || {
             context = Some(encrypting.as_ref().unwrap().encrypt(&mut data).unwrap());
         });
         scan.check(&format!("{alg:?} CBC decrypt"), &secrets, || {

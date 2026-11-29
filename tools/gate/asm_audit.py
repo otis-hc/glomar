@@ -63,9 +63,10 @@ EXTERNAL_OK = {"memcpy", "memmove", "memset"}
 # (e.g. a bounds check opt-level z leaves in). Landing pads call the first two
 # when LLVM cannot prove a callee does not unwind.
 UNWIND_ONLY = {"_Unwind_Resume", "core::panicking::panic_in_cleanup"}
-# Diverging functions that only panic, which LLVM may keep at opt-level z.
+# Diverging functions that only panic, which LLVM may keep at opt-level z, or
+# after a `ret` (cpu-dispatch's AArch64 `getauxval` detection).
 PANIC_ONLY = (
-    "core::panicking::", "core::slice::copy_from_slice_impl::len_mismatch_fail",
+    "core::panicking::", "__rustc::__rust_start_panic", "core::slice::copy_from_slice_impl::len_mismatch_fail",
     "core::slice::index::slice_", "core::option::unwrap_failed", "core::option::expect_failed",
     "core::result::unwrap_failed",
 )

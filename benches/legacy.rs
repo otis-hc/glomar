@@ -16,7 +16,7 @@ mod common;
 use cfb_mode::cipher::{BlockCipherEncrypt, InnerIvInit as _, KeyInit};
 use common::{Group, SIZES, bytes, random, random_vec, should_run};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use glomar::cipher::{EncryptingKey, EncryptionContext, UnboundCipherKey};
+use glomar::cipher::{DecryptingKey, EncryptingKey, EncryptionContext, UnboundCipherKey};
 use glomar::signature::{DsaKeyPair, DsaParameters, DsaSignatureFormat};
 use sha2::Digest as _;
 use std::hint::black_box;
@@ -107,6 +107,20 @@ fn ciphers(c: &mut Criterion) {
                     });
                 });
             }
+            // CFB decryption runs blocks in parallel, so it shows the vector tiers.
+            let unbound = UnboundCipherKey::new(&glomar::cipher::TWOFISH_256, &key).unwrap();
+            let decrypting = DecryptingKey::cfb128(unbound).unwrap();
+            group.bench_function(
+                BenchmarkId::new("Twofish-256-CFB-decrypt/Glomar", size),
+                |b| {
+                    b.iter(|| {
+                        let context = EncryptionContext::Iv128(iv.into());
+                        decrypting
+                            .decrypt(black_box(&mut buf), context.into())
+                            .map(|plain| plain.len())
+                    });
+                },
+            );
             for (name, algorithm) in [
                 (
                     "3DES-CFB/Glomar",

@@ -29,6 +29,13 @@ compatible.
   fewer. On x86-64 without AVX2, SSSE3 takes 8%, 24% and 15% fewer; SSE2
   is level with the portable code for BLAKE2b and takes 15% and 11% fewer
   for BLAKE2s and Argon2id.
+- Twofish has AVX2, SSSE3 and Advanced SIMD (`AArch64`) tiers, four or
+  two blocks per register, the S-boxes `q0` and `q1` as 4-bit byte-shuffle
+  lookups (PSHUFB, TBL) and still no key-dependent tables; the key
+  schedule runs on the same tiers. On an i7-8750H, CFB decryption of
+  8 KiB takes 94% fewer cycles with AVX2 and 88% fewer with SSSE3 than
+  the portable code, CFB encryption (one block at a time) 74% fewer, and
+  key setup 57% and 51% fewer.
 
 ### Changed
 
