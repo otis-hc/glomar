@@ -374,7 +374,7 @@ families!($
         _ => SoftSha256 "portable";
     }
 
-    /// SHA-384, SHA-512 and SHA-512/256.
+    /// SHA-384, SHA-512, SHA-512/224 and SHA-512/256.
     Sha512Tier sha512 "SHA-512" {
         /// As `Sha256Avx2`.
         Sha512Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
@@ -429,6 +429,16 @@ families!($
         TwofishNeon: arm ["neon"] "Advanced SIMD" Extension;
         // A block at a time, the S-boxes scanned.
         _ => SoftTwofish "portable";
+    }
+
+    /// Threefish-1024. Threefish-256 and -512 always run the portable
+    /// rounds: RORX measured flat or slower there.
+    ThreefishTier threefish_1024 "Threefish-1024" {
+        /// The portable rounds with BMI2's RORX, which rotates without
+        /// overwriting its source.
+        ThreefishBmi2: x86 ["bmi2"] "BMI2" Extension;
+        // Portable rounds.
+        _ => SoftThreefish "portable";
     }
 
     /// `BLAKE2b`, `BLAKE2s`, and Argon2's compression `G`.

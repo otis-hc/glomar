@@ -4,8 +4,8 @@ use std::{format, string::String, vec::Vec};
 
 trait Cipher<const N: usize> {
     fn new(key: &[u8; N]) -> Self;
-    fn encrypt(&self, tweak: &[u8; TWEAK_LEN], block: &mut [u8; N]);
-    fn decrypt(&self, tweak: &[u8; TWEAK_LEN], block: &mut [u8; N]);
+    fn encrypt(&self, tier: ThreefishTier, tweak: &[u8; TWEAK_LEN], block: &mut [u8; N]);
+    fn decrypt(&self, tier: ThreefishTier, tweak: &[u8; TWEAK_LEN], block: &mut [u8; N]);
 }
 
 macro_rules! cipher {
@@ -14,11 +14,11 @@ macro_rules! cipher {
             fn new(key: &[u8; $n]) -> Self {
                 <$t>::new(key)
             }
-            fn encrypt(&self, tweak: &[u8; TWEAK_LEN], block: &mut [u8; $n]) {
-                self.encrypt_block(tweak, block);
+            fn encrypt(&self, tier: ThreefishTier, tweak: &[u8; TWEAK_LEN], block: &mut [u8; $n]) {
+                self.encrypt_with(tier, tweak, block);
             }
-            fn decrypt(&self, tweak: &[u8; TWEAK_LEN], block: &mut [u8; $n]) {
-                self.decrypt_block(tweak, block);
+            fn decrypt(&self, tier: ThreefishTier, tweak: &[u8; TWEAK_LEN], block: &mut [u8; $n]) {
+                self.decrypt_with(tier, tweak, block);
             }
         }
     };
@@ -47,11 +47,13 @@ impl Trace {
         let tweak = self.bytes("Tweak:").try_into().unwrap();
         let cipher = C::new(&self.bytes("Key words:").try_into().unwrap());
         let plaintext: [u8; N] = self.bytes("Input block (words):").try_into().unwrap();
-        let mut block = plaintext;
-        cipher.encrypt(&tweak, &mut block);
-        assert_eq!(block.to_vec(), ciphertext, "Threefish-{}", self.bits);
-        cipher.decrypt(&tweak, &mut block);
-        assert_eq!(block, plaintext);
+        for tier in ThreefishTier::available() {
+            let mut block = plaintext;
+            cipher.encrypt(tier, &tweak, &mut block);
+            assert_eq!(block.to_vec(), ciphertext, "Threefish-{}", self.bits);
+            cipher.decrypt(tier, &tweak, &mut block);
+            assert_eq!(block, plaintext);
+        }
     }
 }
 
@@ -124,13 +126,17 @@ fn random_round_trips() {
         let (tweak, plaintext): ([u8; TWEAK_LEN], [u8; N]) = rand::random();
         let mut other_tweak = tweak;
         other_tweak[rand::random_range(..TWEAK_LEN)] ^= 1 << rand::random_range(0..8);
-        let (mut block, mut other) = (plaintext, plaintext);
-        cipher.encrypt(&tweak, &mut block);
-        cipher.encrypt(&other_tweak, &mut other);
-        assert_ne!(block, plaintext);
-        assert_ne!(block, other);
-        cipher.decrypt(&tweak, &mut block);
-        assert_eq!(block, plaintext);
+        let mut expected = None;
+        for tier in ThreefishTier::available() {
+            let (mut block, mut other) = (plaintext, plaintext);
+            cipher.encrypt(tier, &tweak, &mut block);
+            cipher.encrypt(tier, &other_tweak, &mut other);
+            assert_ne!(block, plaintext);
+            assert_ne!(block, other);
+            assert_eq!(*expected.get_or_insert(block), block);
+            cipher.decrypt(tier, &tweak, &mut block);
+            assert_eq!(block, plaintext);
+        }
     }
     round_trip::<Threefish256, 32>();
     round_trip::<Threefish512, 64>();

@@ -36,9 +36,21 @@ compatible.
   8 KiB takes 94% fewer cycles with AVX2 and 88% fewer with SSSE3 than
   the portable code, CFB encryption (one block at a time) 74% fewer, and
   key setup 57% and 51% fewer.
+- Threefish-1024 has a BMI2 tier: RORX rotates without overwriting its
+  source, so the rounds lose the register copies before each rotation. On
+  an i7-8750H, not counting the stack wipe, a block encrypts in 7% fewer
+  cycles and decrypts in 5% fewer. Threefish-256 and -512 keep the
+  portable rounds, where RORX measured flat or slower. `cpu::threefish_1024`
+  reports the tier.
 
 ### Changed
 
+- Threefish runs eight rounds a pass, unrolled: each round's MIXes name
+  their words, so `π` moves nothing and every rotation is by a constant.
+  The key keeps its subkey cycle repeated, so a subkey is a slice, not a
+  rotated array. On an i7-8750H, not counting the stack wipe each call
+  ends with, Threefish-256, -512 and -1024 encrypt a block in 37%, 42%
+  and 54% fewer cycles and decrypt in 57%, 62% and 67% fewer.
 - Poly1305 has an SSE2 tier, two blocks at once in 26-bit limbs; the
   AVX2 tier sums two groups' products before each carry, and the scalar
   code absorbs blocks in pairs, by `r^2` and `r`, as two independent
@@ -56,6 +68,16 @@ compatible.
   45 of them, and builds its lanes without going through the stack: 512
   bytes to 1 KiB take 6–9% fewer cycles on Sapphire Rapids. The AVX2 and
   SSE2 kernels' frames are 480 and 112 bytes smaller.
+
+### Security
+
+- Built for AVX-512 targets (`x86-64-v4`, Sapphire Rapids, Zen 5), the
+  elliptic-curve table lookups and Threefish's block loads compiled to
+  VPGATHERDQ, which Gather Data Sampling exposes. The loaded words now
+  pass through an optimisation barrier. Key generation on P-256, P-384
+  and P-521 is 2–4% slower for it on an i7-8750H; ECDH is unchanged.
+- At opt-level `z`, Threefish added each subkey through an indirect call,
+  which the constant-time audit rejects; the addition is now inlined.
 
 ## [0.4.2] - 2026-11-27
 

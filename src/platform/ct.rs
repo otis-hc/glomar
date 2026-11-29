@@ -124,9 +124,11 @@ pub(crate) fn lookup_words<T, const N: usize, const L: usize>(
             // The sign changes only from 0 to -1, at `index`.
             let mask = 0u64.wrapping_sub(asm::value((left ^ next) >> 63));
             left = next;
+            // Opaque loads: strided across entries, LLVM gathers them
+            // (VPGATHERDQ, GDS-exposed) on AVX-512.
             let entry = words(entry);
-            a |= entry.get(j).copied().unwrap_or(0) & mask;
-            b |= entry.get(j | 1).copied().unwrap_or(0) & mask;
+            a |= asm::value(entry.get(j).copied().unwrap_or(0)) & mask;
+            b |= asm::value(entry.get(j | 1).copied().unwrap_or(0)) & mask;
         }
         *low = a;
         if let Some((high, _)) = slots.next() {

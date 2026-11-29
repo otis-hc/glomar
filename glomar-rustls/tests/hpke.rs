@@ -2,12 +2,12 @@
 //! party. `glomar::hpke` checks the test vectors.
 
 use std::collections::HashSet;
-use std::error::Error;
 
 use glomar_rustls::hpke::ALL_SUPPORTED_SUITES;
 use rustls::crypto::hpke::Hpke;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Every KEM with every KDF and every AEAD but export-only, each once.
 #[test]

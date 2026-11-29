@@ -29,8 +29,10 @@
 //! assert_eq!(block, [0x5a; Threefish512::BLOCK_LEN]);
 //! ```
 
+use crate::platform::cpu::{SoftThreefish, ThreefishTier};
 use crate::platform::ct;
 use crate::platform::stack::{self, scrubbed};
+use crate::platform::unroll;
 use crate::platform::zeroize::{Zeroize, overwrite};
 use core::fmt;
 
@@ -40,26 +42,33 @@ pub const TWEAK_LEN: usize = 16;
 /// §3.3.2's `C240`.
 const C240: u64 = 0x1bd1_1bda_a9fc_1a22;
 
-/// One width of Threefish: `W` words, `H = W / 2` MIXes a round.
-struct Params<const W: usize, const H: usize> {
+/// One width of Threefish: `H` MIXes a round.
+struct Params<const H: usize> {
     /// §3.3's `R_{d,j}`, Table 4: rows `d = 0..4`, then `d = 4..8`.
     rotations: [[[u32; H]; 4]; 2],
-    /// §3.3's `π`, Table 3.
-    permutation: [usize; W],
-    /// `N_r / 4`, even for every width: [`decrypt`] relies on it.
-    groups: usize,
+    /// Round `d mod 4`'s MIX inputs as slots of the state. Rounds apply
+    /// §3.3's `π` (Table 3) by renaming words instead of moving them; `π⁴`
+    /// is the identity, so every subkey meets the words in place.
+    pairs: [[[usize; 2]; H]; 4],
+    /// `N_r / 8`: eight rounds a pass, so every rotation is by a constant.
+    passes: usize,
 }
 
-const P256: Params<4, 2> = Params {
+const P256: Params<2> = Params {
     rotations: [
         [[14, 16], [52, 57], [23, 40], [5, 37]],
         [[25, 33], [46, 12], [58, 22], [32, 32]],
     ],
-    permutation: [0, 3, 2, 1],
-    groups: 18,
+    pairs: [
+        [[0, 1], [2, 3]],
+        [[0, 3], [2, 1]],
+        [[0, 1], [2, 3]],
+        [[0, 3], [2, 1]],
+    ],
+    passes: 9,
 };
 
-const P512: Params<8, 4> = Params {
+const P512: Params<4> = Params {
     rotations: [
         [
             [46, 36, 19, 37],
@@ -74,11 +83,16 @@ const P512: Params<8, 4> = Params {
             [8, 35, 56, 22],
         ],
     ],
-    permutation: [2, 1, 4, 7, 6, 5, 0, 3],
-    groups: 18,
+    pairs: [
+        [[0, 1], [2, 3], [4, 5], [6, 7]],
+        [[2, 1], [4, 7], [6, 5], [0, 3]],
+        [[4, 1], [6, 3], [0, 5], [2, 7]],
+        [[6, 1], [0, 7], [2, 5], [4, 3]],
+    ],
+    passes: 9,
 };
 
-const P1024: Params<16, 8> = Params {
+const P1024: Params<8> = Params {
     rotations: [
         [
             [24, 13, 8, 47, 8, 17, 22, 37],
@@ -93,148 +107,240 @@ const P1024: Params<16, 8> = Params {
             [9, 48, 35, 52, 23, 31, 37, 20],
         ],
     ],
-    permutation: [0, 9, 2, 13, 6, 11, 4, 15, 10, 7, 12, 3, 14, 5, 8, 1],
-    groups: 20,
+    pairs: [
+        [
+            [0, 1],
+            [2, 3],
+            [4, 5],
+            [6, 7],
+            [8, 9],
+            [10, 11],
+            [12, 13],
+            [14, 15],
+        ],
+        [
+            [0, 9],
+            [2, 13],
+            [6, 11],
+            [4, 15],
+            [10, 7],
+            [12, 3],
+            [14, 5],
+            [8, 1],
+        ],
+        [
+            [0, 7],
+            [2, 5],
+            [4, 3],
+            [6, 1],
+            [12, 15],
+            [14, 13],
+            [8, 11],
+            [10, 9],
+        ],
+        [
+            [0, 15],
+            [2, 11],
+            [6, 13],
+            [4, 9],
+            [14, 1],
+            [8, 5],
+            [10, 3],
+            [12, 7],
+        ],
+    ],
+    passes: 10,
 };
 
-/// §3.3.2's key schedule at subkey `s`. Instead of indexing `k` mod `N_w +
-/// 1` and `t` mod 3, both cycles rotate one place per subkey.
+/// §3.3.2's key words `k_0, …, k_{N_w}` (the last is the parity), repeated
+/// to `L` words: subkey `s` takes words `s..s + N_w`, with no reduction mod
+/// `N_w + 1`. `L = N_r / 4 + N_w` reaches the last subkey.
 #[derive(Clone)]
-struct Schedule<const W: usize> {
-    /// `k_s` to `k_{s + N_w - 1}`; `parity` is the cycle's last word.
-    key: [u64; W],
-    parity: u64,
-    /// `t_{s mod 3}`, then the next two.
-    tweak: [u64; 3],
-    s: u64,
-}
+struct Key<const W: usize, const L: usize>([u64; L]);
 
-impl<const W: usize> Schedule<W> {
+impl<const W: usize, const L: usize> Key<W, L> {
     fn new(key: &[u8]) -> Self {
-        let mut words = [0; W];
-        for (word, bytes) in words.iter_mut().zip(key.as_chunks::<8>().0) {
+        let mut k = [0; W];
+        for (word, bytes) in k.iter_mut().zip(key.as_chunks::<8>().0) {
             *word = u64::from_le_bytes(*bytes);
         }
-        Self {
-            parity: words.iter().fold(C240, |acc, k| acc ^ k),
-            key: words,
-            tweak: [0; 3],
-            s: 0,
+        let parity = k.iter().fold(C240, |acc, k| acc ^ k);
+        let mut words = [0; L];
+        let cycle = k.iter().chain([&parity]).cycle();
+        for (word, &k) in words.iter_mut().zip(cycle) {
+            *word = k;
         }
-    }
-
-    fn with_tweak(&self, tweak: &[u8; TWEAK_LEN]) -> Self {
-        let [t0, t1] = tweak.as_chunks::<8>().0 else {
-            return self.clone();
-        };
-        let (t0, t1) = (u64::from_le_bytes(*t0), u64::from_le_bytes(*t1));
-        let mut out = self.clone();
-        out.tweak = [t0, t1, t0 ^ t1];
-        out
-    }
-
-    const fn next(&mut self) {
-        self.key.rotate_left(1);
-        if let Some(last) = self.key.last_mut() {
-            core::mem::swap(last, &mut self.parity);
-        }
-        self.tweak.rotate_left(1);
-        self.s = self.s.wrapping_add(1);
-    }
-
-    const fn prev(&mut self) {
-        if let Some(last) = self.key.last_mut() {
-            core::mem::swap(last, &mut self.parity);
-        }
-        self.key.rotate_right(1);
-        self.tweak.rotate_right(1);
-        self.s = self.s.wrapping_sub(1);
-    }
-
-    /// `v + k_s`, word by word, with `op` as the addition.
-    fn inject(&self, v: &mut [u64; W], op: fn(u64, u64) -> u64) {
-        for (x, &k) in v.iter_mut().zip(&self.key) {
-            *x = op(*x, k);
-        }
-        let [t0, t1, _] = self.tweak;
-        if let [.., a, b, c] = v.as_mut_slice() {
-            *a = op(*a, t0);
-            *b = op(*b, t1);
-            *c = op(*c, self.s);
-        }
+        k.zeroize();
+        Self(words)
     }
 }
 
-impl<const W: usize> Drop for Schedule<W> {
+impl<const W: usize, const L: usize> Drop for Key<W, L> {
     fn drop(&mut self) {
-        self.key.zeroize();
-        overwrite(&mut self.parity, 0);
-        self.tweak.zeroize();
+        self.0.zeroize();
     }
 }
 
-/// §3.3: a subkey before every four rounds and after the last. Each word
-/// passes through [`ct::opaque`]: vectorised, LLVM emits AVX-512 gathers and
-/// variable rotates, which are not in Intel's DOIT list.
-fn encrypt<const W: usize, const H: usize>(
-    p: &Params<W, H>,
-    mut ks: Schedule<W>,
+/// `t_0, t_1, t_2` (§3.3.2).
+const fn tweak_words(tweak: &[u8; TWEAK_LEN]) -> [u64; 3] {
+    let [t0, t1] = tweak.as_chunks::<8>().0 else {
+        return [0; 3];
+    };
+    let (t0, t1) = (u64::from_le_bytes(*t0), u64::from_le_bytes(*t1));
+    [t0, t1, t0 ^ t1]
+}
+
+/// `t_{s mod 3}, …` to `t_{s + 1 mod 3}, …`. Destructured, as LLVM keeps
+/// `rotate_left`'s arrays in memory.
+const fn next([t0, t1, t2]: [u64; 3]) -> [u64; 3] {
+    [t1, t2, t0]
+}
+
+/// [`next`] undone.
+const fn prev([t0, t1, t2]: [u64; 3]) -> [u64; 3] {
+    [t2, t0, t1]
+}
+
+/// `v + k_s` with `op` as the addition. `tweak` starts at `t_{s mod 3}`.
+/// The opaque subkey words keep LLVM from chaining the tweak's additions
+/// onto the state's critical path.
+fn inject<const W: usize, const L: usize>(
     v: &mut [u64; W],
+    key: &Key<W, L>,
+    tweak: &[u64; 3],
+    s: usize,
+    op: impl Fn(u64, u64) -> u64,
 ) {
-    for rows in p.rotations.iter().cycle().take(p.groups) {
-        ks.inject(v, u64::wrapping_add);
-        ks.next();
-        for row in rows {
-            for ([x0, x1], &r) in v.as_chunks_mut::<2>().0.iter_mut().zip(row) {
-                *x0 = x0.wrapping_add(*x1);
-                *x1 = ct::opaque(x1.rotate_left(r)) ^ *x0;
-            }
-            let e = *v;
-            *v = core::array::from_fn(|i| {
-                p.permutation
-                    .get(i)
-                    .and_then(|&j| e.get(j))
-                    .map_or(0, |&x| ct::opaque(x))
-            });
-        }
+    let Some(k) = key.0.get(s..).and_then(<[u64]>::first_chunk::<W>) else {
+        return;
+    };
+    let mut k = *k;
+    let [t0, t1, _] = *tweak;
+    if let [.., a, b, c] = k.as_mut_slice() {
+        *a = ct::opaque(a.wrapping_add(t0));
+        *b = ct::opaque(b.wrapping_add(t1));
+        *c = ct::opaque(c.wrapping_add(u64::try_from(s).unwrap_or_default()));
     }
-    ks.inject(v, u64::wrapping_add);
-}
-
-/// [`encrypt`] run backwards.
-fn decrypt<const W: usize, const H: usize>(
-    p: &Params<W, H>,
-    mut ks: Schedule<W>,
-    v: &mut [u64; W],
-) {
-    for _ in 0..p.groups {
-        ks.next();
-    }
-    ks.inject(v, u64::wrapping_sub);
-    // `groups` is even, so the last group used the second half of the rows.
-    for rows in p.rotations.iter().rev().cycle().take(p.groups) {
-        for row in rows.iter().rev() {
-            let f = *v;
-            for (&j, &x) in p.permutation.iter().zip(&f) {
-                if let Some(y) = v.get_mut(j) {
-                    *y = ct::opaque(x);
-                }
-            }
-            for ([x0, x1], &r) in v.as_chunks_mut::<2>().0.iter_mut().zip(row) {
-                *x1 = ct::opaque((*x1 ^ *x0).rotate_right(r));
-                *x0 = x0.wrapping_sub(*x1);
-            }
-        }
-        ks.prev();
-        ks.inject(v, u64::wrapping_sub);
+    for (x, k) in v.iter_mut().zip(k) {
+        *x = op(*x, k);
     }
 }
 
-/// `cipher` on `block` as little-endian words.
+/// §3.3.1's MIX on slots `a` and `b` of `v`. Without the opaque sum, LLVM
+/// reassociates additions across MIXes and computes some twice.
+fn mix<const W: usize>(v: &mut [u64; W], [a, b]: [usize; 2], r: u32) {
+    let (Some(&x0), Some(&x1)) = (v.get(a), v.get(b)) else {
+        return;
+    };
+    let y0 = ct::opaque(x0.wrapping_add(x1));
+    let y1 = x1.rotate_left(r) ^ y0;
+    if let Some(x) = v.get_mut(a) {
+        *x = y0;
+    }
+    if let Some(x) = v.get_mut(b) {
+        *x = y1;
+    }
+}
+
+/// [`mix`] inverted.
+fn unmix<const W: usize>(v: &mut [u64; W], [a, b]: [usize; 2], r: u32) {
+    let (Some(&y0), Some(&y1)) = (v.get(a), v.get(b)) else {
+        return;
+    };
+    let x1 = (y1 ^ y0).rotate_right(r);
+    let x0 = y0.wrapping_sub(x1);
+    if let Some(x) = v.get_mut(a) {
+        *x = x0;
+    }
+    if let Some(x) = v.get_mut(b) {
+        *x = x1;
+    }
+}
+
+/// `$f` on every MIX of rounds `$d` with rotation rows `$half`, each with
+/// its slots and rotation. A macro, so both are constants even where LLVM
+/// would not inline a function.
+macro_rules! rounds {
+    ($p:expr, $half:expr, $v:expr, $f:ident, [$($d:literal),+]) => {
+        unroll!(d in [$($d),+] {
+            let rotations = $p.rotations.get($half).and_then(|r| r.get(d));
+            if let (Some(pairs), Some(rotations)) = ($p.pairs.get(d), rotations) {
+                unroll!(j in [0, 1, 2, 3, 4, 5, 6, 7] {
+                    if let (Some(&pair), Some(&r)) = (pairs.get(j), rotations.get(j)) {
+                        $f($v, pair, r);
+                    }
+                });
+            }
+        });
+    };
+}
+
+/// [`encrypt`] and [`decrypt`] under `$attr`.
+macro_rules! ciphers {
+    ($(#[$attr:meta])* $encrypt:ident, $decrypt:ident) => {
+        /// §3.3: a subkey before every four rounds and after the last.
+        $(#[$attr])*
+        fn $encrypt<const W: usize, const H: usize, const L: usize>(
+            p: &Params<H>,
+            key: &Key<W, L>,
+            tweak: &[u8; TWEAK_LEN],
+            v: &mut [u64; W],
+        ) {
+            let mut t = tweak_words(tweak);
+            let mut s = 0_usize;
+            for _ in 0..p.passes {
+                unroll!(half in [0, 1] {
+                    inject(v, key, &t, s, u64::wrapping_add);
+                    t = next(t);
+                    s = s.wrapping_add(1);
+                    rounds!(p, half, v, mix, [0, 1, 2, 3]);
+                });
+            }
+            inject(v, key, &t, s, u64::wrapping_add);
+            overwrite(&mut t, [0; 3]);
+        }
+
+        /// [`encrypt`] run backwards.
+        $(#[$attr])*
+        fn $decrypt<const W: usize, const H: usize, const L: usize>(
+            p: &Params<H>,
+            key: &Key<W, L>,
+            tweak: &[u8; TWEAK_LEN],
+            v: &mut [u64; W],
+        ) {
+            let mut t = tweak_words(tweak);
+            let mut s = L.wrapping_sub(W);
+            for _ in 0..s {
+                t = next(t);
+            }
+            inject(v, key, &t, s, u64::wrapping_sub);
+            for _ in 0..p.passes {
+                unroll!(half in [1, 0] {
+                    rounds!(p, half, v, unmix, [3, 2, 1, 0]);
+                    t = prev(t);
+                    s = s.wrapping_sub(1);
+                    inject(v, key, &t, s, u64::wrapping_sub);
+                });
+            }
+            overwrite(&mut t, [0; 3]);
+        }
+    };
+}
+
+ciphers!(encrypt, decrypt);
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+ciphers!(
+    #[target_feature(enable = "bmi2")]
+    encrypt_rorx,
+    decrypt_rorx
+);
+
+/// `cipher` on `block` as little-endian words. The opaque loads keep LLVM
+/// from gathering the words MIX pairs, a GDS-exposed VPGATHERDQ on AVX-512.
 fn on_words<const W: usize>(block: &mut [u8], cipher: impl FnOnce(&mut [u64; W])) {
     let mut v = [0; W];
     for (word, bytes) in v.iter_mut().zip(block.as_chunks::<8>().0) {
-        *word = u64::from_le_bytes(*bytes);
+        *word = ct::opaque(u64::from_le_bytes(*bytes));
     }
     cipher(&mut v);
     for (bytes, word) in block.as_chunks_mut::<8>().0.iter_mut().zip(&v) {
@@ -243,13 +349,24 @@ fn on_words<const W: usize>(block: &mut [u8], cipher: impl FnOnce(&mut [u64; W])
     v.zeroize();
 }
 
+const PORTABLE: ThreefishTier = ThreefishTier::SoftThreefish(SoftThreefish);
+
+/// `$rorx`: whether the BMI2 tier runs this width. At 256 and 512 bits,
+/// RORX measured flat or slower: the rounds are bound by latency and by
+/// spills, not by the copies it saves, and even detecting the tier
+/// perturbs their register allocation.
 macro_rules! threefish {
-    ($(#[$doc:meta])* $name:ident, $words:literal, $bytes:literal, $params:ident) => {
+    (
+        $(#[$doc:meta])* $name:ident, $words:literal, $bytes:literal, $params:ident, $cycle:literal,
+        $rorx:literal
+    ) => {
         $(#[$doc])*
         ///
         /// Wiped on drop (best effort).
         #[derive(Clone)]
-        pub struct $name(Schedule<$words>);
+        pub struct $name(Key<$words, $cycle>);
+
+        const _: () = assert!($cycle == 2 * $params.passes + $words);
 
         impl $name {
             /// The block length in bytes, which is also the key length.
@@ -258,21 +375,77 @@ macro_rules! threefish {
             /// A key from its [`Self::BLOCK_LEN`] bytes, little-endian words.
             #[must_use]
             pub fn new(key: &[u8; $bytes]) -> Self {
-                scrubbed::<{ stack::KEY }, _>(|| Self(Schedule::new(key)))
+                scrubbed::<{ stack::KEY }, _>(|| Self(Key::new(key)))
             }
 
             /// Encrypts `block` in place under `tweak`.
             pub fn encrypt_block(&self, tweak: &[u8; TWEAK_LEN], block: &mut [u8; $bytes]) {
-                scrubbed::<{ stack::SMALL_OP }, _>(|| {
-                    on_words(block, |v| encrypt(&$params, self.0.with_tweak(tweak), v));
-                });
+                let tier = if $rorx { ThreefishTier::get() } else { PORTABLE };
+                self.encrypt_with(tier, tweak, block);
             }
 
             /// Decrypts `block` in place under `tweak`.
             pub fn decrypt_block(&self, tweak: &[u8; TWEAK_LEN], block: &mut [u8; $bytes]) {
+                let tier = if $rorx { ThreefishTier::get() } else { PORTABLE };
+                self.decrypt_with(tier, tweak, block);
+            }
+
+            fn encrypt_with(
+                &self,
+                tier: ThreefishTier,
+                tweak: &[u8; TWEAK_LEN],
+                block: &mut [u8; $bytes],
+            ) {
+                let key = &self.0;
                 scrubbed::<{ stack::SMALL_OP }, _>(|| {
-                    on_words(block, |v| decrypt(&$params, self.0.with_tweak(tweak), v));
+                    on_words(block, |v| match tier {
+                        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                        ThreefishTier::ThreefishBmi2(t) if $rorx => {
+                            Self::encrypt_bmi2(t, key, tweak, v);
+                        }
+                        _ => encrypt(&$params, key, tweak, v),
+                    });
                 });
+            }
+
+            fn decrypt_with(
+                &self,
+                tier: ThreefishTier,
+                tweak: &[u8; TWEAK_LEN],
+                block: &mut [u8; $bytes],
+            ) {
+                let key = &self.0;
+                scrubbed::<{ stack::SMALL_OP }, _>(|| {
+                    on_words(block, |v| match tier {
+                        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                        ThreefishTier::ThreefishBmi2(t) if $rorx => {
+                            Self::decrypt_bmi2(t, key, tweak, v);
+                        }
+                        _ => decrypt(&$params, key, tweak, v),
+                    });
+                });
+            }
+
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            crate::platform::cpu::kernel! { ThreefishBmi2 =>
+                fn encrypt_bmi2(
+                    key: &Key<$words, $cycle>,
+                    tweak: &[u8; TWEAK_LEN],
+                    v: &mut [u64; $words],
+                ) {
+                    encrypt_rorx(&$params, key, tweak, v);
+                }
+            }
+
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            crate::platform::cpu::kernel! { ThreefishBmi2 =>
+                fn decrypt_bmi2(
+                    key: &Key<$words, $cycle>,
+                    tweak: &[u8; TWEAK_LEN],
+                    v: &mut [u64; $words],
+                ) {
+                    decrypt_rorx(&$params, key, tweak, v);
+                }
             }
         }
 
@@ -289,21 +462,27 @@ threefish!(
     Threefish256,
     4,
     32,
-    P256
+    P256,
+    22,
+    false
 );
 threefish!(
     /// A Threefish-512 key: 64-byte blocks, 72 rounds.
     Threefish512,
     8,
     64,
-    P512
+    P512,
+    26,
+    false
 );
 threefish!(
     /// A Threefish-1024 key: 128-byte blocks, 80 rounds.
     Threefish1024,
     16,
     128,
-    P1024
+    P1024,
+    36,
+    true
 );
 
 #[cfg(test)]
