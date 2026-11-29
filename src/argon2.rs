@@ -583,6 +583,10 @@ fn compress_with(tier: Blake2Tier, x: &Block, y: &Block, out: &mut Block, xor: b
     match tier {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Blake2Tier::Blake2Avx2(tier) => x86::compress(tier, x, y, out, xor),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Blake2Tier::Blake2Ssse3(tier) => x86::compress_ssse3(tier, x, y, out, xor),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Blake2Tier::Blake2Sse2(tier) => x86::compress_sse2(tier, x, y, out, xor),
         Blake2Tier::SoftBlake2(_) => {
             let block = compress(x, y);
             if xor {

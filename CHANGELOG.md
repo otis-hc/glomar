@@ -21,6 +21,14 @@ compatible.
   2 KiB and up; shorter input runs the AVX2 tier. On a Sapphire Rapids
   Xeon, 8 KiB takes 25% fewer cycles than AVX2 and 16 KiB 30% fewer; a
   ChaCha20-Poly1305 seal of 16 KiB 12% fewer.
+- BLAKE2b, BLAKE2s and Argon2 have SSSE3 and SSE2 tiers in 128-bit
+  registers, a `BLAKE2b` (and Argon2 `P`) state row in two of them. On
+  32-bit x86 (i686, on an i7-8750H) SSE2 hashes 16 KiB with BLAKE2b in
+  64% fewer cycles than the portable code and with BLAKE2s in 26% fewer,
+  and Argon2id fills a block in 73% fewer; SSSE3 in 69%, 37% and 74%
+  fewer. On x86-64 without AVX2, SSSE3 takes 8%, 24% and 15% fewer; SSE2
+  is level with the portable code for BLAKE2b and takes 15% and 11% fewer
+  for BLAKE2s and Argon2id.
 
 ### Changed
 

@@ -41,6 +41,7 @@ moves! {
     "sse2":
         load load128: [u8; 16] => __m128i;
         load load_u32x4: [u32; 4] => __m128i;
+        load load_u64x2: [u64; 2] => __m128i;
     "sse2":
         store store128: __m128i => [u8; 16];
         store store_u32x4: __m128i => [u32; 4];

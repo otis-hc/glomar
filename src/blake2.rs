@@ -28,6 +28,8 @@
 pub(crate) mod engine;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) mod x86;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) mod xmm;
 
 use crate::error::Unspecified;
 use crate::platform::ct::{self, Choice};

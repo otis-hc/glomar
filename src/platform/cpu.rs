@@ -424,6 +424,12 @@ families!($
         /// row per 256-bit register; a `BLAKE2s` state a row per 128-bit
         /// one.
         Blake2Avx2: x86 ["avx2"] "AVX2" Extension;
+        /// A `BLAKE2b` state, or a row or column of an Argon2 block, a row
+        /// per two 128-bit registers; a `BLAKE2s` state a row per one.
+        /// PSHUFB for the byte rotations.
+        Blake2Ssse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// As SSSE3, rotating by word shuffles and shifts.
+        Blake2Sse2: x86 ["sse2"] "SSE2" Extension;
         // Portable rounds.
         _ => SoftBlake2 "portable";
     }

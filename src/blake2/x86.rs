@@ -1,38 +1,28 @@
-//! `BLAKE2b` and `BLAKE2s` compression (RFC 7693 §3.2) a state row per
+//! `BLAKE2b` compression (RFC 7693 §3.2) a state row per 256-bit
 //! register, as Neves's SIMD BLAKE2: the four `G` of a column step run in
 //! the lanes of one register, and rows 1 to 3 rotate into place for the
 //! diagonal step and back. The message permutation `SIGMA` is fixed at
-//! compile time: `BLAKE2s` inserts each word from memory, and `BLAKE2b`
-//! holds its block as eight word pairs, each in both 128-bit halves, so
-//! that any two words take one unpack, blend or align.
+//! compile time, and the block is held as eight word pairs, each in both
+//! 128-bit halves, so that any two words take one unpack, blend or align.
+//! `BLAKE2s`, and `BLAKE2b` without AVX2, are in `xmm`.
 //!
 //! AVX2 has no vector rotate: the byte-multiple ones are shuffles, the rest
-//! a shift each way. The 64-bit ones are shared with Argon2's `G`.
+//! a shift each way. They are shared with Argon2's `G`.
 
 use super::engine::SIGMA;
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
-    __m128i, __m256i, _mm_add_epi32, _mm_or_si128, _mm_set_epi32, _mm_setr_epi8, _mm_shuffle_epi8,
-    _mm_shuffle_epi32, _mm_slli_epi32, _mm_srli_epi32, _mm_xor_si128, _mm256_add_epi64,
-    _mm256_alignr_epi8, _mm256_blend_epi32, _mm256_broadcastsi128_si256, _mm256_permute4x64_epi64,
-    _mm256_set_epi64x, _mm256_setr_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8,
-    _mm256_shuffle_epi32, _mm256_srli_epi64, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
-    _mm256_xor_si256,
+    __m256i, _mm256_add_epi64, _mm256_alignr_epi8, _mm256_blend_epi32, _mm256_broadcastsi128_si256,
+    _mm256_permute4x64_epi64, _mm256_set_epi64x, _mm256_setr_epi8, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_srli_epi64, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi64, _mm256_xor_si256,
 };
-use crate::platform::simd::{
-    load_u32x4, load_u64x4, load128, opaque128, opaque256, store_u32x4, store_u64x4,
-};
-use crate::sha2::{SHA256_IV, SHA512_IV};
+use crate::platform::simd::{load_u64x4, load128, opaque256, store_u64x4};
+use crate::sha2::SHA512_IV;
 
 cpu::kernel! { Blake2Avx2 =>
     pub(super) fn blake2b(h: &mut [u64; 8], block: &[u8; 128], t: [u64; 2], f: u64) {
         compress_b(h, block, t, f);
-    }
-}
-
-cpu::kernel! { Blake2Avx2 =>
-    pub(super) fn blake2s(h: &mut [u32; 8], block: &[u8; 64], t: [u32; 2], f: u32) {
-        compress_s(h, block, t, f);
     }
 }
 
@@ -49,19 +39,7 @@ macro_rules! sigma {
     };
 }
 
-/// The message words of `sigma!($r, $i)` of `$block`, through `$word` and
-/// `$set`.
-macro_rules! message {
-    ($block:expr, $word:ident, $set:ident, $r:ident, $i:literal) => {{
-        let [w0, w2, w4, w6] = sigma!($r, $i);
-        $set(
-            $word($block, w6),
-            $word($block, w4),
-            $word($block, w2),
-            $word($block, w0),
-        )
-    }};
-}
+pub(super) use sigma;
 
 /// `BLAKE2b` words `$a` and `$b` in each 128-bit half, from `$pairs`, which
 /// holds words `2k` and `2k + 1` in register `k`.
@@ -185,89 +163,4 @@ pub(crate) fn rotr16(x: __m256i) -> __m256i {
 #[target_feature(enable = "avx2")]
 pub(crate) fn rotr63(x: __m256i) -> __m256i {
     _mm256_xor_si256(_mm256_add_epi64(x, x), _mm256_srli_epi64::<63>(x))
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::many_single_char_names, reason = "RFC 7693's names")]
-fn compress_s(h: &mut [u32; 8], block: &[u8; 64], [t0, t1]: [u32; 2], f: u32) {
-    let ([low, high], []) = h.as_chunks::<4>() else {
-        return;
-    };
-    let ([iv_low, iv_high], []) = SHA256_IV.as_chunks::<4>() else {
-        return;
-    };
-    let counter = _mm_set_epi32(0, f.cast_signed(), t1.cast_signed(), t0.cast_signed());
-    let mut v = [
-        load_u32x4(low),
-        load_u32x4(high),
-        load_u32x4(iv_low),
-        _mm_xor_si128(load_u32x4(iv_high), counter),
-    ];
-    round_s::<0>(&mut v, block);
-    round_s::<1>(&mut v, block);
-    round_s::<2>(&mut v, block);
-    round_s::<3>(&mut v, block);
-    round_s::<4>(&mut v, block);
-    round_s::<5>(&mut v, block);
-    round_s::<6>(&mut v, block);
-    round_s::<7>(&mut v, block);
-    round_s::<8>(&mut v, block);
-    round_s::<9>(&mut v, block);
-    let [a, b, c, d] = v;
-    let low = _mm_xor_si128(load_u32x4(low), _mm_xor_si128(a, c));
-    let high = _mm_xor_si128(load_u32x4(high), _mm_xor_si128(b, d));
-    if let ([low_out, high_out], []) = h.as_chunks_mut::<4>() {
-        *low_out = store_u32x4(low);
-        *high_out = store_u32x4(high);
-    }
-}
-
-/// Message word `i` of a `BLAKE2s` block.
-#[target_feature(enable = "avx2")]
-fn word_s(block: &[u8; 64], i: u8) -> i32 {
-    block
-        .as_chunks::<4>()
-        .0
-        .get(usize::from(i))
-        .map_or(0, |w| i32::from_le_bytes(*w))
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::many_single_char_names, reason = "RFC 7693's names")]
-fn round_s<const R: usize>([a, b, c, d]: &mut [__m128i; 4], block: &[u8; 64]) {
-    let (x, y) = (
-        message!(block, word_s, _mm_set_epi32, R, 0),
-        message!(block, word_s, _mm_set_epi32, R, 1),
-    );
-    g_s(a, b, c, d, x, y);
-    *b = _mm_shuffle_epi32::<0b00_11_10_01>(*b);
-    *c = _mm_shuffle_epi32::<0b01_00_11_10>(*c);
-    *d = _mm_shuffle_epi32::<0b10_01_00_11>(*d);
-    let (x, y) = (
-        message!(block, word_s, _mm_set_epi32, R, 8),
-        message!(block, word_s, _mm_set_epi32, R, 9),
-    );
-    g_s(a, b, c, d, x, y);
-    *b = _mm_shuffle_epi32::<0b10_01_00_11>(*b);
-    *c = _mm_shuffle_epi32::<0b01_00_11_10>(*c);
-    *d = _mm_shuffle_epi32::<0b00_11_10_01>(*d);
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::many_single_char_names, reason = "RFC 7693's names")]
-fn g_s(a: &mut __m128i, b: &mut __m128i, c: &mut __m128i, d: &mut __m128i, x: __m128i, y: __m128i) {
-    let rotr16 = opaque128(_mm_setr_epi8(
-        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
-    ));
-    let rotr8 = _mm_setr_epi8(1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12);
-    *a = _mm_add_epi32(_mm_add_epi32(*a, x), *b);
-    *d = _mm_shuffle_epi8(_mm_xor_si128(*d, *a), rotr16);
-    *c = _mm_add_epi32(*c, *d);
-    let bc = _mm_xor_si128(*b, *c);
-    *b = _mm_or_si128(_mm_srli_epi32::<12>(bc), _mm_slli_epi32::<20>(bc));
-    *a = _mm_add_epi32(_mm_add_epi32(*a, y), *b);
-    *d = _mm_shuffle_epi8(_mm_xor_si128(*d, *a), rotr8);
-    *c = _mm_add_epi32(*c, *d);
-    let bc = _mm_xor_si128(*b, *c);
-    *b = _mm_or_si128(_mm_srli_epi32::<7>(bc), _mm_slli_epi32::<25>(bc));
 }

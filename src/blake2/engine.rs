@@ -258,6 +258,10 @@ pub(super) fn compress_b(
     match tier {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         Blake2Tier::Blake2Avx2(tier) => super::x86::blake2b(tier, h, block, t, f),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Blake2Tier::Blake2Ssse3(tier) => super::xmm::blake2b_ssse3(tier, h, block, t, f),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Blake2Tier::Blake2Sse2(tier) => super::xmm::blake2b_sse2(tier, h, block, t, f),
         Blake2Tier::SoftBlake2(_) => Blake2b::portable(h, block, t, f),
     }
 }
@@ -271,7 +275,11 @@ pub(super) fn compress_s(
 ) {
     match tier {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        Blake2Tier::Blake2Avx2(tier) => super::x86::blake2s(tier, h, block, t, f),
+        Blake2Tier::Blake2Avx2(tier) => super::xmm::blake2s_avx2(tier, h, block, t, f),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Blake2Tier::Blake2Ssse3(tier) => super::xmm::blake2s_ssse3(tier, h, block, t, f),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Blake2Tier::Blake2Sse2(tier) => super::xmm::blake2s_sse2(tier, h, block, t, f),
         Blake2Tier::SoftBlake2(_) => Blake2s::portable(h, block, t, f),
     }
 }
