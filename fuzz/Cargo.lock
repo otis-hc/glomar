@@ -220,9 +220,12 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "bzip2-turbo-rs"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae130bec94733820e7012793c98e029fbe606373c564704518a984f093b9c4f3"
+checksum = "42c3371d01b5928370f08741477915e6b171ad91956abd74eb01efd814ecff38"
+dependencies = [
+ "crc-turbo-rs",
+]
 
 [[package]]
 name = "camellia"
@@ -369,6 +372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc-turbo-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d79bb598fdeb9b48ec153baae4eaaa58933e26be4673b807cfd82558d3ff91b"
+dependencies = [
+ "cpu-dispatch",
+]
+
+[[package]]
 name = "crypto-bigint"
 version = "0.7.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -462,9 +474,12 @@ dependencies = [
 
 [[package]]
 name = "deflate-turbo"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a65fb2a452584e481925ddcb2248aff7d0020da878c1274d8bc6e32d89f07a4e"
+checksum = "f39875cc65bdccf6bed6d55ef481bb8c710b6860f0afd0b4fd39213de2207ee5"
+dependencies = [
+ "crc-turbo-rs",
+]
 
 [[package]]
 name = "der"
@@ -627,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "glomar"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cpu-dispatch",
  "getrandom 0.4.3",
@@ -689,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-pgp"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "bytes",
  "bzip2-turbo-rs",
@@ -701,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-ssh"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "bytes",
  "futures-core",
