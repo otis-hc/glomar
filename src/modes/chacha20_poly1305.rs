@@ -138,8 +138,7 @@ impl Drop for Keystream {
 /// The tag over the end of §2.8's input, after `ciphertext || pad16`:
 /// `le64(len(aad)) || le64(len(ciphertext))`.
 fn finish(mut mac: Poly1305, aad_len: usize, ciphertext_len: usize) -> Block {
-    let le64 = |len: usize| u64::try_from(len).unwrap_or(u64::MAX).to_le_bytes();
-    mac.update(&le64(aad_len));
-    mac.update(&le64(ciphertext_len));
+    let le64 = |len: usize| u128::from(u64::try_from(len).unwrap_or(u64::MAX));
+    mac.update_block(le64(aad_len) | le64(ciphertext_len) << 64);
     mac.finish()
 }

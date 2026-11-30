@@ -17,7 +17,8 @@ pub(crate) fn zero(bytes: &mut [u8]) {
 /// one volatile store of the whole value (vector stores for arrays), on
 /// every target. An ordinary store plus the asm barrier would free LLVM to
 /// reschedule the SIMD kernels around it, onto instructions asm-audit has
-/// not checked.
+/// not checked. LLVM lowers the store of a large array (240 bytes, not 128)
+/// to a call to `memcpy`: in a hot path, wipe it an element at a time.
 pub(crate) fn overwrite<T: Copy>(target: &mut T, value: T) {
     #[allow(
         unsafe_code,

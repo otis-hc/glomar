@@ -228,10 +228,36 @@ impl Hash<'_> {
         let (blocks, rest) = data.as_chunks::<BLOCK_LEN>();
         self.update(blocks);
         if !rest.is_empty() {
-            let mut last = [0; BLOCK_LEN];
-            last.iter_mut().zip(rest).for_each(|(d, s)| *d = *s);
-            self.update(&[last]);
+            self.update_le(crate::block::padded_le(rest));
         }
+    }
+
+    /// Absorbs the block `block.to_le_bytes()`, which stays in registers.
+    pub(crate) fn update_le(&mut self, block: u128) {
+        let key = self.key;
+        let [h, ..] = key.powers;
+        let x = match key.order {
+            Order::Polyval => block,
+            Order::Ghash => block.swap_bytes(),
+        };
+        let acc = self.acc ^ x;
+        self.acc = match key.tier {
+            Tier::Soft(_) => soft::dot(acc, h),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Tier::Clmul(t) => x86::dot128(t, acc, h),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Tier::Vpclmul256(t) => {
+                let t: cpu::Clmul = t.narrow();
+                x86::dot128(t, acc, h)
+            }
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Tier::Vpclmul512(t) => {
+                let t: cpu::Clmul = t.narrow();
+                x86::dot128(t, acc, h)
+            }
+            #[cfg(target_arch = "aarch64")]
+            Tier::Pmull(t) => aarch64::update(t, h, self.acc, &[block.to_le_bytes()], key.order),
+        };
     }
 
     /// The hash so far, in the input's byte order.

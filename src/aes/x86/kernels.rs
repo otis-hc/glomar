@@ -398,7 +398,9 @@ macro_rules! kernels {
                 let middle = keys.get(1..rounds).unwrap_or_default();
                 let last = keys.get(rounds).copied().unwrap_or(first);
                 let Some((paired, unpaired)) = middle.split_first_chunk::<8>() else {
-                    overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
+                    for key in &mut keys {
+                        overwrite(key, $zero());
+                    }
                     return None;
                 };
                 let reverse = $bc(reverse_mask());
@@ -452,7 +454,11 @@ macro_rules! kernels {
                         acc = absorb(group.as_chunks().0, hash_keys, reverse, acc);
                     }
                 }
-                overwrite(&mut keys, [$zero(); MAX_ROUNDS + 1]);
+                // A register at a time: as one volatile store, an array this
+                // size compiles to a call to `memcpy`.
+                for key in &mut keys {
+                    overwrite(key, $zero());
+                }
                 Some(acc)
             }
 

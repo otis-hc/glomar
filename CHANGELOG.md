@@ -82,6 +82,18 @@ compatible.
   45 of them, and builds its lanes without going through the stack: 512
   bytes to 1 KiB take 6–9% fewer cycles on Sapphire Rapids. The AVX2 and
   SSE2 kernels' frames are 480 and 112 bytes smaller.
+- AES-GCM builds `J0` and its counters in registers, and GHASH,
+  Poly1305 and AES-CTR read a partial last block with overlapping loads,
+  instead of loading whole a block they had just stored a byte at a time,
+  which stalled each load on a failed store forward. AES-CTR encrypts a
+  tail of one block or less without its 512-byte batch buffer, and the
+  AES-NI GCM kernel wipes its round keys a register at a time, not as
+  one array store that compiled to a call to `memcpy`. ChaCha20-Poly1305
+  absorbs its lengths block from registers. On an i7-8750H with 13 bytes
+  of AAD, an AES-128-GCM seal of 0, 50 and 1030 bytes takes 11%, 17% and
+  10% fewer cycles and an open 26%, 29% and 19% fewer (AES-256-GCM 11%,
+  16%, 10% and 25%, 27%, 16%); a ChaCha20-Poly1305 seal 3%, 4% and 2%
+  fewer and an open 16%, 16% and 7%. 8 KiB is unchanged.
 
 ### Security
 

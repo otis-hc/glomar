@@ -297,6 +297,16 @@ impl Poly1305 {
 
     /// `data`, then zeros up to a block boundary (RFC 8439 §2.8's `pad16`).
     pub(crate) fn update_padded(&mut self, data: &[u8]) {
+        if self.buffered == 0 {
+            // The tail read into registers: through the buffer, stored a byte
+            // at a time, it stalls the loads of it.
+            let (blocks, tail) = data.as_chunks::<16>();
+            self.update(blocks.as_flattened());
+            if !tail.is_empty() {
+                self.absorb(&crate::block::padded_le(tail).to_le_bytes(), 1);
+            }
+            return;
+        }
         self.update(data);
         if self.buffered != 0 {
             self.buffer
@@ -327,6 +337,15 @@ impl Poly1305 {
         let low = h.first_chunk::<16>().map_or(0, |h| u128::from_le_bytes(*h));
         overwrite(&mut h, [0; 17]);
         low.wrapping_add(self.s).to_le_bytes()
+    }
+
+    /// [`Self::update`] with the block `block.to_le_bytes()`.
+    pub(crate) fn update_block(&mut self, block: u128) {
+        if self.buffered == 0 {
+            self.absorb(&block.to_le_bytes(), 1);
+        } else {
+            self.update(&block.to_le_bytes());
+        }
     }
 
     fn absorb_buffer(&mut self) {

@@ -38,7 +38,8 @@ fn tiers_match_rustcrypto() {
 /// Every tier's `ctr` (each counter kind, from values that carry or wrap),
 /// `xex` both ways, and `gctr_ghash` both ways under every GHASH tier, agree
 /// with the portable loops, on lengths that reach the kernels' groups,
-/// single registers and the portable tail.
+/// single registers and the portable tail. The portable `ctr` takes its
+/// first block alone, through its single-block path.
 #[test]
 fn fused_kernels_match_portable() {
     use crate::block::{Counter, Direction, portable_ctr, portable_gctr_ghash, portable_xex};
@@ -61,7 +62,9 @@ fn fused_kernels_match_portable() {
                 let (mut ours, mut theirs) = (data.clone(), data.clone());
                 let (mut c1, mut c2) = (start, start);
                 aes.ctr(&mut c1, kind, &mut ours);
-                portable_ctr(&aes, &mut c2, kind, &mut theirs);
+                let (first, rest) = theirs.split_at_mut(data.len().min(16));
+                portable_ctr(&aes, &mut c2, kind, first);
+                portable_ctr(&aes, &mut c2, kind, rest);
                 assert_eq!((ours, c1), (theirs, c2), "ctr AES-{}", key_len * 8);
             }
 

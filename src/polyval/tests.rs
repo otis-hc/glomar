@@ -18,8 +18,9 @@ fn rfc8452_example() {
     }
 }
 
-/// Every tier agrees with the software one, fed in two random pieces, under
-/// a random length hint (which may undercount).
+/// Every tier agrees with the software one, fed in two random pieces and a
+/// zero-padded tail of each length, under a random length hint (which may
+/// undercount).
 #[test]
 fn tiers_agree() {
     for order in [Order::Polyval, Order::Ghash] {
@@ -27,16 +28,25 @@ fn tiers_agree() {
         let len = rand::random_range(0..120);
         let blocks: Vec<Block> = (0..len).map(|_| rand::random()).collect();
         let cut = rand::random_range(0..=len);
-        let mut expected = 0;
+        let mut acc = 0;
         for block in &blocks {
-            expected = soft::dot(expected ^ element(block, order), h);
+            acc = soft::dot(acc ^ element(block, order), h);
         }
-        for tier in ClmulTier::available() {
-            let key = HashKey::new(h, order, tier, rand::random_range(0..160));
-            let mut hash = key.start();
-            hash.update(&blocks[..cut]);
-            hash.update(&blocks[cut..]);
-            assert_eq!(hash.acc, expected);
+        for n in 0..BLOCK_LEN {
+            let mut last: Block = rand::random();
+            last[n..].fill(0);
+            let expected = match n {
+                0 => acc,
+                _ => soft::dot(acc ^ element(&last, order), h),
+            };
+            for tier in ClmulTier::available() {
+                let key = HashKey::new(h, order, tier, rand::random_range(0..160));
+                let mut hash = key.start();
+                hash.update(&blocks[..cut]);
+                hash.update(&blocks[cut..]);
+                hash.update_padded(&last[..n]);
+                assert_eq!(hash.acc, expected, "tail of {n}");
+            }
         }
     }
 }

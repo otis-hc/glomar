@@ -36,6 +36,12 @@ cpu::kernel! { Clmul =>
     }
 }
 
+cpu::kernel! { Clmul =>
+    pub(super) fn dot128(a: u128, b: u128) -> u128 {
+        from_vector(dot(to_vector(a), to_vector(b)))
+    }
+}
+
 cpu::kernel! { Vpclmul256 =>
     pub(super) fn update256(powers: &[u128; 16], acc: u128, blocks: &[Block], order: Order) -> u128 {
         update_vpclmul256(powers, acc, blocks, order)

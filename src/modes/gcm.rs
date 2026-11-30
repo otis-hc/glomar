@@ -4,7 +4,7 @@
 
 use super::{Aead, bits, split_blocks, tag_matches};
 use crate::aead::NONCE_LEN;
-use crate::block::{BLOCK_LEN, Block, BlockCipher, Counter, Direction};
+use crate::block::{BLOCK_LEN, Block, BlockCipher, Direction};
 use crate::platform::ct::{self, Choice};
 use crate::platform::zeroize::overwrite;
 use crate::polyval::HashKey;
@@ -71,16 +71,16 @@ impl<C: BlockCipher> Key<C> {
         extra: &mut [u8],
         direction: Direction,
     ) -> Block {
-        // §7.1 step 2 for a 96-bit IV: `J0 = IV || 0^31 || 1`.
-        let mut j0 = [0; BLOCK_LEN];
-        j0[..NONCE_LEN].copy_from_slice(iv);
-        j0[15] = 1;
-        // First, so that its AES latency hides under the payload's.
-        let mask = u128::from_ne_bytes(self.cipher.encrypt_block(j0));
+        // §7.1 step 2 for a 96-bit IV: `J0 = IV || 0^31 || 1`, and `inc32`
+        // counters from it, built in registers: a block stored a piece at a
+        // time stalls the load of it.
+        let iv = u128::from(u64::from_le_bytes(*iv.first_chunk().unwrap_or(&[0; 8])))
+            | u128::from(u32::from_le_bytes(*iv.last_chunk().unwrap_or(&[0; 4]))) << 64;
+        let block = |n: u32| (iv | u128::from(n.swap_bytes()) << 96).to_le_bytes();
+        let mask = u128::from_ne_bytes(self.cipher.encrypt_block(block(1)));
         let mut ghash = self.ghash.start();
         ghash.update_padded(aad);
-        let mut counter = j0;
-        Counter::Be32.advance(&mut counter, 1);
+        let mut counter = block(2);
         let len = in_out.len().saturating_add(extra.len());
         split_blocks::<BLOCK_LEN>(in_out, extra, |piece| {
             self.cipher

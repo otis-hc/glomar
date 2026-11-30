@@ -146,6 +146,16 @@ pub(crate) fn portable_ctr<C: BlockCipher>(
     if data.is_empty() {
         return;
     }
+    // A block in registers: through the batch, a tail pays for zeroing and
+    // wiping all of it.
+    if data.len() <= BLOCK_LEN {
+        let mut keystream = cipher.encrypt_block(*counter);
+        kind.advance(counter, 1);
+        let output = padded_le(data) ^ u128::from_le_bytes(keystream);
+        crate::platform::array::copy(data, &output.to_le_bytes());
+        overwrite(&mut keystream, [0; BLOCK_LEN]);
+        return;
+    }
     let mut keystream = [[0; BLOCK_LEN]; BATCH];
     // In a local: through `counter`, LLVM reloads it after each store, and the
     // load waits on a failed store forward.
@@ -207,6 +217,27 @@ pub(crate) fn portable_gctr_ghash<C: BlockCipher>(
     cipher.ctr(counter, Counter::Be32, data);
     if direction == Direction::Encrypt {
         ghash.update_padded(data);
+    }
+}
+
+/// `bytes`, at most 16, zero-padded to a block and read little-endian, by
+/// overlapping loads: a block copied together byte by byte stalls the load
+/// that reads it whole.
+pub(crate) fn padded_le(bytes: &[u8]) -> u128 {
+    let at = |k: usize| u32::try_from(bytes.len().wrapping_sub(k).wrapping_mul(8)).unwrap_or(128);
+    if let (Some(lo), Some(hi)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
+        let hi = u128::from(u64::from_le_bytes(*hi)).checked_shl(at(8));
+        u128::from(u64::from_le_bytes(*lo)) | hi.unwrap_or(0)
+    } else if let (Some(lo), Some(hi)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        let hi = u128::from(u32::from_le_bytes(*hi)).checked_shl(at(4));
+        u128::from(u32::from_le_bytes(*lo)) | hi.unwrap_or(0)
+    } else {
+        match *bytes {
+            [a] => u128::from(a),
+            [a, b] => u128::from(u16::from_le_bytes([a, b])),
+            [a, b, c] => u128::from(u16::from_le_bytes([a, b])) | u128::from(c) << 16,
+            _ => 0,
+        }
     }
 }
 
