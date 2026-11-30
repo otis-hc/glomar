@@ -45,6 +45,20 @@ compatible.
 
 ### Changed
 
+- P-256, P-384 and P-521 invert field elements with s2n-bignum's proven
+  `bignum_montinv_p256`, `bignum_montinv_p384` and `bignum_inv_p521`, and
+  `[k]G`'s comb adds and doubles with its `p256_montjadd`/`montjdouble`,
+  `p384_montjadd`/`montjdouble` and `p521_jadd`/`jdouble` (the `_alt`
+  forms on `AArch64`, which has no proven P-521 addition, so P-521's comb
+  stays on fiat-crypto there). Each comb entry is the blinded
+  `(λ^2 x, λ^3 y)` as before, now with `Z = λ` on the curve itself; the
+  last columns keep the complete formulas. A proven frame under 2 KiB is
+  no longer stack-probed before each call: it lies within a page of the
+  caller's own. On an i7-8750H, key generation takes 46%, 48% and 25%
+  fewer cycles, signing 34%, 37% and 14% and ECDH 15%, 13% and 9%;
+  verification is unchanged. `tools/s2n-asm.py` now also reads proofs
+  that name a variable with a digit (`p1`) or put the code's definition
+  on one line.
 - Threefish runs eight rounds a pass, unrolled: each round's MIXes name
   their words, so `π` moves nothing and every rotation is by a constant.
   The key keeps its subkey cycle repeated, so a subkey is a slice, not a

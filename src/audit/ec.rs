@@ -119,7 +119,8 @@ pub(super) fn op_x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Key derivation and hedged signing; the message is public, the noise
-/// secret.
+/// secret. Then Tor's blinding by a public parameter, the blinded key's
+/// export and deterministic signing.
 #[inline(never)]
 pub(super) fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
     let dit = dit::enable();
@@ -127,10 +128,14 @@ pub(super) fn op_ed25519(seed: &[u8; 32], msg: &[u8; 32]) -> [u8; 32] {
     let public_key = secret.public_key(&dit);
     let noise = seed.map(|b| b.rotate_left(3));
     let [r, s] = halves(&secret.sign_hedged(&public_key, msg, &noise, &dit));
+    let blinded = secret.blind(msg, &dit);
+    let [r2, s2] = halves(&blinded.sign(&public_key, msg, &dit));
     let mut out = public_key;
+    fold(&mut out, &blinded.to_bytes());
     out.iter_mut()
         .zip(r.iter().zip(&s))
-        .for_each(|(o, (r, s))| *o ^= r ^ s);
+        .zip(r2.iter().zip(&s2))
+        .for_each(|((o, (r, s)), (r2, s2))| *o ^= r ^ s ^ r2 ^ s2);
     // Verification's variable-time double-base multiplication, on public
     // operands, so asm-audit sees its code.
     let scalar = Scalar::from_bytes_mod_order(msg);

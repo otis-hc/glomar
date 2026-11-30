@@ -1,0 +1,2 @@
+// P256_MONTJDOUBLE_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer.
+([96, 96], 240)

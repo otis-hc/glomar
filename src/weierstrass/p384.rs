@@ -1,12 +1,19 @@
 //! NIST P-384 (SP 800-186 §3.2.1.4), also SEC 2's secp384r1.
 
-use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, s2n};
+use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, JacobianOps, s2n};
 use crate::field::{hex, montgomery, sqrt_exponent, square_mul};
 use crate::platform::cpu::CurveTier;
 
+fn invert(x: &Fe) -> Fe {
+    CurveTier::get().s2n().map_or_else(
+        || fiat_invert(x),
+        |tier| s2n::invert(x, |words| tier.p384_montinv(words)),
+    )
+}
+
 /// `x^(p - 2)`, `p - 2 = 2^384 - 2^128 - 2^96 + 2^32 - 3`; `xN` is
 /// `x^(2^N - 1)`.
-fn invert(x: &Fe) -> Fe {
+fn fiat_invert(x: &Fe) -> Fe {
     let x2 = square_mul(x, 1, x);
     let x3 = square_mul(&x2, 1, x);
     let x6 = square_mul(&x3, 3, &x3);
@@ -77,6 +84,15 @@ impl Curve for P384 {
     const N_BITS: u32 = 384;
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
     const SQRT_EXP: &'static [u64] = &sqrt_exponent(&Fe::MODULUS);
+
+    fn asm_ops() -> Option<impl JacobianOps<Self>> {
+        CurveTier::get().s2n().map(|tier| {
+            s2n::Ops::<6, _, _>(
+                move |p: &[[u64; 6]; 3], q: &_| tier.p384_montjadd(p, q),
+                move |p: &[[u64; 6]; 3]| tier.p384_montjdouble(p),
+            )
+        })
+    }
 
     fn asm_mul() -> Option<impl JacobianMul<Self>> {
         CurveTier::get()

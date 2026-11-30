@@ -58,11 +58,15 @@ fn group_laws<C: Curve>() {
         assert_eq!(affine(&Point::<C>::mul_base(&k)), affine(&g.mul(&k)));
     }
     // `-m` for `m <= 64` takes every value whose last window would meet
-    // an exception without the complete formulas.
+    // an exception without the complete formulas; the comb takes them too.
     let (mut small, mut multiple) = (C::Scalar::ZERO, Point::IDENTITY);
     for _ in 0..64 {
         (small, multiple) = (small.add(&C::Scalar::ONE), multiple.add(&g));
         assert_eq!(affine(&g.mul(&small.negate())), affine(&multiple.negate()));
+        assert_eq!(
+            affine(&Point::<C>::mul_base(&small.negate())),
+            affine(&multiple.negate())
+        );
     }
     assert_eq!(affine(&ga.double()), affine(&ga.add(&ga)));
     assert_eq!(affine(&ga.add(&ga.negate())), None);
@@ -79,6 +83,8 @@ fn group_laws<C: Curve>() {
     assert_eq!(affine(&Point::vartime_straus(&a, &a.negate(), &g)), None);
 
     let (pa, _) = ga.to_affine();
+    assert_eq!(pa.x.mul(&pa.x.invert()).sub(&C::Fe::ONE).is_zero().bit(), 1);
+    assert_eq!(C::Fe::ZERO.invert().is_zero().bit(), 1);
     let ours = |(p, identity): (Affine<C>, Choice)| (identity.bit() == 0).then(|| encoded(&p));
     for k in [b, minus_one, C::Scalar::ZERO] {
         assert_eq!(

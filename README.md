@@ -62,7 +62,8 @@ All of their cryptography comes from glomar, so none of them links C either.
 script. Besides inline `asm!` for optimiser barriers, stack and register wipes,
 the cycle counter and Arm's DIT flag, the only assembly is
 [s2n-bignum](https://github.com/awslabs/s2n-bignum)'s scalar multiplication
-on P-256, P-384, P-521, X25519 and Ed25519 (x86-64 with BMI2 and ADX, and
+on P-256, P-384, P-521, X25519 and Ed25519, and its field inversions and
+point additions and doublings on the NIST curves (x86-64 with BMI2 and ADX, and
 `AArch64`, on Unix other than Apple's),
 as the exact bytes its HOL Light proofs show correct, memory safe and
 constant time. Its runtime dependencies are `getrandom` (plus

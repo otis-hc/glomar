@@ -87,28 +87,27 @@ impl BlockCipher for Twofish {
 
 impl Twofish {
     fn with_tier(tier: TwofishTier, key: &[u8]) -> Option<Self> {
-        let words = match key.len() {
-            16 => 2,
-            24 => 3,
-            32 => 4,
+        // §4.3: `Me`, `Mo` and `S`, from the key's 8-byte groups. Fixed-size
+        // arrays: AVX2 turns a loop over the key's length into VPMASKMOVQ.
+        let (groups, []) = key.as_chunks::<8>() else {
+            return None;
+        };
+        let words = groups.len();
+        let mut groups = match *groups {
+            [a, b] => [a, b, [0; 8], [0; 8]],
+            [a, b, c] => [a, b, c, [0; 8]],
+            [a, b, c, d] => [a, b, c, d],
             _ => return None,
         };
-        // §4.3: `Me`, `Mo` and `S`.
-        let mut m = [0u32; 8];
-        for (word, bytes) in m.iter_mut().zip(key.as_chunks::<4>().0) {
-            *word = u32::from_le_bytes(*bytes);
+        let mut me_mo = groups.map(u64::from_le_bytes);
+        let [r0, r1, r2, r3] = groups.map(rs);
+        overwrite(&mut groups, [[0; 8]; 4]);
+        let s = match words {
+            2 => [r1, r0, 0, 0],
+            3 => [r2, r1, r0, 0],
+            _ => [r3, r2, r1, r0],
         }
-        let mut me_mo = [0u64; 4];
-        for (pair, words) in me_mo.iter_mut().zip(m.as_chunks::<2>().0) {
-            let [even, odd] = *words;
-            *pair = u64::from(even) | u64::from(odd) << 32;
-        }
-        let mut s = [0; 4];
-        let groups = key.as_chunks::<8>().0;
-        for (s, group) in s.iter_mut().zip(groups.iter().rev()) {
-            let word = u64::from(rs(*group));
-            *s = word | word << 32;
-        }
+        .map(|word| u64::from(word) | u64::from(word) << 32);
         let k = match tier {
             TwofishTier::SoftTwofish(_) => soft::expand(&me_mo, words),
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -122,7 +121,6 @@ impl Twofish {
                 aarch64::expand_neon(t, &Nibbles::new(&me_mo, words), words)
             }
         };
-        overwrite(&mut m, [0; 8]);
         me_mo.zeroize();
         Some(Self {
             tier,
@@ -140,14 +138,16 @@ impl Twofish {
         }
         let tier = self.tier;
         match tier {
-            TwofishTier::SoftTwofish(_) => {
-                let cipher = if decrypt {
-                    soft::decrypt
-                } else {
-                    soft::encrypt
-                };
+            // A direct call per direction: a function pointer is an indirect
+            // call once LLVM stops inlining it.
+            TwofishTier::SoftTwofish(_) if decrypt => {
                 for block in blocks {
-                    *block = cipher(&self.k, &self.s, self.words, *block);
+                    *block = soft::decrypt(&self.k, &self.s, self.words, *block);
+                }
+            }
+            TwofishTier::SoftTwofish(_) => {
+                for block in blocks {
+                    *block = soft::encrypt(&self.k, &self.s, self.words, *block);
                 }
             }
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

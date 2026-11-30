@@ -79,12 +79,17 @@ Not proven: the inline asm, which Kani can't run, the static path (a feature
 the target enables is trusted, as rustc trusts it), and CPUs whose cores
 differ in features. Rustc and LLVM are trusted too.
 
-The only linked assembly is seven functions of
+The only linked assembly is sixteen functions of
 [s2n-bignum](https://github.com/awslabs/s2n-bignum): `p256_montjscalarmul`,
-`p384_montjscalarmul`, `p521_jscalarmul`, X25519's ladder and base-point
-multiplication (`curve25519_x25519` and `curve25519_x25519base` on x86-64,
-their `_byte` forms on `AArch64`), and edwards25519's
-`edwards25519_scalarmulbase` and `edwards25519_scalarmuldouble`. They run on
+`p384_montjscalarmul`, `p521_jscalarmul`; the field inversions
+`bignum_montinv_p256`, `bignum_montinv_p384` and `bignum_inv_p521`; the
+point operations `p256_montjadd`, `p256_montjdouble`, `p384_montjadd` and
+`p384_montjdouble` (their `_alt` forms on `AArch64`), and `p521_jadd` and
+`p521_jdouble` (x86-64 only: `AArch64` has no proven P-521 addition);
+X25519's ladder and base-point multiplication (`curve25519_x25519` and
+`curve25519_x25519base` on x86-64, their `_byte` forms on `AArch64`); and
+edwards25519's `edwards25519_scalarmulbase` and
+`edwards25519_scalarmuldouble`. They run on
 x86-64 with BMI2 and ADX and on little-endian `AArch64`, both on Unix other
 than Apple's: the ELF targets, as Mach-O has no form of the relocations
 below. Elsewhere, and under Kani, these curves run on fiat-crypto as before. The code is the literal byte list in
@@ -122,8 +127,12 @@ isn't the theorem's. The linker places the static and refuses a distance out
 of range; asm-audit checks the static holds the table and each relocated
 field holds that distance.
 
-Before each call, the stack is stepped down a page at a time to the proof's
-frame plus a page, so a frame wider than a guard page can't step over it.
+Before each call to a function whose proven frame is 2 KiB or more, the
+stack is stepped down a page at a time to that frame plus a page, so a frame
+wider than a guard page can't step over it. A smaller frame, with the
+caller's own small one, which the caller has written, lies within a page of
+mapped stack, so it reaches a guard page rather than passing it, as Rust's
+unprobed frames do.
 asm-audit requires each linked function to be exactly the vendored bytes.
 
 The theorems are trusted as proven: HOL Light's kernel and s2n-bignum's ISA

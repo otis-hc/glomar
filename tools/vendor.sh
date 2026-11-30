@@ -74,16 +74,21 @@ ASCON_C_COMMIT=446347f21b209f3921c65ece70027c366cbe1693
 # Rust, and the first 320 bytes of SHAttered's PDFs (its colliding blocks)
 # are the test vectors.
 SHA1DC_COMMIT=a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988
-# s2n-bignum's scalar multiplications for x86-64 and AArch64: the machine
-# code its HOL Light proofs are about, taken from each proof by
-# tools/s2n-asm.py, which refuses a function without a constant-time and
-# memory-safety theorem in the form the binding relies on. Each is
-# <arch>/<directory>/<function>: X25519's AArch64 proofs are of its byte
-# forms. The `.S` is read for a constant table only, which the proof takes
-# from the object assembled from it.
+# s2n-bignum's scalar multiplications, field inversions and Jacobian point
+# operations for x86-64 and AArch64: the machine code its HOL Light proofs
+# are about, taken from each proof by tools/s2n-asm.py, which refuses a
+# function without a constant-time and memory-safety theorem in the form the
+# binding relies on. Each is <arch>/<directory>/<function>: X25519's AArch64
+# proofs are of its byte forms, and only the `_alt` point operations' have
+# their bytes, P-521's addition none. The `.S` is read for a constant table
+# only, which the proof takes from the object assembled from it.
 S2N_COMMIT=421518da1a826fff2e412254ae2be79ab61ac1cc
 S2N_FUNCTIONS=(
     {x86,arm}/p256/p256_montjscalarmul {x86,arm}/p384/p384_montjscalarmul {x86,arm}/p521/p521_jscalarmul
+    {x86,arm}/p256/bignum_montinv_p256 {x86,arm}/p384/bignum_montinv_p384 {x86,arm}/p521/bignum_inv_p521
+    x86/p256/p256_montjadd arm/p256/p256_montjadd_alt x86/p256/p256_montjdouble arm/p256/p256_montjdouble_alt
+    x86/p384/p384_montjadd arm/p384/p384_montjadd_alt x86/p384/p384_montjdouble arm/p384/p384_montjdouble_alt
+    x86/p521/p521_jadd x86/p521/p521_jdouble
     x86/curve25519/curve25519_x25519 arm/curve25519/curve25519_x25519_byte
     x86/curve25519/curve25519_x25519base arm/curve25519/curve25519_x25519base_byte
     {x86,arm}/curve25519/edwards25519_scalarmulbase {x86,arm}/curve25519/edwards25519_scalarmuldouble

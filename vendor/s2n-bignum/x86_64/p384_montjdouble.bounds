@@ -1,0 +1,2 @@
+// P384_MONTJDOUBLE_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer.
+([144, 144], 392)

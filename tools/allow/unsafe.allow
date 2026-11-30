@@ -16,7 +16,7 @@ src/platform/asm/x86.rs 15 vector barriers (128, 256 and 512-bit); vector and ma
 src/platform/asm/aarch64.rs 7 vector and SVE predicate register clear; the stack wipe; PSTATE.DIT read and write; CNTVCT_EL0; the SM3 and SM4 instructions, whose intrinsics are unstable
 
 # Machine code proven memory safe and constant time (HOL Light): bound as is.
-src/platform/asm/s2n.rs 1 s2n-bignum's P-256/P-384/P-521, X25519 and Ed25519 scalar multiplications, the bytes and tables of their `_SUBROUTINE_SAFE` theorems (tools/s2n-asm.py); asm-audit checks the binary holds them
+src/platform/asm/s2n.rs 1 s2n-bignum's P-256/P-384/P-521, X25519 and Ed25519 scalar multiplications and NIST inversions and point operations, the bytes and tables of their `_SUBROUTINE_SAFE` theorems (tools/s2n-asm.py); asm-audit checks the binary holds them
 
 # Calls out of the binary.
 src/platform/auxv.rs 1 declares getauxval (Linux, Android)

@@ -1,8 +1,8 @@
-//! [`Curve`]'s field elements and scalars as s2n-bignum's proven scalar
-//! multiplications ([`crate::platform::asm::s2n`]) take them, for
-//! [`Curve::asm_mul`].
+//! [`Curve`]'s field elements and scalars as s2n-bignum's proven code
+//! ([`crate::platform::asm::s2n`]) takes them, for [`Curve::asm_mul`],
+//! [`Curve::asm_ops`] and the field inversions.
 
-use super::{Curve, JacobianMul, p256, p384, p521};
+use super::{Curve, JacobianMul, JacobianOps, p256, p384, p521};
 use crate::field::{Field, words_from_be, words_to_be};
 use crate::platform::zeroize::Zeroize;
 
@@ -68,5 +68,43 @@ where
             words.zeroize();
         }
         result
+    }
+}
+
+/// `asm` on `x`'s words, which it inverts.
+pub(super) fn invert<F: Words<N>, const N: usize>(
+    x: &F,
+    asm: impl FnOnce(&[u64; N]) -> [u64; N],
+) -> F {
+    let mut words = x.to_words();
+    let mut inverse = asm(&words);
+    let result = F::from_words(&inverse);
+    words.zeroize();
+    inverse.zeroize();
+    result
+}
+
+/// s2n-bignum's addition and doubling on `N`-word coordinates.
+#[derive(Clone, Copy)]
+pub(super) struct Ops<const N: usize, A, D>(pub(super) A, pub(super) D);
+
+impl<C: Curve, const N: usize, A, D> JacobianOps<C> for Ops<N, A, D>
+where
+    C::Fe: Words<N>,
+    A: Fn(&[[u64; N]; 3], &[[u64; N]; 3]) -> [[u64; N]; 3] + Copy,
+    D: Fn(&[[u64; N]; 3]) -> [[u64; N]; 3] + Copy,
+{
+    type Words = [u64; N];
+    fn to_words(fe: &C::Fe) -> [u64; N] {
+        fe.to_words()
+    }
+    fn from_words(words: &[u64; N]) -> C::Fe {
+        C::Fe::from_words(words)
+    }
+    fn add(self, p: &[[u64; N]; 3], q: &[[u64; N]; 3]) -> [[u64; N]; 3] {
+        (self.0)(p, q)
+    }
+    fn double(self, p: &[[u64; N]; 3]) -> [[u64; N]; 3] {
+        (self.1)(p)
     }
 }

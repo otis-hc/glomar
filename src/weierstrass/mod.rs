@@ -19,6 +19,7 @@ pub(crate) mod sm2;
 
 use crate::error::Unspecified;
 use crate::field::{Field, MAX_LEN, Scalar};
+use crate::platform::cpu::Never;
 use crate::platform::ct::{Choice, Lookup};
 use crate::platform::dit::Guard;
 use crate::platform::zeroize::Zeroize;
@@ -49,6 +50,12 @@ pub(crate) trait Curve: Sized + 'static {
         None::<fn(&_, &_) -> _>
     }
 
+    /// Assembly for Jacobian addition and doubling, constant time, where
+    /// linked: [`Point::mul_base`]'s comb runs on it.
+    fn asm_ops() -> Option<impl JacobianOps<Self>> {
+        None::<Never>
+    }
+
     /// `[k]P` for `P` on the curve, and whether it is the identity, in which
     /// case the point is `(0, 0)`. Constant time.
     fn mul(k: &Self::Scalar, p: &Affine<Self>) -> (Affine<Self>, Choice) {
@@ -71,6 +78,32 @@ pub(crate) trait JacobianMul<C: Curve>:
 }
 
 impl<C: Curve, F: FnOnce(&C::Scalar, &[C::Fe; 3]) -> [C::Fe; 3]> JacobianMul<C> for F {}
+
+/// Jacobian addition, right unless the points are the same one other than
+/// the identity, and doubling, on `C` in the assembly's own coordinates.
+pub(crate) trait JacobianOps<C: Curve>: Copy {
+    type Words: Copy + Zeroize;
+    fn to_words(fe: &C::Fe) -> Self::Words;
+    fn from_words(words: &Self::Words) -> C::Fe;
+    fn add(self, p: &[Self::Words; 3], q: &[Self::Words; 3]) -> [Self::Words; 3];
+    fn double(self, p: &[Self::Words; 3]) -> [Self::Words; 3];
+}
+
+impl<C: Curve> JacobianOps<C> for Never {
+    type Words = [u64; 0];
+    fn to_words(_: &C::Fe) -> [u64; 0] {
+        []
+    }
+    fn from_words(_: &[u64; 0]) -> C::Fe {
+        C::Fe::ZERO
+    }
+    fn add(self, _: &[[u64; 0]; 3], _: &[[u64; 0]; 3]) -> [[u64; 0]; 3] {
+        match self.0 {}
+    }
+    fn double(self, _: &[[u64; 0]; 3]) -> [[u64; 0]; 3] {
+        match self.0 {}
+    }
+}
 
 /// A curve's `a`: `0` and `-3` have cheaper formulas than any other value.
 #[derive(Clone, Copy)]

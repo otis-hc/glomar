@@ -12,7 +12,7 @@
 //! doubling is cheaper and, on these curves of odd order, has no exception
 //! either.
 
-use super::{Affine, CoefficientA, Curve, JacobianMul};
+use super::{Affine, CoefficientA, Curve, JacobianMul, JacobianOps};
 use crate::field::{Field, MAX_LEN};
 use crate::platform::ct::{Choice, Lookup, Select};
 use crate::platform::zeroize::{Zeroize, overwrite};
@@ -413,7 +413,15 @@ impl<C: Curve> Point<C> {
     /// entry negated; while `2^(6d - c) <= 2^(N_BITS - 1) < n` neither is
     /// the identity, so Jacobian mixed additions have no exception there.
     /// The last `6d - N_BITS + 1` columns use the complete formulas.
+    ///
+    /// With [`Curve::asm_ops`], the columns before them run on it instead,
+    /// a mapped entry `(λ^2 x, λ^3 y)` being the Jacobian `(λ^2 x : λ^3 y : λ)`
+    /// of `(x, y)` on `C`: its addition has no exception where the mixed one
+    /// has none.
     pub(crate) fn mul_base(k: &C::Scalar) -> Self {
+        if let Some(ops) = C::asm_ops() {
+            return Self::asm_mul_base(k, ops);
+        }
         let spacing = C::N_BITS.div_ceil(TEETH);
         let complete = spacing
             .wrapping_mul(TEETH)
@@ -454,6 +462,52 @@ impl<C: Curve> Point<C> {
             entry.y.zeroize();
         }
         out
+    }
+
+    /// [`Self::mul_base`] on `ops`, back on `C` for the complete columns.
+    fn asm_mul_base<O: JacobianOps<C>>(k: &C::Scalar, ops: O) -> Self {
+        let spacing = C::N_BITS.div_ceil(TEETH);
+        let complete = spacing
+            .wrapping_mul(TEETH)
+            .wrapping_sub(C::N_BITS)
+            .wrapping_add(1);
+        let mut bytes = k.to_be();
+        let mut lambda = blind::<C>(&bytes);
+        let mut s = k.add(&C::COMB.offset);
+        overwrite(&mut bytes, s.to_be());
+        s.zeroize();
+        let mut image = Isomorphism::<C>::new(&lambda);
+        let mut table = [C::G; COMB_LEN];
+        for (entry, p) in table.iter_mut().zip(&C::COMB.table) {
+            *entry = image.apply(p);
+        }
+        let mut lambda_words = O::to_words(&lambda);
+        let entry = |column| {
+            let entry = comb_lookup(&table, comb_digit::<C>(&bytes, column, spacing));
+            [O::to_words(&entry.x), O::to_words(&entry.y), lambda_words]
+        };
+
+        let mut acc = entry(spacing.wrapping_sub(1));
+        for column in (complete..spacing.wrapping_sub(1)).rev() {
+            let mut addend = entry(column);
+            acc = ops.add(&ops.double(&acc), &addend);
+            addend.iter_mut().for_each(Zeroize::zeroize);
+        }
+        let on_c = Isomorphism::<C>::new(&C::Fe::ONE);
+        let mut sum = from_words::<C, O>(&mut acc);
+        for column in (0..complete).rev() {
+            let addend = from_words::<C, O>(&mut entry(column));
+            sum = sum.double_on(&on_c).add_on(&addend, &on_c);
+        }
+        lambda_words.zeroize();
+        lambda.zeroize();
+        image.zeroize();
+        bytes.zeroize();
+        for entry in &mut table {
+            entry.x.zeroize();
+            entry.y.zeroize();
+        }
+        sum
     }
 
     /// `[a]G + [b]Q` for `Q` on the curve: `[b]Q` by [`Curve::asm_mul`]
@@ -897,6 +951,13 @@ fn comb_lookup<C: Curve>(table: &[Affine<C>; COMB_LEN], (index, top): (u8, u8)) 
         y: C::Fe::select(&p.y.negate(), &p.y, Choice::from_bit(top)),
         ..p
     }
+}
+
+/// The Jacobian `words`, which it wipes, as a [`Point`].
+fn from_words<C: Curve, O: JacobianOps<C>>(words: &mut [O::Words; 3]) -> Point<C> {
+    let [x, y, z] = words.each_ref().map(O::from_words);
+    words.iter_mut().for_each(Zeroize::zeroize);
+    Jacobian::<C> { x, y, z }.to_point()
 }
 
 /// `C`'s image under `(x, y) -> (λ^2 x, λ^3 y)`, `y^2 = x^3 + a x + b` for

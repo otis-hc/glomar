@@ -14,10 +14,10 @@ src/error.rs 13 13 public: error types
 src/io.rs 3 3 public: DER integer helpers
 src/iv.rs 5 5 public: IV containers
 src/der.rs 19 19 glue: DER reader and writer; private keys pass through as bytes of public length
-src/encoding.rs 65 65 glue: key-byte containers, their `Drop` wipes
+src/encoding.rs 70 70 glue: key-byte containers, their `Drop` wipes
 src/pkcs8.rs 33 33 glue: PKCS#8 and RFC 5915 parsing and writing; structure and lengths are public
 src/cpu.rs 6 6 public: backend reporting
-src/platform/cpu.rs 33 33 public: tier names and reports
+src/platform/cpu.rs 57 57 public: tier names and reports; `Never`'s impls (uninhabited, never run)
 src/platform/array.rs 8 8 glue: fixed buffers
 src/platform/buffer.rs 1 1 glue: block buffering
 src/platform/ct.rs 2 2 public: `is_zero_public`
@@ -59,7 +59,8 @@ src/digest/mod.rs 9 9 public: metadata, `Debug`, `import_less_safe`
 src/digest/ascon.rs 3 3 public: `Debug`
 src/digest/checked.rs 6 6 public: SHA-1 collision detection, on signed data
 src/digest/xof.rs 8 8 GAP: TurboSHAKE contexts; metadata
-src/sha1/dc.rs 17 17 public: SHA-1 collision detection, on signed data
+src/sha1/dc.rs 12 12 public: SHA-1 collision detection, on signed data
+src/sha1/avx2.rs 6 0 public: collision detection's AVX2 tier, as sha1/dc.rs
 src/keccak/sponge.rs 1 1 glue: sponge setup
 src/keccak/x86.rs 1 0 GAP: 4-way AVX-512VL Keccak, never linked in the baseline build
 
@@ -73,18 +74,21 @@ src/bignum/division.rs 13 13 GAP: RSA key generation's trial division and gcd
 src/field.rs 11 11 GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
 src/fiat.rs 17 17 GAP: fiat-crypto byte decoding, as private-key import calls it
 src/weierstrass/mod.rs 16 16 GAP: scalar range checks and ECDH/public-key glue; point decoding (public)
-src/weierstrass/point.rs 16 16 public: variable-time verification arithmetic
+src/weierstrass/point.rs 27 27 public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
 src/weierstrass/ecdsa.rs 6 6 GAP: `sign`'s glue and hash-to-scalar; `verify` (public)
 src/weierstrass/p256.rs 6 6 GAP: `from_be` (validity verdict, on private scalars too), `vartime_eq`
 src/weierstrass/p384.rs 6 6 GAP: as p256.rs
-src/weierstrass/p521.rs 5 5 GAP: as p256.rs, but `Fe::from_be_unchecked` (s2n-bignum's output)
+src/weierstrass/p521.rs 5 8 GAP: as p256.rs, but `Scalar::from_be_unchecked` (s2n-bignum's output); dead on aarch64: `asm_ops`, x86-64 only
+src/weierstrass/s2n.rs 0 4 dead on aarch64: P-521's `Ops`, x86-64 only
+src/platform/asm/s2n.rs 0 2 dead on aarch64: `X64Only`, uninhabited there
 src/weierstrass/secp256k1.rs 6 6 GAP: as p256.rs
 src/weierstrass/brainpool.rs 18 18 GAP: as p256.rs, three curves
 src/weierstrass/sm2.rs 6 6 GAP: as p256.rs
 src/weierstrass/sm2/dsa.rs 8 8 GAP: private-key check; `verify` and Z_A (public)
 src/weierstrass/sm2/pke.rs 2 2 GAP: SM2 encryption and decryption glue
 src/sm2.rs 22 22 GAP: SM2 PKE API: key import, generation, decryption
-src/curve25519/ed25519.rs 3 3 GAP: deterministic `ExpandedSecret::sign`; `verify` (public)
+src/curve25519/ed25519.rs 3 3 GAP: `ExpandedSecret::from_bytes`'s zero check; `scalar` (Red25519's); `verify` (public)
+src/curve25519/ed25519/blind.rs 1 1 public: Tor's blinded public key, variable time
 src/curve25519/edwards.rs 2 2 public: verification's decoding and small-order check
 src/curve25519/field.rs 5 5 GAP: `abs`, `legendre`, `pow_p58` as Elligator2 uses them on secrets
 src/curve25519/scalar.rs 1 1 public: canonical decoding for verification
@@ -98,6 +102,7 @@ src/signature/mod.rs 24 24 public: public keys, signatures, verification
 src/signature/ecdsa.rs 59 59 GAP: ECDSA key pairs: import, generation, signing glue
 src/signature/ecdsa/sm2_algorithms.rs 1 1 public: SM2 digest of public inputs
 src/signature/eddsa.rs 84 84 GAP: Ed25519/Ed448 key pairs: import, generation, signing glue
+src/signature/ed25519_expanded.rs 19 19 GAP: Tor's expanded Ed25519 key pairs: import, generation, blinding, signing glue
 src/signature/red25519.rs 23 23 GAP: Red25519 key pairs
 src/signature/dsa.rs 32 32 GAP: DSA key import, generation, signing glue
 src/signature/pqdsa.rs 55 55 GAP: ML-DSA/SLH-DSA key pairs: import, expansion, signing glue

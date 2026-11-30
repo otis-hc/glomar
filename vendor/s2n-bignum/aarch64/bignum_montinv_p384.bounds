@@ -1,0 +1,2 @@
+// BIGNUM_MONTINV_P384_SUBROUTINE_SAFE: argument sizes, then stack below the stack pointer.
+([48, 48], 304)

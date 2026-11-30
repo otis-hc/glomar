@@ -1,7 +1,8 @@
 //! NIST P-521 (SP 800-186 §3.2.1.5), also SEC 2's secp521r1.
 
-use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, s2n};
+use super::{Affine, CoefficientA, Comb, Curve, JacobianMul, JacobianOps, s2n};
 use crate::field::{hex, montgomery};
+use crate::platform::asm::s2n::S2n;
 use crate::platform::cpu::CurveTier;
 
 mod fe {
@@ -12,6 +13,7 @@ mod fe {
         fiat_p521_tight_field_element as Tight, fiat_p521_to_bytes,
     };
     use crate::field::{Field, reversed};
+    use crate::platform::cpu::CurveTier;
     use crate::platform::ct::{Choice, Lookup, Select, bytes_equal, lookup_words};
     use crate::platform::zeroize::{Zeroize, overwrite};
 
@@ -31,6 +33,24 @@ mod fe {
 
         fn pow2k(&self, k: u32) -> Self {
             (0..k).fold(*self, |x, _| x.square())
+        }
+
+        /// `p - 2 = 4 (2^519 - 1) + 1`; `xN` is `self^(2^N - 1)`.
+        fn fiat_invert(&self) -> Self {
+            let ones = |run: &Self, k: u32, low: &Self| run.pow2k(k).mul(low);
+            let x2 = ones(self, 1, self);
+            let x3 = ones(&x2, 1, self);
+            let x4 = ones(&x2, 2, &x2);
+            let x7 = ones(&x4, 3, &x3);
+            let x8 = ones(&x4, 4, &x4);
+            let x16 = ones(&x8, 8, &x8);
+            let x32 = ones(&x16, 16, &x16);
+            let x64 = ones(&x32, 32, &x32);
+            let x128 = ones(&x64, 64, &x64);
+            let x256 = ones(&x128, 128, &x128);
+            let x512 = ones(&x256, 256, &x256);
+            let x519 = ones(&x512, 7, &x7);
+            ones(&x519, 2, self)
         }
 
         /// The canonical little-endian encoding.
@@ -124,22 +144,11 @@ mod fe {
             Some(())
         }
 
-        /// `p - 2 = 4 (2^519 - 1) + 1`; `xN` is `self^(2^N - 1)`.
         fn invert(&self) -> Self {
-            let ones = |run: &Self, k: u32, low: &Self| run.pow2k(k).mul(low);
-            let x2 = ones(self, 1, self);
-            let x3 = ones(&x2, 1, self);
-            let x4 = ones(&x2, 2, &x2);
-            let x7 = ones(&x4, 3, &x3);
-            let x8 = ones(&x4, 4, &x4);
-            let x16 = ones(&x8, 8, &x8);
-            let x32 = ones(&x16, 16, &x16);
-            let x64 = ones(&x32, 32, &x32);
-            let x128 = ones(&x64, 64, &x64);
-            let x256 = ones(&x128, 128, &x128);
-            let x512 = ones(&x256, 256, &x256);
-            let x519 = ones(&x512, 7, &x7);
-            ones(&x519, 2, self)
+            CurveTier::get().s2n().map_or_else(
+                || self.fiat_invert(),
+                |tier| super::super::s2n::invert(self, |words| tier.p521_inv(words)),
+            )
         }
     }
 
@@ -205,6 +214,15 @@ impl Curve for P521 {
     const OID: &'static [u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
     /// `(p + 1) / 4 = 2^519`.
     const SQRT_EXP: &'static [u64] = &[0, 0, 0, 0, 0, 0, 0, 0, 0x80];
+
+    fn asm_ops() -> Option<impl JacobianOps<Self>> {
+        CurveTier::get().s2n().and_then(S2n::x64_only).map(|tier| {
+            s2n::Ops::<9, _, _>(
+                move |p: &[[u64; 9]; 3], q: &_| tier.p521_jadd(p, q),
+                move |p: &[[u64; 9]; 3]| tier.p521_jdouble(p),
+            )
+        })
+    }
 
     fn asm_mul() -> Option<impl JacobianMul<Self>> {
         CurveTier::get()

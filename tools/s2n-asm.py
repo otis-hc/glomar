@@ -172,7 +172,7 @@ def machine_code(text, arch, name):
     """([(directives, comment)], length, None) of the `define_assert_from_elf`
     list of `name`, or of `relocated_code`'s list."""
     m = re.search(
-        rf'^let {name}_mc = define_assert_from_elf\s*\n\s*"{name}_mc" "{arch}/\w+/{name}\.o"\n'
+        rf'^let {name}_mc =\s+define_assert_from_elf\s+"{name}_mc" "{arch}/\w+/{name}\.o"\n'
         r"\[\n(.*?)\n\];;$",
         text, re.M | re.S,
     )
@@ -346,7 +346,7 @@ def size_of(term):
 
 
 def check(statement, arch, name, code):
-    m = re.fullmatch(r"exists f_events\. forall ([a-z_ ]+)\. (.*) ==> ensures " + arch + r" (.*)", statement)
+    m = re.fullmatch(r"exists f_events\. forall ([a-z0-9_ ]+)\. (.*) ==> ensures " + arch + r" (.*)", statement)
     if not m:
         fail(f"{name}: theorem is not `exists f_events. forall ... ==> ensures {arch}`")
     variables, hypotheses, body = m[1].split(), m[2], m[3]
@@ -355,7 +355,7 @@ def check(statement, arch, name, code):
         fail(f"{name}: unexpected `ensures` shape")
     pre, post = pre[4:], post[4:]
 
-    m = re.search(r"C_ARGUMENTS \[([a-z_; ]+)\] s", pre)
+    m = re.search(r"C_ARGUMENTS \[([a-z0-9_; ]+)\] s", pre)
     if not m:
         fail(f"{name}: no C_ARGUMENTS")
     args = [a.strip() for a in m[1].split(";")]
