@@ -344,10 +344,12 @@ impl DsaPublicKey {
         if !invertible.declassify() {
             return false;
         }
-        let (u1, u2) = (params.mul_q(&z, &w), params.mul_q(&r, &w));
+        let (mut u1, mut u2) = ([0; P_LIMBS], [0; P_LIMBS]);
+        copy(&mut u1, &params.mul_q(&z, &w));
+        copy(&mut u2, &params.mul_q(&r, &w));
         let v = params
             .p
-            .mul(&params.pow_q(&params.g, &u1), &params.pow_q(&self.y, &u2));
+            .multi_pow([&params.g, &self.y], [&u1, &u2], params.q_bits);
         params.reduce_q(&v) == r
     }
 }

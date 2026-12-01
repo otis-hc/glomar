@@ -8,10 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
-## [Unreleased]
+## [0.4.4] - 2026-12-01
 
 ### Added
 
+- `hazmat::modular`: `pow`, `mul` and `sub` modulo a public odd number of up
+  to 4096 bits, constant time in the values, for protocols built on raw
+  finite-field operations such as Telegram's `MTProto` Diffie-Hellman and SRP.
 - ML-KEM test flipping a bit in every ciphertext byte, checking implicit
   rejection spans the whole ciphertext (the class of wolfSSL's CVE-2026-10097
   and CVE-2026-6330).
@@ -38,6 +41,26 @@ compatible.
 
 - `kem`'s inline ciphertext and encapsulation key grow to FrodoKEM-1344's
   21696 and 21520 bytes (from HQC-5's 14421 and 7245).
+- DES and Triple DES read each S-box output bit from its 64-bit truth
+  table by a rotation by the 6-bit input, the table pre-rotated so the bit
+  lands where `P` sends it; on 32-bit targets, where a `u64` rotation by a
+  register branches on the amount's top bit, a masked select of `u32`
+  halves and a `u32` rotation. This replaces the tree of masked selects
+  over every entry. `IP` and `IP^-1` are a byte swap and five delta swaps.
+  On an i7-8750H, a DES block takes 33% fewer cycles, a Triple DES block
+  33% fewer.
+- Montgomery products (RSA, DSA, ElGamal, DHE, `hazmat::modular`) add each
+  partial product into the accumulator's low two limbs as one `u128`. DSA
+  verifies with one exponentiation, `g^u1 y^u2` with the squarings shared
+  (Straus), and DHE's public key `2^x` squares and doubles under a mask
+  instead of multiplying. On an i7-8750H, ffdhe2048 and ffdhe3072 key
+  generation take 36% and 37% fewer cycles, agreement 11% and 14%; DSA
+  (2048, 256) signing 13% fewer and verification 43%.
+
+### Fixed
+
+- Twofish's key setup on the SSSE3, AVX2 and NEON tiers kept a panic path
+  (an overflow-checked loop counter) in builds with overflow checks on.
 
 ## [0.4.3] - 2026-11-30
 

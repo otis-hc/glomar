@@ -14,7 +14,7 @@ default-members = [".", "glomar-rustls", "glomar-ssh", "glomar-pgp"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 rust-version = "1.95"
 license = "0BSD OR Apache-2.0"

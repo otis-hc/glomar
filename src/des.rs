@@ -2,26 +2,23 @@
 //! protocols (OpenPGP, SSH, TLS 1.2, PKCS#12) only. Bits are numbered as
 //! FIPS 46-3 numbers them, 1 the most significant.
 //!
-//! Constant time without tables: the eight S-boxes are read together, one
-//! per byte lane of a `u64`, by a tree of masked selects over all 64
-//! entries. The permutations move bits by fixed shifts.
+//! Constant time without memory tables: each S-box output bit is read from
+//! its 64-bit truth table, held in two `u32` immediates, by a masked select
+//! on the input's top bit and a rotation by the rest. The rotation also puts
+//! the bit where `P` sends it. `IP` and `IP^-1` are delta swaps.
 
 use crate::block::{BlockCipher64, halves64};
 use crate::platform::ct;
 use crate::platform::zeroize::overwrite;
 
-/// FIPS 46-3's initial permutation `IP`.
-const IP: [u8; 64] = [
-    58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6,
-    64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61,
-    53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7,
-];
-
-/// `IP^-1`.
-const FP: [u8; 64] = [
-    40, 8, 48, 16, 56, 24, 64, 32, 39, 7, 47, 15, 55, 23, 63, 31, 38, 6, 46, 14, 54, 22, 62, 30,
-    37, 5, 45, 13, 53, 21, 61, 29, 36, 4, 44, 12, 52, 20, 60, 28, 35, 3, 43, 11, 51, 19, 59, 27,
-    34, 2, 42, 10, 50, 18, 58, 26, 33, 1, 41, 9, 49, 17, 57, 25,
+/// `IP`'s delta swaps, as `(distance, mask)`: an 8×8 bit transpose, then
+/// the rows unshuffled, evens first.
+const IP_SWAPS: [(u32, u64); 5] = [
+    (7, 0x00aa_00aa_00aa_00aa),
+    (14, 0x0000_cccc_0000_cccc),
+    (28, 0x0000_0000_f0f0_f0f0),
+    (8, 0x0000_ff00_0000_ff00),
+    (16, 0x0000_0000_ffff_0000),
 ];
 
 /// Permuted choice 1: the key's 56 bits, parity dropped, as `C0 || D0`.
@@ -118,6 +115,57 @@ const P_SOURCES: [u32; 32] = [
     24, 9, 32, 43, 59, 16, 48, 35, 3, 25, 41, 50, 11, 34, 57, 18, 2, 8, 40, 26, 56, 49, 1, 19, 33,
     27, 58, 10, 42, 17, 0, 51,
 ];
+
+/// Per S-box and output bit, its truth table `T` over the 6-bit input `v`
+/// (bit `v`), placed so that a rotation right by `v` leaves the bit where
+/// `P` sends it, which `place` masks: `[wide, narrow, place]`. `wide` is `T`
+/// rotated left to the place, for 64-bit targets. `narrow`, for 32-bit ones,
+/// where a `u64` rotation by a register branches on the amount's top bit, is
+/// `T`'s halves `low` and `low ^ high` split on `v`'s top bit, each so
+/// rotated, as `diff << 32 | low`.
+const TRUTH: [[[u64; 3]; 4]; 8] = {
+    let mut truth = [[[0; 3]; 4]; 8];
+    let (mut source, mut boxes) = (0, truth.as_mut_slice());
+    while let [sbox, more_boxes @ ..] = boxes {
+        let mut bits = sbox.as_mut_slice();
+        while let [entry, more_bits @ ..] = bits {
+            *entry = truth_entry(source);
+            source = source.wrapping_add(1);
+            bits = more_bits;
+        }
+        source = source.wrapping_add(4);
+        boxes = more_boxes;
+    }
+    truth
+};
+
+/// [`TRUTH`]'s entry for bit `source` of the [`LANES`].
+const fn truth_entry(source: u32) -> [u64; 3] {
+    let (mut place, mut sources) = (32u32, P_SOURCES.as_slice());
+    while let [s, rest @ ..] = sources {
+        place = place.wrapping_sub(1);
+        if *s == source {
+            break;
+        }
+        sources = rest;
+    }
+    let (mut table, mut v, mut lanes) = (0u64, 0u32, LANES.as_slice());
+    while let [lane, rest @ ..] = lanes {
+        table |= (lane.rotate_right(source) & 1).wrapping_shl(v);
+        v = v.wrapping_add(1);
+        lanes = rest;
+    }
+    let [l0, l1, l2, l3, h0, h1, h2, h3] = table.to_le_bytes();
+    let low = u32::from_le_bytes([l0, l1, l2, l3]);
+    let diff = low ^ u32::from_le_bytes([h0, h1, h2, h3]);
+    let [l0, l1, l2, l3] = low.rotate_left(place).to_le_bytes();
+    let [d0, d1, d2, d3] = diff.rotate_left(place).to_le_bytes();
+    [
+        table.rotate_left(place),
+        u64::from_le_bytes([l0, l1, l2, l3, d0, d1, d2, d3]),
+        1u64.wrapping_shl(place),
+    ]
+}
 
 /// The low bit of each byte lane.
 const LSB: u64 = 0x0101_0101_0101_0101;
@@ -255,10 +303,32 @@ fn rejected(keys: &[[u8; 8]]) -> bool {
 
 /// `IP`, then `body` on the halves, then `IP^-1`.
 fn framed(block: [u8; 8], body: impl FnOnce((u32, u32)) -> (u32, u32)) -> [u8; 8] {
-    let (l, r) = body(halves64(
-        permute(u64::from_be_bytes(block), &IP).to_be_bytes(),
-    ));
-    permute(u64::from(l) << 32 | u64::from(r), &FP).to_be_bytes()
+    let (l, r) = body(halves64(ip(u64::from_be_bytes(block)).to_be_bytes()));
+    fp(u64::from(l) << 32 | u64::from(r)).to_be_bytes()
+}
+
+/// `IP`: the bytes reversed, then [`IP_SWAPS`], then the halves swapped.
+fn ip(x: u64) -> u64 {
+    IP_SWAPS
+        .iter()
+        .fold(x.swap_bytes(), |x, &(n, m)| delta_swap(x, n, m))
+        .rotate_left(32)
+}
+
+/// `IP^-1`: [`ip`]'s steps undone in reverse.
+fn fp(x: u64) -> u64 {
+    IP_SWAPS
+        .iter()
+        .rev()
+        .fold(x.rotate_left(32), |x, &(n, m)| delta_swap(x, n, m))
+        .swap_bytes()
+}
+
+/// Swaps the bits of `x` under `m` with those `n` above them. Rotations, as
+/// none of them wrap: a shift by a table entry keeps an overflow check.
+const fn delta_swap(x: u64, n: u32, m: u64) -> u64 {
+    let t = (x ^ x.rotate_right(n)) & m;
+    x ^ t ^ t.rotate_left(n)
 }
 
 /// Sixteen rounds, `L_n = R_{n-1}`, `R_n = L_{n-1} ^ f(R_{n-1}, K_n)`, with
@@ -272,41 +342,40 @@ fn rounds<'a>((mut l, mut r): (u32, u32), keys: impl Iterator<Item = &'a u64>) -
 
 /// The cipher function `f(R, K)`: `E`, the key, the S-boxes, `P`.
 fn f(r: u32, key: u64) -> u32 {
-    // `E` gives S-box `j` bits `4j` to `4j + 5` of `R`, bit 0 being bit 32.
-    let r = r.rotate_right(1);
-    let x = (0..8u32).fold(0, |x, j| {
-        x | u64::from(r.rotate_left(j.wrapping_mul(4)) >> 26).rotate_left(j.wrapping_mul(8))
-    });
-    let s = sboxes(x ^ key);
-    P_SOURCES.iter().fold(0, |out, &source| {
-        let [bit, ..] = (s.rotate_right(source) & 1).to_le_bytes();
-        out << 1 | u32::from(bit)
+    // `E` gives S-box `j` bits `4j` to `4j + 5` of `R`, bit 0 being bit 32:
+    // the low six bits of `R` rotated left by `4j + 5`.
+    let mut e = r.rotate_left(5);
+    let mut out = 0;
+    for (sbox, k) in TRUTH.iter().zip(key.to_le_bytes()) {
+        out |= outputs(sbox, e ^ u32::from(k));
+        e = e.rotate_left(4);
+    }
+    let [o0, o1, o2, o3, ..] = out.to_le_bytes();
+    u32::from_le_bytes([o0, o1, o2, o3])
+}
+
+/// One S-box's output for the input in the low six bits of `x`, each bit
+/// where `P` sends it.
+#[cfg(target_pointer_width = "64")]
+fn outputs(sbox: &[[u64; 3]; 4], x: u32) -> u64 {
+    sbox.iter().fold(0, |out, &[wide, _, place]| {
+        out | (wide.rotate_right(x) & place)
     })
 }
 
-/// `S_{j+1}` of byte lane `j` of `x`, in each lane's low nibble: a tree
-/// of masked selects over all 64 entries, one level per input bit, lowest
-/// first.
-fn sboxes(x: u64) -> u64 {
-    let mut entries = [0u64; 32];
-    let mask = |bit: u32| (ct::opaque(x).rotate_right(bit) & LSB).wrapping_mul(0xff);
-    let low = mask(0);
-    for (entry, pair) in entries.iter_mut().zip(LANES.as_chunks::<2>().0) {
-        let [even, odd] = *pair;
-        *entry = even ^ ((even ^ odd) & low);
-    }
-    for (bit, len) in (1..6).zip([16, 8, 4, 2, 1]) {
-        let m = mask(bit);
-        for i in 0..len {
-            let pair = entries.as_chunks::<2>().0.get(i).copied();
-            let [even, odd] = pair.unwrap_or_default();
-            if let Some(entry) = entries.get_mut(i) {
-                *entry = even ^ ((even ^ odd) & m);
-            }
-        }
-    }
-    let [out, ..] = entries;
-    out
+/// As above, on `u32` halves picked by masks.
+#[cfg(not(target_pointer_width = "64"))]
+fn outputs(sbox: &[[u64; 3]; 4], x: u32) -> u64 {
+    let [top, ..] = (x >> 5).to_le_bytes();
+    let high = 0u32.wrapping_sub(u32::from(ct::Choice::from_bit(top).bit()));
+    sbox.iter().fold(0, |out, &[_, narrow, place]| {
+        let [l0, l1, l2, l3, d0, d1, d2, d3] = narrow.to_le_bytes();
+        let (low, diff) = (
+            u32::from_le_bytes([l0, l1, l2, l3]),
+            u32::from_le_bytes([d0, d1, d2, d3]),
+        );
+        out | (u64::from((low ^ (diff & high)).rotate_right(x)) & place)
+    })
 }
 
 /// The key schedule: `PC-1`, then per round the shifts of `C` and `D` and

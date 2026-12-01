@@ -99,6 +99,31 @@ pub(super) fn op_dhe(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
+/// `hazmat::modular` in SRP's client steps, `base^a * (base^u)^x - v`,
+/// with secret `base`, `a` and `x` modulo the public 2048-bit `FFC_P`. `u`
+/// and `v` are public.
+#[inline(never)]
+pub(super) fn op_modular(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    let Ok(modulus) = crate::hazmat::modular::Modulus::new(&FFC_P) else {
+        return out;
+    };
+    let [a, x] = halves(secret);
+    // Below `p`, whose top byte is nonzero.
+    let (base, verifier) = (cycled::<255>(secret), cycled::<255>(public));
+    let [mut base_a, mut base_u, mut result] = [[0; 256]; 3];
+    let steps = modulus.pow(&base, &a, &mut base_a).and_then(|()| {
+        modulus.pow(&base, public, &mut base_u)?;
+        modulus.pow(&base_u, &x, &mut result)?;
+        modulus.mul(&base_a, &result.clone(), &mut result)?;
+        modulus.sub(&result.clone(), &verifier, &mut result)
+    });
+    if steps.is_ok() {
+        fold(&mut out, &result);
+    }
+    out
+}
+
 /// RSA decryption's padding checks (RFC 8017 §7.1.2 step 3, §7.2.2 step 3)
 /// on a secret block that starts as both schemes require, so the scans run
 /// past their first checks. Only the verdict and the message's offset are

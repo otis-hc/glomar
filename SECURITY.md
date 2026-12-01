@@ -185,7 +185,8 @@ variable-latency instructions.
 | Division forbidden (lint) | Everywhere |
 | Bitsliced, table-free | Software AES |
 | S-boxes computed, not looked up | Camellia (inversion in GF(2^8) over GF(2^4)), Twofish (key-dependent S-boxes each round; `q0`, `q1` through masked selects, or byte shuffles: PSHUFB, TBL) |
-| S-boxes read by a tree of masked selects over every entry | DES (eight 6-to-4-bit boxes, a byte lane each), CAST5 and Blowfish (four 8-to-32-bit boxes per select; Blowfish's key-dependent, in its key schedule too) |
+| S-boxes read by a tree of masked selects over every entry | CAST5 and Blowfish (four 8-to-32-bit boxes per select; Blowfish's key-dependent, in its key schedule too) |
+| Truth tables as immediates, each output bit read by a rotation by the S-box input (`ROR` by a register); on 32-bit targets, whose `u64` rotations branch on the amount, a masked select of `u32` halves first | DES and Triple DES |
 | No tables; branch-free multiplication mod `2^16 + 1` | IDEA |
 | Additions, rotations and xors only | Threefish, ChaCha20, MD5, RIPEMD-160; CAST5's rotations by key bits are `ROL` by a register |
 | Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |

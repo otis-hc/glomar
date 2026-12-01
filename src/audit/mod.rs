@@ -34,7 +34,7 @@ use ec::{
     op_point_mul, op_select_signed, op_sm2, op_x448, op_x25519, op_x25519_base, wide_fields,
 };
 use pq::{op_frodo, op_hqc, op_ml_dsa, op_ml_kem, op_ntru_prime, op_slh_dsa};
-use rsa_ffc::{op_dhe, op_ffc, op_rsa, op_rsa_padding};
+use rsa_ffc::{op_dhe, op_ffc, op_modular, op_rsa, op_rsa_padding};
 use symmetric::{
     kernel_aes_sbox, kernel_polyval_soft, op_aead, op_aes, op_aes_soft, op_argon2i,
     op_chacha_poly1305, op_cipher, op_cipher_streaming, op_cmac, op_drbg, op_gmac, op_hashes,
@@ -74,7 +74,7 @@ pub fn run(
     public: &[u8; 32],
     scratch: &mut [u8],
     (shard, shards): (usize, usize),
-) -> [[u8; 32]; 61] {
+) -> [[u8; 32]; 62] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -167,6 +167,7 @@ pub fn run(
         op_rsa_padding(secret),
         op_ffc(secret, public),
         op_dhe(secret, public),
+        op_modular(secret, public),
         op_ml_kem(secret, public),
         op_ntru_prime(secret, public),
         op_hqc(secret, public),

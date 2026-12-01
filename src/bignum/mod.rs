@@ -162,25 +162,58 @@ impl<const L: usize> Modulus<L> {
     /// secret `e` below `2^bits`. Constant time: a fixed 4-bit window, each
     /// table entry read through a scan of the whole table.
     pub(crate) fn pow(&self, x: &[u64; L], e: &[u64; L], bits: usize) -> [u64; L] {
-        let mut table = [[0; L]; 16];
-        let mut power = self.mont_form(&one());
-        for entry in &mut table {
-            *entry = power;
-            power = self.mul(&power, x);
+        self.multi_pow([x], [e], bits)
+    }
+
+    /// `x[0]^e[0] * x[1]^e[1] * ...` in Montgomery form, as [`Self::pow`]
+    /// with one squaring chain for all `N` powers (Straus).
+    pub(crate) fn multi_pow<const N: usize>(
+        &self,
+        x: [&[u64; L]; N],
+        e: [&[u64; L]; N],
+        bits: usize,
+    ) -> [u64; L] {
+        let one = self.mont_form(&one());
+        let mut tables = [[[0; L]; 16]; N];
+        for (table, x) in tables.iter_mut().zip(x) {
+            let mut power = one;
+            for entry in table.iter_mut() {
+                *entry = power;
+                power = self.mul(&power, x);
+            }
+            power.zeroize();
         }
-        let mut acc = table[0];
+        let mut acc = one;
         for window in (0..bits.saturating_add(3) >> 2).rev() {
             for _ in 0..4 {
                 acc = self.sqr(&acc);
             }
-            let limb = e.get(window >> 4).copied().unwrap_or(0);
-            let digit = (limb >> ((window & 15) << 2)) & 15;
-            acc = self.mul(&acc, &self.select(&table, digit));
+            for (table, e) in tables.iter().zip(e) {
+                let limb = e.get(window >> 4).copied().unwrap_or(0);
+                let digit = (limb >> ((window & 15) << 2)) & 15;
+                acc = self.mul(&acc, &self.select(table, digit));
+            }
         }
-        for entry in &mut table {
+        for entry in tables.iter_mut().flatten() {
             entry.zeroize();
         }
-        power.zeroize();
+        acc
+    }
+
+    /// `2^e mod m` in Montgomery form, as [`Self::pow`] for `x = 2`: per bit
+    /// of `e`, a squaring and a masked doubling, no multiplications.
+    pub(crate) fn pow_of_two(&self, e: &[u64; L], bits: usize) -> [u64; L] {
+        let mut acc = self.mont_form(&one());
+        let mut copy = [0; L];
+        for i in (0..bits).rev() {
+            acc = self.sqr(&acc);
+            copy = acc;
+            let bit = (e.get(i >> 6).copied().unwrap_or(0) >> (i & 63)) & 1;
+            let x = self.cut_mut(&mut acc);
+            let top = add_masked(x, self.cut(&copy), mask(bit));
+            reduce_top(x, top, self.cut(&self.m));
+        }
+        copy.zeroize();
         acc
     }
 
@@ -275,9 +308,14 @@ struct Column([u64; 3]);
 impl Column {
     const ZERO: Self = Self([0; 3]);
 
+    /// The low two limbs take the product as one `u128`: `add`, `adc`,
+    /// `adc 0`.
     fn mac(&mut self, x: u64, y: u64) {
-        let (low, high) = split(u128::from(x).wrapping_mul(u128::from(y)));
-        self.add(Self([low, high, 0]));
+        let [a0, a1, a2] = self.0;
+        let low = u128::from(a1) << 64 | u128::from(a0);
+        let (sum, carry) = low.overflowing_add(u128::from(x).wrapping_mul(u128::from(y)));
+        let (a0, a1) = split(sum);
+        self.0 = [a0, a1, a2.wrapping_add(u64::from(carry))];
     }
 
     fn add(&mut self, other: Self) {

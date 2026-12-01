@@ -54,6 +54,7 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_rsa_encryption();
     asymmetric::exercise_ffc();
     asymmetric::exercise_dhe();
+    asymmetric::exercise_modular();
     asymmetric::exercise_sm2();
     aead_keys::exercise_aead();
     aead_keys::exercise_randomized_nonce_key();

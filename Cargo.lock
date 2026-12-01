@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "glomar"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "aegis",
  "aes",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-pgp"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "bytes",
  "bzip2-turbo-rs",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-rustls"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "glomar",
  "rand",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-ssh"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "bytes",
  "deflate-turbo",

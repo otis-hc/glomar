@@ -234,9 +234,7 @@ impl PrivateKey {
                 group: self.group,
                 bytes: ArrayBuf::zeroed(self.group.len()).ok_or(Unspecified)?,
             };
-            let mut g = [0; 1];
-            g.fill(self.group.generator());
-            self.power(&g, public.bytes.as_mut())?;
+            self.power(None, public.bytes.as_mut())?;
             Ok(public)
         })
     }
@@ -252,15 +250,19 @@ impl PrivateKey {
             let _dit = crate::platform::dit::enable();
             let mut z = [0; MAX_LEN];
             let result = self
-                .power(peer, z.get_mut(..self.group.len()).unwrap_or_default())
+                .power(
+                    Some(peer),
+                    z.get_mut(..self.group.len()).unwrap_or_default(),
+                )
                 .map(|()| kdf(z.get(..self.group.len()).unwrap_or_default()));
             z.zeroize();
             result
         })
     }
 
-    /// `base^x mod p` into `out`, for a public `base` in `[2, p - 2]`.
-    fn power(&self, base: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
+    /// `base^x mod p` into `out`, for a public `base` in `[2, p - 2]`, or the
+    /// generator if `None`.
+    fn power(&self, base: Option<&[u8]>, out: &mut [u8]) -> Result<(), Unspecified> {
         let x = self.x.get(..self.len).ok_or(Unspecified)?;
         match self.group.len() {
             256 => power::<32>(self.group, base, x, out),
@@ -334,21 +336,27 @@ fn in_range<const L: usize>(group: &Group, x: &[u8]) -> Choice {
 }
 
 /// `base^x mod p` into `out`, `p`'s length, for a public `base` in
-/// `[2, p - 2]` and a secret `x` of public length.
+/// `[2, p - 2]`, or the generator 2 if `None`, and a secret `x` of public
+/// length.
 fn power<const L: usize>(
     group: &Group,
-    base: &[u8],
+    base: Option<&[u8]>,
     x: &[u8],
     out: &mut [u8],
 ) -> Result<(), Unspecified> {
     let p = prime::<L>(group)?;
-    let base = p
-        .element(base)
-        .filter(|b| !p.is_trivial(b))
-        .ok_or(Unspecified)?;
     let bits = x.len().wrapping_mul(8);
     let x = Zeroizing(words_from_be::<L>(x));
-    let mut result = Zeroizing(p.pow(&base, &x.0, bits));
+    let mut result = Zeroizing(match base {
+        None => p.pow_of_two(&x.0, bits),
+        Some(base) => {
+            let base = p
+                .element(base)
+                .filter(|b| !p.is_trivial(b))
+                .ok_or(Unspecified)?;
+            p.pow(&base, &x.0, bits)
+        }
+    });
     p.write_be(&result.0, out);
     result.0.zeroize();
     Ok(())

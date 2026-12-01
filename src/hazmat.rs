@@ -11,18 +11,23 @@
 //! | [`siphash`] | SipHash-2-4, a short-input PRF with 64-bit tags | [`hmac`] |
 //! | [`threefish`] | Skein's tweakable block ciphers, no mode | [`aead`] |
 //! | [`elligator2`] | X25519 public keys as uniform random bytes | [`agreement::X25519`] |
+//! | [`modular`] | Arithmetic modulo a public odd number, up to 4096 bits | [`dhe`], [`rsa`] |
 //!
 //! [`aead`]: crate::aead
 //! [`aead::CHACHA20_POLY1305`]: crate::aead::CHACHA20_POLY1305
 //! [`aead::XCHACHA20_POLY1305`]: crate::aead::XCHACHA20_POLY1305
 //! [`agreement::X25519`]: crate::agreement::X25519
+//! [`dhe`]: crate::dhe
 //! [`hmac`]: crate::hmac
+//! [`rsa`]: crate::rsa
 
 // The files stay at the crate root so their paths in the audit lists hold.
 #[path = "chacha/mod.rs"]
 pub mod chacha;
 #[path = "elligator2.rs"]
 pub mod elligator2;
+#[path = "modular.rs"]
+pub mod modular;
 #[path = "poly1305/mod.rs"]
 pub mod poly1305;
 #[path = "siphash.rs"]

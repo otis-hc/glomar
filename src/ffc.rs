@@ -87,10 +87,32 @@ impl<const L: usize> Group<L> {
         self.p.mul(&self.p.mont_form(a), b)
     }
 
+    /// `a - b mod p`, for `a, b < p`.
+    pub(crate) fn sub(&self, a: &[u64; L], b: &[u64; L]) -> [u64; L] {
+        self.p.sub(a, b)
+    }
+
     /// `base^e mod p` for `base < p` and `e < 2^e_bits`. Constant time in
     /// `base` and `e`.
     pub(crate) fn pow(&self, base: &[u64; L], e: &[u64; L], e_bits: usize) -> [u64; L] {
-        let power = self.p.pow(&self.p.mont_form(base), e, e_bits);
+        self.multi_pow([base], [e], e_bits)
+    }
+
+    /// `2^e mod p`, as [`Self::pow`].
+    pub(crate) fn pow_of_two(&self, e: &[u64; L], e_bits: usize) -> [u64; L] {
+        self.p.normal_form(&self.p.pow_of_two(e, e_bits))
+    }
+
+    /// `base[0]^e[0] * base[1]^e[1] * ... mod p`, as [`Self::pow`] with the
+    /// squarings shared.
+    pub(crate) fn multi_pow<const N: usize>(
+        &self,
+        base: [&[u64; L]; N],
+        e: [&[u64; L]; N],
+        e_bits: usize,
+    ) -> [u64; L] {
+        let base = base.map(|x| self.p.mont_form(x));
+        let power = self.p.multi_pow(base.each_ref(), e, e_bits);
         self.p.normal_form(&power)
     }
 }

@@ -497,6 +497,24 @@ pub(super) fn exercise_dhe() {
     }
 }
 
+pub(super) fn exercise_modular() {
+    // Odd, so a modulus parses.
+    let junk = [0x5bu8; 300];
+    let modulus = glomar::hazmat::modular::Modulus::new(opaque_len(&junk, 40));
+    let _ = black_box(glomar::hazmat::modular::Modulus::new(opaque_slice(&junk)).is_ok());
+    let Ok(modulus) = modulus else { return };
+    debug(&modulus);
+    let _ = black_box((modulus.bits(), modulus.byte_len()));
+    let mut out = [0u8; 300];
+    let out = black_box(&mut out[..])
+        .get_mut(..black_box(40))
+        .unwrap_or_default();
+    let (a, b) = (opaque_len(&junk, 39), opaque_slice(&junk));
+    let _ = black_box(modulus.pow(a, b, out).is_ok());
+    let _ = black_box(modulus.mul(a, b, out).is_ok());
+    let _ = black_box(modulus.sub(b, a, out).is_ok());
+}
+
 /// The API shared by the `EdDSA` key pairs.
 trait EdKeyPair: KeyPair {
     fn generate_pkcs8(rng: &dyn SecureRandom) -> Option<glomar::pkcs8::Document>;

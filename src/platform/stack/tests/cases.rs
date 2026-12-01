@@ -392,6 +392,17 @@ pub(super) fn ffc_cases(scan: &mut Scan) {
     scan.check("DHE agree", &[("x", &x[..]), ("z", &z[..])], || {
         black_box(&key.agree(peer_public.as_ref(), |z| z.len()));
     });
+
+    let modulus = Box::new(crate::hazmat::modular::Modulus::new(&p).unwrap());
+    let (a, b) = (random_bytes(255), random_bytes(255));
+    let mut out = vec![0; modulus.byte_len()];
+    scan.check("modular pow", &[("a", &a), ("b", &b)], || {
+        black_box(&modulus.pow(&a, &b, &mut out));
+    });
+    scan.check("modular mul and sub", &[("a", &a), ("b", &b)], || {
+        black_box(&modulus.mul(&a, &b, &mut out));
+        black_box(&modulus.sub(&a, &b, &mut out));
+    });
 }
 
 pub(super) fn sm2_cases(scan: &mut Scan) {

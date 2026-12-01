@@ -149,8 +149,8 @@ impl Nibbles {
             high: [[0; 16]; 4],
             low: [[0; 16]; 4],
         };
-        let stages = out.high.iter_mut().zip(&mut out.low).take(words);
-        for (t, (high, low)) in stages.enumerate() {
+        let stages = out.high.iter_mut().zip(&mut out.low);
+        for (t, (high, low)) in (0..words).zip(stages) {
             let word = l
                 .get(words.wrapping_sub(t).wrapping_sub(1))
                 .copied()
