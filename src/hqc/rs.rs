@@ -4,26 +4,68 @@
 
 use super::{MAX_K, MAX_N1, MAX_T, Params};
 use crate::platform::array::copy;
-use crate::platform::ct::{Choice, opaque};
+use crate::platform::ct::Choice;
 
-const ALPHA: u8 = 3;
+/// `alpha^i`, for `i <= 255`: public points only. Each power is the last
+/// times `x + 1`.
+const EXP: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut rest: &mut [u8] = &mut t;
+    let mut power: u8 = 1;
+    while let [p, tail @ ..] = rest {
+        *p = power;
+        let reduce = if power & 0x80 == 0 { 0 } else { 0x1b };
+        power ^= power.wrapping_shl(1) ^ reduce;
+        rest = tail;
+    }
+    t
+};
+
+/// `alpha^e`, for `e < 2^16`. `256 = 1 mod 255`, so summing base-256
+/// digits keeps the exponent; twice brings it to at most 255.
+fn exp(e: usize) -> u8 {
+    let digit_sum = |x: usize| (x & 0xff).wrapping_add(x >> 8);
+    EXP.get(digit_sum(digit_sum(e)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// `a x` in `GF(2^8)`, `x^8 = x^4 + x^3 + x + 1`.
+const fn xtime(a: u8) -> u8 {
+    a.wrapping_shl(1) ^ (0x1b & (a >> 7).wrapping_neg())
+}
+
+/// `c x^i` in byte `i`. A product with `c` is the sum of the bytes that
+/// [`spread`] of the other factor selects, so sums of products take one
+/// [`fold`] at the end.
+fn multiples(c: u8) -> u64 {
+    let mut bytes = [0; 8];
+    let mut m = c;
+    for b in &mut bytes {
+        *b = m;
+        m = xtime(m);
+    }
+    u64::from_le_bytes(bytes)
+}
+
+/// All ones in byte `i` where bit `i` of `b` is set.
+fn spread(b: u8) -> u64 {
+    // Byte `i` of the product's copies of `b` holds bit `7 - i` at its top.
+    let copies = u64::from(b.reverse_bits()).wrapping_mul(0x8040_2010_0804_0201);
+    ((copies & 0x8080_8080_8080_8080) >> 7).wrapping_mul(0xff)
+}
+
+/// The sum of `x`'s bytes.
+const fn fold(x: u64) -> u8 {
+    let x = x ^ (x >> 32);
+    let x = x ^ (x >> 16);
+    let [low, high, ..] = x.to_le_bytes();
+    low ^ high
+}
 
 /// The product in `GF(2^8)`, without branches or tables.
 fn mul(a: u8, b: u8) -> u8 {
-    let (a, b) = (u64::from(a), u64::from(b));
-    // Each mask hidden: AVX-512 LLVM otherwise vectorises the loop with
-    // `VPEXPANDD`, which isn't in Intel's DOIT table.
-    let mut product = 0;
-    for i in 0..8 {
-        product ^= a.wrapping_shl(i) & opaque(b.wrapping_shr(i) & 1).wrapping_neg();
-    }
-    // `x^8 = x^4 + x^3 + x + 1`, folded twice: degree 14, then 10, then 6.
-    for _ in 0..2 {
-        let high = product >> 8;
-        product = (product & 0xff) ^ high ^ (high << 1) ^ (high << 3) ^ (high << 4);
-    }
-    let [low, ..] = product.to_le_bytes();
-    low
+    fold(multiples(a) & spread(b))
 }
 
 /// `a^254`: `1 / a`, and 0 for 0.
@@ -39,16 +81,6 @@ fn inverse(a: u8) -> u8 {
     let a120 = mul(a60, a60);
     let a127 = mul(a120, a7);
     mul(a127, a127)
-}
-
-/// `poly(x)`.
-fn eval(poly: &[u8], x: u8) -> u8 {
-    let (mut out, mut power) = (0, 1);
-    for &c in poly {
-        out ^= mul(c, power);
-        power = mul(power, x);
-    }
-    out
 }
 
 /// The codeword of `msg` (`k` bytes): parity in its first `2t` bytes, then
@@ -111,26 +143,43 @@ pub(super) fn decode(p: &Params, cdw: &[u8]) -> [u8; MAX_K] {
         *o = s;
     }
 
-    // Message position `i` is codeword position `2t + i`, at `alpha^-(2t + i)`.
-    let alpha_inverse = inverse(ALPHA);
-    let mut point = inverse((0..t << 1).fold(1, |acc, _| mul(acc, ALPHA)));
-    for (out, &c) in message.iter_mut().zip(received).take(p.k) {
-        let located = Choice::is_zero(u64::from(eval(sigma, point)));
-        let denominator = eval(odd, point);
+    // Message position `i` is codeword position `2t + i`, at `alpha^-(2t + i)`,
+    // a public point: each evaluation is a sum of products by its powers.
+    let mut terms = [[0; 3]; MAX_T + 1];
+    for (((term, &s), &o), &z) in terms.iter_mut().zip(&*sigma).zip(&*odd).zip(&*z) {
+        *term = [multiples(s), multiples(o), multiples(z)];
+    }
+    let terms = terms.get(..=t).unwrap_or_default();
+    for ((out, &c), position) in message.iter_mut().zip(received).zip(t << 1..255).take(p.k) {
+        let point = 255usize.wrapping_sub(position);
+        let mut sums = [0; 3];
+        for (m, term) in (0..=t).zip(terms) {
+            let power = spread(exp(point.wrapping_mul(m)));
+            for (sum, &t) in sums.iter_mut().zip(term) {
+                *sum ^= t & power;
+            }
+        }
+        let [locator, denominator, numerator] = sums.map(fold);
+        let located = Choice::is_zero(u64::from(locator));
         let nonzero = !Choice::is_zero(u64::from(denominator)).mask();
-        let error = mul(eval(z, point), inverse(denominator));
+        let error = mul(numerator, inverse(denominator));
         *out = c ^ (error & located.mask() & nonzero);
-        point = mul(point, alpha_inverse);
     }
     message
 }
 
-/// `S_i = cdw(alpha^(i + 1))`.
+/// `S_i = cdw(alpha^(i + 1))`, sums of products by public powers.
 fn compute_syndromes(cdw: &[u8], syndromes: &mut [u8]) {
-    let mut root = 1;
-    for s in syndromes {
-        root = mul(root, ALPHA);
-        *s = eval(cdw, root);
+    let mut sums = [0; 2 * MAX_T];
+    let sums = sums.get_mut(..syndromes.len()).unwrap_or_default();
+    for (j, &c) in (0..255usize).zip(cdw) {
+        let c = multiples(c);
+        for (i, sum) in (1..=255usize).zip(sums.iter_mut()) {
+            *sum ^= c & spread(exp(i.wrapping_mul(j)));
+        }
+    }
+    for (s, &sum) in syndromes.iter_mut().zip(&*sums) {
+        *s = fold(sum);
     }
 }
 

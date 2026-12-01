@@ -319,17 +319,17 @@ Bernstein and Yang's constant-time division steps, and its short polynomials
 come from a sorting network (Batcher's, or bitonic with AVX2). Every step
 works on a coefficient count that depends on the step number alone.
 
-HQC follows its reference's constant-time design (v5.1.0): fixed-weight
-vectors are added to dense ones by masks over every word, the
-Reed-Muller decoder is a fast Hadamard transform with a masked peak search,
-and the Reed-Solomon decoder runs Berlekamp's algorithm and Forney's formula
-over every position, with field products by shifts and masks, never tables.
-Products in `GF(2)[X]/(X^n - 1)` are Karatsuba down to carry-less multiplies
-(PCLMULQDQ, PMULL or integer). Where the reference rejection-samples key
-generation's fixed-weight vectors one branch per candidate, glomar runs a
-fixed batch of candidates through masks and makes public only whether the
-batch fell short (below `2^-200`), which draws another. Decapsulation
-compares the re-encrypted ciphertext on masks.
+HQC follows its reference's constant-time design (v5.1.0): fixed-weight vectors
+are added to dense ones by masks over every word, the Reed-Muller decoder is a
+fast Hadamard transform with a masked peak search, and the Reed-Solomon decoder
+runs Berlekamp's algorithm and Forney's formula over every position, with field
+products by shifts and masks; its one table, `alpha`'s powers, is read at
+public exponents. Products in `GF(2)[X]/(X^n - 1)` are Karatsuba down to
+carry-less multiplies (PCLMULQDQ, PMULL or integer). Where the reference
+rejection-samples key generation's fixed-weight vectors one branch per
+candidate, glomar runs a fixed batch of candidates through masks and makes
+public only whether the batch fell short (below `2^-200`), which draws another.
+Decapsulation compares the re-encrypted ciphertext on masks.
 
 Values the algorithm makes public mid-operation are declassified inside the
 library with `platform::ct::declassify`, a Valgrind request in audit builds and

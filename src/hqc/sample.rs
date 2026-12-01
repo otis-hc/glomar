@@ -4,6 +4,7 @@
 
 use super::{MAX_OMEGA, MAX_OMEGA_R, Params};
 use crate::keccak::sponge::{RATE_256, Squeeze};
+use crate::platform::cpu::HqcTier;
 use crate::platform::ct::{Choice, opaque};
 
 /// Candidates past `2 omega` in each batch of key generation's sampling.
@@ -93,7 +94,15 @@ pub(super) fn fixed_weight(p: &Params, xof: &mut Squeeze<RATE_256>, support: &mu
 }
 
 /// Adds the vector with ones at `support` to `v`.
-pub(super) fn add_support(v: &mut [u64], support: &[u32]) {
+pub(super) fn add_support(tier: HqcTier, v: &mut [u64], support: &[u32]) {
+    match tier {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        HqcTier::HqcAvx2(t) => super::x86::add_support(t, v, support),
+        HqcTier::SoftHqc(_) => soft_add_support(v, support),
+    }
+}
+
+fn soft_add_support(v: &mut [u64], support: &[u32]) {
     for (i, word) in (0..=u32::MAX).zip(v.iter_mut()) {
         let mut bits = 0;
         for &s in support {

@@ -116,10 +116,14 @@ fn reed_solomon_corrects_t_errors() {
     }
 }
 
-/// Products against a sparse factor match the sum of `a`'s rotations.
+/// Products against a sparse factor match the sum of `a`'s rotations, on
+/// every tier.
 #[test]
 fn multiplication_by_sparse_vectors() {
-    for (set, name) in SETS {
+    for ((set, name), tier) in SETS
+        .into_iter()
+        .flat_map(|s| HqcTier::available().into_iter().map(move |t| (s, t)))
+    {
         let p = set.params();
         let mut a = [0; MAX_WORDS];
         for word in &mut a {
@@ -133,7 +137,7 @@ fn multiplication_by_sparse_vectors() {
         support.sort_unstable();
         support.dedup();
         let mut product = [0; MAX_WORDS];
-        p.mul(&mut product, &a, &p.dense(&support));
+        p.mul(tier, &mut product, &a, &p.dense(tier, &support));
 
         let bit = |v: &Poly, i: usize| (v[i >> 6] >> (i & 63)) & 1;
         let mut expected = [0; MAX_WORDS];
@@ -143,6 +147,41 @@ fn multiplication_by_sparse_vectors() {
                 expected[i >> 6] ^= bit(&a, from.unwrap()) << (i & 63);
             }
         }
-        assert_eq!(product, expected, "{name}");
+        assert_eq!(product, expected, "{name} {}", tier.backend());
+    }
+}
+
+/// Reed-Muller decoding agrees across tiers on random words, ties included,
+/// and recovers symbols under a few flipped bits per copy.
+#[test]
+fn reed_muller_tiers_agree() {
+    for (set, name) in SETS {
+        let p = set.params();
+        let len = p.n1 * p.multiplicity * 2;
+        let noise: Vec<u64> = (0..len).map(|_| rand::random()).collect();
+        let msg: Vec<u8> = (0..p.n1).map(|_| rand::random()).collect();
+        let mut corrupted = vec![0; len];
+        rm::add_encoding(&msg, p.multiplicity, &mut corrupted);
+        for _ in 0..len {
+            corrupted[rand::random_range(0..len)] ^= 1 << rand::random_range(0..64);
+        }
+        let tiers = HqcTier::available();
+        let soft = tiers
+            .iter()
+            .copied()
+            .find(|t| matches!(t, HqcTier::SoftHqc(_)))
+            .unwrap();
+        for tier in tiers {
+            assert_eq!(
+                rm::decode(tier, &noise, &p),
+                rm::decode(soft, &noise, &p),
+                "{name}"
+            );
+            assert_eq!(
+                &rm::decode(tier, &corrupted, &p)[..p.n1],
+                &msg[..],
+                "{name}"
+            );
+        }
     }
 }

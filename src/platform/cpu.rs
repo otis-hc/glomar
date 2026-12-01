@@ -504,6 +504,15 @@ families!($
         _ => SoftNtruPrime "portable";
     }
 
+    /// HQC's products in `GF(2)[X]/(X^n - 1)` and its fixed-weight vectors.
+    HqcTier hqc "HQC" {
+        /// Products' leaves 128 bits at a time with PCLMULQDQ; fixed-weight
+        /// vectors four words per 256-bit register.
+        HqcAvx2: x86 ["pclmulqdq", "avx2"] "AVX2 + PCLMULQDQ" Extension;
+        // Products on `ghash`'s carry-less multiplier; portable masks.
+        _ => SoftHqc "portable";
+    }
+
     /// Scalar multiplication on P-256, P-384, P-521, X25519 and Ed25519.
     ///
     /// ECDH, ECDSA signing and key generation on the NIST curves, and every

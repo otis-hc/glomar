@@ -1,11 +1,12 @@
 //! Multiplication in `GF(2)[X]/(X^n - 1)`: Karatsuba on 64-bit words, down
 //! to schoolbook products of at most [`LEAF`] words by carry-less
-//! multiplication (PCLMULQDQ, PMULL, or integer multiplies).
+//! multiplication (PCLMULQDQ, PMULL, or integer multiplies), or of at most
+//! `x86::LEAF` with AVX2.
 
 use super::{MAX_WORDS, Params, Poly};
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 use crate::platform::cpu;
-use crate::platform::cpu::ClmulTier;
+use crate::platform::cpu::{ClmulTier, HqcTier};
 use crate::polyval::soft;
 
 /// Words up to which a schoolbook product beats another Karatsuba level.
@@ -22,7 +23,7 @@ const fn scratch_len(mut n: usize) -> usize {
 }
 
 /// `out = a b mod X^n - 1`.
-pub(super) fn mul(p: &Params, out: &mut Poly, a: &Poly, b: &Poly) {
+pub(super) fn mul(p: &Params, tier: HqcTier, out: &mut Poly, a: &Poly, b: &Poly) {
     let words = p.words();
     let mut product = [0; 2 * MAX_WORDS];
     let mut scratch = [0; scratch_len(MAX_WORDS)];
@@ -33,7 +34,7 @@ pub(super) fn mul(p: &Params, out: &mut Poly, a: &Poly, b: &Poly) {
     ) else {
         return;
     };
-    karatsuba(product, a, b, &mut scratch, ClmulTier::get().into());
+    karatsuba(product, a, b, &mut scratch, Leaf::new(tier));
     // Bit `n + j` folds onto bit `j`.
     let shift = u32::try_from(p.n & 63).unwrap_or_default();
     let high = product.get(words.wrapping_sub(1)..).unwrap_or_default();
@@ -49,7 +50,7 @@ pub(super) fn mul(p: &Params, out: &mut Poly, a: &Poly, b: &Poly) {
 /// of `scratch_len(len)` words.
 fn karatsuba(r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64], leaf: Leaf) {
     let n = a.len();
-    if n <= LEAF {
+    if n <= leaf.max_len() {
         leaf.mul(r, a, b);
         return;
     }
@@ -119,6 +120,8 @@ enum Leaf {
     Clmul(cpu::Clmul),
     #[cfg(target_arch = "aarch64")]
     Pmull(cpu::Pmull),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    Avx2(cpu::HqcAvx2),
 }
 
 impl From<ClmulTier> for Leaf {
@@ -138,6 +141,22 @@ impl From<ClmulTier> for Leaf {
 }
 
 impl Leaf {
+    fn new(tier: HqcTier) -> Self {
+        match tier {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            HqcTier::HqcAvx2(t) => Self::Avx2(t),
+            HqcTier::SoftHqc(_) => ClmulTier::get().into(),
+        }
+    }
+
+    const fn max_len(self) -> usize {
+        match self {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Self::Avx2(_) => super::x86::LEAF,
+            _ => LEAF,
+        }
+    }
+
     fn mul(self, r: &mut [u64], a: &[u64], b: &[u64]) {
         match self {
             Self::Soft => schoolbook(r, a, b, soft::clmul),
@@ -145,6 +164,8 @@ impl Leaf {
             Self::Clmul(t) => x86::schoolbook(t, r, a, b),
             #[cfg(target_arch = "aarch64")]
             Self::Pmull(t) => aarch64::schoolbook(t, r, a, b),
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Self::Avx2(t) => super::x86::mul_leaf(t, r, a, b),
         }
     }
 }

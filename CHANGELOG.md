@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Added
+
+- HQC has an AVX2 + PCLMULQDQ tier (`cpu::hqc`): products' schoolbook
+  leaves of up to 18 words by Karatsuba on 128-bit chunks, fixed-weight
+  vectors four words per register, and the Reed-Muller decoder's Hadamard
+  transform in 16-bit lanes. On every tier, the Reed-Solomon decoder
+  multiplies by masking one factor's eight multiples, held in a word. On an
+  i7-8750H, HQC-1 encapsulates in 321K cycles and decapsulates in 523K,
+  71% and 69% fewer than 0.4.3; HQC-5 in 1.49M and 2.42M, 59% and 60%
+  fewer.
+
 ## [0.4.3] - 2026-11-30
 
 ### Added

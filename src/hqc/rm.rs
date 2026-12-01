@@ -3,6 +3,7 @@
 //! by the reference's fast Hadamard transform, in constant time.
 
 use super::{MAX_N1, Params};
+use crate::platform::cpu::HqcTier;
 use crate::platform::ct::opaque;
 use crate::polyval::soft::{join, split};
 
@@ -37,7 +38,15 @@ pub(super) fn add_encoding(cdw: &[u8], multiplicity: usize, v: &mut [u64]) {
 }
 
 /// The nearest symbol to each group of `multiplicity` codewords in `v`.
-pub(super) fn decode(v: &[u64], p: &Params) -> [u8; MAX_N1] {
+pub(super) fn decode(tier: HqcTier, v: &[u64], p: &Params) -> [u8; MAX_N1] {
+    match tier {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        HqcTier::HqcAvx2(t) => super::x86::rm_decode(t, v, p.n1, p.multiplicity),
+        HqcTier::SoftHqc(_) => soft_decode(v, p),
+    }
+}
+
+fn soft_decode(v: &[u64], p: &Params) -> [u8; MAX_N1] {
     let mut cdw = [0; MAX_N1];
     let copies = p.multiplicity;
     let offset = i32::try_from(copies << 6).unwrap_or_default();

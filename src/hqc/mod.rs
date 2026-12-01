@@ -14,9 +14,12 @@ mod rs;
 mod sample;
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
 
 use crate::keccak::sponge::{sha3_256, sha3_512, shake256};
 use crate::platform::array::copy;
+use crate::platform::cpu::HqcTier;
 use crate::platform::ct::bytes_equal;
 use crate::platform::zeroize::{Zeroize, overwrite};
 
@@ -227,12 +230,13 @@ impl Params {
         let (seed_dk, public_seed) = seeds.split_at(SEED_LEN);
         let mut x = [0; MAX_OMEGA];
         sample::fixed_weight_rejection(self, &mut shake256(&[seed_dk]), &mut secret.y, &mut x);
+        let tier = HqcTier::get();
         let mut h = [0; MAX_WORDS];
         self.sample_h(public_seed, &mut h);
         let mut product = [0; MAX_WORDS];
         let y = secret.y.get(..self.omega).unwrap_or_default();
-        self.mul(&mut product, &h, &self.dense(y));
-        sample::add_support(&mut product, x.get(..self.omega).unwrap_or_default());
+        self.mul(tier, &mut product, &h, &self.dense(tier, y));
+        sample::add_support(tier, &mut product, x.get(..self.omega).unwrap_or_default());
         copy(ek_seed, public_seed);
         to_bytes(&product, s_bytes);
     }
@@ -303,20 +307,21 @@ impl Params {
                 support.get_mut(..weight).unwrap_or_default(),
             );
         }
-        let r2 = self.dense(r2.get(..weight).unwrap_or_default());
+        let tier = HqcTier::get();
+        let r2 = self.dense(tier, r2.get(..weight).unwrap_or_default());
         let mut factor = [0; MAX_WORDS];
         self.sample_h(public_seed, &mut factor);
 
         // u = r1 + h r2.
         let mut product = [0; MAX_WORDS];
-        self.mul(&mut product, &factor, &r2);
-        sample::add_support(&mut product, r1.get(..weight).unwrap_or_default());
+        self.mul(tier, &mut product, &factor, &r2);
+        sample::add_support(tier, &mut product, r1.get(..weight).unwrap_or_default());
         to_bytes(&product, u_bytes);
 
         // v = C.Encode(m) + Truncate(s r2 + e).
         from_bytes(s_bytes, &mut factor);
-        self.mul(&mut product, &factor, &r2);
-        sample::add_support(&mut product, e.get(..weight).unwrap_or_default());
+        self.mul(tier, &mut product, &factor, &r2);
+        sample::add_support(tier, &mut product, e.get(..weight).unwrap_or_default());
         let v = product.get_mut(..self.v_len() >> 3).unwrap_or_default();
         let cdw = rs::encode(self, m);
         rm::add_encoding(cdw.get(..self.n1).unwrap_or_default(), self.multiplicity, v);
@@ -332,14 +337,19 @@ impl Params {
         // rejected anyway, as no re-encryption sets them.
         from_bytes(u, &mut u_words);
         self.mask_top(&mut u_words);
+        let tier = HqcTier::get();
         let mut product = [0; MAX_WORDS];
-        self.mul(&mut product, &u_words, &self.dense(y));
+        self.mul(tier, &mut product, &u_words, &self.dense(tier, y));
         let mut v_words = [0; MAX_WORDS];
         from_bytes(v, &mut v_words);
         for (p, v) in product.iter_mut().zip(&v_words) {
             *p ^= v;
         }
-        let cdw = rm::decode(product.get(..self.v_len() >> 3).unwrap_or_default(), self);
+        let cdw = rm::decode(
+            tier,
+            product.get(..self.v_len() >> 3).unwrap_or_default(),
+            self,
+        );
         rs::decode(self, &cdw)
     }
 
@@ -353,15 +363,15 @@ impl Params {
     }
 
     /// The vector whose ones are at `support`.
-    fn dense(&self, support: &[u32]) -> Poly {
+    fn dense(&self, tier: HqcTier, support: &[u32]) -> Poly {
         let mut v = [0; MAX_WORDS];
-        sample::add_support(v.get_mut(..self.words()).unwrap_or_default(), support);
+        sample::add_support(tier, v.get_mut(..self.words()).unwrap_or_default(), support);
         v
     }
 
     /// `out = a b mod X^n - 1`.
-    fn mul(&self, out: &mut Poly, a: &Poly, b: &Poly) {
-        gf2x::mul(self, out, a, b);
+    fn mul(&self, tier: HqcTier, out: &mut Poly, a: &Poly, b: &Poly) {
+        gf2x::mul(self, tier, out, a, b);
     }
 
     /// Clears the bits past `n`.
