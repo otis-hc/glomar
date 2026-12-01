@@ -64,6 +64,34 @@ fn decaps_rejects_wrong_lengths() {
     assert!(set.decaps(&dk[1..], &ek, &c, &dit).is_err());
 }
 
+/// A bit flipped in any byte of `c` gives `K̄ = J(z || c)`: the re-encryption
+/// check spans the whole ciphertext (wolfSSL's SIMD compare skipped its tail,
+/// CVE-2026-10097 / CVE-2026-6330).
+#[test]
+fn every_ciphertext_byte_is_checked() {
+    for set in [
+        ParameterSet::MlKem512,
+        ParameterSet::MlKem768,
+        ParameterSet::MlKem1024,
+    ] {
+        let (d, z): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+        let dk = keygen_vec(set, &d, &z);
+        let (c, k) = encaps_vec(
+            set,
+            set.ek_and_hash(&dk).unwrap().0,
+            &rand::random::<[u8; 32]>(),
+        );
+        assert_eq!(decaps(set, &dk, &c), k);
+        for i in 0..c.len() {
+            let mut forged = c.clone();
+            forged[i] ^= 1 << rand::random_range(0..8);
+            let mut rejected = [0; 32];
+            shake256_into(&[&z, &forged], &mut rejected);
+            assert_eq!(decaps(set, &dk, &forged), rejected, "{set:?} byte {i}");
+        }
+    }
+}
+
 /// FIPS 203 Appendix A's tables, from their definitions, times `R = 2^16`
 /// and centred, and in the rows the transposed NTT takes them.
 #[test]

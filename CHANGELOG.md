@@ -12,6 +12,9 @@ compatible.
 
 ### Added
 
+- ML-KEM test flipping a bit in every ciphertext byte, checking implicit
+  rejection spans the whole ciphertext (the class of wolfSSL's CVE-2026-10097
+  and CVE-2026-6330).
 - HQC has an AVX2 + PCLMULQDQ tier (`cpu::hqc`): products' schoolbook
   leaves of up to 18 words by Karatsuba on 128-bit chunks, fixed-weight
   vectors four words per register, and the Reed-Muller decoder's Hadamard
