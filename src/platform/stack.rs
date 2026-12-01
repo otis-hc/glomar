@@ -48,6 +48,8 @@ pub(crate) const ML_KEM_OP: usize = 48 << 10;
 pub(crate) const PQ_OP: usize = 64 << 10;
 /// HQC key generation, loading, encapsulation and decapsulation.
 pub(crate) const HQC: usize = 128 << 10;
+/// `FrodoKEM` key generation, loading, encapsulation and decapsulation.
+pub(crate) const FRODO: usize = 128 << 10;
 /// KEM key generation and loading.
 pub(crate) const KEM_KEY: usize = 96 << 10;
 /// ML-DSA and SLH-DSA key generation and loading.

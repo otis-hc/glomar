@@ -436,6 +436,14 @@ fn no_secret_survives_a_call() {
             &crate::kem::HQC_1,
             &crate::kem::HQC_3,
             &crate::kem::HQC_5,
+            &crate::kem::FRODOKEM_640_AES,
+            &crate::kem::FRODOKEM_640_SHAKE,
+            &crate::kem::FRODOKEM_976_AES,
+            &crate::kem::FRODOKEM_976_SHAKE,
+            &crate::kem::FRODOKEM_1344_AES,
+            &crate::kem::FRODOKEM_1344_SHAKE,
+            &crate::kem::EFRODOKEM_640_SHAKE,
+            &crate::kem::EFRODOKEM_1344_AES,
         ] {
             cases::kem_cases(&mut scan, alg);
         }

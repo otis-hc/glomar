@@ -6,6 +6,7 @@
 //! here, its `From` impls, and an arm in `dispatch!` and
 //! [`Scheme::lengths`]. The compiler flags any one missed.
 
+use super::frodo::{self, Frodo};
 use super::hqc::{self, Hqc};
 use super::ml_kem::{self, MlKem};
 use super::ml_kem_ecdh::{self, MlKemEcdh};
@@ -66,7 +67,8 @@ pub(super) trait Decapsulate {
     /// The seed the key was made from, if known.
     fn seed(&self) -> Option<&[u8]>;
     fn encapsulation_key(&self) -> Self::EncapsulationKey;
-    /// Decapsulates `ct`, which is `ct_len` bytes. ML-KEM rejects
+    /// Decapsulates `ct`, which is `ct_len` bytes, into a secret of
+    /// [`Scheme::secret_len`] bytes, zero-padded. ML-KEM rejects
     /// implicitly; fails only on a NIST curve's invalid point, which is
     /// public (explicit rejection).
     fn decapsulate(&self, ct: &[u8], dit: &Guard) -> Result<[u8; 32], Unspecified>;
@@ -77,8 +79,9 @@ pub(super) trait Encapsulate {
     /// Writes the key as [`Kem::encapsulation_key`] parses it.
     fn encode(&self, w: &mut Writer<'_>);
     /// Encapsulates with `seed`, `encapsulation_seed_len` random bytes,
-    /// into `ct`, which is `ct_len` bytes. Fails only where a NIST curve
-    /// rejects every scalar candidate.
+    /// into `ct`, which is `ct_len` bytes, and a secret as
+    /// [`Decapsulate::decapsulate`]'s. Fails only where a NIST curve rejects
+    /// every scalar candidate.
     fn encapsulate(&self, seed: &[u8], ct: &mut [u8], dit: &Guard)
     -> Result<[u8; 32], Unspecified>;
 }
@@ -90,6 +93,7 @@ pub(super) enum Scheme {
     MlKemEcdh(MlKemEcdh),
     NtruPrime(NtruPrime),
     Hqc(Hqc),
+    Frodo(Frodo),
 }
 
 pub(super) enum AnyDecapsulationKey {
@@ -98,15 +102,21 @@ pub(super) enum AnyDecapsulationKey {
     MlKemEcdh(ml_kem_ecdh::DecapsulationKey),
     NtruPrime(ntru_prime::DecapsulationKey),
     Hqc(hqc::DecapsulationKey),
+    Frodo(frodo::DecapsulationKey),
 }
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc: FrodoKEM-1344's key is held inline"
+)]
 pub(super) enum AnyEncapsulationKey {
     MlKem(ml_kem::EncapsulationKey),
     XWing(x_wing::EncapsulationKey),
     MlKemEcdh(ml_kem_ecdh::EncapsulationKey),
     NtruPrime(ntru_prime::EncapsulationKey),
     Hqc(hqc::EncapsulationKey),
+    Frodo(frodo::EncapsulationKey),
 }
 
 impl From<ml_kem::DecapsulationKey> for AnyDecapsulationKey {
@@ -136,6 +146,12 @@ impl From<ntru_prime::DecapsulationKey> for AnyDecapsulationKey {
 impl From<hqc::DecapsulationKey> for AnyDecapsulationKey {
     fn from(key: hqc::DecapsulationKey) -> Self {
         Self::Hqc(key)
+    }
+}
+
+impl From<frodo::DecapsulationKey> for AnyDecapsulationKey {
+    fn from(key: frodo::DecapsulationKey) -> Self {
+        Self::Frodo(key)
     }
 }
 
@@ -169,6 +185,12 @@ impl From<hqc::EncapsulationKey> for AnyEncapsulationKey {
     }
 }
 
+impl From<frodo::EncapsulationKey> for AnyEncapsulationKey {
+    fn from(key: frodo::EncapsulationKey) -> Self {
+        Self::Frodo(key)
+    }
+}
+
 /// `$body` with `$x` bound to the scheme's own value inside `$value`, one
 /// of the enums above (all share variant names).
 macro_rules! dispatch {
@@ -179,6 +201,7 @@ macro_rules! dispatch {
             Self::MlKemEcdh($x) => $body,
             Self::NtruPrime($x) => $body,
             Self::Hqc($x) => $body,
+            Self::Frodo($x) => $body,
         }
     };
 }
@@ -193,6 +216,7 @@ macro_rules! dispatch_key {
             (Self::MlKemEcdh($s), AnyDecapsulationKey::MlKemEcdh($k)) => $body,
             (Self::NtruPrime($s), AnyDecapsulationKey::NtruPrime($k)) => $body,
             (Self::Hqc($s), AnyDecapsulationKey::Hqc($k)) => $body,
+            (Self::Frodo($s), AnyDecapsulationKey::Frodo($k)) => $body,
             _ => Err(KeyRejected::wrong_algorithm()),
         }
     };
@@ -206,7 +230,37 @@ impl Scheme {
             Self::MlKemEcdh(s) => s.lengths(),
             Self::NtruPrime(s) => s.lengths(),
             Self::Hqc(s) => s.lengths(),
+            Self::Frodo(s) => s.lengths(),
         }
+    }
+
+    /// The shared secret's length: 32 bytes but for `FrodoKEM`'s.
+    pub(super) const fn secret_len(self) -> usize {
+        match self {
+            Self::Frodo(s) => s.secret_len(),
+            _ => 32,
+        }
+    }
+
+    /// Parses `ek` and encapsulates to it, as [`Kem::encapsulation_key`]
+    /// and [`Encapsulate::encapsulate`], the key held in the scheme's own
+    /// frame rather than as a larger [`AnyEncapsulationKey`].
+    pub(super) fn encapsulate_to(
+        self,
+        ek: &[u8],
+        seed: &[u8],
+        ct: &mut [u8],
+        dit: &Guard,
+    ) -> Result<[u8; 32], Unspecified> {
+        dispatch!(self, s => apart(|| s.encapsulation_key(ek)?.encapsulate(seed, ct, dit)))
+    }
+}
+
+impl AnyDecapsulationKey {
+    /// [`Decapsulate::encapsulation_key`]'s encoding, the key held in the
+    /// scheme's own frame rather than as a larger [`AnyEncapsulationKey`].
+    pub(super) fn encode_public(&self, w: &mut Writer<'_>) {
+        dispatch!(self, k => apart(|| k.encapsulation_key().encode(w)));
     }
 }
 

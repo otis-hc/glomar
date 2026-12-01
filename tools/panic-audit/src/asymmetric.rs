@@ -676,10 +676,10 @@ fn parsed(algorithm: &'static dyn signature::VerificationAlgorithm, key: &[u8], 
 
 pub(super) fn exercise_kem() {
     use glomar::kem::{
-        Ciphertext, DecapsulationKey, EncapsulationKey, HQC_1, HQC_3, HQC_5, ML_KEM_512,
-        ML_KEM_768, ML_KEM_1024, NTRULPR_653, NTRULPR_761, NTRULPR_857, NTRULPR_953, NTRULPR_1013,
-        NTRULPR_1277, SNTRUP_653, SNTRUP_761, SNTRUP_857, SNTRUP_953, SNTRUP_1013, SNTRUP_1277,
-        X_WING,
+        Ciphertext, DecapsulationKey, EFRODOKEM_976_AES, EncapsulationKey, FRODOKEM_640_AES,
+        FRODOKEM_1344_SHAKE, HQC_1, HQC_3, HQC_5, ML_KEM_512, ML_KEM_768, ML_KEM_1024, NTRULPR_653,
+        NTRULPR_761, NTRULPR_857, NTRULPR_953, NTRULPR_1013, NTRULPR_1277, SNTRUP_653, SNTRUP_761,
+        SNTRUP_857, SNTRUP_953, SNTRUP_1013, SNTRUP_1277, X_WING,
     };
     let junk = [0x5au8; 3200];
     for alg in [
@@ -702,6 +702,9 @@ pub(super) fn exercise_kem() {
         &HQC_1,
         &HQC_3,
         &HQC_5,
+        &FRODOKEM_640_AES,
+        &FRODOKEM_1344_SHAKE,
+        &EFRODOKEM_976_AES,
     ] {
         let alg = black_box(alg);
         black_box(alg.id());

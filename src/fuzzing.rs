@@ -165,8 +165,9 @@ pub fn ml_kem_keygen(
 }
 
 /// Deterministic encapsulation: ML-KEM's `ML-KEM.Encaps_internal(ek, m)`
-/// (32 bytes), NTRU Prime's `randombytes` stream (32 bytes), or HQC's
-/// `m || salt` (`k + 16` bytes).
+/// (32 bytes), NTRU Prime's `randombytes` stream (32 bytes), HQC's
+/// `m || salt` (`k + 16` bytes), or `FrodoKEM`'s `mu || salt` (`3 len_sec / 8`
+/// bytes, `len_sec / 8` for `eFrodoKEM`).
 ///
 /// # Errors
 ///

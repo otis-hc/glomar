@@ -8,7 +8,9 @@
 //! (`sntrup653` to `sntrup1277`) and NTRU `LPRime` (`ntrulpr653` to
 //! `ntrulpr1277`), which never fail to decrypt; `sntrup761` is the one
 //! OpenSSH uses. And HQC-1, HQC-3 and HQC-5 (HQC specification v5.1, ahead
-//! of FIPS 207), the code-based KEM NIST selected besides ML-KEM.
+//! of FIPS 207), the code-based KEM NIST selected besides ML-KEM. And
+//! `FrodoKEM` and `eFrodoKEM` (the `FrodoKEM` ISO proposal, 2023), on plain LWE,
+//! whose 16- to 32-byte shared secret matches its security level.
 //!
 //! Keys, ciphertexts and shared secrets live in fixed-size buffers, so no
 //! allocator is needed. Every key is checked as FIPS 203 §7 requires: an
@@ -41,6 +43,7 @@
 //! # Ok::<(), Box<dyn core::error::Error>>(())
 //! ```
 
+mod frodo;
 mod hqc;
 mod ml_kem;
 mod ml_kem_ecdh;
@@ -54,7 +57,9 @@ pub use crate::encoding::{
     DecapsulationKeyBytes, DecapsulationKeySeedBytes, EncapsulationKeyBytes,
 };
 
+use crate::der::Writer;
 use crate::error::{KeyRejected, Unspecified};
+use crate::frodo::ParameterSet as FrodoSet;
 use crate::hqc::ParameterSet as HqcSet;
 use crate::mlkem::{self, ParameterSet as MlKemSet};
 use crate::ntruprime::{self, ParameterSet};
@@ -62,6 +67,7 @@ use crate::platform::hex::Hex;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use core::fmt;
+use frodo::Frodo;
 use hqc::Hqc;
 use ml_kem::MlKem;
 use ml_kem_ecdh::MlKemEcdh;
@@ -70,14 +76,15 @@ use scheme::{AnyDecapsulationKey, AnyEncapsulationKey, Decapsulate, Encapsulate,
 use x_wing::XWing;
 
 /// [`scrubbed`] as deep as `scheme`'s encapsulation and decapsulation go:
-/// NTRU Prime's reach further than ML-KEM's and its hybrids', and HQC's
-/// further still.
+/// NTRU Prime's reach further than ML-KEM's and its hybrids', `FrodoKEM`'s
+/// and HQC's further still.
 fn op_scrubbed<R>(scheme: Scheme, f: impl FnOnce() -> R) -> R {
     match scheme {
         Scheme::MlKem(_) | Scheme::XWing(_) | Scheme::MlKemEcdh(_) => {
             scrubbed::<{ stack::ML_KEM_OP }, _>(f)
         }
         Scheme::NtruPrime(_) => scrubbed::<{ stack::PQ_OP }, _>(f),
+        Scheme::Frodo(_) => scrubbed::<{ stack::FRODO }, _>(f),
         Scheme::Hqc(_) => scrubbed::<{ stack::HQC }, _>(f),
     }
 }
@@ -88,6 +95,7 @@ fn key_scrubbed<R>(scheme: Scheme, f: impl FnOnce() -> R) -> R {
         Scheme::MlKem(_) | Scheme::XWing(_) | Scheme::MlKemEcdh(_) | Scheme::NtruPrime(_) => {
             scrubbed::<{ stack::KEM_KEY }, _>(f)
         }
+        Scheme::Frodo(_) => scrubbed::<{ stack::FRODO }, _>(f),
         Scheme::Hqc(_) => scrubbed::<{ stack::HQC }, _>(f),
     }
 }
@@ -219,6 +227,59 @@ algorithms! {
     /// HQC-5: NIST security category 5. Its encapsulation key is 7237
     /// bytes, its ciphertext 14421. See [`HQC_1`].
     HQC_5: Hqc5("HQC-5 (HQC v5.1).") = Scheme::Hqc(Hqc(HqcSet::Hqc5));
+    /// FrodoKEM-640-AES (the `FrodoKEM` ISO proposal, 2023): NIST security
+    /// category 1, `A` expanded with AES-128.
+    ///
+    /// Its encapsulation key is 9616 bytes, its ciphertext 9752, its
+    /// shared secret 16. Like every `FrodoKEM` set here: the decapsulation
+    /// key is a 32-byte seed of glomar's own, which SHAKE256 expands into
+    /// the randomness the reference draws, so the reference's secret keys
+    /// cannot be loaded; decapsulation rejects implicitly. Not in
+    /// `aws-lc-rs`.
+    FRODOKEM_640_AES: FrodoKem640Aes("FrodoKEM-640-AES.") =
+        Scheme::Frodo(Frodo(FrodoSet::Frodo640Aes));
+    /// FrodoKEM-640-SHAKE: as [`FRODOKEM_640_AES`], with `A` expanded with
+    /// SHAKE128.
+    FRODOKEM_640_SHAKE: FrodoKem640Shake("FrodoKEM-640-SHAKE.") =
+        Scheme::Frodo(Frodo(FrodoSet::Frodo640Shake));
+    /// FrodoKEM-976-AES: NIST security category 3. Its encapsulation key is
+    /// 15632 bytes, its ciphertext 15792, its shared secret 24. See
+    /// [`FRODOKEM_640_AES`].
+    FRODOKEM_976_AES: FrodoKem976Aes("FrodoKEM-976-AES.") =
+        Scheme::Frodo(Frodo(FrodoSet::Frodo976Aes));
+    /// FrodoKEM-976-SHAKE: as [`FRODOKEM_976_AES`], with SHAKE128.
+    FRODOKEM_976_SHAKE: FrodoKem976Shake("FrodoKEM-976-SHAKE.") =
+        Scheme::Frodo(Frodo(FrodoSet::Frodo976Shake));
+    /// FrodoKEM-1344-AES: NIST security category 5. Its encapsulation key
+    /// is 21520 bytes, its ciphertext 21696, its shared secret 32. See
+    /// [`FRODOKEM_640_AES`].
+    FRODOKEM_1344_AES: FrodoKem1344Aes("FrodoKEM-1344-AES.") =
+        Scheme::Frodo(Frodo(FrodoSet::Frodo1344Aes));
+    /// FrodoKEM-1344-SHAKE: as [`FRODOKEM_1344_AES`], with SHAKE128.
+    FRODOKEM_1344_SHAKE: FrodoKem1344Shake("FrodoKEM-1344-SHAKE.") =
+        Scheme::Frodo(Frodo(FrodoSet::Frodo1344Shake));
+    /// eFrodoKEM-640-AES: [`FRODOKEM_640_AES`] without the salt and with a
+    /// shorter `seed_SE`, for keys that encapsulate a few times only. Its
+    /// ciphertext is 9720 bytes.
+    EFRODOKEM_640_AES: EFrodoKem640Aes("eFrodoKEM-640-AES.") =
+        Scheme::Frodo(Frodo(FrodoSet::EFrodo640Aes));
+    /// eFrodoKEM-640-SHAKE: see [`EFRODOKEM_640_AES`].
+    EFRODOKEM_640_SHAKE: EFrodoKem640Shake("eFrodoKEM-640-SHAKE.") =
+        Scheme::Frodo(Frodo(FrodoSet::EFrodo640Shake));
+    /// eFrodoKEM-976-AES: see [`EFRODOKEM_640_AES`]. Its ciphertext is
+    /// 15744 bytes.
+    EFRODOKEM_976_AES: EFrodoKem976Aes("eFrodoKEM-976-AES.") =
+        Scheme::Frodo(Frodo(FrodoSet::EFrodo976Aes));
+    /// eFrodoKEM-976-SHAKE: see [`EFRODOKEM_976_AES`].
+    EFRODOKEM_976_SHAKE: EFrodoKem976Shake("eFrodoKEM-976-SHAKE.") =
+        Scheme::Frodo(Frodo(FrodoSet::EFrodo976Shake));
+    /// eFrodoKEM-1344-AES: see [`EFRODOKEM_640_AES`]. Its ciphertext is
+    /// 21632 bytes.
+    EFRODOKEM_1344_AES: EFrodoKem1344Aes("eFrodoKEM-1344-AES.") =
+        Scheme::Frodo(Frodo(FrodoSet::EFrodo1344Aes));
+    /// eFrodoKEM-1344-SHAKE: see [`EFRODOKEM_1344_AES`].
+    EFRODOKEM_1344_SHAKE: EFrodoKem1344Shake("eFrodoKEM-1344-SHAKE.") =
+        Scheme::Frodo(Frodo(FrodoSet::EFrodo1344Shake));
 }
 
 /// The largest of [`ALL`]'s `Lengths::$len`.
@@ -433,16 +494,35 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         scrubbed::<{ stack::KEY }, _>(|| DecapsulationKeySeedBytes::from_writer(|w| w.bytes(seed)))
     }
 
+    /// The encapsulation key's bytes into `out`, of the scheme's length,
+    /// with no [`EncapsulationKey`], which is as large as the largest
+    /// scheme's.
+    pub(crate) fn write_encapsulation_key(&self, out: &mut [u8]) -> Result<(), Unspecified> {
+        let len = out.len();
+        let mut w = Writer::new(out);
+        self.key.encode_public(&mut w);
+        if w.finish() == Some(len) && len == self.algorithm.scheme.lengths().ek {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+
     /// The matching encapsulation key. Unlike in `aws-lc-rs`, this works for
-    /// keys restored with [`Self::new`] too, as `dk` contains it.
+    /// keys restored with [`Self::new`] too, as `dk` contains it. `FrodoKEM`
+    /// keeps only its seed, and reruns key generation here.
     ///
     /// # Errors
     ///
     /// Never, in this implementation.
     pub fn encapsulation_key(&self) -> Result<EncapsulationKey<Id>, Unspecified> {
-        Ok(EncapsulationKey {
+        let derive = || EncapsulationKey {
             algorithm: self.algorithm,
             key: self.key.encapsulation_key(),
+        };
+        Ok(match self.algorithm.scheme {
+            Scheme::Frodo(_) => scrubbed::<{ stack::FRODO }, _>(derive),
+            _ => derive(),
         })
     }
 
@@ -467,7 +547,7 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
             let dit = crate::platform::dit::enable();
             self.key
                 .decapsulate(ct, &dit)
-                .map(|ss| SharedSecret(Zeroizing(ss)))
+                .map(|ss| SharedSecret::new(ss, self.algorithm.scheme))
         })
     }
 }
@@ -526,6 +606,10 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     /// [`Unspecified`] if the random number generator fails, or (with
     /// probability below `2^-128`) a NIST-curve hybrid rejects every
     /// scalar candidate.
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "no_std without alloc: FrodoKEM-1344's ciphertext is held inline"
+    )]
     pub fn encapsulate(&self) -> Result<(Ciphertext<'static>, SharedSecret), Unspecified> {
         // The ciphertext is public, so it is written outside the wiped
         // stack, which HQC-5's would deepen for every scheme; the result is
@@ -536,11 +620,6 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
             let secret = self.encapsulate_random(bytes.get_mut(..len).ok_or(Unspecified)?)?;
             Ok((Ciphertext(Storage::Owned { bytes, len }), secret))
         })
-    }
-
-    /// [`Self::encapsulate`], into `ct` of the scheme's length.
-    pub(crate) fn encapsulate_to(&self, ct: &mut [u8]) -> Result<SharedSecret, Unspecified> {
-        op_scrubbed(self.algorithm.scheme, || self.encapsulate_random(ct))
     }
 
     fn encapsulate_random(&self, ct: &mut [u8]) -> Result<SharedSecret, Unspecified> {
@@ -557,6 +636,10 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     /// hybrid's `EncapsDerand` randomness. Never public: reusing it reveals
     /// the shared secret.
     #[cfg(any(test, fuzzing))]
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "no_std without alloc: FrodoKEM-1344's ciphertext is held inline"
+    )]
     pub(crate) fn encapsulate_with(
         &self,
         seed: &[u8],
@@ -575,7 +658,7 @@ impl<Id: AlgorithmIdentifier> EncapsulationKey<Id> {
     fn encapsulate_into(&self, seed: &[u8], ct: &mut [u8]) -> Result<SharedSecret, Unspecified> {
         let dit = crate::platform::dit::enable();
         let secret = self.key.encapsulate(seed, ct, &dit)?;
-        Ok(SharedSecret(Zeroizing(secret)))
+        Ok(SharedSecret::new(secret, self.algorithm.scheme))
     }
 }
 
@@ -585,6 +668,32 @@ impl<Id: AlgorithmIdentifier> fmt::Debug for EncapsulationKey<Id> {
             .field("algorithm", &self.algorithm)
             .finish_non_exhaustive()
     }
+}
+
+/// Encapsulates a fresh random secret to `ek`, of `alg`, into `ct` of its
+/// length: [`EncapsulationKey::new`] then [`EncapsulationKey::encapsulate`],
+/// with no [`EncapsulationKey`], which is as large as the largest scheme's.
+pub(crate) fn encapsulate_to(
+    alg: &'static Algorithm,
+    ek: &[u8],
+    ct: &mut [u8],
+) -> Result<SharedSecret, Unspecified> {
+    let lengths = alg.scheme.lengths();
+    if ct.len() != lengths.ct {
+        return Err(Unspecified);
+    }
+    op_scrubbed(alg.scheme, || {
+        let mut buffer = [0; MAX_ENCAPSULATION_SEED_LEN];
+        let seed = buffer
+            .get_mut(..lengths.encapsulation_seed)
+            .ok_or(Unspecified)?;
+        let secret = crate::rand::fill(seed).and_then(|()| {
+            let dit = crate::platform::dit::enable();
+            alg.scheme.encapsulate_to(ek, seed, ct, &dit)
+        });
+        buffer.zeroize();
+        secret.map(|secret| SharedSecret::new(secret, alg.scheme))
+    })
 }
 
 /// A ciphertext: made by [`EncapsulationKey::encapsulate`], or borrowed
@@ -623,13 +732,25 @@ impl fmt::Debug for Ciphertext<'_> {
     }
 }
 
-/// The secret both sides of a KEM end up with. Wiped from memory on drop
-/// (best effort).
-pub struct SharedSecret(Zeroizing<[u8; 32]>);
+/// The secret both sides of a KEM end up with: 32 bytes, but 16 or 24 for
+/// FrodoKEM-640 and -976. Wiped from memory on drop (best effort).
+pub struct SharedSecret {
+    bytes: Zeroizing<[u8; 32]>,
+    len: usize,
+}
+
+impl SharedSecret {
+    const fn new(bytes: [u8; 32], scheme: Scheme) -> Self {
+        Self {
+            bytes: Zeroizing(bytes),
+            len: scheme.secret_len(),
+        }
+    }
+}
 
 impl AsRef<[u8]> for SharedSecret {
     fn as_ref(&self) -> &[u8] {
-        &*self.0
+        self.bytes.get(..self.len).unwrap_or_default()
     }
 }
 

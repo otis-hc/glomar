@@ -513,6 +513,14 @@ families!($
         _ => SoftHqc "portable";
     }
 
+    /// `FrodoKEM`'s products with `A`.
+    FrodoTier frodo "FrodoKEM" {
+        /// Sixteen 16-bit coefficients per 256-bit register.
+        FrodoAvx2: x86 ["avx2"] "AVX2" Extension;
+        // Portable coefficients, which LLVM vectorises.
+        _ => SoftFrodo "portable";
+    }
+
     /// Scalar multiplication on P-256, P-384, P-521, X25519 and Ed25519.
     ///
     /// ECDH, ECDSA signing and key generation on the NIST curves, and every

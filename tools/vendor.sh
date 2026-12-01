@@ -63,6 +63,9 @@ HQC_TAG=v5.1.0
 HQC1_KAT_SHA256=c3f6ce304a00685e3aa356ef7cd81dbb35d985a1ff7123610bed9582e3638c1e
 HQC3_KAT_SHA256=7dcb2b670d1e108c0d7dc0c88b466c63c121de5ac4f96fd2e868c7040065a4ff
 HQC5_KAT_SHA256=e5066df4ec3dbe012d60a4a66ce5e0c2f1996d11af8a8eb66333f15b51095edb
+# FrodoKEM's reference implementation (MIT): the first two entries of each
+# parameter set's PQCkemKAT_*.rsp (100 entries, up to 17 MB).
+FRODO_COMMIT=e1edeb3af1fae0d5727683bd2f5465280ec2437a
 # Elligator 2 map and inverse vectors, from Monocypher's test suite.
 MONOCYPHER_COMMIT=ee7f34bee15e8fd29846f81d46debfaf7899827e
 # The BLAKE2 team's known answers; only BLAKE2b's and BLAKE2s's are kept.
@@ -393,6 +396,25 @@ cat >"$out/vectors/hqc/NOTICE.md" <<EOF
 From the HQC team's reference implementation, released into the public domain,
 https://gitlab.com/pqc-hqc/hqc/-/tree/$HQC_TAG/kats/ref (hqc-*/PQCkemKAT_32.rsp),
 cut to their first two entries.
+EOF
+
+fetch microsoft/PQCrypto-LWEKE "$FRODO_COMMIT" frodo /LICENSE /FrodoKEM/KAT/ /eFrodoKEM/KAT/
+mkdir -p "$out/vectors/frodokem"
+declare -A frodo_sizes=([19888]=640 [31296]=976 [43088]=1344)
+for variant in FrodoKEM eFrodoKEM; do
+    for size in "${!frodo_sizes[@]}"; do
+        for xof in aes shake; do
+            kat="$work/src/frodo/$variant/KAT/PQCkemKAT_$size$([[ $xof == shake ]] && echo _shake).rsp"
+            awk '/^count = 2$/ { exit } { print }' "$kat" \
+                >"$out/vectors/frodokem/${variant,,}-${frodo_sizes[$size]}-$xof.rsp"
+        done
+    done
+done
+cp "$work/src/frodo/LICENSE" "$out/vectors/frodokem/"
+cat >"$out/vectors/frodokem/NOTICE.md" <<EOF
+From Microsoft's FrodoKEM reference implementation (MIT, see LICENSE),
+https://github.com/microsoft/PQCrypto-LWEKE/tree/$FRODO_COMMIT
+({FrodoKEM,eFrodoKEM}/KAT/PQCkemKAT_*.rsp), cut to their first two entries.
 EOF
 
 mkdir -p "$out/vectors/openpgp"

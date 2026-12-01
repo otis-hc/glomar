@@ -308,7 +308,8 @@ on an i7-8750H); the same harness flags an injected Lucky Thirteen leak at
 
 #### Post-quantum
 
-ML-KEM, NTRU Prime, HQC, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s matrix.
+ML-KEM, NTRU Prime, HQC, FrodoKEM, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s
+matrix.
 
 Arithmetic is Barrett (ML-KEM) or Montgomery (ML-DSA) reduction by
 multiplication, or NTRU Prime's division by a reciprocal (its AVX2 kernels add
@@ -330,6 +331,13 @@ rejection-samples key generation's fixed-weight vectors one branch per
 candidate, glomar runs a fixed batch of candidates through masks and makes
 public only whether the batch fell short (below `2^-200`), which draws another.
 Decapsulation compares the re-encrypted ciphertext on masks.
+
+FrodoKEM's arithmetic is modulo a power of two, wrapping 16-bit words, with no
+reduction at all. Its error sampler inverts the CDF by comparing every sample
+against every table entry, on subtractions' sign bits. Decapsulation folds the
+re-encrypted ciphertext's difference into one word, selects the
+implicit-rejection secret on a mask from it, and rounds with shifts. `A` is
+public; its rows come from AES (AES-NI or the bitsliced fallback) or SHAKE128.
 
 Values the algorithm makes public mid-operation are declassified inside the
 library with `platform::ct::declassify`, a Valgrind request in audit builds and
@@ -555,8 +563,8 @@ verification vs `ring`, encryption vs `aws-lc-rs`), ML-KEM and ML-DSA (vs
 `aws-lc-rs`, including implicit rejection and key checks), and the legacy
 algorithms (MD5, RIPEMD-160, Camellia, Twofish, DES, 3DES, CAST5, IDEA,
 Blowfish, DSA, brainpoolP256r1 and P384r1, SM2, SM3 and SM4 vs RustCrypto).
-X448, Ed448, ElGamal, DHE, brainpoolP512r1, UMAC, KMAC, HQC, NTRU Prime and
-SLH-DSA have no audited independent implementation and are fuzzed for
+X448, Ed448, ElGamal, DHE, brainpoolP512r1, UMAC, KMAC, HQC, FrodoKEM, NTRU
+Prime and SLH-DSA have no audited independent implementation and are fuzzed for
 consistency and by their algebra; AEGIS's AES-instruction tier is fuzzed
 against its bitsliced one. glomar-pgp's and glomar-ssh's parsers are fuzzed
 on untrusted input.
@@ -753,7 +761,7 @@ its peak on x86-64 and AArch64:
 | ML-DSA signing | 320 KiB |
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
 | RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 140 KiB |
-| HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
+| HQC and FrodoKEM key generation, loading, encapsulation and decapsulation | 128 KiB |
 | Other KEMs' key generation and loading | 96 KiB |
 | NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 64 KiB |
 | RSA private-key operations, DSA parameters, signing and verification | 52 KiB |

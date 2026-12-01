@@ -270,6 +270,7 @@ mod des;
 mod ffc;
 mod fiat;
 mod field;
+mod frodo;
 mod hqc;
 mod idea;
 mod keccak;

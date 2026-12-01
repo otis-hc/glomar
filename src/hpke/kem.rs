@@ -6,7 +6,7 @@ use super::{Bytes, EncapsulatedKey, Kem, MAX_ENC_LEN, MAX_NH, PrivateKey, Public
 use crate::agreement::{self, ParsedPublicKeyFormat};
 use crate::error::Unspecified;
 use crate::hkdf::{self, KeyType as _};
-use crate::kem::{self as pq, Ciphertext, DecapsulationKey, EncapsulationKey};
+use crate::kem::{self as pq, Ciphertext, DecapsulationKey};
 use crate::weierstrass::MAX_POINT_LEN;
 
 /// The KEM's shared secret: `Nsecret` bytes.
@@ -66,9 +66,10 @@ impl Kem {
             Scheme::Dh(kem) => kem.generate_key_pair(),
             Scheme::Pq(alg) => {
                 let key = DecapsulationKey::generate(alg)?;
-                let public_key = key.encapsulation_key()?.key_bytes()?;
+                let mut public_key = Bytes::zeroed(alg.ek_len())?;
+                key.write_encapsulation_key(public_key.as_mut())?;
                 Ok((
-                    PublicKey(Bytes::from_slice(public_key.as_ref())?),
+                    PublicKey(public_key),
                     PrivateKey(Bytes::from_slice(key.seed_bytes()?.as_ref())?),
                 ))
             }
@@ -84,7 +85,7 @@ impl Kem {
             Scheme::Pq(alg) => {
                 let mut enc = [0; MAX_ENC_LEN];
                 let enc = enc.get_mut(..alg.ct_len()).ok_or(Unspecified)?;
-                let shared_secret = EncapsulationKey::new(alg, recipient)?.encapsulate_to(enc)?;
+                let shared_secret = pq::encapsulate_to(alg, recipient, enc)?;
                 Ok((
                     Bytes::from_slice(shared_secret.as_ref())?,
                     EncapsulatedKey(Bytes::from_slice(enc)?),

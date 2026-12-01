@@ -75,6 +75,12 @@ pub(super) fn kem_cases(scan: &mut Scan, alg: &'static kem::Algorithm) {
         black_box(&key.key_bytes());
         black_box(&key.seed_bytes());
     });
+    // FrodoKEM's reruns key generation; the others' copy public bytes.
+    if id.contains("FrodoKem") {
+        scan.check(&format!("{id} encapsulation_key"), &keys, || {
+            black_box(&key.encapsulation_key());
+        });
+    }
     scan.check(&format!("{id} decapsulate"), &with_secret, || {
         black_box(&key.decapsulate(kem::Ciphertext::from(&ciphertext[..])));
     });

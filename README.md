@@ -121,7 +121,7 @@ it before depending on this crate.
 | [`agreement`](https://docs.rs/glomar/latest/glomar/agreement/) | X25519, X448, ECDH on P-256, P-384, P-521, secp256k1, Brainpool and SM2 |
 | [`signature`](https://docs.rs/glomar/latest/glomar/signature/) | Ed25519, Ed448, Red25519 (I2P), ECDSA on the same curves, SM2, RSA, ML-DSA (FIPS 204), SLH-DSA (FIPS 205), DSA (legacy) |
 | [`rsa`](https://docs.rs/glomar/latest/glomar/rsa/) | PKCS#1 v1.5, PSS, OAEP, key generation |
-| [`kem`](https://docs.rs/glomar/latest/glomar/kem/) | ML-KEM (FIPS 203), X-Wing, MLKEM768-P256, MLKEM1024-P384, NTRU Prime (`sntrup*`, `ntrulpr*`), HQC |
+| [`kem`](https://docs.rs/glomar/latest/glomar/kem/) | ML-KEM (FIPS 203), X-Wing, MLKEM768-P256, MLKEM1024-P384, NTRU Prime (`sntrup*`, `ntrulpr*`), HQC, FrodoKEM and eFrodoKEM |
 | [`hpke`](https://docs.rs/glomar/latest/glomar/hpke/) | HPKE (RFC 9180), with ML-KEM and its hybrids |
 | [`dhe`](https://docs.rs/glomar/latest/glomar/dhe/) | Finite-field Diffie-Hellman over RFC 7919's FFDHE and RFC 3526's MODP groups |
 | [`sm2`](https://docs.rs/glomar/latest/glomar/sm2/) | SM2 public-key encryption (GB/T 32918.4) |

@@ -138,6 +138,11 @@ fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
     }
 }
 
+/// SHAKE128 of the concatenated `parts`, ready to squeeze.
+pub(crate) fn shake128(parts: &[&[u8]]) -> Squeeze<RATE_128> {
+    absorb_all::<RATE_128>(parts).finish(SHAKE_SUFFIX)
+}
+
 /// SHAKE256 of the concatenated `parts`, ready to squeeze.
 pub(crate) fn shake256(parts: &[&[u8]]) -> Squeeze<RATE_256> {
     absorb_all::<RATE_256>(parts).finish(SHAKE_SUFFIX)

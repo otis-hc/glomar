@@ -1,12 +1,12 @@
 use super::*;
 use std::vec::Vec;
 
-/// Whether the decapsulation key is the seed: every hybrid's and HQC's
-/// are. ML-KEM's `dk` and NTRU Prime's secret key are not.
+/// Whether the decapsulation key is the seed: every hybrid's, HQC's and
+/// `FrodoKEM`'s are. ML-KEM's `dk` and NTRU Prime's secret key are not.
 fn dk_is_seed(alg: &Algorithm) -> bool {
     matches!(
         alg.scheme,
-        Scheme::XWing(_) | Scheme::MlKemEcdh(_) | Scheme::Hqc(_)
+        Scheme::XWing(_) | Scheme::MlKemEcdh(_) | Scheme::Hqc(_) | Scheme::Frodo(_)
     )
 }
 

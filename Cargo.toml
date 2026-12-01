@@ -306,6 +306,10 @@ name = "hqc"
 harness = false
 
 [[bench]]
+name = "frodokem"
+harness = false
+
+[[bench]]
 name = "mldsa"
 harness = false
 

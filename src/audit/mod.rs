@@ -33,7 +33,7 @@ use ec::{
     kernel_scalar_reduce, kernel_secp256k1_point, op_ecdh, op_ecdsa, op_ed448, op_ed25519,
     op_point_mul, op_select_signed, op_sm2, op_x448, op_x25519, op_x25519_base, wide_fields,
 };
-use pq::{op_hqc, op_ml_dsa, op_ml_kem, op_ntru_prime, op_slh_dsa};
+use pq::{op_frodo, op_hqc, op_ml_dsa, op_ml_kem, op_ntru_prime, op_slh_dsa};
 use rsa_ffc::{op_dhe, op_ffc, op_rsa, op_rsa_padding};
 use symmetric::{
     kernel_aes_sbox, kernel_polyval_soft, op_aead, op_aes, op_aes_soft, op_argon2i,
@@ -68,12 +68,13 @@ macro_rules! sharded {
 /// processes, only the entries at `shard` modulo `shards` run; `(0, 1)` runs
 /// all.
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "one entry per audited operation")]
 pub fn run(
     secret: &[u8; 64],
     public: &[u8; 32],
     scratch: &mut [u8],
     (shard, shards): (usize, usize),
-) -> [[u8; 32]; 60] {
+) -> [[u8; 32]; 61] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -169,6 +170,7 @@ pub fn run(
         op_ml_kem(secret, public),
         op_ntru_prime(secret, public),
         op_hqc(secret, public),
+        op_frodo(secret, public),
         op_ml_dsa(secret, public),
         op_slh_dsa(Sha2_128f, secret, public, scratch),
         op_slh_dsa(Sha2_192f, secret, public, scratch),

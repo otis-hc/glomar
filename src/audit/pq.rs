@@ -1,10 +1,10 @@
-//! ML-KEM, NTRU Prime, HQC, ML-DSA and SLH-DSA.
+//! ML-KEM, NTRU Prime, HQC, `FrodoKEM`, ML-DSA and SLH-DSA.
 
 use super::{cycled, fold};
 use crate::curve25519::ed25519::halves;
 use crate::platform::ct::declassify;
 use crate::platform::dit;
-use crate::{hqc, mldsa, mlkem, ntruprime, slhdsa};
+use crate::{frodo, hqc, mldsa, mlkem, ntruprime, slhdsa};
 
 /// ML-KEM key generation from secret seeds, encapsulation of a secret
 /// message, and decapsulation of that ciphertext and of a forged one
@@ -103,6 +103,43 @@ pub(super) fn op_hqc(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             *first ^= public[0] | 1;
         }
         fold(&mut out, &params.decaps(ek, &ek_hash, &key, c));
+    }
+    out
+}
+
+/// `FrodoKEM` key generation from secret randomness, encapsulation of secret
+/// `mu` and salt, and decapsulation of that ciphertext and of a forged one
+/// (implicit rejection), on every parameter set. Keys and ciphertexts are
+/// public.
+#[inline(never)]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "FrodoKEM-1344's public key and ciphertext"
+)]
+pub(super) fn op_frodo(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let randomness = cycled::<{ frodo::MAX_KEYGEN_LEN }>(secret);
+    let mu_salt = cycled::<96>(&secret[7..]);
+    let mut out = [0; 32];
+    for set in frodo::ParameterSet::ALL {
+        let params = set.params();
+        let randomness = randomness.get(..params.keygen_len()).unwrap_or_default();
+        let mut pk = [0; frodo::MAX_PK_LEN];
+        let pk = pk.get_mut(..params.pk_len()).unwrap_or_default();
+        let mut pkh = params.keygen_into(randomness, pk);
+        declassify(pk);
+        declassify(&mut pkh);
+        let mut c = [0; crate::kem::MAX_CT_LEN];
+        let c = c.get_mut(..params.ct_len()).unwrap_or_default();
+        let mu_salt = mu_salt
+            .get(..params.sec().wrapping_add(params.salt_len()))
+            .unwrap_or_default();
+        fold(&mut out, &params.encaps(pk, &pkh, mu_salt, c));
+        declassify(c);
+        fold(&mut out, &params.decaps(randomness, &pkh, c));
+        if let Some(first) = c.first_mut() {
+            *first ^= public[0] | 1;
+        }
+        fold(&mut out, &params.decaps(randomness, &pkh, c));
     }
     out
 }

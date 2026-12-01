@@ -15,6 +15,16 @@ compatible.
 - ML-KEM test flipping a bit in every ciphertext byte, checking implicit
   rejection spans the whole ciphertext (the class of wolfSSL's CVE-2026-10097
   and CVE-2026-6330).
+- `kem`: FrodoKEM and eFrodoKEM, 640, 976 and 1344, AES and SHAKE
+  (`FRODOKEM_640_AES`..`EFRODOKEM_1344_SHAKE`; reference e1edeb3 KATs).
+  The decapsulation key is a glomar-specific 32-byte seed, which SHAKE256
+  expands into key generation's randomness, so a FrodoKEM-1344 key is 32
+  bytes and not 43 KB. Decapsulation needs no public key: it samples `S`
+  and `E` again and re-encrypts with `S'B = (B' - E')S + S'E`. `A`'s
+  products have an AVX2 tier, 16 coefficients per register;
+  `cpu::frodo` reports it. On an i7-8750H, with AES-NI and AVX2,
+  FrodoKEM-640-AES decapsulates in 1.55M cycles and FrodoKEM-1344-SHAKE
+  in 13.3M, 94% and 70% fewer than the portable build.
 - HQC has an AVX2 + PCLMULQDQ tier (`cpu::hqc`): products' schoolbook
   leaves of up to 18 words by Karatsuba on 128-bit chunks, fixed-weight
   vectors four words per register, and the Reed-Muller decoder's Hadamard
@@ -23,6 +33,11 @@ compatible.
   i7-8750H, HQC-1 encapsulates in 321K cycles and decapsulates in 523K,
   71% and 69% fewer than 0.4.3; HQC-5 in 1.49M and 2.42M, 59% and 60%
   fewer.
+
+### Changed
+
+- `kem`'s inline ciphertext and encapsulation key grow to FrodoKEM-1344's
+  21696 and 21520 bytes (from HQC-5's 14421 and 7245).
 
 ## [0.4.3] - 2026-11-30
 
