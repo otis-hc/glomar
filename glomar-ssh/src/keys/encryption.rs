@@ -8,7 +8,7 @@ use glomar::aead::{self, Aad, LessSafeKey, Nonce, Tag, UnboundKey};
 use glomar::cipher::{
     self, DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, UnboundCipherKey,
 };
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::Error;
 use super::bcrypt::bcrypt_pbkdf;

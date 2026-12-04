@@ -8,7 +8,7 @@ use glomar::cipher::{
     UnboundCipherKey,
 };
 use glomar::pbkdf2;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::der::{self, INTEGER, NULL, OCTET_STRING, OID, Reader, SEQUENCE};
 use super::{Error, PrivateKey};
@@ -39,33 +39,36 @@ const IV_LEN: usize = 16;
 /// or with a wrong one, [`Error::UnsupportedKeyType`] for other encryption
 /// schemes, and [`Error::KeyIsCorrupt`] for malformed or unsupported keys.
 pub fn decode_pkcs8(ciphertext: &[u8], password: Option<&[u8]>) -> Result<PrivateKey, Error> {
-    let mut doc = Reader::new(ciphertext);
-    let mut info = Reader::new(doc.read(SEQUENCE).ok_or(Error::KeyIsCorrupt)?);
-    // `PrivateKeyInfo` starts with its version, `EncryptedPrivateKeyInfo`
-    // with its algorithm.
-    let Some(algorithm) = info.optional(SEQUENCE) else {
-        return PrivateKey::from_pkcs8_der(ciphertext);
-    };
-    let data = info.read(OCTET_STRING).ok_or(Error::KeyIsCorrupt)?;
-    if !info.is_empty() || !doc.is_empty() {
-        return Err(Error::KeyIsCorrupt);
-    }
-    let pbes2 = Pbes2::parse(algorithm)?;
-    let password = password.ok_or(Error::KeyIsEncrypted)?;
+    glomar::with_scrubbed_stack(|| {
+        let mut doc = Reader::new(ciphertext);
+        let mut info = Reader::new(doc.read(SEQUENCE).ok_or(Error::KeyIsCorrupt)?);
+        // `PrivateKeyInfo` starts with its version, `EncryptedPrivateKeyInfo`
+        // with its algorithm.
+        let Some(algorithm) = info.optional(SEQUENCE) else {
+            return PrivateKey::from_pkcs8_der(ciphertext);
+        };
+        let data = info.read(OCTET_STRING).ok_or(Error::KeyIsCorrupt)?;
+        if !info.is_empty() || !doc.is_empty() {
+            return Err(Error::KeyIsCorrupt);
+        }
+        let pbes2 = Pbes2::parse(algorithm)?;
+        let password = password.ok_or(Error::KeyIsEncrypted)?;
 
-    let mut key = Zeroizing::new(vec![0; pbes2.cipher.key_len()]);
-    pbkdf2::derive(pbes2.prf, pbes2.iterations, pbes2.salt, password, &mut key);
-    let cipher_key = UnboundCipherKey::new(pbes2.cipher, &key).map_err(|_| Error::KeyIsCorrupt)?;
-    let cipher_key =
-        PaddedBlockDecryptingKey::cbc_pkcs7(cipher_key).map_err(|_| Error::KeyIsCorrupt)?;
-    let mut plain = Zeroizing::new(data.to_vec());
-    let iv = DecryptionContext::Iv128(pbes2.iv.into());
-    // Neither bad padding nor garbage tells a wrong password from a
-    // corrupt document.
-    let plain = cipher_key
-        .decrypt(&mut plain, iv)
-        .map_err(|_| Error::KeyIsEncrypted)?;
-    PrivateKey::from_pkcs8_der(plain).map_err(|_| Error::KeyIsEncrypted)
+        let mut key = Zeroizing::new(vec![0; pbes2.cipher.key_len()]);
+        pbkdf2::derive(pbes2.prf, pbes2.iterations, pbes2.salt, password, &mut key);
+        let cipher_key =
+            UnboundCipherKey::new(pbes2.cipher, &key).map_err(|_| Error::KeyIsCorrupt)?;
+        let cipher_key =
+            PaddedBlockDecryptingKey::cbc_pkcs7(cipher_key).map_err(|_| Error::KeyIsCorrupt)?;
+        let mut plain = Zeroizing::new(data.to_vec());
+        let iv = DecryptionContext::Iv128(pbes2.iv.into());
+        // Neither bad padding nor garbage tells a wrong password from a
+        // corrupt document.
+        let plain = cipher_key
+            .decrypt(&mut plain, iv)
+            .map_err(|_| Error::KeyIsEncrypted)?;
+        PrivateKey::from_pkcs8_der(plain).map_err(|_| Error::KeyIsEncrypted)
+    })
 }
 
 /// Encodes `key` as a DER PKCS#8 v1 document.
@@ -74,7 +77,7 @@ pub fn decode_pkcs8(ciphertext: &[u8], password: Option<&[u8]>) -> Result<Privat
 ///
 /// [`Error::KeyIsCorrupt`] if encoding fails.
 pub fn encode_pkcs8(key: &PrivateKey) -> Result<Vec<u8>, Error> {
-    Ok(key.to_pkcs8_der()?.to_vec())
+    glomar::with_scrubbed_stack(|| Ok(key.to_pkcs8_der()?.to_vec()))
 }
 
 /// Encodes `key` as a DER PKCS#8 document encrypted with PBES2: `rounds`
@@ -90,39 +93,41 @@ pub fn encode_pkcs8_encrypted(
     rounds: u32,
     key: &PrivateKey,
 ) -> Result<Vec<u8>, Error> {
-    let iterations = NonZeroU32::new(rounds).ok_or(Error::InvalidParameters)?;
-    let mut salt = [0; SALT_LEN];
-    let mut iv = [0; IV_LEN];
-    for random in [&mut salt[..], &mut iv] {
-        glomar::rand::fill(random).map_err(|_| Error::CouldNotReadKey)?;
-    }
+    glomar::with_scrubbed_stack(|| {
+        let iterations = NonZeroU32::new(rounds).ok_or(Error::InvalidParameters)?;
+        let mut salt = [0; SALT_LEN];
+        let mut iv = [0; IV_LEN];
+        for random in [&mut salt[..], &mut iv] {
+            glomar::rand::fill(random).map_err(|_| Error::CouldNotReadKey)?;
+        }
 
-    let mut cipher_key = Zeroizing::new([0; 32]);
-    pbkdf2::derive(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        iterations,
-        &salt,
-        pass,
-        &mut *cipher_key,
-    );
-    let failed = |_| Error::KeyIsCorrupt;
-    let cipher_key = UnboundCipherKey::new(&cipher::AES_256, &*cipher_key).map_err(failed)?;
-    let cipher_key = PaddedBlockEncryptingKey::cbc_pkcs7(cipher_key).map_err(failed)?;
-    let plain = key.to_pkcs8_der()?;
-    // With room for the padding, so that the plaintext isn't moved.
-    let mut data = Zeroizing::new(Vec::with_capacity(plain.len().saturating_add(IV_LEN)));
-    data.extend_from_slice(&plain);
-    cipher_key
-        .less_safe_encrypt(&mut *data, EncryptionContext::Iv128(iv.into()))
-        .map_err(failed)?;
+        let mut cipher_key = Zeroizing::new([0; 32]);
+        pbkdf2::derive(
+            pbkdf2::PBKDF2_HMAC_SHA256,
+            iterations,
+            &salt,
+            pass,
+            &mut *cipher_key,
+        );
+        let failed = |_| Error::KeyIsCorrupt;
+        let cipher_key = UnboundCipherKey::new(&cipher::AES_256, &*cipher_key).map_err(failed)?;
+        let cipher_key = PaddedBlockEncryptingKey::cbc_pkcs7(cipher_key).map_err(failed)?;
+        let plain = key.to_pkcs8_der()?;
+        // With room for the padding, so that the plaintext isn't moved.
+        let mut data = Zeroizing::new(Vec::with_capacity(plain.len().saturating_add(IV_LEN)));
+        data.extend_from_slice(&plain);
+        cipher_key
+            .less_safe_encrypt(&mut *data, EncryptionContext::Iv128(iv.into()))
+            .map_err(failed)?;
 
-    let encode = || {
-        sequence(&[
-            &algorithm(rounds, &salt, &iv)?,
-            &element(OCTET_STRING, &data)?,
-        ])
-    };
-    encode().ok_or(Error::KeyIsCorrupt)
+        let encode = || {
+            sequence(&[
+                &algorithm(rounds, &salt, &iv)?,
+                &element(OCTET_STRING, &data)?,
+            ])
+        };
+        encode().ok_or(Error::KeyIsCorrupt)
+    })
 }
 
 /// PBES2's `AlgorithmIdentifier`, as [`encode_pkcs8_encrypted`] writes it.

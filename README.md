@@ -136,8 +136,9 @@ weak it is. The broken ones carry `ring`'s `_FOR_LEGACY_USE_ONLY` suffix.
 ## Configuration
 
 The `std` feature is on by default and adds a per-thread DRBG behind
-`SystemRandom`. Turn it off for `no_std`. Nothing in the crate allocates, with
-or without it. The `wasm-js` feature gets randomness from Web Crypto on
+`SystemRandom`. Turn it off for `no_std`; `alloc` alone adds `Zeroize` for
+`Vec`, `String` and `Box<[T]>`. Nothing in the crate allocates, with or
+without them. The `wasm-js` feature gets randomness from Web Crypto on
 `wasm32-unknown-unknown`, for browsers, workers and Node.js.
 
 Two more options are `--cfg` flags, so no dependency can switch them on for
@@ -174,7 +175,9 @@ On x86 and AArch64, glomar uses the CPU's crypto and vector instructions when
 they're there: AES-NI, VAES, PCLMULQDQ, SHA-NI, GFNI, AVX2 and AVX-512 on x86,
 and the Armv8 cryptographic extensions on AArch64. It picks them at run time, and
 [`cpu`](https://docs.rs/glomar/latest/glomar/cpu/) reports which implementation
-each primitive uses.
+each primitive uses. x86 without SSE2 (soft-float targets such as
+`x86_64-unknown-uefi` and `x86_64-unknown-none`, and i586) takes the software
+paths alone and never touches vector registers, as kernels and firmware need.
 
 ## License
 

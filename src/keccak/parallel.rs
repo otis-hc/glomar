@@ -7,7 +7,7 @@
 #[cfg(target_arch = "aarch64")]
 use super::aarch64;
 use super::keccak_f1600;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use super::x86;
 use crate::platform::cpu::KeccakTier;
 use crate::platform::ct::opaque;
@@ -24,9 +24,9 @@ pub(crate) fn permute<const N: usize>(lanes: &mut Lanes<N>) {
 pub(crate) fn permute_with<const N: usize>(tier: KeccakTier, lanes: &mut Lanes<N>) {
     const { assert!(N == 4 || N == 8) };
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         KeccakTier::KeccakAvx512(t) => x86::permute_avx512(t, lanes),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         KeccakTier::KeccakAvx2(t) => x86::permute_avx2(t, lanes),
         #[cfg(target_arch = "aarch64")]
         KeccakTier::KeccakSha3(t) => aarch64::permute_sha3(t, lanes),

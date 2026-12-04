@@ -55,7 +55,7 @@ impl Default for Seipdv1ReadMode {
 /// The proxy's transformation factor of draft-wussler-openpgp-forwarding
 /// §5.2, little-endian.
 #[derive(Clone)]
-pub struct ForwardingProxyParameter(zeroize::Zeroizing<[u8; 32]>);
+pub struct ForwardingProxyParameter(glomar::zeroize::Zeroizing<[u8; 32]>);
 
 impl std::fmt::Debug for ForwardingProxyParameter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -65,7 +65,7 @@ impl std::fmt::Debug for ForwardingProxyParameter {
 
 impl From<[u8; 32]> for ForwardingProxyParameter {
     fn from(k: [u8; 32]) -> Self {
-        Self(zeroize::Zeroizing::new(k))
+        Self(glomar::zeroize::Zeroizing::new(k))
     }
 }
 

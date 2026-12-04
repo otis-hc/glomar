@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use bytes::Bytes;
-use zeroize::{Zeroize, Zeroizing};
+use glomar::zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::aead::{AeadAlgorithm, hkdf_sha256};
 use crate::crypto::checksum;
@@ -75,48 +75,52 @@ impl EncryptedSecretParams {
         public: &(impl Serialize + KeyDetails),
         secret_tag: Option<Tag>,
     ) -> Result<PlainSecretParams> {
-        let passphrase = pw.read();
-        let (alg, version, params) = (public.algorithm(), public.version(), public.public_params());
-        let plain = match &self.s2k_params {
-            S2kParams::Unprotected => bail!("the key is not encrypted"),
-            S2kParams::LegacyCfb { sym_alg, iv } => {
-                // RFC 9580 §3.7.2.1: the key is MD5 of the passphrase.
-                let s2k = StringToKey::Simple {
-                    hash_alg: HashAlgorithm::Md5,
-                };
-                let key = s2k.derive_key(&passphrase, sym_alg.key_size())?;
-                if matches!(version, KeyVersion::V2 | KeyVersion::V3) {
-                    unlock_v3(*sym_alg, key.as_ref(), iv, &self.data)?
-                } else {
-                    unlock_cfb(*sym_alg, key.as_ref(), iv, &self.data, false)?
+        glomar::with_scrubbed_stack(|| {
+            let passphrase = pw.read();
+            let (alg, version, params) =
+                (public.algorithm(), public.version(), public.public_params());
+            let plain = match &self.s2k_params {
+                S2kParams::Unprotected => bail!("the key is not encrypted"),
+                S2kParams::LegacyCfb { sym_alg, iv } => {
+                    // RFC 9580 §3.7.2.1: the key is MD5 of the passphrase.
+                    let s2k = StringToKey::Simple {
+                        hash_alg: HashAlgorithm::Md5,
+                    };
+                    let key = s2k.derive_key(&passphrase, sym_alg.key_size())?;
+                    if matches!(version, KeyVersion::V2 | KeyVersion::V3) {
+                        unlock_v3(*sym_alg, key.as_ref(), iv, &self.data)?
+                    } else {
+                        unlock_cfb(*sym_alg, key.as_ref(), iv, &self.data, false)?
+                    }
                 }
-            }
-            S2kParams::Cfb { sym_alg, s2k, iv } | S2kParams::MalleableCfb { sym_alg, s2k, iv } => {
-                ensure_usable(s2k)?;
-                let key = s2k.derive_key(&passphrase, sym_alg.key_size())?;
-                let sha1 = matches!(self.s2k_params, S2kParams::Cfb { .. });
-                unlock_cfb(*sym_alg, key.as_ref(), iv, &self.data, sha1)?
-            }
-            S2kParams::Aead {
-                sym_alg,
-                aead_mode,
-                s2k,
-                nonce,
-            } => {
-                ensure_usable(s2k)?;
-                let tag = secret_tag.unwrap_or(Tag::SecretKey);
-                let (kek, aad, nonce) =
-                    aead_inputs(s2k, &passphrase, *sym_alg, *aead_mode, tag, public, nonce)?;
-                let mut buf = bytes::BytesMut::from(self.data.as_ref());
-                let opened = aead_mode.decrypt_in_place(sym_alg, &kek, nonce, &aad, &mut buf);
-                let plain = Zeroizing::new(buf.to_vec());
-                buf.as_mut().zeroize();
-                opened.map_err(|_| format_err!("wrong passphrase or corrupt key"))?;
-                plain
-            }
-        };
-        let mut r = Reader::new(Bytes::from_owner(plain));
-        PlainSecretParams::parse(&mut r, version, alg, params, false)
+                S2kParams::Cfb { sym_alg, s2k, iv }
+                | S2kParams::MalleableCfb { sym_alg, s2k, iv } => {
+                    ensure_usable(s2k)?;
+                    let key = s2k.derive_key(&passphrase, sym_alg.key_size())?;
+                    let sha1 = matches!(self.s2k_params, S2kParams::Cfb { .. });
+                    unlock_cfb(*sym_alg, key.as_ref(), iv, &self.data, sha1)?
+                }
+                S2kParams::Aead {
+                    sym_alg,
+                    aead_mode,
+                    s2k,
+                    nonce,
+                } => {
+                    ensure_usable(s2k)?;
+                    let tag = secret_tag.unwrap_or(Tag::SecretKey);
+                    let (kek, aad, nonce) =
+                        aead_inputs(s2k, &passphrase, *sym_alg, *aead_mode, tag, public, nonce)?;
+                    let mut buf = bytes::BytesMut::from(self.data.as_ref());
+                    let opened = aead_mode.decrypt_in_place(sym_alg, &kek, nonce, &aad, &mut buf);
+                    let plain = Zeroizing::new(buf.to_vec());
+                    buf.as_mut().zeroize();
+                    opened.map_err(|_| format_err!("wrong passphrase or corrupt key"))?;
+                    plain
+                }
+            };
+            let mut r = Reader::new(Bytes::from_owner(plain));
+            PlainSecretParams::parse(&mut r, version, alg, params, false)
+        })
     }
 
     /// Encrypts `material`.

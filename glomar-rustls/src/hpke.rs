@@ -51,7 +51,7 @@ use rustls::internal::msgs::enums::{HpkeAead, HpkeKdf, HpkeKem};
 use rustls::internal::msgs::handshake::HpkeSymmetricCipherSuite;
 
 pub use glomar::hpke::{Aead, Kdf, Kem};
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 /// An HPKE suite in base mode: any [`Kem`], [`Kdf`] and [`Aead`] but
 /// export-only.

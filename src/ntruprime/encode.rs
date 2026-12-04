@@ -2,7 +2,7 @@
 //! and the small, `R/q`, rounded and top polynomials built on them.
 
 use super::arith::{Modulus, low_i16};
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use super::x86;
 use super::{P_MAX, Params, Poly};
 use crate::platform::cpu::NtruPrimeTier;
@@ -195,7 +195,7 @@ fn decode_on(tier: NtruPrimeTier, s: &[u8], m: u32, out: &mut [u32]) {
         };
         pair(out, uniform, last);
         let left = match tier {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             NtruPrimeTier::NtruPrimeAvx2(t) => {
                 x86::decode_pairs(t, s, start, step, m, out, uniform)
             }

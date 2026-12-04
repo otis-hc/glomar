@@ -56,6 +56,7 @@ unused_qualifications = "deny"
 unused_lifetimes = "deny"
 meta_variable_misuse = "deny"
 unexpected_cfgs = { level = "deny", check-cfg = [
+    'cfg(docsrs)',
     'cfg(fuzzing)',
     'cfg(glomar_audit)',
     'cfg(glomar_static_dispatch)',
@@ -141,18 +142,24 @@ keywords = ["crypto", "ring", "aws-lc-rs", "post-quantum", "constant-time"]
 categories = ["cryptography", "no-std", "no-std::no-alloc", "wasm", "embedded"]
 include = ["/src", "/vendor", "/LICENSE-*", "/README.md", "/SECURITY.md"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true
 
 [features]
 default = ["std"]
-std = []
+std = ["alloc"]
+alloc = []
 wasm-js = ["getrandom/wasm_js"]
 
 [dependencies]
 getrandom.workspace = true
 
-[target.'cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+# Soft-float x86 targets (UEFI, `x86_64-unknown-none`) have no SSE2 and run software only.
+[target.'cfg(any(target_feature = "sse2", target_arch = "aarch64"))'.dependencies]
 cpu-dispatch = { version = "0.1", default-features = false }
 
 [dev-dependencies]

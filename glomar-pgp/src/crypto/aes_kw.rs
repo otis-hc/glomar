@@ -4,6 +4,7 @@ use std::fmt;
 
 use glomar::error::Unspecified;
 use glomar::key_wrap::{AES_128, AES_192, AES_256, AesKek, KeyWrap};
+// rPGP returns the zeroize crate's `Zeroizing`.
 use zeroize::Zeroizing;
 
 /// Why wrapping or unwrapping failed.

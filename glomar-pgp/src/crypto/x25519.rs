@@ -2,7 +2,9 @@
 
 use std::io::Write;
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::Decryptor;
 use crate::crypto::aes_kw;
@@ -17,7 +19,7 @@ pub const KEY_LEN: usize = 32;
 /// A X25519 secret key, in its native encoding.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey {
-    secret: Zeroizing<[u8; KEY_LEN]>,
+    secret: Secret<[u8; KEY_LEN]>,
     public: [u8; KEY_LEN],
 }
 
@@ -57,7 +59,10 @@ impl SecretKey {
             .public(secret.as_slice())?
             .try_into()
             .map_err(|_| format_err!("X25519 public key"))?;
-        Ok(Self { secret, public })
+        Ok(Self {
+            secret: secret.into(),
+            public,
+        })
     }
 
     /// The secret.
@@ -101,7 +106,7 @@ pub struct EncryptionFields<'a> {
 impl Decryptor for SecretKey {
     type EncryptionFields<'a> = EncryptionFields<'a>;
 
-    fn decrypt(&self, data: EncryptionFields<'_>) -> Result<Zeroizing<Vec<u8>>> {
+    fn decrypt(&self, data: EncryptionFields<'_>) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let shared = self.agree(&data.ephemeral_public_point)?;
         let shared: [u8; KEY_LEN] = shared
             .as_slice()
@@ -126,9 +131,9 @@ pub fn hkdf(
     ephemeral: &[u8; KEY_LEN],
     recipient_public: &[u8; KEY_LEN],
     shared_secret: &[u8; KEY_LEN],
-) -> Result<Zeroizing<[u8; 16]>> {
+) -> Result<zeroize::Zeroizing<[u8; 16]>> {
     let ikm = Zeroizing::new([ephemeral.as_slice(), recipient_public, shared_secret].concat());
-    let mut kek = Zeroizing::new([0; 16]);
+    let mut kek = zeroize::Zeroizing::new([0; 16]);
     crate::crypto::kem::hkdf(
         glomar::hkdf::HKDF_SHA256,
         &ikm,
@@ -148,9 +153,9 @@ pub fn derive_session_key(
     recipient_public: [u8; KEY_LEN],
     mut shared_secret: [u8; KEY_LEN],
     encrypted_session_key: &[u8],
-) -> Result<Zeroizing<Vec<u8>>> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     let kek = hkdf(&ephemeral, &recipient_public, &shared_secret);
-    zeroize::Zeroize::zeroize(&mut shared_secret);
+    glomar::zeroize::Zeroize::zeroize(&mut shared_secret);
     Ok(aes_kw::unwrap(kek?.as_slice(), encrypted_session_key)?)
 }
 

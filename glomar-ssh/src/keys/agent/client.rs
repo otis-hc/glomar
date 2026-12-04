@@ -2,8 +2,8 @@
 
 use std::future::Future;
 
+use glomar::zeroize::{Zeroize as _, Zeroizing};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{AgentIdentity, AgentSessionBinding, Constraint, MAX_FRAME_LEN, msg};
 use crate::keys::certificate::SUFFIX;
@@ -58,7 +58,7 @@ impl<S: AgentStream + Send + Unpin> AgentClient<S> {
 
 impl<S: AgentStream + Unpin> AgentClient<S> {
     /// A client over `stream`, such as a Unix socket to the agent.
-    pub fn connect(stream: S) -> Self {
+    pub const fn connect(stream: S) -> Self {
         Self {
             stream,
             buf: Zeroizing::new(Vec::new()),

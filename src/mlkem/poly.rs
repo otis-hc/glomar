@@ -7,7 +7,7 @@
 //! products and the transposes run in [`soft`] or [`x86`], row by row.
 
 use super::soft;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use super::x86;
 use crate::bits;
 use crate::keccak::sponge::RATE_128;
@@ -229,7 +229,7 @@ pub(crate) fn sub_assign(f: &mut Poly, g: &Poly) {
 /// and the base case multiplication, is row by row, sixteen lanes wide.
 pub(crate) fn ntt(f: &mut Poly) {
     match MlKemTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlKemTier::MlKemAvx2(t) => x86::ntt(t, f),
         MlKemTier::SoftMlKem(_) => soft::ntt(f),
     }
@@ -239,7 +239,7 @@ pub(crate) fn ntt(f: &mut Poly) {
 /// cancels the `R^-1` of [`inner_product`]; the output is in `(-q, q)`.
 pub(crate) fn inverse_ntt(f: &mut Poly) {
     match MlKemTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlKemTier::MlKemAvx2(t) => x86::inverse_ntt(t, f),
         MlKemTier::SoftMlKem(_) => soft::inverse_ntt(f),
     }
@@ -250,7 +250,7 @@ pub(crate) fn inverse_ntt(f: &mut Poly) {
 /// keeps NTT-domain polynomials transposed.
 pub(crate) fn transpose(f: &mut Poly) {
     match MlKemTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlKemTier::MlKemAvx2(t) => x86::transpose(t, f),
         MlKemTier::SoftMlKem(_) => soft::transpose(f),
     }
@@ -264,7 +264,7 @@ pub(crate) fn transpose(f: &mut Poly) {
 /// `6 q^2 < q 2^15`. Output in `(-q, q)`.
 pub(crate) fn inner_product(a: &[Poly], b: &[Poly]) -> Poly {
     match MlKemTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlKemTier::MlKemAvx2(t) => x86::inner_product(t, a, b),
         MlKemTier::SoftMlKem(_) => soft::inner_product(a, b),
     }

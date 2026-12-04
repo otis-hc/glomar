@@ -12,6 +12,7 @@
 
 use glomar::rand::SystemRandom;
 use glomar::tls_cbc::{self, Header, OpeningKey, SealingKey};
+use glomar::zeroize::{Zeroize as _, Zeroizing};
 use rustls::crypto::ActiveKeyExchange;
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, KeyBlockShape, MessageDecrypter,
@@ -20,7 +21,6 @@ use rustls::crypto::cipher::{
 };
 use rustls::crypto::tls12::{Prf, PrfUsingHmac};
 use rustls::{ConnectionTrafficSecrets, Error};
-use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::hash;
 

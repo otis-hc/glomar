@@ -102,7 +102,10 @@ fn machine(stack: usize) -> [u8; MACHINE_LEN] {
 /// brand string (leaves `0x8000_0002` to `0x8000_0004`) where reported.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn cpu_id(out: &mut [u8]) {
-    use crate::platform::simd::arch::__cpuid;
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::__cpuid;
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::__cpuid;
 
     let leaf1 = __cpuid(1);
     let brand = (__cpuid(0x8000_0000).eax >= 0x8000_0004)

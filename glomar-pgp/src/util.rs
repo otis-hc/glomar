@@ -92,11 +92,11 @@ pub(crate) fn left_pad(bytes: &[u8], len: usize) -> Option<Vec<u8>> {
 }
 
 /// Appends `data`, wiping the old allocation when `buf` has to grow.
-pub(crate) fn extend_wiped(buf: &mut zeroize::Zeroizing<Vec<u8>>, data: &[u8]) {
+pub(crate) fn extend_wiped(buf: &mut glomar::zeroize::Zeroizing<Vec<u8>>, data: &[u8]) {
     let needed = buf.len().saturating_add(data.len());
     if needed > buf.capacity() {
         let capacity = needed.max(buf.capacity().saturating_mul(2));
-        let mut grown = zeroize::Zeroizing::new(Vec::with_capacity(capacity));
+        let mut grown = glomar::zeroize::Zeroizing::new(Vec::with_capacity(capacity));
         grown.extend_from_slice(buf);
         *buf = grown;
     }

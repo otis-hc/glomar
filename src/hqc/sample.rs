@@ -96,7 +96,7 @@ pub(super) fn fixed_weight(p: &Params, xof: &mut Squeeze<RATE_256>, support: &mu
 /// Adds the vector with ones at `support` to `v`.
 pub(super) fn add_support(tier: HqcTier, v: &mut [u64], support: &[u32]) {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         HqcTier::HqcAvx2(t) => super::x86::add_support(t, v, support),
         HqcTier::SoftHqc(_) => soft_add_support(v, support),
     }

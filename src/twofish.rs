@@ -8,18 +8,18 @@
 //! by a scan of all 16 entries ([`soft`]) or by byte shuffles (`vector`).
 
 mod soft;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 mod vector;
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::block::{Block, BlockCipher};
 use crate::platform::cpu::TwofishTier;
 use crate::platform::zeroize::{Zeroize, overwrite};
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use vector::Nibbles;
 
 /// §4.3.5's 4-bit S-boxes `t0` to `t3` of `q0` and of `q1`.
@@ -65,7 +65,7 @@ pub(crate) struct Twofish {
     /// halves of a `u64`.
     s: [u64; 4],
     /// `S` as the vector tiers apply it.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     nibbles: Nibbles,
     /// `k = N / 64`.
     words: usize,
@@ -110,9 +110,9 @@ impl Twofish {
         .map(|word| u64::from(word) | u64::from(word) << 32);
         let k = match tier {
             TwofishTier::SoftTwofish(_) => soft::expand(&me_mo, words),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             TwofishTier::TwofishAvx2(t) => x86::expand_avx2(t, &Nibbles::new(&me_mo, words), words),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             TwofishTier::TwofishSsse3(t) => {
                 x86::expand_ssse3(t, &Nibbles::new(&me_mo, words), words)
             }
@@ -125,7 +125,7 @@ impl Twofish {
         Some(Self {
             tier,
             k,
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+            #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
             nibbles: Nibbles::new(&s, words),
             s,
             words,
@@ -150,9 +150,9 @@ impl Twofish {
                     *block = soft::encrypt(&self.k, &self.s, self.words, *block);
                 }
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             TwofishTier::TwofishAvx2(t) => x86::crypt_avx2(t, self, blocks, decrypt),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             TwofishTier::TwofishSsse3(t) => x86::crypt_ssse3(t, self, blocks, decrypt),
             #[cfg(target_arch = "aarch64")]
             TwofishTier::TwofishNeon(t) => aarch64::crypt_neon(t, self, blocks, decrypt),

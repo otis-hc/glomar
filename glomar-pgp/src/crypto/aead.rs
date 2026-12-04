@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Read};
 
 use bytes::BytesMut;
 use glomar::aead::{self as gaead, Aad, LessSafeKey, Nonce, UnboundKey};
-use zeroize::{Zeroize, Zeroizing};
+use glomar::zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::util::{code_enum, extend_wiped};
@@ -516,7 +516,7 @@ impl AeadDecryption {
         )?))
     }
 
-    fn with(chunks: Chunks) -> Self {
+    const fn with(chunks: Chunks) -> Self {
         Self {
             chunks,
             buffer: Vec::new(),

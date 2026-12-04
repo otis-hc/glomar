@@ -7,7 +7,7 @@ mod poly;
 mod soft;
 #[cfg(test)]
 mod tests;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::bits::poly_len;

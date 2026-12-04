@@ -149,8 +149,8 @@ impl<Z: Zeroize> Zeroize for Option<Z> {
 /// Wipes the elements, drops them, then zeroes the whole capacity, so
 /// `len` is 0 after. Copies a reallocation left behind are out of reach:
 /// reserve the capacity up front.
-#[cfg(feature = "std")]
-impl<Z: Zeroize> Zeroize for std::vec::Vec<Z> {
+#[cfg(feature = "alloc")]
+impl<Z: Zeroize> Zeroize for alloc::vec::Vec<Z> {
     fn zeroize(&mut self) {
         if core::mem::needs_drop::<Z>() {
             self.iter_mut().for_each(Zeroize::zeroize);
@@ -161,8 +161,8 @@ impl<Z: Zeroize> Zeroize for std::vec::Vec<Z> {
 }
 
 /// As `Vec<u8>`: empty after, its capacity zeroed.
-#[cfg(feature = "std")]
-impl Zeroize for std::string::String {
+#[cfg(feature = "alloc")]
+impl Zeroize for alloc::string::String {
     fn zeroize(&mut self) {
         let mut bytes = core::mem::take(self).into_bytes();
         bytes.zeroize();
@@ -170,8 +170,8 @@ impl Zeroize for std::string::String {
     }
 }
 
-#[cfg(feature = "std")]
-impl<Z> Zeroize for std::boxed::Box<[Z]>
+#[cfg(feature = "alloc")]
+impl<Z> Zeroize for alloc::boxed::Box<[Z]>
 where
     [Z]: Zeroize,
 {

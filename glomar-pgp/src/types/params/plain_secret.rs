@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 
 use bytes::Bytes;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::composed::PlainSessionKey;
 use crate::crypto::checksum;
@@ -62,7 +62,7 @@ pub enum PlainSecretParams {
     /// Material glomar cannot use, kept as read.
     Unknown {
         alg: PublicKeyAlgorithm,
-        data: Zeroizing<Vec<u8>>,
+        data: zeroize::Zeroizing<Vec<u8>>,
         pub_params: Bytes,
     },
 }
@@ -220,7 +220,7 @@ impl PlainSecretParams {
             public.to_writer(&mut pub_params)?;
             Ok(Self::Unknown {
                 alg,
-                data: Zeroizing::new(data.to_vec()),
+                data: zeroize::Zeroizing::new(data.to_vec()),
                 pub_params: pub_params.into(),
             })
         };
@@ -281,7 +281,7 @@ impl PlainSecretParams {
     fn decrypt_kem(
         &self,
         values: &PkeskBytes,
-    ) -> Result<(Zeroizing<Vec<u8>>, Option<SymmetricKeyAlgorithm>)> {
+    ) -> Result<(zeroize::Zeroizing<Vec<u8>>, Option<SymmetricKeyAlgorithm>)> {
         use PkeskBytes as V;
         // The X25519 and X448 ciphertexts are arrays, taken by value.
         macro_rules! kems {
@@ -419,13 +419,15 @@ impl PlainSecretParams {
         public: &(impl Serialize + KeyDetails),
         secret_tag: Option<Tag>,
     ) -> Result<EncryptedSecretParams> {
-        EncryptedSecretParams::seal(
-            self.material()?.as_slice(),
-            passphrase,
-            s2k_params,
-            public,
-            secret_tag,
-        )
+        glomar::with_scrubbed_stack(|| {
+            EncryptedSecretParams::seal(
+                self.material()?.as_slice(),
+                passphrase,
+                s2k_params,
+                public,
+                secret_tag,
+            )
+        })
     }
 
     /// Signs `digest`.
@@ -463,67 +465,69 @@ impl PlainSecretParams {
         typ: EskType,
         recipient: &K,
     ) -> Result<PlainSessionKey> {
-        use PkeskBytes as V;
-        let (plain, sym_alg) = match (self, values, public) {
-            (Self::RSA(k), V::Rsa { mpi }, _) => (k.decrypt(mpi)?, None),
-            (Self::Elgamal(k), V::Elgamal { first, second }, _) => {
-                (k.decrypt((first, second))?, None)
-            }
-            (
-                Self::ECDH(k),
-                V::Ecdh {
-                    public_point,
-                    encrypted_session_key,
-                },
-                PublicParams::ECDH(p),
-            ) => {
-                let (hash, alg_sym) = p.kdf();
-                let fingerprint = ecdh_fingerprint(p, &recipient.fingerprint());
-                let fields = ecdh::EncryptionFields {
-                    public_point,
-                    encrypted_session_key,
-                    hash,
-                    alg_sym,
-                    curve: p.curve(),
-                    fingerprint: &fingerprint,
-                };
-                (k.decrypt(fields)?, None)
-            }
-            (
-                Self::X25519(k),
-                V::X25519 {
-                    ephemeral,
-                    session_key,
-                    sym_alg,
-                },
-                PublicParams::X25519(p),
-            ) => {
-                let fields = x25519::EncryptionFields {
-                    ephemeral_public_point: *ephemeral,
-                    recipient_public: p.key,
-                    encrypted_session_key: session_key,
-                };
-                (k.decrypt(fields)?, *sym_alg)
-            }
-            (
-                Self::X448(k),
-                V::X448 {
-                    ephemeral,
-                    session_key,
-                    sym_alg,
-                },
-                PublicParams::X448(p),
-            ) => {
-                let fields = x448::EncryptionFields {
-                    ephemeral_public_point: *ephemeral,
-                    recipient_public: p.key,
-                    encrypted_session_key: session_key,
-                };
-                (k.decrypt(fields)?, *sym_alg)
-            }
-            _ => self.decrypt_kem(values)?,
-        };
-        decode_session_key(&plain, typ, public, sym_alg)
+        glomar::with_scrubbed_stack(|| {
+            use PkeskBytes as V;
+            let (plain, sym_alg) = match (self, values, public) {
+                (Self::RSA(k), V::Rsa { mpi }, _) => (k.decrypt(mpi)?, None),
+                (Self::Elgamal(k), V::Elgamal { first, second }, _) => {
+                    (k.decrypt((first, second))?, None)
+                }
+                (
+                    Self::ECDH(k),
+                    V::Ecdh {
+                        public_point,
+                        encrypted_session_key,
+                    },
+                    PublicParams::ECDH(p),
+                ) => {
+                    let (hash, alg_sym) = p.kdf();
+                    let fingerprint = ecdh_fingerprint(p, &recipient.fingerprint());
+                    let fields = ecdh::EncryptionFields {
+                        public_point,
+                        encrypted_session_key,
+                        hash,
+                        alg_sym,
+                        curve: p.curve(),
+                        fingerprint: &fingerprint,
+                    };
+                    (k.decrypt(fields)?, None)
+                }
+                (
+                    Self::X25519(k),
+                    V::X25519 {
+                        ephemeral,
+                        session_key,
+                        sym_alg,
+                    },
+                    PublicParams::X25519(p),
+                ) => {
+                    let fields = x25519::EncryptionFields {
+                        ephemeral_public_point: *ephemeral,
+                        recipient_public: p.key,
+                        encrypted_session_key: session_key,
+                    };
+                    (k.decrypt(fields)?, *sym_alg)
+                }
+                (
+                    Self::X448(k),
+                    V::X448 {
+                        ephemeral,
+                        session_key,
+                        sym_alg,
+                    },
+                    PublicParams::X448(p),
+                ) => {
+                    let fields = x448::EncryptionFields {
+                        ephemeral_public_point: *ephemeral,
+                        recipient_public: p.key,
+                        encrypted_session_key: session_key,
+                    };
+                    (k.decrypt(fields)?, *sym_alg)
+                }
+                _ => self.decrypt_kem(values)?,
+            };
+            decode_session_key(&plain, typ, public, sym_alg)
+        })
     }
 
     /// The public key material of this secret key.

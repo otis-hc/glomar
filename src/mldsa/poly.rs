@@ -7,7 +7,7 @@
 //! [`caddq`] gives the representative in `[0, q)`. No `/` or `%`: they are
 //! variable time. The hot transforms run in [`soft`] or [`x86`].
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use super::x86;
 use super::{WAYS, soft};
 use crate::keccak::parallel;
@@ -99,7 +99,7 @@ pub(crate) const fn centered(a: i32) -> i32 {
 /// `f += g`, all in `[0, q)`.
 pub(crate) fn add_assign(f: &mut Poly, g: &Poly) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::add_assign(t, f, g),
         MlDsaTier::SoftMlDsa(_) => soft::add_assign(f, g),
     }
@@ -108,7 +108,7 @@ pub(crate) fn add_assign(f: &mut Poly, g: &Poly) {
 /// `f = g - f`, all in `[0, q)`.
 pub(crate) fn rsub_assign(f: &mut Poly, g: &Poly) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::rsub_assign(t, f, g),
         MlDsaTier::SoftMlDsa(_) => soft::rsub_assign(f, g),
     }
@@ -118,7 +118,7 @@ pub(crate) fn rsub_assign(f: &mut Poly, g: &Poly) {
 /// [`centered`] if `centre`, which takes `[0, q)`.
 pub(crate) fn all_below(v: &[Poly], bound: i32, centre: bool) -> u8 {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::all_below(t, v, bound, centre),
         MlDsaTier::SoftMlDsa(_) => soft::all_below(v, bound, centre),
     }
@@ -128,7 +128,7 @@ pub(crate) fn all_below(v: &[Poly], bound: i32, centre: bool) -> u8 {
 /// (every `gamma1_bits + 1`-bit value is in range), in `[0, q)`.
 pub(crate) fn unpack_mask(out: &mut Poly, bytes: &[u8], gamma1_bits: u32) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::unpack_mask(t, out, bytes, gamma1_bits),
         MlDsaTier::SoftMlDsa(_) => soft::unpack_mask(out, bytes, gamma1_bits),
     }
@@ -138,7 +138,7 @@ pub(crate) fn unpack_mask(out: &mut Poly, bytes: &[u8], gamma1_bits: u32) {
 /// below `q` in absolute value grow to below `9q`.
 pub(crate) fn ntt(f: &mut Poly) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::ntt(t, f),
         MlDsaTier::SoftMlDsa(_) => soft::ntt(f),
     }
@@ -149,7 +149,7 @@ pub(crate) fn ntt(f: &mut Poly) {
 /// stay so, and come out reduced to `[0, q)`.
 pub(crate) fn inverse_ntt(f: &mut Poly) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::inverse_ntt(t, f),
         MlDsaTier::SoftMlDsa(_) => soft::inverse_ntt(f),
     }
@@ -159,7 +159,7 @@ pub(crate) fn inverse_ntt(f: &mut Poly) {
 /// for sums below `81 q²` (`Â ∘ NTT(s)` over `L`, or two [`ntt`] outputs).
 pub(crate) fn inner_product(out: &mut Poly, f: &[Poly], g: &[Poly]) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::inner_product(t, out, f, g),
         MlDsaTier::SoftMlDsa(_) => soft::inner_product(out, f, g),
     }
@@ -196,7 +196,7 @@ pub(crate) const fn power2round(r: i32) -> (i32, i32) {
 /// `LowBits`. A test compares it with Algorithm 36 on every input.
 pub(crate) fn decompose(f: &Poly, gamma2: i32, high: &mut Poly, low: &mut Poly) {
     match MlDsaTier::get() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::decompose(t, f, gamma2, high, low),
         MlDsaTier::SoftMlDsa(_) => soft::decompose(f, gamma2, high, low),
     }
@@ -236,7 +236,7 @@ pub(crate) fn rej_ntt_polys(f: &mut [Poly], seeds: [&[u8]; WAYS]) {
         let blocks = xof.next_blocks();
         for ((f, filled), block) in f.iter_mut().zip(&mut filled).zip(blocks) {
             *filled = match MlDsaTier::get() {
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                #[cfg(target_feature = "sse2")]
                 MlDsaTier::MlDsaAvx2(t) => x86::rej_ntt_block(t, f, *filled, block),
                 MlDsaTier::SoftMlDsa(_) => soft::rej_ntt_block(f, *filled, block),
             };

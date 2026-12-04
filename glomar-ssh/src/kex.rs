@@ -11,7 +11,7 @@ use glomar::kem::{
     SNTRUP_761,
 };
 use glomar::rand::SystemRandom;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::Error;
 use crate::wire::Writer as _;

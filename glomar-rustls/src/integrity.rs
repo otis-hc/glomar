@@ -7,6 +7,7 @@
 //! rustls's `key` request with the traffic secret itself, and the record
 //! layer derives RFC 8446 section 7.3's `key` and `iv` from it.
 
+use glomar::zeroize::Zeroizing;
 use glomar::{hkdf, hmac};
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
@@ -16,7 +17,6 @@ use rustls::crypto::cipher::{
 use rustls::crypto::hmac::Tag;
 use rustls::crypto::tls13::{Hkdf, HkdfExpander, HkdfUsingHmac, OkmBlock, OutputLengthError};
 use rustls::{ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion};
-use zeroize::Zeroizing;
 
 use crate::hash;
 

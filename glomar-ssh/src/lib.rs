@@ -180,8 +180,8 @@
 //! - Names that would only be ignored: the finite-field DH key exchange
 //!   names, `client::Config::anonymous`, and `query_extension`'s
 //!   contents. Code using them fails to compile.
-//! - Types of other crates (ssh-key, ssh-encoding, flate2, pkcs8 and such) in
-//!   the API, and the internals behind them: [`client::Msg`] and
+//! - Types of other crates (ssh-key, ssh-encoding, flate2, pkcs8, zeroize and
+//!   such) in the API, and the internals behind them: [`client::Msg`] and
 //!   [`server::Msg`] are opaque, and one [`client::ChannelOpenHandle`]
 //!   serves both sides.
 //!

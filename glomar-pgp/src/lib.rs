@@ -156,6 +156,7 @@ pub mod line_writer;
 pub mod normalize_lines;
 pub mod packet;
 mod parsing;
+mod secret;
 pub mod ser;
 pub mod types;
 mod util;

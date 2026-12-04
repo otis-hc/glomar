@@ -24,7 +24,7 @@
 
 #[cfg(test)]
 mod tests;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::error::Unspecified;
@@ -50,11 +50,11 @@ type Block = [u8; TAG_LEN];
 /// Fewer blocks than these cost more to vectorise, with the powers of `r`
 /// to compute and the lanes to sum, than they save (measured on Coffee Lake;
 /// AVX-512 against AVX2 on Sapphire Rapids).
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 const AVX512_MIN_BLOCKS: usize = 128;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 const AVX2_MIN_BLOCKS: usize = 20;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 const SSE2_MIN_BLOCKS: usize = 28;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
@@ -256,7 +256,7 @@ impl Poly1305 {
             self.absorb_buffer();
         }
         let (blocks, tail) = data.as_chunks::<16>();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         let blocks = match tier {
             Poly1305Tier::Poly1305Avx512(t) if blocks.len() >= AVX512_MIN_BLOCKS => {
                 let (groups, rest) = blocks.as_chunks::<8>();
@@ -280,7 +280,7 @@ impl Poly1305 {
             }
             _ => blocks,
         };
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_feature = "sse2"))]
         let Poly1305Tier::SoftPoly1305(_) = tier;
         let (pairs, blocks) = blocks.as_chunks::<2>();
         if !pairs.is_empty() {

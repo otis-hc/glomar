@@ -3,10 +3,11 @@
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::sym::SymmetricKeyAlgorithm;
+use crate::secret::Secret;
 
 /// A session key's octets, wiped on drop.
 #[derive(Clone, PartialEq, Eq)]
-pub struct RawSessionKey(Zeroizing<Vec<u8>>);
+pub struct RawSessionKey(Secret<Vec<u8>>);
 
 impl std::fmt::Debug for RawSessionKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -36,25 +37,25 @@ impl AsRef<[u8]> for RawSessionKey {
 
 impl From<&[u8]> for RawSessionKey {
     fn from(value: &[u8]) -> Self {
-        Self(Zeroizing::new(value.to_vec()))
+        Self(Secret::new(value.to_vec()))
     }
 }
 
 impl From<Vec<u8>> for RawSessionKey {
     fn from(value: Vec<u8>) -> Self {
-        Self(Zeroizing::new(value))
+        Self(Secret::new(value))
     }
 }
 
 impl From<Zeroizing<Vec<u8>>> for RawSessionKey {
-    fn from(value: Zeroizing<Vec<u8>>) -> Self {
-        Self(value)
+    fn from(mut value: Zeroizing<Vec<u8>>) -> Self {
+        Self(Secret::new(core::mem::take(&mut *value)))
     }
 }
 
 impl Zeroize for RawSessionKey {
     fn zeroize(&mut self) {
-        self.0.zeroize();
+        glomar::zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 

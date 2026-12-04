@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, Read};
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::{MessageReader, PacketBodyReader};
 use crate::composed::{Message, RingResult, TheRing};

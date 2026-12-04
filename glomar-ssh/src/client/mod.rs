@@ -292,7 +292,10 @@ impl<H: Handler> Handle<H> {
         user: U,
         password: P,
     ) -> Result<AuthResult, Error> {
-        let (user, password) = (user.into(), zeroize::Zeroizing::new(password.into()));
+        let (user, password) = (
+            user.into(),
+            glomar::zeroize::Zeroizing::new(password.into()),
+        );
         auth_result(self.auth(AuthRequest::Password { user, password }).await?)
     }
 
@@ -448,7 +451,10 @@ impl<H: Handler> Handle<H> {
         &mut self,
         responses: Vec<String>,
     ) -> Result<KeyboardInteractiveAuthResponse, Error> {
-        let responses = responses.into_iter().map(zeroize::Zeroizing::new).collect();
+        let responses = responses
+            .into_iter()
+            .map(glomar::zeroize::Zeroizing::new)
+            .collect();
         keyboard_response(self.auth_step(AuthStep::Responses(responses)).await?)
     }
 

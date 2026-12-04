@@ -1129,7 +1129,6 @@ dependencies = [
  "glomar",
  "rand",
  "tokio",
- "zeroize",
 ]
 
 [[package]]

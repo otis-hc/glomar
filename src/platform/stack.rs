@@ -30,12 +30,12 @@ pub(crate) const OP: usize = 8 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
 /// Key loading, generation, export and derivation (PBKDF2, Argon2, KBKDF,
-/// SSKDF), symmetric and classical; DRBG instantiation.
+/// SSKDF), symmetric and classical; DRBG instantiation; AES `cipher` keys.
 pub(crate) const KEY: usize = 24 << 10;
 /// Classical private-key operations.
 pub(crate) const PRIVATE_OP: usize = 32 << 10;
-/// `cipher` keys: Blowfish's 4 KiB of S-boxes make every key that large,
-/// and its schedule moves one a few times.
+/// Other `cipher` keys: Blowfish's 4 KiB of S-boxes make every key that
+/// large, and its schedule moves one a few times.
 pub(crate) const CIPHER_KEY: usize = 36 << 10;
 /// RSA key loading and generation.
 pub(crate) const RSA_KEY: usize = 140 << 10;

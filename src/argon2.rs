@@ -581,11 +581,11 @@ fn next_addresses(input: &mut Block, addresses: &mut Block) {
 /// `out = G(x, y)`, or `out ^= G(x, y)` if `xor`.
 fn compress_with(tier: Blake2Tier, x: &Block, y: &Block, out: &mut Block, xor: bool) {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Blake2Tier::Blake2Avx2(tier) => x86::compress(tier, x, y, out, xor),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Blake2Tier::Blake2Ssse3(tier) => x86::compress_ssse3(tier, x, y, out, xor),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Blake2Tier::Blake2Sse2(tier) => x86::compress_sse2(tier, x, y, out, xor),
         Blake2Tier::SoftBlake2(_) => {
             let block = compress(x, y);
@@ -717,5 +717,5 @@ fn mul_low_16(x: u64, y: u64) -> u64 {
 
 #[cfg(test)]
 mod tests;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;

@@ -300,7 +300,7 @@ fn wycheproof_mlkem() {
 
 /// The AVX2 kernels agree with the portable ones on random inputs within
 /// their bounds.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 #[test]
 fn avx2_matches_portable() {
     use super::poly::Poly;

@@ -246,7 +246,6 @@ use rustls::crypto::{CryptoProvider, GetRandomFailed, KeyProvider, SupportedKxGr
 use rustls::pki_types::PrivateKeyDer;
 use rustls::sign::SigningKey;
 use rustls::{SupportedCipherSuite, crypto};
-use zeroize::Zeroizing;
 
 mod cbc;
 mod ffdhe;
@@ -539,7 +538,8 @@ impl KeyProvider for Keys {
         &self,
         key_der: PrivateKeyDer<'static>,
     ) -> Result<Arc<dyn SigningKey>, Error> {
-        sign::any_supported_type(&Zeroizing::new(key_der))
+        // pki-types wipes its key DER only through the zeroize crate's trait.
+        sign::any_supported_type(&zeroize::Zeroizing::new(key_der))
     }
 }
 

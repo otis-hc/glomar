@@ -26,7 +26,6 @@ deflate-turbo = { workspace = true, optional = true }
 futures-core.workspace = true
 glomar.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
-zeroize.workspace = true
 
 [dev-dependencies]
 rand.workspace = true

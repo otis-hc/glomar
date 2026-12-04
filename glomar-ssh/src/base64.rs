@@ -53,7 +53,8 @@ pub(crate) fn encode(data: &[u8]) -> String {
 
 /// Decodes, skipping ASCII whitespace and accepting missing padding.
 pub(crate) fn decode(text: &[u8]) -> Option<Vec<u8>> {
-    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(text.len().saturating_mul(3) >> 2));
+    let mut out =
+        glomar::zeroize::Zeroizing::new(Vec::with_capacity(text.len().saturating_mul(3) >> 2));
     let (mut acc, mut bits, mut invalid, mut pad) = (0u32, 0u32, 0i16, 0usize);
     for &c in text {
         if c.is_ascii_whitespace() {

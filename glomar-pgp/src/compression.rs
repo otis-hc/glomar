@@ -3,7 +3,7 @@
 
 use std::io::{self, BufRead, Read};
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::types::CompressionAlgorithm;
 

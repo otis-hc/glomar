@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use glomar::zeroize::Zeroize as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
-use zeroize::Zeroize as _;
 
 use super::{Config, Handle, Handler, Msg, Session};
 use crate::channels::{ChannelReadHalf, ChannelWriteHalf, Window};

@@ -2,7 +2,7 @@
 //! draft-ietf-openpgp-nist-bp-comp-05 §5).
 
 use glomar::kem::{self, Ciphertext, DecapsulationKey, EncapsulationKey};
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::crypto::aes_kw;
 use crate::crypto::ec::{Montgomery, Prime};
@@ -145,7 +145,7 @@ impl Composite {
         ecdh_ct: &[u8],
         ml_kem_ct: &[u8],
         wrapped: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>> {
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let ecdh_share = self.ecdh.decapsulate(ecdh_secret, ecdh_ct)?;
         let key = DecapsulationKey::from_seed(self.ml_kem, ml_kem_seed).map_err(kem_err)?;
         let ml_kem_share = key
@@ -167,7 +167,9 @@ macro_rules! composite_kem {
     ) => {
         use std::io::Write;
 
-        use zeroize::Zeroizing;
+        use glomar::zeroize::Zeroizing;
+
+        use crate::secret::Secret;
 
         use crate::crypto::Decryptor;
         use crate::crypto::kem::Composite;
@@ -186,8 +188,8 @@ macro_rules! composite_kem {
         /// keys.
         #[derive(Clone, PartialEq, Eq)]
         pub struct SecretKey {
-            ecdh: Zeroizing<[u8; $ecdh_len]>,
-            seed: Zeroizing<[u8; 64]>,
+            ecdh: Secret<[u8; $ecdh_len]>,
+            seed: Secret<[u8; 64]>,
             public: $public,
         }
 
@@ -230,7 +232,11 @@ macro_rules! composite_kem {
                 let mut bytes = COMPOSITE.ecdh.public(ecdh.as_slice())?;
                 bytes.extend_from_slice(&COMPOSITE.ml_kem_public(&seed)?);
                 let public = $public::parse(&mut crate::parsing::Reader::from_slice(&bytes))?;
-                Ok(Self { ecdh, seed, public })
+                Ok(Self {
+                    ecdh: ecdh.into(),
+                    seed: seed.into(),
+                    public,
+                })
             }
 
             /// The ECDH secret, ML-KEM `d` and ML-KEM `z`.
@@ -277,7 +283,7 @@ macro_rules! composite_kem {
         impl Decryptor for SecretKey {
             type EncryptionFields<'a> = EncryptionFields<'a>;
 
-            fn decrypt(&self, data: EncryptionFields<'_>) -> Result<Zeroizing<Vec<u8>>> {
+            fn decrypt(&self, data: EncryptionFields<'_>) -> Result<zeroize::Zeroizing<Vec<u8>>> {
                 COMPOSITE.decrypt(
                     self.ecdh.as_slice(),
                     self.public.$ecdh_field.as_slice(),

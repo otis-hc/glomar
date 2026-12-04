@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, Read};
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::decrypt::decrypt_session_key_with_password;
 use super::reader::{

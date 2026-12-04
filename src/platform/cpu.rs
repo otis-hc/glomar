@@ -19,7 +19,7 @@
 //! Kani proofs cover detection, so this module has no `unsafe`.
 
 use crate::cpu::{Accel, Backend};
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use cpu_dispatch::Cpu;
 
 /// A tier on a target it can't run on: it has no token.
@@ -40,12 +40,12 @@ impl Never {
 
 /// A token for a tier, or for a wider one: what [`kernel!`] functions take,
 /// narrowed to their own tier at compile time.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 pub(crate) trait Token: Copy {
     fn narrow<const G: u64>(self) -> Cpu<G>;
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 impl<const F: u64> Token for Cpu<F> {
     #[inline]
     fn narrow<const G: u64>(self) -> Cpu<G> {
@@ -169,7 +169,7 @@ macro_rules! families {
         /// }
         /// gcm((aes_token, clmul_token), &keys, blocks);
         /// ```
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         #[allow(unused_macro_rules, reason = "each architecture enters only its own tiers")]
         macro_rules! kernel {
             $($(
@@ -223,7 +223,7 @@ macro_rules! families {
             };
         }
 
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         pub(crate) use kernel;
     };
 }
@@ -232,7 +232,7 @@ macro_rules! families {
 /// are compiled, after `$pre`.
 macro_rules! arch {
     (x86 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
-        $cb! { $($pre)* (any(target_arch = "x86", target_arch = "x86_64")) $($post)* }
+        $cb! { $($pre)* (target_feature = "sse2") $($post)* }
     };
     (arm => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
         $cb! { $($pre)* (target_arch = "aarch64") $($post)* }
@@ -242,7 +242,7 @@ macro_rules! arch {
     // (System V and AAPCS64, whose stack below the stack pointer holds
     // nothing live).
     (x64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
-        $cb! { $($pre)* (all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64")) $($post)* }
+        $cb! { $($pre)* (all(target_arch = "x86_64", target_feature = "sse2", unix, not(target_vendor = "apple"), target_pointer_width = "64")) $($post)* }
     };
     (a64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
         $cb! { $($pre)* (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", unix, not(target_vendor = "apple"))) $($post)* }
@@ -539,12 +539,9 @@ families!($
 
 /// The widest x86 vector registers any tier may have written, for
 /// [`crate::platform::asm::clear_vector_registers`] to clear.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 #[derive(Clone, Copy)]
 pub(crate) enum VectorRegisters {
-    /// No SSE (a target without it, e.g. i586, on a CPU without it): no
-    /// tier wrote a vector register.
-    None,
     Sse,
     Avx,
     /// AVX-512F without VL (Xeon Phi, or a VM that hides VL).
@@ -552,7 +549,7 @@ pub(crate) enum VectorRegisters {
     Avx512Vl,
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 pub(crate) fn vector_registers() -> VectorRegisters {
     use cpu_dispatch::features;
     if usable::<{ features!("avx512f", "avx512vl") }>() {
@@ -561,15 +558,13 @@ pub(crate) fn vector_registers() -> VectorRegisters {
         VectorRegisters::Avx512
     } else if usable::<{ features!("avx") }>() {
         VectorRegisters::Avx
-    } else if usable::<{ features!("sse") }>() {
-        VectorRegisters::Sse
     } else {
-        VectorRegisters::None
+        VectorRegisters::Sse
     }
 }
 
 /// Whether the features `F` are usable, as a tier's would be.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 fn usable<const F: u64>() -> bool {
     #[cfg(not(glomar_static_dispatch))]
     let token = Cpu::<F>::get();

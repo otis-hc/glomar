@@ -3,12 +3,12 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::thread::Thread;
 use std::time::Duration;
 
+use glomar::zeroize::{Zeroize as _, Zeroizing};
 use glomar::{aead, cpu, rand};
 use rustls::Error;
 use rustls::crypto::GetRandomFailed;
 use rustls::pki_types::UnixTime;
 use rustls::server::ProducesTickets;
-use zeroize::{Zeroize as _, Zeroizing};
 
 /// 3.5 days: a key lives two periods, within RFC 9325 §3.4's weekly key
 /// change and RFC 8446 §4.6.1's 7-day ticket lifetime.

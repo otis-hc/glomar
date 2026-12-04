@@ -5,10 +5,10 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 pub(crate) mod dc;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::platform::buffer::BlockBuffer;
@@ -91,9 +91,9 @@ pub(crate) fn compress_blocks(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
 fn compress_with(tier: Sha1Tier, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
     match tier {
         Sha1Tier::SoftSha1(_) => blocks.iter().for_each(|block| compress(state, block)),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Sha1Tier::Sha1Avx2(t) => avx2::sha1(t, state, blocks),
         #[cfg(target_arch = "aarch64")]
         Sha1Tier::ArmSha1(t) => aarch64::sha1(t, state, blocks),

@@ -328,7 +328,7 @@ macro_rules! ciphers {
 }
 
 ciphers!(encrypt, decrypt);
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 ciphers!(
     #[target_feature(enable = "bmi2")]
     encrypt_rorx,
@@ -399,7 +399,7 @@ macro_rules! threefish {
                 let key = &self.0;
                 scrubbed::<{ stack::SMALL_OP }, _>(|| {
                     on_words(block, |v| match tier {
-                        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                        #[cfg(target_feature = "sse2")]
                         ThreefishTier::ThreefishBmi2(t) if $rorx => {
                             Self::encrypt_bmi2(t, key, tweak, v);
                         }
@@ -417,7 +417,7 @@ macro_rules! threefish {
                 let key = &self.0;
                 scrubbed::<{ stack::SMALL_OP }, _>(|| {
                     on_words(block, |v| match tier {
-                        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                        #[cfg(target_feature = "sse2")]
                         ThreefishTier::ThreefishBmi2(t) if $rorx => {
                             Self::decrypt_bmi2(t, key, tweak, v);
                         }
@@ -426,7 +426,7 @@ macro_rules! threefish {
                 });
             }
 
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             crate::platform::cpu::kernel! { ThreefishBmi2 =>
                 fn encrypt_bmi2(
                     key: &Key<$words, $cycle>,
@@ -437,7 +437,7 @@ macro_rules! threefish {
                 }
             }
 
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             crate::platform::cpu::kernel! { ThreefishBmi2 =>
                 fn decrypt_bmi2(
                     key: &Key<$words, $cycle>,

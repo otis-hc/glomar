@@ -3,8 +3,8 @@
 
 use glomar::argon2::{self, Argon2, Block, Params};
 use glomar::cipher::{self, DecryptingKey, DecryptionContext, UnboundCipherKey};
+use glomar::zeroize::Zeroizing;
 use glomar::{digest, hmac};
-use zeroize::Zeroizing;
 
 use super::pem::hex;
 use super::{Error, PrivateKey, PublicKey};

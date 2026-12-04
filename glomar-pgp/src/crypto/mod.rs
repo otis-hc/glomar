@@ -1,5 +1,6 @@
 //! The cryptographic algorithms, all of them glomar's.
 
+// rPGP's `Decryptor` returns the zeroize crate's `Zeroizing`.
 use zeroize::Zeroizing;
 
 use crate::crypto::hash::HashAlgorithm;

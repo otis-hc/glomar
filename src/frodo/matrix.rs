@@ -72,7 +72,7 @@ pub(super) fn mul_as(
     n: usize,
 ) -> [[i16; NBAR]; BLOCK_ROWS] {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         FrodoTier::FrodoAvx2(t) => super::x86::mul_as(t, block, s, n),
         FrodoTier::SoftFrodo(_) => soft_mul_as(block, s, n),
     }
@@ -88,7 +88,7 @@ pub(super) fn mul_sa(
     n: usize,
 ) {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         FrodoTier::FrodoAvx2(t) => super::x86::mul_sa(t, block, s, acc, n),
         FrodoTier::SoftFrodo(_) => soft_mul_sa(block, s, acc, n),
     }

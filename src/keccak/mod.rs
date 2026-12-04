@@ -11,7 +11,7 @@ mod aarch64;
 pub(crate) mod parallel;
 pub(crate) mod sp800_185;
 pub(crate) mod sponge;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::platform::cpu::KeccakScalarTier;
@@ -139,7 +139,7 @@ macro_rules! keccak_rounds {
         }
     }};
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use keccak_rounds;
 
 macro_rules! rotl {
@@ -155,7 +155,7 @@ pub(crate) fn keccak_f1600(state: &mut [u64; 25]) {
 
 pub(crate) fn keccak_f1600_with(tier: KeccakScalarTier, state: &mut [u64; 25]) {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         KeccakScalarTier::KeccakBmi1(t) => x86::permute_bmi1(t, state),
         KeccakScalarTier::SoftKeccakScalar(_) => keccak_rounds!(state, xor, andn, rotl, splat),
     }

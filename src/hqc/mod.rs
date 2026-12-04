@@ -14,7 +14,7 @@ mod rs;
 mod sample;
 #[cfg(test)]
 mod tests;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::keccak::sponge::{sha3_256, sha3_512, shake256};

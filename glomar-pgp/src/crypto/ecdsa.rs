@@ -4,7 +4,6 @@
 use std::io::Write;
 
 use bytes::BytesMut;
-use zeroize::Zeroizing;
 
 use crate::crypto::Signer;
 use crate::crypto::ec::Prime;
@@ -19,13 +18,13 @@ use crate::util::left_pad;
 #[derive(Clone, PartialEq, Eq)]
 #[allow(missing_docs, reason = "rPGP's fields, named as in the RFCs")]
 pub enum SecretKey {
-    P256(Zeroizing<Vec<u8>>),
-    P384(Zeroizing<Vec<u8>>),
-    P521(Zeroizing<Vec<u8>>),
-    Secp256k1(Zeroizing<Vec<u8>>),
-    Brainpool256(Zeroizing<Vec<u8>>),
-    Brainpool384(Zeroizing<Vec<u8>>),
-    Brainpool512(Zeroizing<Vec<u8>>),
+    P256(zeroize::Zeroizing<Vec<u8>>),
+    P384(zeroize::Zeroizing<Vec<u8>>),
+    P521(zeroize::Zeroizing<Vec<u8>>),
+    Secp256k1(zeroize::Zeroizing<Vec<u8>>),
+    Brainpool256(zeroize::Zeroizing<Vec<u8>>),
+    Brainpool384(zeroize::Zeroizing<Vec<u8>>),
+    Brainpool512(zeroize::Zeroizing<Vec<u8>>),
     Unsupported { curve: ECCCurve, mpi_data: BytesMut },
 }
 
@@ -50,10 +49,13 @@ impl SecretKey {
         curve: &ECCCurve,
     ) -> Result<Self> {
         let prime = prime(curve)?;
-        Ok(Self::from_scalar(prime, prime.generate(&mut rng)?))
+        Ok(Self::from_scalar(
+            prime,
+            zeroize::Zeroizing::new(core::mem::take(&mut *prime.generate(&mut rng)?)),
+        ))
     }
 
-    const fn from_scalar(prime: Prime, scalar: Zeroizing<Vec<u8>>) -> Self {
+    const fn from_scalar(prime: Prime, scalar: zeroize::Zeroizing<Vec<u8>>) -> Self {
         match prime {
             Prime::P256 => Self::P256(scalar),
             Prime::P384 => Self::P384(scalar),
@@ -97,7 +99,7 @@ impl SecretKey {
                 mpi_data: BytesMut::from(mpi),
             });
         };
-        let scalar = Zeroizing::new(
+        let scalar = zeroize::Zeroizing::new(
             left_pad(mpi, prime.field_len()).ok_or_else(|| format_err!("ECDSA secret too long"))?,
         );
         Ok(Self::from_scalar(prime, scalar))

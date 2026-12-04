@@ -5,7 +5,9 @@
 use std::io::Write;
 
 use bytes::{Bytes, BytesMut};
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::Decryptor;
 use crate::crypto::aes_kw;
@@ -25,7 +27,7 @@ const ANONYMOUS_SENDER: &[u8; 20] = b"Anonymous Sender    ";
 
 /// A Curve25519 secret in the legacy ECDH encoding.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Curve25519Legacy(Zeroizing<[u8; 32]>);
+pub struct Curve25519Legacy(Secret<[u8; 32]>);
 
 impl std::fmt::Debug for Curve25519Legacy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,7 +40,7 @@ impl Curve25519Legacy {
     pub fn generate<R: rand_core::CryptoRng + rand_core::RngCore>(mut rng: R) -> Self {
         let mut secret = Zeroizing::new([0; 32]);
         rng.fill_bytes(secret.as_mut());
-        Self(secret)
+        Self(secret.into())
     }
 
     /// The native (little-endian) X25519 secret.
@@ -66,7 +68,7 @@ impl Curve25519Legacy {
         let mut secret = Zeroizing::new([0; 32]);
         secret.copy_from_slice(&padded);
         secret.reverse();
-        Ok(Self(secret))
+        Ok(Self(secret.into()))
     }
 }
 
@@ -76,26 +78,26 @@ impl Curve25519Legacy {
 pub enum SecretKey {
     Curve25519Legacy(Curve25519Legacy),
     P256 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     P384 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     P521 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     Brainpool256 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     Brainpool384 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     Brainpool512 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     /// GnuPG's. Not in rPGP.
     Secp256k1 {
-        secret: Zeroizing<Vec<u8>>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
     },
     /// GnuPG's X448 (`cv448`), native. Not in rPGP.
     Curve448Legacy(x448::SecretKey),
@@ -131,10 +133,13 @@ impl SecretKey {
             _ => {}
         }
         let prime = Prime::from_curve(curve).ok_or_else(|| unsupported_err!("ECDH on {curve}"))?;
-        Ok(Self::from_scalar(prime, prime.generate(&mut rng)?))
+        Ok(Self::from_scalar(
+            prime,
+            zeroize::Zeroizing::new(core::mem::take(&mut *prime.generate(&mut rng)?)),
+        ))
     }
 
-    const fn from_scalar(prime: Prime, secret: Zeroizing<Vec<u8>>) -> Self {
+    const fn from_scalar(prime: Prime, secret: zeroize::Zeroizing<Vec<u8>>) -> Self {
         match prime {
             Prime::P256 => Self::P256 { secret },
             Prime::P384 => Self::P384 { secret },
@@ -213,7 +218,7 @@ impl SecretKey {
             });
         };
         let secret = crate::util::left_pad(mpi, prime.field_len())
-            .map(Zeroizing::new)
+            .map(zeroize::Zeroizing::new)
             .ok_or_else(|| format_err!("ECDH secret too long"))?;
         Ok(Self::from_scalar(prime, secret))
     }
@@ -313,7 +318,7 @@ pub struct EncryptionFields<'a> {
 impl Decryptor for SecretKey {
     type EncryptionFields<'a> = EncryptionFields<'a>;
 
-    fn decrypt(&self, data: EncryptionFields<'_>) -> Result<Zeroizing<Vec<u8>>> {
+    fn decrypt(&self, data: EncryptionFields<'_>) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let shared = self.agree(data.public_point.as_bytes())?;
         derive_session_key(
             &shared,
@@ -385,7 +390,7 @@ pub fn derive_session_key(
     hash: HashAlgorithm,
     alg_sym: SymmetricKeyAlgorithm,
     fingerprint: &[u8],
-) -> Result<Zeroizing<Vec<u8>>> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     let param = build_ecdh_param(&curve.oid(), alg_sym, hash, fingerprint);
     let kek = Zeroizing::new(kdf(hash, shared, key_len, &param)?);
     let padded = aes_kw::unwrap(&kek, encrypted_session_key)?;
@@ -460,7 +465,7 @@ fn pad_pkcs5(data: &[u8]) -> Zeroizing<Vec<u8>> {
 
 /// Removes PKCS#5 padding, which RFC 9580 §11.5 lets run past 8 octets to
 /// hide the key size: 21, 13 and 5 octets pad every AES key to 40.
-fn unpad_pkcs5(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+fn unpad_pkcs5(data: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     let pad = usize::from(
         *data
             .last()
@@ -475,5 +480,5 @@ fn unpad_pkcs5(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         padding.iter().all(|&b| usize::from(b) == pad),
         "invalid ECDH session key padding"
     );
-    Ok(Zeroizing::new(body.to_vec()))
+    Ok(zeroize::Zeroizing::new(body.to_vec()))
 }

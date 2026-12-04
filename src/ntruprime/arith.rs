@@ -3,7 +3,7 @@
 //! by a reciprocal, as the reference's `uint32_divmod_uint14` does: `/` and
 //! `%` are variable time.
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use super::x86;
 use super::{P_MAX, Params, Poly};
 use crate::platform::cpu::NtruPrimeTier;
@@ -43,7 +43,7 @@ impl Modulus {
     }
 
     /// `floor(2^31 / m)`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     pub(super) const fn reciprocal(self) -> u32 {
         self.v
     }
@@ -196,11 +196,11 @@ impl Params {
     /// `f = f g`, zero past `p`.
     pub(super) fn mult(&self, tier: NtruPrimeTier, field: Field, f: &mut Poly, g: &Poly) {
         match (tier, field) {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             (NtruPrimeTier::NtruPrimeAvx2(t), Field::Q) => {
                 x86::mult_q(t, self.p, x86::Lanes::new(self.q), f, g);
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             (NtruPrimeTier::NtruPrimeAvx2(t), Field::Three) => x86::mult_3(t, self.p, f, g),
             (NtruPrimeTier::SoftNtruPrime(_), _) => {
                 let mut product = [0; P_MAX];
@@ -216,7 +216,7 @@ impl Params {
     /// of `ZDecrypt`.
     pub(super) fn triple_mod3(&self, a: &mut Poly) {
         match NtruPrimeTier::get() {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             NtruPrimeTier::NtruPrimeAvx2(t) => x86::triple_mod3(t, x86::Lanes::new(self.q), a),
             NtruPrimeTier::SoftNtruPrime(_) => {
                 for x in a.iter_mut() {
@@ -265,7 +265,7 @@ impl Params {
     ) -> i16 {
         let reduce = |x| self.reduce(field, x);
         let steps = match (tier, field) {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             (NtruPrimeTier::NtruPrimeAvx2(t), Field::Q) => x86::divsteps_q(
                 t,
                 self.p,
@@ -274,7 +274,7 @@ impl Params {
                 self.recip(3),
                 reduce,
             ),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             (NtruPrimeTier::NtruPrimeAvx2(t), Field::Three) => x86::divsteps_3(t, self.p, input),
             (NtruPrimeTier::SoftNtruPrime(_), Field::Q) => {
                 self.divsteps(input, self.recip(3), reduce)

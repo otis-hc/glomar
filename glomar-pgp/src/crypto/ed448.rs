@@ -2,7 +2,9 @@
 
 use std::io::Write;
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::Signer;
 use crate::crypto::ec::{Edwards, ensure_digest_len};
@@ -17,7 +19,7 @@ pub const KEY_LEN: usize = 57;
 /// An Ed448 seed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey {
-    secret: Zeroizing<[u8; KEY_LEN]>,
+    secret: Secret<[u8; KEY_LEN]>,
     public: [u8; KEY_LEN],
 }
 
@@ -51,7 +53,10 @@ impl SecretKey {
             .public(secret.as_slice())?
             .try_into()
             .map_err(|_| format_err!("Ed448 public key"))?;
-        Ok(Self { secret, public })
+        Ok(Self {
+            secret: secret.into(),
+            public,
+        })
     }
 
     /// The seed.

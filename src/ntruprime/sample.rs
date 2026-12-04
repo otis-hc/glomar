@@ -2,7 +2,7 @@
 //! and `HashShort`, and the constant-time sort behind short polynomials.
 
 use super::arith::low_i16;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use super::x86;
 use super::{P_MAX, Params, Poly, SEEDS_LEN, hash};
 use crate::aes::EncryptOnly;
@@ -30,7 +30,7 @@ fn sort(x: &mut [u32]) {
 
 fn sort_on(tier: NtruPrimeTier, x: &mut [u32]) {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         NtruPrimeTier::NtruPrimeAvx2(t) => x86::sort(t, x),
         NtruPrimeTier::SoftNtruPrime(_) => batcher(x),
     }

@@ -3,12 +3,20 @@
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 /// A byte vector zeroed when dropped or cleared. Unlike russh's, its memory
-/// isn't locked into RAM.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// isn't locked into RAM, and `==` takes time independent of its contents.
+#[derive(Clone, Default)]
 pub struct CryptoVec(Zeroizing<Vec<u8>>);
+
+impl PartialEq for CryptoVec {
+    fn eq(&self, other: &Self) -> bool {
+        glomar::constant_time::verify_slices_are_equal(self, other).is_ok()
+    }
+}
+
+impl Eq for CryptoVec {}
 
 impl CryptoVec {
     /// An empty buffer.
@@ -67,7 +75,7 @@ impl CryptoVec {
 
     /// Wipes and empties it.
     pub fn clear(&mut self) {
-        zeroize::Zeroize::zeroize(&mut *self.0);
+        glomar::zeroize::Zeroize::zeroize(&mut *self.0);
     }
 
     /// Reserves room for `extra` more bytes without leaving a copy of the

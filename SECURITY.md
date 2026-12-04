@@ -810,9 +810,9 @@ is left anywhere in the stack under the caller or in the vector registers.
 | AES-GCM, CCM, OCB, SIV and EAX, Camellia-GCM, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
 | HMAC, KMAC, BLAKE2, ChaCha20, XTS, `cipher`'s other ciphers, `tls_cbc` records, Elligator 2 | 8 KiB |
 | ChaCha20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
-| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation | 24 KiB |
+| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AES `cipher` keys | 24 KiB |
 | Classical private-key operations | 32 KiB |
-| `cipher` and `tls_cbc` key setup (Blowfish's S-boxes make every key 4 KiB) | 36 KiB |
+| Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 36 KiB |
 
 A short message pays most for this, as a wipe costs the same whatever the
 length.

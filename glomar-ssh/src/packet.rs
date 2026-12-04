@@ -8,8 +8,8 @@ use glomar::aead::{Aad, LessSafeKey, Nonce, Tag, UnboundKey};
 use glomar::cipher::{
     DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, UnboundCipherKey,
 };
+use glomar::zeroize::{Zeroize as _, Zeroizing};
 use glomar::{hmac, umac};
-use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::cipher::Mode;
 use crate::{Error, cipher, mac};
@@ -26,7 +26,7 @@ pub(crate) struct Padding {
 }
 
 impl Padding {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             pool: Zeroizing::new([0; 512]),
             used: 512,

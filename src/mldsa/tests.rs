@@ -217,7 +217,7 @@ fn sign_verify_round_trip() {
 
 /// The AVX2 kernels against the portable ones, on the extremes of their
 /// input ranges.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 #[test]
 fn avx2_matches_portable() {
     use super::{soft, x86};

@@ -462,14 +462,24 @@ impl UnboundCipherKey {
     /// weak or semi-weak or two are equal. `aws-lc-rs` makes the DES checks
     /// when the key is bound to a mode instead.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::CIPHER_KEY }, _>(|| {
+        let new = || {
             let _dit = crate::platform::dit::enable();
             if key_bytes.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
             let key = Self::key(algorithm, key_bytes).ok_or(Unspecified)?;
             Ok(Self { algorithm, key })
-        })
+        };
+        // AES's schedule peaks well under the S-box ciphers': a kernel's
+        // stack has room for its wipe, not theirs.
+        if matches!(
+            algorithm.id,
+            AlgorithmId::Aes128 | AlgorithmId::Aes192 | AlgorithmId::Aes256
+        ) {
+            scrubbed::<{ stack::KEY }, _>(new)
+        } else {
+            scrubbed::<{ stack::CIPHER_KEY }, _>(new)
+        }
     }
 
     /// The algorithm of this key.

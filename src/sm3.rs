@@ -76,14 +76,14 @@ impl Drop for Sm3 {
 fn compress_with(tier: Sm3Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
     match tier {
         Sm3Tier::SoftSm3(_) => compress(state, blocks),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Sm3Tier::Sm3Bmi2(t) => compress_bmi2(t, state, blocks),
         #[cfg(target_arch = "aarch64")]
         Sm3Tier::ArmSm3(t) => aarch64::compress(t, state, blocks),
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 crate::platform::cpu::kernel! { Sm3Bmi2 =>
     fn compress_bmi2(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
         compress_rorx(state, blocks);
@@ -158,7 +158,7 @@ macro_rules! compress {
 }
 
 compress!(compress);
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 compress!(
     #[target_feature(enable = "bmi1,bmi2")]
     compress_rorx

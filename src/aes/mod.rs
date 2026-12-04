@@ -9,7 +9,7 @@
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 pub(crate) mod soft;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::block::{
@@ -36,7 +36,7 @@ pub(crate) struct Aes {
 )]
 enum Keys {
     Soft(soft::RoundKeys, cpu::SoftAes),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     X86(x86::RoundKeys, x86::Width),
     #[cfg(target_arch = "aarch64")]
     Arm(aarch64::RoundKeys, cpu::ArmAes),
@@ -59,13 +59,13 @@ impl Aes {
                 rounds,
                 keys: Keys::Soft(soft::RoundKeys::ZERO, t),
             },
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             AesTier::AesNi(t) => Self::x86(rounds, x86::Width::W128(t.narrow())),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             AesTier::AesNiAvx(t) => Self::x86(rounds, x86::Width::W128Avx(t.narrow())),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             AesTier::Vaes256(t) => Self::x86(rounds, x86::Width::W256(t.narrow())),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             AesTier::Vaes512(t) => Self::x86(rounds, x86::Width::W512(t.narrow())),
             #[cfg(target_arch = "aarch64")]
             AesTier::ArmAes(t) => Self {
@@ -86,12 +86,12 @@ impl Aes {
                 *k = soft::RoundKeys::new(&round_keys);
                 round_keys.as_flattened_mut().zeroize();
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Keys::X86(ref mut k, width) => k.expand(width, key, self.rounds, decrypts),
             #[cfg(target_arch = "aarch64")]
             Keys::Arm(ref mut k, t) => *k = aarch64::RoundKeys::new(t, key),
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_feature = "sse2"))]
         let _ = decrypts;
     }
 }
@@ -114,7 +114,7 @@ impl BlockCipher for Aes {
         let rounds = self.rounds;
         match &self.keys {
             Keys::Soft(k, _) => soft::encrypt_blocks(k, rounds, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Keys::X86(k, width) => x86::encrypt(*width, k, rounds, blocks),
             #[cfg(target_arch = "aarch64")]
             Keys::Arm(k, t) => aarch64::encrypt(*t, k, rounds, blocks),
@@ -125,7 +125,7 @@ impl BlockCipher for Aes {
         let rounds = self.rounds;
         match &self.keys {
             Keys::Soft(k, _) => soft::decrypt_blocks(k, rounds, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Keys::X86(k, width) => x86::decrypt(*width, k, rounds, blocks),
             #[cfg(target_arch = "aarch64")]
             Keys::Arm(k, t) => aarch64::decrypt(*t, k, rounds, blocks),
@@ -134,14 +134,14 @@ impl BlockCipher for Aes {
 
     /// The fused kernel on whole registers, then the portable loop.
     fn ctr(&self, counter: &mut Block, kind: Counter, data: &mut [u8]) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         let done = self.hardware().map_or(0, |(keys, width)| {
             let (blocks, _) = data.as_chunks_mut::<BLOCK_LEN>();
             let done = x86::ctr(width, keys, self.rounds, counter, kind, blocks);
             kind.advance(counter, u64::try_from(done).unwrap_or(0));
             done
         });
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_feature = "sse2"))]
         let done = 0usize;
         let rest = data.get_mut(done.wrapping_mul(BLOCK_LEN)..);
         portable_ctr(self, counter, kind, rest.unwrap_or_default());
@@ -149,11 +149,11 @@ impl BlockCipher for Aes {
 
     /// The fused kernel on whole registers, then the portable loop.
     fn xex(&self, direction: Direction, tweak: u128, blocks: &mut [Block]) -> u128 {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         let (done, tweak) = self.hardware().map_or((0, tweak), |(keys, width)| {
             x86::xex(width, keys, self.rounds, direction, tweak, blocks)
         });
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_feature = "sse2"))]
         let done = 0usize;
         portable_xex(
             self,
@@ -171,7 +171,7 @@ impl BlockCipher for Aes {
         ghash: &mut Hash<'_>,
         direction: Direction,
     ) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         let done = match (self.hardware(), ghash.wide()) {
             (Some((keys, width)), Some(hash)) => {
                 let (blocks, _) = data.as_chunks_mut::<BLOCK_LEN>();
@@ -183,7 +183,7 @@ impl BlockCipher for Aes {
             }
             _ => 0,
         };
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_feature = "sse2"))]
         let done = 0usize;
         let rest = data
             .get_mut(done.wrapping_mul(BLOCK_LEN)..)
@@ -224,7 +224,7 @@ impl Aes {
     /// One block, in registers on the x86 hardware tiers (see
     /// [`x86::block`]): CBC-MAC, CMAC and the tag steps chain single blocks.
     fn crypt_block(&self, direction: Direction, block: Block) -> Block {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         if let Some((keys, width)) = self.hardware() {
             return x86::block(width, keys, self.rounds, direction, block);
         }
@@ -238,7 +238,7 @@ impl Aes {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 impl Aes {
     /// Zero hardware keys for [`Self::expand`], built whole as in
     /// [`Self::zeroed`].

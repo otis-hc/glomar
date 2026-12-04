@@ -9,7 +9,9 @@ use glomar::encoding::AsDer;
 use glomar::rsa::{KeyPair, KeySize, Pkcs1PrivateDecryptingKey, Pkcs1PublicEncryptingKey};
 use glomar::rsa::{PrivateDecryptingKey, PublicEncryptingKey};
 use glomar::signature::{self, RsaEncoding, RsaParameters, UnparsedPublicKey};
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::der;
 use crate::crypto::hash::HashAlgorithm;
@@ -25,10 +27,10 @@ pub struct SecretKey {
     pair: Box<KeyPair>,
     n: Mpi,
     e: Mpi,
-    d: Zeroizing<Vec<u8>>,
-    p: Zeroizing<Vec<u8>>,
-    q: Zeroizing<Vec<u8>>,
-    u: Zeroizing<Vec<u8>>,
+    d: Secret<Vec<u8>>,
+    p: Secret<Vec<u8>>,
+    q: Secret<Vec<u8>>,
+    u: Secret<Vec<u8>>,
 }
 
 impl Clone for SecretKey {
@@ -99,10 +101,10 @@ impl SecretKey {
             pair: Box::new(pair),
             n: Mpi::from_slice(&n),
             e: Mpi::from_slice(&e),
-            d,
-            p: q,
-            q: p,
-            u: q_inv,
+            d: d.into(),
+            p: q.into(),
+            q: p.into(),
+            u: q_inv.into(),
         })
     }
 
@@ -127,10 +129,10 @@ impl SecretKey {
             pair: Box::new(pair),
             n: public.n.clone(),
             e: public.e.clone(),
-            d: Zeroizing::new(d.to_vec()),
-            p: Zeroizing::new(p.to_vec()),
-            q: Zeroizing::new(q.to_vec()),
-            u: Zeroizing::new(u.to_vec()),
+            d: Secret::new(d.to_vec()),
+            p: Secret::new(p.to_vec()),
+            q: Secret::new(q.to_vec()),
+            u: Secret::new(u.to_vec()),
         })
     }
 
@@ -257,7 +259,7 @@ impl Signer for SecretKey {
 impl Decryptor for SecretKey {
     type EncryptionFields<'a> = &'a Mpi;
 
-    fn decrypt(&self, ciphertext: &Mpi) -> Result<Zeroizing<Vec<u8>>> {
+    fn decrypt(&self, ciphertext: &Mpi) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let key = Pkcs1PrivateDecryptingKey::new(PrivateDecryptingKey::from_key_pair(
             (*self.pair).clone(),
         ))
@@ -265,7 +267,7 @@ impl Decryptor for SecretKey {
         let ct = left_pad(ciphertext.as_bytes(), self.size()).ok_or(Error::InvalidInput {
             backtrace: backtrace(),
         })?;
-        let mut out = Zeroizing::new(vec![0; self.size()]);
+        let mut out = zeroize::Zeroizing::new(vec![0; self.size()]);
         // Invalid padding gives a pseudo-random message, never an error, so
         // the session key checksum or the AEAD tag rejects it later.
         let len = key.decrypt(&ct, &mut out).map_err(rsa_err)?.len();

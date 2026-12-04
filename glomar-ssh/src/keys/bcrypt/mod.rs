@@ -5,7 +5,7 @@
 //! implementation: a local attacker sharing the cache may learn about it.
 
 use glomar::digest::{self, SHA512};
-use zeroize::{Zeroize, Zeroizing};
+use glomar::zeroize::{Zeroize, Zeroizing};
 
 use super::Error;
 

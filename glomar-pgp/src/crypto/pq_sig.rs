@@ -5,7 +5,7 @@
 use glomar::signature::{
     self, KeyPair as _, PqdsaKeyPair, PqdsaSigningAlgorithm, UnparsedPublicKey,
 };
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::crypto::ec::{Edwards, Prime, ensure_digest_len};
 use crate::crypto::hash::HashAlgorithm;
@@ -134,7 +134,9 @@ macro_rules! composite_sig {
     ) => {
         use std::io::Write;
 
-        use zeroize::Zeroizing;
+        use glomar::zeroize::Zeroizing;
+
+        use crate::secret::Secret;
 
         use crate::crypto::Signer;
         use crate::crypto::hash::HashAlgorithm;
@@ -154,8 +156,8 @@ macro_rules! composite_sig {
         /// public keys.
         #[derive(Clone, PartialEq, Eq)]
         pub struct SecretKey {
-            classic: Zeroizing<[u8; $classic_len]>,
-            seed: Zeroizing<[u8; 32]>,
+            classic: Secret<[u8; $classic_len]>,
+            seed: Secret<[u8; 32]>,
             public: $public,
         }
 
@@ -199,8 +201,8 @@ macro_rules! composite_sig {
                 bytes.extend_from_slice(&COMPOSITE.ml_dsa_public(&seed)?);
                 let public = $public::parse(&mut crate::parsing::Reader::from_slice(&bytes))?;
                 Ok(Self {
-                    classic,
-                    seed,
+                    classic: classic.into(),
+                    seed: seed.into(),
                     public,
                 })
             }
@@ -269,7 +271,9 @@ macro_rules! slh_dsa {
 
         use glomar::encoding::AsRawBytes as _;
         use glomar::signature::{self, KeyPair as _, PqdsaKeyPair};
-        use zeroize::Zeroizing;
+        use glomar::zeroize::Zeroizing;
+
+        use crate::secret::Secret;
 
         use crate::crypto::Signer;
         use crate::crypto::ec::ensure_digest_len;
@@ -286,7 +290,7 @@ macro_rules! slh_dsa {
         pub struct SecretKey {
             // Boxed: glomar's key pair has room for ML-DSA-87's expanded key.
             pair: Box<PqdsaKeyPair>,
-            raw: Zeroizing<[u8; KEY_LEN]>,
+            raw: Secret<[u8; KEY_LEN]>,
         }
 
         impl PartialEq for SecretKey {
@@ -336,7 +340,7 @@ macro_rules! slh_dsa {
                     .map_err(|_| format_err!("SLH-DSA key length"))?;
                 Ok(Self {
                     pair: Box::new(pair),
-                    raw: Zeroizing::new(raw),
+                    raw: Secret::new(raw),
                 })
             }
 
@@ -350,7 +354,7 @@ macro_rules! slh_dsa {
                     .map_err(key_err)?;
                 Ok(Self {
                     pair: Box::new(pair),
-                    raw: Zeroizing::new(bytes),
+                    raw: Secret::new(bytes),
                 })
             }
 

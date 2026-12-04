@@ -6,9 +6,9 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod avx2;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::platform::buffer::BlockBuffer;
@@ -392,7 +392,7 @@ macro_rules! round {
             .wrapping_add($v[$b] ^ (($v[$a] ^ $v[$b]) & ($v[$b] ^ $v[$c])));
     }};
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use round;
 
 /// `$step!(args.., i; a, b, c, d, e, f, g, h)` for rounds `i` in `0..16`,
@@ -418,7 +418,7 @@ macro_rules! rounds16 {
         $step!($($arg,)* 15; 1, 2, 3, 4, 5, 6, 7, 0);
     };
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 use rounds16;
 
 /// The SHA-256 compression function over `blocks`, for a caller that pads
@@ -438,9 +438,9 @@ pub(crate) fn compress512_blocks(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
 fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
     match tier {
         Sha256Tier::SoftSha256(_) => blocks.iter().for_each(|block| compress256(state, block)),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Sha256Tier::ShaNi(t) => x86::sha256(t, state, blocks),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Sha256Tier::Sha256Avx2(t) => avx2::sha256(t, state, blocks),
         #[cfg(target_arch = "aarch64")]
         Sha256Tier::ArmSha256(t) => aarch64::sha256(t, state, blocks),
@@ -450,7 +450,7 @@ fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
 fn sha512_with(tier: Sha512Tier, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
     match tier {
         Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
         #[cfg(target_arch = "aarch64")]
         Sha512Tier::ArmSha512(t) => aarch64::sha512(t, state, blocks),
@@ -509,10 +509,7 @@ fn compress512(state: &mut [u64; 8], block: &[u8; 128]) {
 }
 
 // Only the hardware tiers are tested here.
-#[cfg(all(
-    test,
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(all(test, any(target_feature = "sse2", target_arch = "aarch64")))]
 mod tests {
     use super::*;
     use std::vec::Vec;

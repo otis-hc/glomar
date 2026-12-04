@@ -4,7 +4,7 @@
 //! `x86::LEAF` with AVX2.
 
 use super::{MAX_WORDS, Params, Poly};
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use crate::platform::cpu;
 use crate::platform::cpu::{ClmulTier, HqcTier};
 use crate::polyval::soft;
@@ -116,11 +116,11 @@ fn schoolbook(r: &mut [u64], a: &[u64], b: &[u64], clmul: impl Fn(u64, u64) -> (
 #[derive(Clone, Copy)]
 enum Leaf {
     Soft,
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     Clmul(cpu::Clmul),
     #[cfg(target_arch = "aarch64")]
     Pmull(cpu::Pmull),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     Avx2(cpu::HqcAvx2),
 }
 
@@ -128,11 +128,11 @@ impl From<ClmulTier> for Leaf {
     fn from(tier: ClmulTier) -> Self {
         match tier {
             ClmulTier::SoftClmul(_) => Self::Soft,
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             ClmulTier::Clmul(t) => Self::Clmul(t.narrow()),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             ClmulTier::Vpclmul256(t) => Self::Clmul(t.narrow()),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             ClmulTier::Vpclmul512(t) => Self::Clmul(t.narrow()),
             #[cfg(target_arch = "aarch64")]
             ClmulTier::Pmull(t) => Self::Pmull(t),
@@ -143,7 +143,7 @@ impl From<ClmulTier> for Leaf {
 impl Leaf {
     fn new(tier: HqcTier) -> Self {
         match tier {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             HqcTier::HqcAvx2(t) => Self::Avx2(t),
             HqcTier::SoftHqc(_) => ClmulTier::get().into(),
         }
@@ -151,7 +151,7 @@ impl Leaf {
 
     const fn max_len(self) -> usize {
         match self {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Self::Avx2(_) => super::x86::LEAF,
             _ => LEAF,
         }
@@ -160,17 +160,17 @@ impl Leaf {
     fn mul(self, r: &mut [u64], a: &[u64], b: &[u64]) {
         match self {
             Self::Soft => schoolbook(r, a, b, soft::clmul),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Self::Clmul(t) => x86::schoolbook(t, r, a, b),
             #[cfg(target_arch = "aarch64")]
             Self::Pmull(t) => aarch64::schoolbook(t, r, a, b),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Self::Avx2(t) => super::x86::mul_leaf(t, r, a, b),
         }
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86 {
     use crate::platform::cpu;
     use crate::platform::simd::arch::_mm_clmulepi64_si128;

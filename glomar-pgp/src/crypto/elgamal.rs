@@ -12,7 +12,8 @@
 use std::io::Write;
 
 use glomar::elgamal::{PrivateKey, PublicKey};
-use zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::Decryptor;
 use crate::errors::{Error, Result};
@@ -22,7 +23,7 @@ use crate::types::{ElgamalPublicParams, Mpi, PkeskBytes};
 /// An ElGamal secret key `x`, with its public key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey {
-    x: Zeroizing<Vec<u8>>,
+    x: Secret<Vec<u8>>,
     public: ElgamalPublicParams,
 }
 
@@ -57,7 +58,7 @@ impl zeroize::ZeroizeOnDrop for SecretKey {}
 impl SecretKey {
     pub(crate) fn try_from_mpi(public: &ElgamalPublicParams, x: &Mpi) -> Self {
         Self {
-            x: Zeroizing::new(x.as_bytes().to_vec()),
+            x: Secret::new(x.as_bytes().to_vec()),
             public: public.clone(),
         }
     }
@@ -89,12 +90,12 @@ impl Decryptor for SecretKey {
     /// The PKESK's `g^k` and `m y^k`.
     type EncryptionFields<'a> = (&'a Mpi, &'a Mpi);
 
-    fn decrypt(&self, (c1, c2): (&Mpi, &Mpi)) -> Result<Zeroizing<Vec<u8>>> {
+    fn decrypt(&self, (c1, c2): (&Mpi, &Mpi)) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let p = &self.public;
         let key =
             PrivateKey::from_components(p.p.as_bytes(), p.g.as_bytes(), p.y.as_bytes(), &self.x)
                 .map_err(key_err)?;
-        let mut out = Zeroizing::new(vec![0; key.public_key().key_size_bytes()]);
+        let mut out = zeroize::Zeroizing::new(vec![0; key.public_key().key_size_bytes()]);
         let len = key
             .decrypt(c1.as_bytes(), c2.as_bytes(), &mut out)
             .map_err(|_| format_err!("invalid ElGamal ciphertext"))?

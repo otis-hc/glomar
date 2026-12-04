@@ -13,7 +13,7 @@
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 mod soft;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::block::{BLOCK_LEN, Block, BlockCipher};
@@ -51,15 +51,9 @@ type Matrix = [u8; 8];
 const PRE: Matrix = [0x4c, 0x28, 0x7d, 0xb9, 0x1a, 0x22, 0x50, 0x5d];
 const PRE_C: u8 = 0x3e;
 /// Out of AES's field, after its inversion (GFNI).
-#[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64")),
-    allow(dead_code, reason = "x86 only")
-)]
+#[cfg_attr(not(target_feature = "sse2"), allow(dead_code, reason = "x86 only"))]
 const POST_INV: Matrix = [0xf3, 0xab, 0x34, 0xa9, 0x74, 0xa6, 0xb5, 0x89];
-#[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64")),
-    allow(dead_code, reason = "x86 only")
-)]
+#[cfg_attr(not(target_feature = "sse2"), allow(dead_code, reason = "x86 only"))]
 const POST_INV_C: u8 = 0xd3;
 /// Out of AES's field, after its S-box: `POST_INV` undoing AES's affine map.
 const POST_AES: Matrix = [0x48, 0x0e, 0x4c, 0x47, 0x65, 0x1d, 0xba, 0xd3];
@@ -95,12 +89,12 @@ const fn nibble_tables(m: Matrix, c: u8) -> [[u8; 16]; 2] {
 }
 
 #[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")),
+    not(any(target_feature = "sse2", target_arch = "aarch64")),
     allow(dead_code, reason = "vector tiers only")
 )]
 const PRE_TABLES: [[u8; 16]; 2] = nibble_tables(PRE, PRE_C);
 #[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")),
+    not(any(target_feature = "sse2", target_arch = "aarch64")),
     allow(dead_code, reason = "vector tiers only")
 )]
 const POST_TABLES: [[u8; 16]; 2] = nibble_tables(POST_AES, POST_AES_C);
@@ -145,17 +139,14 @@ const fn compose(first: [u8; 16], then: [u8; 16]) -> [u8; 16] {
 
 /// The rotations of `L` on an AES S-box output, in `ShiftRows` order.
 #[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")),
+    not(any(target_feature = "sse2", target_arch = "aarch64")),
     allow(dead_code, reason = "vector tiers only")
 )]
 const L_ROTATIONS_ISR: [[u8; 16]; 4] = rotations(INV_SHIFT_ROWS);
 
 /// `m` as GF2P8AFFINEQB takes it: the row of output bit `i` in byte `7 - i`
 /// of the little-endian qword.
-#[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64")),
-    allow(dead_code, reason = "x86 only")
-)]
+#[cfg_attr(not(target_feature = "sse2"), allow(dead_code, reason = "x86 only"))]
 const fn gfni_matrix(m: Matrix) -> u64 {
     u64::from_be_bytes(m)
 }
@@ -172,15 +163,15 @@ impl Sm4 {
     fn with_tier(tier: Sm4Tier, key: &[u8; BLOCK_LEN]) -> Self {
         let encrypt = match tier {
             Sm4Tier::SoftSm4(_) => expand(key, soft::tau),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4Gfni512(t) => x86::expand_gfni(t, key),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4Gfni256(t) => x86::expand_gfni(t, key),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4VaesAvx2(t) => x86::expand_aesni(t, key),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4AesNiAvx2(t) => x86::expand_aesni(t, key),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4AesNi(t) => x86::expand_aesni(t, key),
             #[cfg(target_arch = "aarch64")]
             Sm4Tier::ArmSm4(t) => aarch64::expand_sm4(t, key),
@@ -208,15 +199,15 @@ impl Sm4 {
         let tier = self.tier;
         match tier {
             Sm4Tier::SoftSm4(_) => soft::crypt(round_keys, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4Gfni512(t) => x86::crypt_gfni512(t, round_keys, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4Gfni256(t) => x86::crypt_gfni256(t, round_keys, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4VaesAvx2(t) => x86::crypt_vaes_avx2(t, round_keys, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4AesNiAvx2(t) => x86::crypt_aesni_avx2(t, round_keys, blocks),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4AesNi(t) => x86::crypt_aesni(t, round_keys, blocks),
             #[cfg(target_arch = "aarch64")]
             Sm4Tier::ArmSm4(t) => aarch64::crypt_sm4(t, round_keys, blocks),

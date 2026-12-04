@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use bytes::Bytes;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::composed::PlainSessionKey;
 use crate::crypto::checksum;

@@ -2,7 +2,9 @@
 
 use std::io::Write;
 
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::Signer;
 use crate::crypto::ec::{Edwards, ensure_digest_len};
@@ -26,7 +28,7 @@ pub enum Mode {
 /// An Ed25519 seed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey {
-    seed: Zeroizing<[u8; KEY_LEN]>,
+    seed: Secret<[u8; KEY_LEN]>,
     mode: Mode,
     public: [u8; KEY_LEN],
 }
@@ -61,7 +63,11 @@ impl SecretKey {
             .public(seed.as_slice())?
             .try_into()
             .map_err(|_| format_err!("Ed25519 public key"))?;
-        Ok(Self { seed, mode, public })
+        Ok(Self {
+            seed: seed.into(),
+            mode,
+            public,
+        })
     }
 
     /// The seed.

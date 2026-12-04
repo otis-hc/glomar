@@ -8,8 +8,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
+use glomar::zeroize::Zeroizing;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use zeroize::Zeroizing;
 
 use super::{MAX_FRAME_LEN, msg};
 use crate::keys::{Algorithm, Error, HashAlg, PrivateKey};

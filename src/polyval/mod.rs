@@ -9,7 +9,7 @@
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 pub(crate) mod soft;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 pub(crate) mod x86;
 
 use crate::block::{BLOCK_LEN, Block};
@@ -30,19 +30,19 @@ pub(crate) enum Order {
 #[derive(Clone, Copy)]
 enum Tier {
     Soft(cpu::SoftClmul),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     Clmul(cpu::Clmul),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     Vpclmul256(cpu::Vpclmul256),
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     Vpclmul512(cpu::Vpclmul512),
     #[cfg(target_arch = "aarch64")]
     Pmull(cpu::Pmull),
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 const POWERS: usize = 32;
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(not(target_feature = "sse2"))]
 const POWERS: usize = 1;
 
 /// A POLYVAL or GHASH key with its powers, computed once. Wiped on drop.
@@ -50,7 +50,7 @@ pub(crate) struct HashKey {
     /// `H^1..=H^n`, then zeros: every byte initialised, so a move carries
     /// no stale stack into it and the wipe reaches all of it.
     powers: [u128; POWERS],
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     n: usize,
     tier: Tier,
     order: Order,
@@ -74,7 +74,7 @@ const fn only(h: u128) -> [u128; POWERS] {
 impl HashKey {
     /// POLYVAL with the 16-byte key `h`, for about `blocks` blocks of input:
     /// a key used once computes only the powers that input can use.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     #[allow(
         clippy::missing_const_for_fn,
         reason = "const only where detection is compiled out; callers must not depend on it"
@@ -89,7 +89,7 @@ impl HashKey {
     }
 
     /// POLYVAL with the 16-byte key `h`.
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
     pub(crate) const fn polyval(h: &Block, blocks: usize) -> Self {
         Self::new(
             u128::from_le_bytes(*h),
@@ -120,7 +120,7 @@ impl HashKey {
         )
     }
 
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
     const fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
         let ClmulTier::SoftClmul(t) = tier;
         Self {
@@ -145,7 +145,7 @@ impl HashKey {
 
     /// The widest tier `blocks` fills: 32 for VPCLMULQDQ-512, 16 for -256,
     /// else PCLMULQDQ on up to eight.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     fn new(h: u128, order: Order, tier: ClmulTier, blocks: usize) -> Self {
         let few = blocks.clamp(1, 8);
         let (tier, clmul, n): (_, cpu::Clmul, _) = match tier {
@@ -177,7 +177,7 @@ impl HashKey {
     }
 
     /// The first 16 powers.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     fn sixteen(&self) -> &[u128; 16] {
         self.powers.first_chunk().unwrap_or(&[0; 16])
     }
@@ -190,7 +190,7 @@ impl HashKey {
 
 /// A GHASH's powers and the proof that its multiplier width is usable, for
 /// kernels that fuse GHASH with a cipher.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 #[derive(Clone, Copy)]
 pub(crate) enum Wide<'a> {
     W128(&'a [u128; 8], cpu::Clmul),
@@ -209,14 +209,14 @@ impl Hash<'_> {
         let [h, ..] = key.powers;
         self.acc = match key.tier {
             Tier::Soft(_) => soft::update(h, acc, blocks, order),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Tier::Clmul(t) => {
                 let powers = key.powers.get(..key.n).unwrap_or(&key.powers);
                 x86::update128(t, powers, acc, blocks, order)
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Tier::Vpclmul256(t) => x86::update256(t, key.sixteen(), acc, blocks, order),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Tier::Vpclmul512(t) => x86::update512(t, &key.powers, acc, blocks, order),
             #[cfg(target_arch = "aarch64")]
             Tier::Pmull(t) => aarch64::update(t, h, acc, blocks, order),
@@ -243,14 +243,14 @@ impl Hash<'_> {
         let acc = self.acc ^ x;
         self.acc = match key.tier {
             Tier::Soft(_) => soft::dot(acc, h),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Tier::Clmul(t) => x86::dot128(t, acc, h),
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Tier::Vpclmul256(t) => {
                 let t: cpu::Clmul = t.narrow();
                 x86::dot128(t, acc, h)
             }
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_feature = "sse2")]
             Tier::Vpclmul512(t) => {
                 let t: cpu::Clmul = t.narrow();
                 x86::dot128(t, acc, h)
@@ -269,7 +269,7 @@ impl Hash<'_> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 impl<'a> Hash<'a> {
     /// The GHASH key's powers for a fused kernel, with the running value to
     /// continue from and store back with [`Self::set_acc`].

@@ -9,7 +9,8 @@
 use std::io::Write;
 
 use glomar::signature::{DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat};
-use zeroize::Zeroizing;
+
+use crate::secret::Secret;
 
 use crate::crypto::Signer;
 use crate::crypto::hash::HashAlgorithm;
@@ -21,7 +22,7 @@ use crate::util::left_pad;
 /// A DSA secret key `x`, with its public key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey {
-    x: Zeroizing<Vec<u8>>,
+    x: Secret<Vec<u8>>,
     public: DsaPublicParams,
 }
 
@@ -56,7 +57,7 @@ impl zeroize::ZeroizeOnDrop for SecretKey {}
 impl SecretKey {
     pub(crate) fn try_from_mpi(public: &DsaPublicParams, x: &Mpi) -> Self {
         Self {
-            x: Zeroizing::new(x.as_bytes().to_vec()),
+            x: Secret::new(x.as_bytes().to_vec()),
             public: public.clone(),
         }
     }

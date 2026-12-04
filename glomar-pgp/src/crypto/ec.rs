@@ -6,7 +6,7 @@ use glomar::signature::{
     self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed448KeyPair, Ed25519KeyPair, KeyPair as _,
     UnparsedPublicKey, VerificationAlgorithm,
 };
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::crypto::ecc_curve::ECCCurve;
 use crate::crypto::hash::HashAlgorithm;

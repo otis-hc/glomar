@@ -3,7 +3,7 @@
 
 use glomar::cipher::{self, DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey};
 use glomar::digest;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::{Error, LineEnding};
 

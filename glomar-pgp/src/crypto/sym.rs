@@ -8,7 +8,7 @@ use glomar::cipher::{
 };
 use glomar::constant_time::verify_slices_are_equal;
 use glomar::digest::Sha1CheckedContext;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::composed::RawSessionKey;
 use crate::errors::{Error, Result};
@@ -113,7 +113,7 @@ impl SymmetricKeyAlgorithm {
     ) -> RawSessionKey {
         let mut key = Zeroizing::new(vec![0; self.key_size()]);
         rng.fill_bytes(&mut key);
-        RawSessionKey::from(key)
+        RawSessionKey::from(core::mem::take(&mut *key))
     }
 
     /// CFB-decrypts `ciphertext` in place with `iv`.

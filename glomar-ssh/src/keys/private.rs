@@ -5,7 +5,7 @@ use glomar::encoding::{AsBigEndian as _, AsDer as _};
 use glomar::rand::SystemRandom;
 use glomar::rsa::{KeyPair as RsaKeyPair, KeySize};
 use glomar::signature::{self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair as _};
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::encryption::{self, Cipher, Kdf};
 use super::public::KeyData;
@@ -69,28 +69,30 @@ impl PrivateKey {
     /// [`Error::UnsupportedKeyType`] for DSA, which glomar does not sign
     /// with at SSH's 1024 bits.
     pub fn random(_rng: &mut OsRng, algorithm: Algorithm) -> Result<Self, Error> {
-        let rng_failed = |_| Error::CouldNotReadKey;
-        match algorithm {
-            Algorithm::Ed25519 => {
-                let mut seed = Zeroizing::new([0u8; 32]);
-                glomar::rand::fill(seed.as_mut_slice()).map_err(rng_failed)?;
-                Self::ed25519(seed)
+        glomar::with_scrubbed_stack(|| {
+            let rng_failed = |_| Error::CouldNotReadKey;
+            match algorithm {
+                Algorithm::Ed25519 => {
+                    let mut seed = Zeroizing::new([0u8; 32]);
+                    glomar::rand::fill(seed.as_mut_slice()).map_err(rng_failed)?;
+                    Self::ed25519(seed)
+                }
+                Algorithm::Ed448 => {
+                    let mut seed = Zeroizing::new([0u8; 57]);
+                    glomar::rand::fill(seed.as_mut_slice()).map_err(rng_failed)?;
+                    Self::ed448(seed)
+                }
+                Algorithm::Ecdsa { curve } => {
+                    let pair = EcdsaKeyPair::generate(ecdsa_signing(curve)).map_err(rng_failed)?;
+                    Self::ecdsa_pair(curve, pair)
+                }
+                Algorithm::Rsa { .. } => {
+                    let pair = RsaKeyPair::generate(KeySize::Rsa4096).map_err(rng_failed)?;
+                    Self::rsa(Box::new(pair))
+                }
+                Algorithm::Dsa => Err(Error::unsupported(algorithm.as_str().as_bytes())),
             }
-            Algorithm::Ed448 => {
-                let mut seed = Zeroizing::new([0u8; 57]);
-                glomar::rand::fill(seed.as_mut_slice()).map_err(rng_failed)?;
-                Self::ed448(seed)
-            }
-            Algorithm::Ecdsa { curve } => {
-                let pair = EcdsaKeyPair::generate(ecdsa_signing(curve)).map_err(rng_failed)?;
-                Self::ecdsa_pair(curve, pair)
-            }
-            Algorithm::Rsa { .. } => {
-                let pair = RsaKeyPair::generate(KeySize::Rsa4096).map_err(rng_failed)?;
-                Self::rsa(Box::new(pair))
-            }
-            Algorithm::Dsa => Err(Error::unsupported(algorithm.as_str().as_bytes())),
-        }
+        })
     }
 
     /// Takes the components OpenSSH stores from glomar's PKCS#8 encoding
@@ -183,11 +185,13 @@ impl PrivateKey {
     /// [`Error::CouldNotReadKey`] or [`Error::KeyIsCorrupt`] for malformed
     /// ones.
     pub fn from_openssh(pem: impl AsRef<[u8]>) -> Result<Self, Error> {
-        let text = core::str::from_utf8(pem.as_ref()).map_err(|_| Error::CouldNotReadKey)?;
-        match pem::decode(text, None)? {
-            (OPENSSH_LABEL, der, _) => Self::from_openssh_binary(&der, None),
-            _ => Err(Error::CouldNotReadKey),
-        }
+        glomar::with_scrubbed_stack(|| {
+            let text = core::str::from_utf8(pem.as_ref()).map_err(|_| Error::CouldNotReadKey)?;
+            match pem::decode(text, None)? {
+                (OPENSSH_LABEL, der, _) => Self::from_openssh_binary(&der, None),
+                _ => Err(Error::CouldNotReadKey),
+            }
+        })
     }
 
     /// Reads a PKCS#8 v1 or v2 document (RFC 5958) of any supported key
@@ -292,40 +296,42 @@ impl PrivateKey {
     /// Reads the type and private fields, as in `openssh-key-v1` and the
     /// agent protocol (draft-ietf-sshm-ssh-agent §3.2.2).
     pub(crate) fn read_private(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let name = r.string()?;
-        match Algorithm::from_bytes(name)? {
-            // 1024-bit DSA, which glomar does not sign with.
-            Algorithm::Dsa => Err(Error::unsupported(name)),
-            Algorithm::Ed25519 => {
-                let (seed, public) = read_eddsa(r)?;
-                let key = Self::ed25519(seed)?;
-                match &key.public.key {
-                    KeyData::Ed25519(derived) if derived.as_slice() == public => Ok(key),
-                    _ => Err(Error::KeyIsCorrupt),
+        glomar::with_scrubbed_stack(|| {
+            let name = r.string()?;
+            match Algorithm::from_bytes(name)? {
+                // 1024-bit DSA, which glomar does not sign with.
+                Algorithm::Dsa => Err(Error::unsupported(name)),
+                Algorithm::Ed25519 => {
+                    let (seed, public) = read_eddsa(r)?;
+                    let key = Self::ed25519(seed)?;
+                    match &key.public.key {
+                        KeyData::Ed25519(derived) if derived.as_slice() == public => Ok(key),
+                        _ => Err(Error::KeyIsCorrupt),
+                    }
                 }
-            }
-            Algorithm::Ed448 => {
-                let (seed, public) = read_eddsa(r)?;
-                let key = Self::ed448(seed)?;
-                match &key.public.key {
-                    KeyData::Ed448(derived) if derived.as_slice() == public => Ok(key),
-                    _ => Err(Error::KeyIsCorrupt),
+                Algorithm::Ed448 => {
+                    let (seed, public) = read_eddsa(r)?;
+                    let key = Self::ed448(seed)?;
+                    match &key.public.key {
+                        KeyData::Ed448(derived) if derived.as_slice() == public => Ok(key),
+                        _ => Err(Error::KeyIsCorrupt),
+                    }
                 }
-            }
-            Algorithm::Ecdsa { curve } => {
-                if EcdsaCurve::from_name(r.string()?)? != curve {
-                    return Err(Error::KeyIsCorrupt);
+                Algorithm::Ecdsa { curve } => {
+                    if EcdsaCurve::from_name(r.string()?)? != curve {
+                        return Err(Error::KeyIsCorrupt);
+                    }
+                    let point = r.string()?;
+                    Self::ecdsa_parts(curve, point, r.mpint()?)
                 }
-                let point = r.string()?;
-                Self::ecdsa_parts(curve, point, r.mpint()?)
+                // n, e, d, iqmp, p, q; arguments evaluate left to right.
+                Algorithm::Rsa { .. } => Self::rsa_parts(
+                    r.mpint()?,
+                    r.mpint()?,
+                    [r.mpint()?, r.mpint()?, r.mpint()?, r.mpint()?],
+                ),
             }
-            // n, e, d, iqmp, p, q; arguments evaluate left to right.
-            Algorithm::Rsa { .. } => Self::rsa_parts(
-                r.mpint()?,
-                r.mpint()?,
-                [r.mpint()?, r.mpint()?, r.mpint()?, r.mpint()?],
-            ),
-        }
+        })
     }
 
     /// Reads `PuTTY`'s private blob for `public`: Ed25519's and Ed448's seed
@@ -433,46 +439,48 @@ impl PrivateKey {
         password: Option<&[u8]>,
         line_ending: LineEnding,
     ) -> Result<Zeroizing<String>, Error> {
-        let rng_failed = |_| Error::CouldNotReadKey;
-        let mut check = [0u8; 4];
-        glomar::rand::fill(&mut check).map_err(rng_failed)?;
-        let mut private = Zeroizing::new(Vec::with_capacity(self.private_len()));
-        private.put_bytes(&check);
-        private.put_bytes(&check);
-        self.put_private(&mut private)?;
-        private.put_string(self.comment());
-        let block_len = match password {
-            Some(_) => encryption::BLOCK_LEN,
-            None => encryption::UNENCRYPTED_BLOCK_LEN,
-        };
-        let mut pad = 1u8;
-        while !private.len().is_multiple_of(block_len) {
-            private.push(pad);
-            pad = pad.wrapping_add(1);
-        }
+        glomar::with_scrubbed_stack(|| {
+            let rng_failed = |_| Error::CouldNotReadKey;
+            let mut check = [0u8; 4];
+            glomar::rand::fill(&mut check).map_err(rng_failed)?;
+            let mut private = Zeroizing::new(Vec::with_capacity(self.private_len()));
+            private.put_bytes(&check);
+            private.put_bytes(&check);
+            self.put_private(&mut private)?;
+            private.put_string(self.comment());
+            let block_len = match password {
+                Some(_) => encryption::BLOCK_LEN,
+                None => encryption::UNENCRYPTED_BLOCK_LEN,
+            };
+            let mut pad = 1u8;
+            while !private.len().is_multiple_of(block_len) {
+                private.push(pad);
+                pad = pad.wrapping_add(1);
+            }
 
-        let public = self.public.blob();
-        let len = public.len().saturating_add(private.len());
-        let mut der = Zeroizing::new(Vec::with_capacity(len.saturating_add(128)));
-        der.put_bytes(MAGIC);
-        if let Some(password) = password {
-            let mut salt = [0; encryption::SALT_LEN];
-            glomar::rand::fill(&mut salt).map_err(rng_failed)?;
-            let kdf = Kdf::new(&salt, encryption::ROUNDS);
-            Cipher::encrypt(password, &kdf, &mut private)?;
-            der.put_string(encryption::WRITTEN.0);
-            der.put_string("bcrypt");
-            der.put_string(kdf.encode());
-        } else {
-            der.put_string("none");
-            der.put_string("none");
-            der.put_string("");
-        }
-        der.put_u32(1);
-        der.put_string(public);
-        der.put_string(&*private);
+            let public = self.public.blob();
+            let len = public.len().saturating_add(private.len());
+            let mut der = Zeroizing::new(Vec::with_capacity(len.saturating_add(128)));
+            der.put_bytes(MAGIC);
+            if let Some(password) = password {
+                let mut salt = [0; encryption::SALT_LEN];
+                glomar::rand::fill(&mut salt).map_err(rng_failed)?;
+                let kdf = Kdf::new(&salt, encryption::ROUNDS);
+                Cipher::encrypt(password, &kdf, &mut private)?;
+                der.put_string(encryption::WRITTEN.0);
+                der.put_string("bcrypt");
+                der.put_string(kdf.encode());
+            } else {
+                der.put_string("none");
+                der.put_string("none");
+                der.put_string("");
+            }
+            der.put_u32(1);
+            der.put_string(public);
+            der.put_string(&*private);
 
-        pem::encode(OPENSSH_LABEL, &der, 70, line_ending)
+            pem::encode(OPENSSH_LABEL, &der, 70, line_ending)
+        })
     }
 
     /// At least what [`Self::put_private`], the comment and
@@ -490,31 +498,33 @@ impl PrivateKey {
 
     /// Writes what [`Self::read_private`] reads.
     pub(crate) fn put_private(&self, out: &mut Vec<u8>) -> Result<(), Error> {
-        out.put_string(self.algorithm().as_str());
-        match (&self.public.key, &*self.secret) {
-            (KeyData::Ed25519(public), Secret::Ed25519 { seed, .. }) => {
-                out.put_string(public);
-                let pair = Zeroizing::new([seed.as_slice(), public].concat());
-                out.put_string(&*pair);
-            }
-            (KeyData::Ed448(public), Secret::Ed448 { seed, .. }) => {
-                out.put_string(public);
-                let pair = Zeroizing::new([seed.as_slice(), public].concat());
-                out.put_string(&*pair);
-            }
-            (KeyData::Ecdsa { curve, point }, Secret::Ecdsa { scalar, .. }) => {
-                out.put_string(curve.as_str());
-                out.put_string(point);
-                out.put_mpint(scalar);
-            }
-            (KeyData::Rsa { e, n }, Secret::Rsa { d, iqmp, p, q, .. }) => {
-                for value in [n.as_slice(), e, d, iqmp, p, q] {
-                    out.put_mpint(value);
+        glomar::with_scrubbed_stack(|| {
+            out.put_string(self.algorithm().as_str());
+            match (&self.public.key, &*self.secret) {
+                (KeyData::Ed25519(public), Secret::Ed25519 { seed, .. }) => {
+                    out.put_string(public);
+                    let pair = Zeroizing::new([seed.as_slice(), public].concat());
+                    out.put_string(&*pair);
                 }
+                (KeyData::Ed448(public), Secret::Ed448 { seed, .. }) => {
+                    out.put_string(public);
+                    let pair = Zeroizing::new([seed.as_slice(), public].concat());
+                    out.put_string(&*pair);
+                }
+                (KeyData::Ecdsa { curve, point }, Secret::Ecdsa { scalar, .. }) => {
+                    out.put_string(curve.as_str());
+                    out.put_string(point);
+                    out.put_mpint(scalar);
+                }
+                (KeyData::Rsa { e, n }, Secret::Rsa { d, iqmp, p, q, .. }) => {
+                    for value in [n.as_slice(), e, d, iqmp, p, q] {
+                        out.put_mpint(value);
+                    }
+                }
+                _ => return Err(Error::KeyIsCorrupt),
             }
-            _ => return Err(Error::KeyIsCorrupt),
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The public key.

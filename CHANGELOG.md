@@ -22,9 +22,17 @@ compatible.
   glomar call does for its own frames.
 - `tests/zeroize.rs`: checks through a global allocator that every block a
   wiped value frees is zero.
+- An `alloc` feature (`std` implies it): `Zeroize` for `Vec`, `String` and
+  `Box<[T]>` in `no_std` builds with an allocator.
+- docs.rs builds with every feature and marks feature-gated items.
 
 ### Fixed
 
+- Soft-float x86 targets (`x86_64-unknown-uefi`, `x86_64-unknown-none`,
+  `i686-unknown-uefi`) and i586 failed to build: the vector tiers enable
+  `sse`, which those targets forbid. x86 without SSE2 now builds the
+  software paths alone and never touches vector registers, as kernels and
+  firmware need.
 - Targets without stable inline asm (WebAssembly, PowerPC, MIPS, SPARC) wiped
   with a `memset` behind `black_box`, weaker than the `zeroize` crate's
   volatile writes, which SECURITY.md wrongly called equal. They now wipe with
@@ -42,6 +50,9 @@ compatible.
   data. Readers hold a slice of the packet, so each byte of window could pin
   256 KiB, far past the 1024 × window bound on unread memory. Trailing
   bytes now end the connection, as in OpenSSH.
+- `glomar-pgp`: `==` on secret keys and session keys compared the secret
+  octets in variable time, and RSA's and SLH-DSA's by hand. So did
+  `glomar-ssh`'s `CryptoVec`. They now compare in constant time.
 
 ### Removed
 
@@ -52,6 +63,9 @@ compatible.
 
 ### Changed
 
+- AES `cipher` keys wipe 24 KiB of stack, not the 36 KiB that Blowfish's
+  S-boxes need: their setup peaks at 18 KiB at most (the portable tier),
+  and small stacks such as a kernel's have little room to spare.
 - `glomar-rustls`: rustls 0.23.46 → 0.23.48, which includes the 0.23.47
   fix for a TLS 1.3 server accepting a message after `EndOfEarlyData` at
   the wrong encryption level (GHSA-2mjx-qc3c-rqvc). rustls now refuses a
@@ -66,6 +80,19 @@ compatible.
   bytes at a time instead of one RNG call per packet. 128-byte writes over
   loopback cost 60–80% less CPU (AES-GCM: 14.5 → 2.7 µs per write, both
   ends). Bulk throughput is unchanged.
+- `glomar-ssh`, `glomar-pgp`, `glomar-rustls`: secrets are wiped with
+  `glomar::zeroize` instead of the `zeroize` crate. `glomar-ssh` no longer
+  depends on it: `PrivateKey::to_openssh` and `to_openssh_encrypted` return
+  `glomar::zeroize::Zeroizing<String>`, which breaks code that names the
+  type. `glomar-pgp` keeps it only where rPGP's API has it: the `Zeroize`
+  and `ZeroizeOnDrop` impls, `Password`, `Decryptor::decrypt`,
+  `aes_kw::unwrap`, `derive_session_key`, `hkdf` and the ECDH and ECDSA
+  scalar fields. `glomar-rustls` keeps it to wipe rustls' `PrivateKeyDer`.
+- `glomar-ssh` and `glomar-pgp` wipe the stack and registers their own code
+  leaves secrets in, through `with_scrubbed_stack`: SSH key exchange from
+  the shared secret to the installed keys, and private-key encoding and
+  decoding; OpenPGP string-to-key, key unlocking and locking, session-key
+  decryption and SKESK decryption. These calls need 384 KiB of free stack.
 
 ## [0.4.4] - 2026-12-01
 

@@ -660,7 +660,7 @@ pub fn load_secret_key<P: AsRef<Path>>(
     secret_: P,
     password: Option<&str>,
 ) -> Result<PrivateKey, Error> {
-    let text = zeroize::Zeroizing::new(std::fs::read_to_string(secret_)?);
+    let text = glomar::zeroize::Zeroizing::new(std::fs::read_to_string(secret_)?);
     decode_secret_key(&text, password)
 }
 
@@ -683,21 +683,23 @@ pub fn load_secret_key<P: AsRef<Path>>(
 /// encryption (such as `chacha20-poly1305@openssh.com`), and a parse error
 /// for malformed or unsupported keys.
 pub fn decode_secret_key(secret: &str, password: Option<&str>) -> Result<PrivateKey, Error> {
-    let password = password.map(str::as_bytes);
-    let trimmed = secret.trim_start();
-    if trimmed.starts_with(ppk::MAGIC) {
-        return ppk::decode(trimmed, password);
-    }
-    let (label, der, encrypted) = pem::decode(secret, password)?;
-    let key = match label {
-        private::OPENSSH_LABEL => PrivateKey::from_openssh_binary(&der, password),
-        "PRIVATE KEY" | "EC PRIVATE KEY" => PrivateKey::from_pkcs8_der(&der),
-        "ENCRYPTED PRIVATE KEY" => pkcs8::decode_pkcs8(&der, password),
-        "RSA PRIVATE KEY" => PrivateKey::from_pkcs1_der(&der),
-        _ => Err(Error::CouldNotReadKey),
-    };
-    // A wrong password garbles the key.
-    key.map_err(|e| if encrypted { Error::KeyIsEncrypted } else { e })
+    glomar::with_scrubbed_stack(|| {
+        let password = password.map(str::as_bytes);
+        let trimmed = secret.trim_start();
+        if trimmed.starts_with(ppk::MAGIC) {
+            return ppk::decode(trimmed, password);
+        }
+        let (label, der, encrypted) = pem::decode(secret, password)?;
+        let key = match label {
+            private::OPENSSH_LABEL => PrivateKey::from_openssh_binary(&der, password),
+            "PRIVATE KEY" | "EC PRIVATE KEY" => PrivateKey::from_pkcs8_der(&der),
+            "ENCRYPTED PRIVATE KEY" => pkcs8::decode_pkcs8(&der, password),
+            "RSA PRIVATE KEY" => PrivateKey::from_pkcs1_der(&der),
+            _ => Err(Error::CouldNotReadKey),
+        };
+        // A wrong password garbles the key.
+        key.map_err(|e| if encrypted { Error::KeyIsEncrypted } else { e })
+    })
 }
 
 /// Writes `key` as a PEM PKCS#8 document (`-----BEGIN PRIVATE KEY-----`).
@@ -706,7 +708,7 @@ pub fn decode_secret_key(secret: &str, password: Option<&str>) -> Result<Private
 ///
 /// [`Error::IO`] if writing fails, or as [`pkcs8::encode_pkcs8`].
 pub fn encode_pkcs8_pem<W: std::io::Write>(key: &PrivateKey, mut w: W) -> Result<(), Error> {
-    let der = zeroize::Zeroizing::new(pkcs8::encode_pkcs8(key)?);
+    let der = glomar::zeroize::Zeroizing::new(pkcs8::encode_pkcs8(key)?);
     w.write_all(pem::encode("PRIVATE KEY", &der, 64, LineEnding::LF)?.as_bytes())?;
     Ok(())
 }
@@ -737,7 +739,9 @@ pub fn encode_pkcs8_pem_encrypted<W: std::io::Write>(
 ///
 /// As [`decode_secret_key`].
 pub fn decode_openssh(secret: &[u8], password: Option<&str>) -> Result<PrivateKey, Error> {
-    PrivateKey::from_openssh_binary(secret, password.map(str::as_bytes))
+    glomar::with_scrubbed_stack(|| {
+        PrivateKey::from_openssh_binary(secret, password.map(str::as_bytes))
+    })
 }
 
 /// russh's `keys::openssh` path.

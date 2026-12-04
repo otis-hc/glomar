@@ -4,7 +4,7 @@
 use std::io::{BufRead, Write};
 
 use bytes::{Bytes, BytesMut};
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::{PacketHeader, PacketTrait, parse_body};
 use crate::composed::{PlainSessionKey, RawSessionKey};
@@ -270,80 +270,82 @@ impl SymKeyEncryptedSessionKey {
     ///
     /// If decryption fails.
     pub fn decrypt(&self, key: impl AsRef<[u8]>) -> Result<PlainSessionKey> {
-        let key = key.as_ref();
-        match self {
-            Self::V4 {
-                sym_algorithm,
-                encrypted_key,
-                ..
-            } => {
-                if encrypted_key.is_empty() {
-                    // RFC 9580 §5.3: the derived key is the session key.
-                    return Ok(PlainSessionKey::V3_4 {
-                        sym_alg: *sym_algorithm,
-                        key: RawSessionKey::from(key),
-                    });
-                }
-                let mut plain = Zeroizing::new(encrypted_key.to_vec());
-                sym_algorithm.decrypt_with_iv_regular(
-                    key,
-                    &vec![0; sym_algorithm.block_size()],
-                    &mut plain,
-                )?;
-                let (&sym_alg, session_key) = plain
-                    .split_first()
-                    .ok_or_else(|| format_err!("decrypted session key is empty"))?;
-                let sym_alg = SymmetricKeyAlgorithm::from(sym_alg);
-                match sym_alg.key_size() {
-                    0 => bail!("Unsupported symmetric algorithm {sym_alg:?}"),
-                    size if size != session_key.len() => {
-                        bail!(
-                            "Inconsistent key length {} for symmetric algorithm {sym_alg:?}",
-                            session_key.len()
-                        )
-                    }
-                    _ => Ok(PlainSessionKey::V3_4 {
-                        sym_alg,
-                        key: RawSessionKey::from(session_key),
-                    }),
-                }
-            }
-            Self::V5 {
-                sym_algorithm,
-                aead,
-                encrypted_key,
-                ..
-            } => {
-                let alg = AeadAlgorithm::from(aead);
-                let mut buf = BytesMut::from(encrypted_key.as_ref());
-                alg.decrypt_in_place(
+        glomar::with_scrubbed_stack(|| {
+            let key = key.as_ref();
+            match self {
+                Self::V4 {
                     sym_algorithm,
-                    key,
-                    aead.iv(),
-                    &info(5, *sym_algorithm, alg),
-                    &mut buf,
-                )?;
-                Ok(PlainSessionKey::V5 {
-                    key: RawSessionKey::from(buf.as_ref()),
-                })
+                    encrypted_key,
+                    ..
+                } => {
+                    if encrypted_key.is_empty() {
+                        // RFC 9580 §5.3: the derived key is the session key.
+                        return Ok(PlainSessionKey::V3_4 {
+                            sym_alg: *sym_algorithm,
+                            key: RawSessionKey::from(key),
+                        });
+                    }
+                    let mut plain = Zeroizing::new(encrypted_key.to_vec());
+                    sym_algorithm.decrypt_with_iv_regular(
+                        key,
+                        &vec![0; sym_algorithm.block_size()],
+                        &mut plain,
+                    )?;
+                    let (&sym_alg, session_key) = plain
+                        .split_first()
+                        .ok_or_else(|| format_err!("decrypted session key is empty"))?;
+                    let sym_alg = SymmetricKeyAlgorithm::from(sym_alg);
+                    match sym_alg.key_size() {
+                        0 => bail!("Unsupported symmetric algorithm {sym_alg:?}"),
+                        size if size != session_key.len() => {
+                            bail!(
+                                "Inconsistent key length {} for symmetric algorithm {sym_alg:?}",
+                                session_key.len()
+                            )
+                        }
+                        _ => Ok(PlainSessionKey::V3_4 {
+                            sym_alg,
+                            key: RawSessionKey::from(session_key),
+                        }),
+                    }
+                }
+                Self::V5 {
+                    sym_algorithm,
+                    aead,
+                    encrypted_key,
+                    ..
+                } => {
+                    let alg = AeadAlgorithm::from(aead);
+                    let mut buf = BytesMut::from(encrypted_key.as_ref());
+                    alg.decrypt_in_place(
+                        sym_algorithm,
+                        key,
+                        aead.iv(),
+                        &info(5, *sym_algorithm, alg),
+                        &mut buf,
+                    )?;
+                    Ok(PlainSessionKey::V5 {
+                        key: RawSessionKey::from(buf.as_ref()),
+                    })
+                }
+                Self::V6 {
+                    sym_algorithm,
+                    aead,
+                    encrypted_key,
+                    ..
+                } => {
+                    let alg = AeadAlgorithm::from(aead);
+                    let info = info(6, *sym_algorithm, alg);
+                    let kek = v6_kek(key, *sym_algorithm, &info)?;
+                    let mut buf = BytesMut::from(encrypted_key.as_ref());
+                    alg.decrypt_in_place(sym_algorithm, &kek, aead.iv(), &info, &mut buf)?;
+                    Ok(PlainSessionKey::V6 {
+                        key: RawSessionKey::from(buf.as_ref()),
+                    })
+                }
+                Self::Other { version, .. } => Err(unsupported_err!("SKESK version {version}")),
             }
-            Self::V6 {
-                sym_algorithm,
-                aead,
-                encrypted_key,
-                ..
-            } => {
-                let alg = AeadAlgorithm::from(aead);
-                let info = info(6, *sym_algorithm, alg);
-                let kek = v6_kek(key, *sym_algorithm, &info)?;
-                let mut buf = BytesMut::from(encrypted_key.as_ref());
-                alg.decrypt_in_place(sym_algorithm, &kek, aead.iv(), &info, &mut buf)?;
-                Ok(PlainSessionKey::V6 {
-                    key: RawSessionKey::from(buf.as_ref()),
-                })
-            }
-            Self::Other { version, .. } => Err(unsupported_err!("SKESK version {version}")),
-        }
+        })
     }
 
     /// Encrypts `session_key` for `alg` with `msg_pw` in a v4 packet.

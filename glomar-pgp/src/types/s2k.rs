@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use bytes::Bytes;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use crate::composed::RawSessionKey;
 use crate::crypto::aead::AeadAlgorithm;
@@ -242,37 +242,39 @@ impl StringToKey {
     /// For an unsupported hash or specifier, or Argon2 parameters out of
     /// range.
     pub fn derive_key(&self, passphrase: &[u8], key_size: usize) -> Result<RawSessionKey> {
-        let mut key = Zeroizing::new(vec![0; key_size]);
-        match self {
-            Self::Simple { hash_alg } => hashed(*hash_alg, &mut key, |h| h.update(passphrase))?,
-            Self::Salted { hash_alg, salt } => hashed(*hash_alg, &mut key, |h| {
-                h.update(salt);
-                h.update(passphrase);
-            })?,
-            Self::IteratedAndSalted {
-                hash_alg,
-                salt,
-                count,
-            } => {
-                let data_len = salt.len().saturating_add(passphrase.len());
-                let total = decode_count(*count).max(data_len);
-                hashed(*hash_alg, &mut key, |h| {
-                    let mut left = total;
-                    while left >= data_len {
-                        h.update(salt);
-                        h.update(passphrase);
-                        left = left.saturating_sub(data_len);
-                    }
-                    let tail = [salt.as_slice(), passphrase].concat();
-                    h.update(tail.get(..left).unwrap_or_default());
-                })?;
+        glomar::with_scrubbed_stack(|| {
+            let mut key = Zeroizing::new(vec![0; key_size]);
+            match self {
+                Self::Simple { hash_alg } => hashed(*hash_alg, &mut key, |h| h.update(passphrase))?,
+                Self::Salted { hash_alg, salt } => hashed(*hash_alg, &mut key, |h| {
+                    h.update(salt);
+                    h.update(passphrase);
+                })?,
+                Self::IteratedAndSalted {
+                    hash_alg,
+                    salt,
+                    count,
+                } => {
+                    let data_len = salt.len().saturating_add(passphrase.len());
+                    let total = decode_count(*count).max(data_len);
+                    hashed(*hash_alg, &mut key, |h| {
+                        let mut left = total;
+                        while left >= data_len {
+                            h.update(salt);
+                            h.update(passphrase);
+                            left = left.saturating_sub(data_len);
+                        }
+                        let tail = [salt.as_slice(), passphrase].concat();
+                        h.update(tail.get(..left).unwrap_or_default());
+                    })?;
+                }
+                Self::Argon2 { salt, t, p, m_enc } => {
+                    argon2(salt, *t, *p, *m_enc, passphrase, &mut key)?;
+                }
+                other => return Err(unsupported_err!("string-to-key type {}", other.id())),
             }
-            Self::Argon2 { salt, t, p, m_enc } => {
-                argon2(salt, *t, *p, *m_enc, passphrase, &mut key)?;
-            }
-            other => return Err(unsupported_err!("string-to-key type {}", other.id())),
-        }
-        Ok(RawSessionKey::from(key))
+            Ok(RawSessionKey::from(core::mem::take(&mut *key)))
+        })
     }
 }
 

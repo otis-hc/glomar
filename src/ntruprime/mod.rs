@@ -14,7 +14,7 @@ mod encode;
 mod sample;
 #[cfg(test)]
 pub(crate) mod tests;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use crate::platform::ct::{Choice, bytes_equal, declassify, opaque};

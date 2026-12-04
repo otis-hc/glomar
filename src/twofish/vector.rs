@@ -16,7 +16,7 @@
 use super::{Q0, Q1, STAGES};
 use crate::platform::zeroize::overwrite;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 pub(super) const TAG: u8 = 0x80;
 #[cfg(target_arch = "aarch64")]
 pub(super) const TAG: u8 = 0x10;

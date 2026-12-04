@@ -13,7 +13,7 @@ use crate::negotiation::{self, KexInit, Names, Preferred};
 use crate::packet::{DirectionKeys, Opener, Padding, Sealer};
 use crate::wire::{Reader, Writer as _};
 use crate::{Disconnect, Error, Limits, kex, msg};
-use zeroize::Zeroize as _;
+use glomar::zeroize::Zeroize as _;
 
 /// RFC 4253 §4.2: at most 255 bytes with CR LF.
 const MAX_ID_LEN: usize = 253;
@@ -584,8 +584,12 @@ impl Transport {
                 }
                 Ok(None)
             }
-            msg::KEX_ECDH_INIT => self.on_ecdh_init(&payload).map(|()| None),
-            msg::KEX_ECDH_REPLY => self.on_ecdh_reply(&payload),
+            // `K` passes through digests and frames of ours that no glomar
+            // call scrubs.
+            msg::KEX_ECDH_INIT => {
+                glomar::with_scrubbed_stack(|| self.on_ecdh_init(&payload)).map(|()| None)
+            }
+            msg::KEX_ECDH_REPLY => glomar::with_scrubbed_stack(|| self.on_ecdh_reply(&payload)),
             msg::EXT_INFO if self.is_connected() => {
                 self.on_ext_info(&payload, ext_info == ExtInfo::Slot)?;
                 Ok(None)
@@ -927,7 +931,9 @@ impl Drop for Transport {
     fn drop(&mut self) {
         // Unsent, they may hold passwords.
         if !self.authenticated {
-            self.deferred.iter_mut().for_each(zeroize::Zeroize::zeroize);
+            self.deferred
+                .iter_mut()
+                .for_each(glomar::zeroize::Zeroize::zeroize);
         }
     }
 }

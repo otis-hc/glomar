@@ -40,7 +40,7 @@ pub(super) fn add_encoding(cdw: &[u8], multiplicity: usize, v: &mut [u64]) {
 /// The nearest symbol to each group of `multiplicity` codewords in `v`.
 pub(super) fn decode(tier: HqcTier, v: &[u64], p: &Params) -> [u8; MAX_N1] {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         HqcTier::HqcAvx2(t) => super::x86::rm_decode(t, v, p.n1, p.multiplicity),
         HqcTier::SoftHqc(_) => soft_decode(v, p),
     }

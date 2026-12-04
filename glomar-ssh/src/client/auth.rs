@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 
+use glomar::zeroize::Zeroizing;
 use tokio::sync::oneshot;
-use zeroize::Zeroizing;
 
 use super::Prompt;
 use crate::auth::{AuthResult, GssapiError, MethodSet};

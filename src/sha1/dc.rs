@@ -44,7 +44,7 @@ impl Sha1Dc {
             .wrapping_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         let (state, collision) = (&mut self.state, &mut self.collision);
         self.buffer.update_runs(data, |blocks| {
-            *collision |= compress_blocks(Sha1Avx2::get(), state, blocks);
+            *collision |= compress_blocks(avx2(), state, blocks);
         });
     }
 
@@ -54,7 +54,7 @@ impl Sha1Dc {
             .buffer
             .md_tail(&self.total.wrapping_mul(8).to_be_bytes());
         let tail = tail.get(..blocks).unwrap_or_default();
-        self.collision |= compress_blocks(Sha1Avx2::get(), &mut self.state, tail);
+        self.collision |= compress_blocks(avx2(), &mut self.state, tail);
         let mut out = [0; 20];
         for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             *chunk = word.to_be_bytes();
@@ -77,7 +77,7 @@ macro_rules! forward {
         states
     }};
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 pub(super) use forward;
 
 macro_rules! saving_step {
@@ -90,13 +90,30 @@ macro_rules! saving_step {
         round!($v, $t, k($t).wrapping_add($w[$t]); $a, $b, $c, $d, $e);
     };
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 pub(super) use saving_step;
+
+/// The AVX2 token as the SHA-1 family picks it: by the target alone under
+/// `glomar_static_dispatch`.
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "runtime detection is not `const`; only the static forms are"
+)]
+fn avx2() -> Option<Sha1Avx2> {
+    #[cfg(not(glomar_static_dispatch))]
+    {
+        Sha1Avx2::get()
+    }
+    #[cfg(glomar_static_dispatch)]
+    {
+        Sha1Avx2::target()
+    }
+}
 
 /// Whether any of `blocks` is an attack's, compressing them all into
 /// `ihv`. AVX2 expands two blocks' messages at once.
 fn compress_blocks(avx2: Option<Sha1Avx2>, ihv: &mut [u32; 5], blocks: &[[u8; 64]]) -> bool {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_feature = "sse2")]
     if let Some(token) = avx2 {
         return super::avx2::sha1dc(token, ihv, blocks);
     }

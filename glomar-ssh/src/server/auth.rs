@@ -2,7 +2,7 @@
 //! keyboard-interactive (RFC 4256) and OpenSSH certificates.
 
 use bytes::Bytes;
-use zeroize::Zeroizing;
+use glomar::zeroize::Zeroizing;
 
 use super::run::{Flow, State};
 use super::{Auth, Handler, PublicKeyOffer, Response, VerifiedPublicKey};

@@ -201,7 +201,7 @@ macro_rules! aegis {
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 mod soft;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_feature = "sse2")]
 mod x86;
 
 use super::{Aead, bits, tag_matches};
@@ -275,13 +275,13 @@ fn crypt_on<const K: usize>(
     direction: Direction,
 ) -> Block {
     match tier {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         AesTier::AesNi(t) => x86::run_ni(t, key, nonce, aad, data, direction),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         AesTier::AesNiAvx(t) => x86::run_avx(t, key, nonce, aad, data, direction),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         AesTier::Vaes256(t) => x86::run_avx(t, key, nonce, aad, data, direction),
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_feature = "sse2")]
         AesTier::Vaes512(t) => x86::run_avx(t, key, nonce, aad, data, direction),
         #[cfg(target_arch = "aarch64")]
         AesTier::ArmAes(t) => aarch64::run_arm(t, key, nonce, aad, data, direction),
