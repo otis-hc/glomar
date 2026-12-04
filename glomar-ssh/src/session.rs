@@ -1063,6 +1063,9 @@ impl Connection {
                     None
                 };
                 let data = r.string()?;
+                // As OpenSSH. Readers get a slice of the packet, which would
+                // otherwise pin up to 256 KiB per byte of window.
+                r.finish()?;
                 let len = u32::try_from(data.len()).map_err(|_| Error::Inconsistent)?;
                 // RFC 4254 §5.2: the peer may not exceed our window or
                 // packet size.

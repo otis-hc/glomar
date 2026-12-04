@@ -38,6 +38,10 @@ compatible.
 - `glomar-rustls`: the CBC and HPKE sealers left a copy of the plaintext
   (for ECH, the inner ClientHello) in freed heap memory. Both now wipe it,
   and the CBC sealer wipes its output if sealing fails.
+- `glomar-ssh`: a peer could pad `CHANNEL_DATA` with up to 256 KiB after the
+  data. Readers hold a slice of the packet, so each byte of window could pin
+  256 KiB, far past the 1024 × window bound on unread memory. Trailing
+  bytes now end the connection, as in OpenSSH.
 
 ### Removed
 
@@ -56,6 +60,12 @@ compatible.
 - `glomar-rustls`: the TLS 1.2 suites, TLS 1.3 AEADs, HPKE suites and
   signature verifiers are now declared as tables, about 470 lines shorter.
   No API change.
+- `glomar-ssh`: small output waits until nothing else is ready, up to
+  64 KiB or 16 wakes, and then goes out in one write. Before, each
+  application write took its own `sendto`. Random padding is drawn 512
+  bytes at a time instead of one RNG call per packet. 128-byte writes over
+  loopback cost 60–80% less CPU (AES-GCM: 14.5 → 2.7 µs per write, both
+  ends). Bulk throughput is unchanged.
 
 ## [0.4.4] - 2026-12-01
 

@@ -10,7 +10,7 @@ use crate::compression::{Deflate, Inflate, Stream};
 use crate::keys::agent::AgentSessionBinding;
 use crate::keys::{Algorithm, Certificate, PrivateKey, PublicKey, PublicKeyOrCertificate};
 use crate::negotiation::{self, KexInit, Names, Preferred};
-use crate::packet::{DirectionKeys, Opener, Sealer};
+use crate::packet::{DirectionKeys, Opener, Padding, Sealer};
 use crate::wire::{Reader, Writer as _};
 use crate::{Disconnect, Error, Limits, kex, msg};
 use zeroize::Zeroize as _;
@@ -173,6 +173,7 @@ pub(crate) struct Transport {
     written: usize,
     tx: Direction<Sealer, Deflate>,
     rx: Direction<Opener, Inflate>,
+    padding: Padding,
     kex: KexState,
     session_id: Option<Vec<u8>>,
     host_key: Option<PublicKey>,
@@ -225,6 +226,7 @@ impl Transport {
             written: 0,
             tx: Direction::new(Sealer::Clear, Stream::none()),
             rx: Direction::new(Opener::Clear, Stream::none()),
+            padding: Padding::new(),
             kex: KexState::idle(),
             session_id: None,
             host_key: None,
@@ -441,6 +443,7 @@ impl Transport {
         self.tx.keys.seal(
             self.tx.next_seq()?,
             compressed.as_deref().unwrap_or(payload),
+            &mut self.padding,
             &mut self.output,
         )?;
         if !self.authenticated {
@@ -1148,9 +1151,13 @@ mod tests {
         )
         .unwrap();
         let mut wire = b"SSH-2.0-client\r\n".to_vec();
-        Sealer::Clear.seal(0, &[msg::IGNORE], &mut wire).unwrap();
+        Sealer::Clear
+            .seal(0, &[msg::IGNORE], &mut Padding::new(), &mut wire)
+            .unwrap();
         let kexinit = client.kex.ours.take().unwrap();
-        Sealer::Clear.seal(1, &kexinit, &mut wire).unwrap();
+        Sealer::Clear
+            .seal(1, &kexinit, &mut Padding::new(), &mut wire)
+            .unwrap();
         server.feed(&wire);
         assert!(matches!(
             server.poll(),

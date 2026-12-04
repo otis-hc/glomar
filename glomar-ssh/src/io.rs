@@ -4,7 +4,7 @@
 use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::{Pin, pin};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf, ReadHalf, WriteHalf};
@@ -36,6 +36,12 @@ const SOURCES: usize = 6;
 /// this much of our memory, not what it can make us answer.
 const READ_PAUSE: usize = 4 << 20;
 
+/// Output this large, or held over this many wakes, is written in turn
+/// with the other sources; else it waits until nothing else is ready, to
+/// go out in one write.
+const BATCH: usize = 64 << 10;
+const MAX_HELD: u8 = 16;
+
 /// [`Io::finish`] gives up after this long without progress, or in all.
 const FINISH_STALL: Duration = Duration::from_secs(1);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,6 +51,8 @@ pub(crate) struct Io<R> {
     writer: WriteHalf<R>,
     /// Written since the last flush, which a buffered stream needs.
     unflushed: bool,
+    /// Wakes since output was last written.
+    held: u8,
     buffer: Vec<u8>,
     sleep: Pin<Box<Sleep>>,
     /// The source polled first, rotated so none starves.
@@ -58,6 +66,7 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
             reader,
             writer,
             unflushed: false,
+            held: 0,
             buffer: vec![0; 64 * 1024],
             sleep: Box::pin(tokio::time::sleep(Duration::ZERO)),
             turn: 0,
@@ -101,24 +110,9 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
                             Poll::Pending => None,
                         }
                     }
-                    1 if !output.is_empty() => {
-                        match Pin::new(&mut self.writer).poll_write(cx, output) {
-                            Poll::Ready(Ok(0)) => Some(Err(io::ErrorKind::WriteZero.into())),
-                            Poll::Ready(r) => {
-                                self.unflushed = true;
-                                Some(r.map(Wake::Written))
-                            }
-                            Poll::Pending => None,
-                        }
+                    1 if output.len() >= BATCH || self.held >= MAX_HELD => {
+                        self.poll_output(cx, output)
                     }
-                    1 if self.unflushed => match Pin::new(&mut self.writer).poll_flush(cx) {
-                        Poll::Ready(Ok(())) => {
-                            self.unflushed = false;
-                            None
-                        }
-                        Poll::Ready(Err(e)) => Some(Err(e)),
-                        Poll::Pending => None,
-                    },
                     2 if busy => None,
                     2 => match commands.poll_recv(cx) {
                         Poll::Ready(m) => Some(Ok(Wake::Command(m))),
@@ -141,12 +135,46 @@ impl<R: AsyncRead + AsyncWrite> Io<R> {
                     _ => None,
                 };
                 if let Some(wake) = ready {
+                    if source != 1 && !output.is_empty() {
+                        self.held = self.held.saturating_add(1);
+                    }
                     return Poll::Ready(wake);
                 }
             }
-            Poll::Pending
+            // Last, so that what else is ready joins the output first.
+            self.poll_output(cx, output)
+                .map_or(Poll::Pending, Poll::Ready)
         })
         .await
+    }
+
+    fn poll_output<M>(
+        &mut self,
+        cx: &mut Context<'_>,
+        output: &[u8],
+    ) -> Option<io::Result<Wake<M>>> {
+        if !output.is_empty() {
+            return match Pin::new(&mut self.writer).poll_write(cx, output) {
+                Poll::Ready(Ok(0)) => Some(Err(io::ErrorKind::WriteZero.into())),
+                Poll::Ready(r) => {
+                    self.unflushed = true;
+                    self.held = 0;
+                    Some(r.map(Wake::Written))
+                }
+                Poll::Pending => None,
+            };
+        }
+        if !self.unflushed {
+            return None;
+        }
+        match Pin::new(&mut self.writer).poll_flush(cx) {
+            Poll::Ready(Ok(())) => {
+                self.unflushed = false;
+                None
+            }
+            Poll::Ready(Err(e)) => Some(Err(e)),
+            Poll::Pending => None,
+        }
     }
 
     /// Writes what's left, best effort, and closes the stream.

@@ -17,6 +17,32 @@ use crate::{Error, cipher, mac};
 /// OpenSSH's `PACKET_MAX_SIZE`; RFC 4253 §6.1 requires 35000.
 pub(crate) const MAX_PACKET_LEN: usize = 256 * 1024;
 const MIN_PADDING: usize = 4;
+
+/// Random padding, drawn in batches: an RNG call per packet costs small
+/// packets ~5% of their CPU.
+pub(crate) struct Padding {
+    pool: Zeroizing<[u8; 512]>,
+    used: usize,
+}
+
+impl Padding {
+    pub(crate) fn new() -> Self {
+        Self {
+            pool: Zeroizing::new([0; 512]),
+            used: 512,
+        }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&[u8], Error> {
+        if self.used.saturating_add(len) > self.pool.len() {
+            glomar::rand::fill(&mut self.pool[..])?;
+            self.used = 0;
+        }
+        let start = self.used;
+        self.used = start.saturating_add(len);
+        self.pool.get(start..self.used).ok_or(Error::Inconsistent)
+    }
+}
 /// HMAC-SHA-512's.
 const MAX_TAG_LEN: usize = 64;
 
@@ -319,6 +345,7 @@ impl Sealer {
         &mut self,
         seq: u32,
         payload: &[u8],
+        padding_source: &mut Padding,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let block = self.block_size();
@@ -339,10 +366,7 @@ impl Sealer {
         out.extend_from_slice(&crate::wire::len_u32(packet_len).to_be_bytes());
         out.push(u8::try_from(padding).map_err(|_| Error::Inconsistent)?);
         out.extend_from_slice(payload);
-        let mut pad = [0u8; 32];
-        let pad = pad.get_mut(..padding).ok_or(Error::Inconsistent)?;
-        glomar::rand::fill(pad)?;
-        out.extend_from_slice(pad);
+        out.extend_from_slice(padding_source.take(padding)?);
 
         let packet = out.get_mut(start..).ok_or(Error::Inconsistent)?;
         match self {
@@ -569,7 +593,9 @@ mod tests {
                     .map(|_| random(rand::random_range(0..2000)))
                     .collect();
                 for (seq, payload) in (0u32..).zip(&payloads) {
-                    sealer.seal(seq, payload, &mut wire).unwrap();
+                    sealer
+                        .seal(seq, payload, &mut Padding::new(), &mut wire)
+                        .unwrap();
                 }
                 // Byte by byte, as from a slow socket.
                 let mut offset = 0;
@@ -592,7 +618,9 @@ mod tests {
                 let (mut sealer, mut opener) =
                     (Sealer::new(&tx).unwrap(), Opener::new(&rx).unwrap());
                 let mut wire = Vec::new();
-                sealer.seal(0, &random(100), &mut wire).unwrap();
+                sealer
+                    .seal(0, &random(100), &mut Padding::new(), &mut wire)
+                    .unwrap();
                 let i = rand::random_range(0..wire.len());
                 wire[i] ^= 1 << rand::random_range(0..8);
                 assert!(
@@ -617,7 +645,12 @@ mod tests {
         let mut bad_mac = Vec::new();
         Sealer::new(&tx)
             .unwrap()
-            .seal(0, &random(rand::random_range(1..2000)), &mut bad_mac)
+            .seal(
+                0,
+                &random(rand::random_range(1..2000)),
+                &mut Padding::new(),
+                &mut bad_mac,
+            )
             .unwrap();
         let last = bad_mac.len() - 1;
         bad_mac[last] ^= 1;

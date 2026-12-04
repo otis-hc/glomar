@@ -347,6 +347,27 @@ fn nothing_after_peer_eof() {
     });
 }
 
+/// Bytes after channel data end the connection, as OpenSSH.
+#[test]
+fn channel_data_with_trailing_bytes() {
+    block_on(async {
+        let (stream, _running) = serve(config(), Target::default()).await;
+        let mut peer = Peer::connect(stream).await;
+        peer.login().await;
+        let (id, _) = peer.open_session(0).await;
+        let mut p = vec![CHANNEL_DATA];
+        p.u32(id);
+        p.string(&random_bytes(1));
+        p.extend(random_bytes(rand::random_range(1..1 << 17)));
+        peer.send(&p).await.unwrap();
+        let reply = timeout(Duration::from_secs(5), peer.recv()).await.unwrap();
+        assert!(
+            reply.as_ref().is_none_or(|p| p[0] == DISCONNECT),
+            "{reply:?}"
+        );
+    });
+}
+
 /// A cancelled write sends none of its data, and EOF reads as EOF again.
 #[test]
 fn cancelled_write_and_repeated_eof() {
