@@ -460,6 +460,7 @@ fn no_secret_survives_a_call() {
         cases::mac_op_cases(&mut scan);
         cases::hpke_cases(&mut scan);
         cases::scrubbed_load_case(&mut scan);
+        cases::scrub_stack_case(&mut scan);
         coverage::aead_doors(&mut scan);
         coverage::cipher_doors(&mut scan);
         coverage::mac_doors(&mut scan);

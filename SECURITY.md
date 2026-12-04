@@ -51,7 +51,7 @@ never reads out of bounds.
 
 | Use | Location | Checked by |
 |---|---|---|
-| One volatile store through `&mut T`, for wiping | `src/platform/zeroize.rs` | Kani |
+| One volatile store through `&mut T`, for wiping; `MaybeUninit` slices and a `None` viewed as bytes to zero | `src/platform/zeroize.rs` | `tests/zeroize.rs` |
 | Inline `asm!`: optimiser barriers, register and stack wipes, `PSTATE.DIT`, cycle counters | `src/platform/asm/` | asm-audit, the residue test |
 | Declaring libc's `getauxval`; calling `sysctlbyname` on Apple platforms | `src/platform/auxv.rs`, `src/platform/dit.rs` | Review |
 | s2n-bignum's P-256, P-384, P-521, X25519 and Ed25519 scalar multiplications, as naked functions | `src/platform/asm/s2n.rs` | Its HOL Light proofs; `tools/s2n-asm.py`, asm-audit's byte and table check |
@@ -68,14 +68,7 @@ its features cover it, checked at compile time. cpu-dispatch's own Kani
 proofs cover its detection, for any CPUID, XCR0 or `AT_HWCAP` values, and its
 moves.
 
-[Kani](https://github.com/model-checking/kani) proves the rest for every
-input (`cargo kani -p glomar --lib`, part of `scripts/check.sh`, which fails
-unless every `#[kani::proof]` in `src` verifies):
-
-- **Wipes.** `zero` clears exactly its slice, `overwrite` writes exactly its
-  value, and an `Option` is wiped whole.
-
-Not proven: the inline asm, which Kani can't run, the static path (a feature
+Not proven: the inline asm, the static path (a feature
 the target enables is trusted, as rustc trusts it), and CPUs whose cores
 differ in features. Rustc and LLVM are trusted too.
 
@@ -92,7 +85,7 @@ edwards25519's `edwards25519_scalarmulbase` and
 `edwards25519_scalarmuldouble`. They run on
 x86-64 with BMI2 and ADX and on little-endian `AArch64`, both on Unix other
 than Apple's: the ELF targets, as Mach-O has no form of the relocations
-below. Elsewhere, and under Kani, these curves run on fiat-crypto as before. The code is the literal byte list in
+below. Elsewhere these curves run on fiat-crypto as before. The code is the literal byte list in
 each function's HOL Light proof, not a reassembly of upstream's `.S`.
 `tools/s2n-asm.py` extracts it and refuses a proof file that has
 `CHEAT_TAC`, `new_axiom` or `mk_thm`, or no `_SUBROUTINE_CORRECT` theorem,
@@ -777,9 +770,13 @@ stacks accordingly.
 
 Keys, shared secrets, hash and sponge states (keyed once HMAC and KDFs use
 them), unexposed `rand::Random` values, and the expanded-key copies AES kernels
-load into vector registers and spill to named locals are wiped on drop. Byte buffers get
+load into vector registers and spill to named locals are wiped on drop. Buffers get
 `memset` followed by an empty `asm!` that may read them, so they aren't dead
-stores. Fixed-size values get one volatile store.
+stores. The SIMD kernels' states get one volatile store, which LLVM can't
+reschedule them around. The same wipes are public as `glomar::zeroize`, a
+replacement for the `zeroize` crate's `Zeroize` and `Zeroizing`;
+`tests/zeroize.rs` checks, through a global allocator, that every block a
+wiped value frees is zero.
 
 A Rust move is a `memcpy`, and nothing wipes the place moved from. Kernels
 also spill round keys and states to their frames, where no source-level wipe
@@ -842,7 +839,9 @@ frame, and moving it there (`?`, `unwrap`, `Box::new`) leaves a copy that lasts
 until something overwrites it. So does a key passed by value, as to
 `key_wrap`'s `wrap` and `BoundKey::new`, and the inlined `Ed25519KeyPair::seed`.
 For a long-lived key, build and store it inside
-`glomar::with_scrubbed_stack`:
+`glomar::with_scrubbed_stack`, or `glomar::zeroize::scrub_stack` with a
+depth of your own, which wipes your code's frames and registers as the
+library wipes its own:
 
 ```rust
 let key = glomar::with_scrubbed_stack(|| {
@@ -879,11 +878,11 @@ Other inline-asm targets run the portable code (32-bit x86 shares the SIMD
 code). Constant time is checked only on x86-64 and AArch64.
 
 Targets without stable inline asm (WebAssembly, PowerPC, MIPS, SPARC, …) fall
-back to what the `zeroize` crate uses there: a volatile read in place of the
-empty `asm!`, whose value LLVM may not assume but whose machine code nothing
-checks, and for wiping a `memset` (`memory.fill` on WebAssembly) whose buffer
-escapes to `black_box` and to a volatile read that is not inlined. Fixed-size
-values still get one volatile store. Big-endian correctness is tested on s390x and PowerPC
+back to a volatile read in place of the empty `asm!`, whose value LLVM may
+not assume but whose machine code nothing checks, and wipe with volatile
+writes, one per element, which Rust guarantees are not removed: the
+`zeroize` crate's guarantee. The stack wipe there is a local zeroed eight
+bytes at a time. Big-endian correctness is tested on s390x and PowerPC
 under QEMU by `scripts/cross.sh`.
 
 On WebAssembly the engine recompiles the module with its own optimiser, which no

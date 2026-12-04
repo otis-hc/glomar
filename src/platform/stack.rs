@@ -122,6 +122,12 @@ fn run<R>(f: impl FnOnce() -> R) -> R {
 /// local, as a local would be one more copy above the wipe.
 #[cfg_attr(test, track_caller)]
 pub(crate) fn scrubbed<const DEPTH: usize, R>(f: impl FnOnce() -> R) -> R {
+    const {
+        assert!(
+            DEPTH.trailing_zeros() >= 10,
+            "the depth is a whole number of KiB"
+        );
+    }
     let top = stack_pointer!();
     probe::enter(top);
     let _scrub = Scrub::<DEPTH> { top };
@@ -133,22 +139,22 @@ pub(crate) fn scrubbed<const DEPTH: usize, R>(f: impl FnOnce() -> R) -> R {
 /// stack pointer.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 fn wipe<const DEPTH: usize>(top: usize) {
-    const { assert!(DEPTH.trailing_zeros() >= 10) };
     let extent = DEPTH.saturating_add(signal_frame());
     probe::exit(DEPTH, extent, top);
     super::asm::clear_vector_registers();
     super::asm::wipe_stack(top.wrapping_sub(extent));
 }
 
-/// Elsewhere: a local of `DEPTH` bytes, zeroed. It starts below this call's
-/// own frame (on WebAssembly, in the shadow stack in linear memory), and
-/// registers keep theirs.
+/// Elsewhere: a local of `DEPTH` bytes, zeroed eight at a time. It starts
+/// below this call's own frame (on WebAssembly, in the shadow stack in
+/// linear memory), and registers keep theirs.
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline(never)]
 fn wipe<const DEPTH: usize>(_top: usize) {
     probe::exit(DEPTH, DEPTH, 0);
     let mut dead = [0u8; DEPTH];
-    super::zeroize::zero(&mut dead);
+    let (words, _) = dead.as_chunks_mut::<8>();
+    super::asm::fill(words, [0; 8]);
 }
 
 /// Room for a signal frame, which the kernel writes below the stack pointer

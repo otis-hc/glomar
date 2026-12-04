@@ -51,6 +51,7 @@ use rustls::internal::msgs::enums::{HpkeAead, HpkeKdf, HpkeKem};
 use rustls::internal::msgs::handshake::HpkeSymmetricCipherSuite;
 
 pub use glomar::hpke::{Aead, Kdf, Kem};
+use zeroize::Zeroizing;
 
 /// An HPKE suite in base mode: any [`Kem`], [`Kdf`] and [`Aead`] but
 /// export-only.
@@ -242,116 +243,50 @@ pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &{
 
 /// The suites rustls's AWS-LC provider names: each DHKEM with its own KDF.
 macro_rules! named {
-    ($name:ident, $kem:ident, $kdf:ident, $aead:ident) => {
+    ($($name:ident: $kem:ident, $kdf:ident, $aead:ident;)+) => {$(
         #[doc = concat!("`", stringify!($name), "`, as in rustls's AWS-LC provider.")]
         pub static $name: &dyn Hpke = &{
             assert!(seals(Aead::$aead));
             Suite(hpke::Suite::new(Kem::$kem, Kdf::$kdf, Aead::$aead))
         };
-    };
+    )+};
 }
 
-named!(
-    DH_KEM_P256_HKDF_SHA256_AES_128,
-    DhKemP256,
-    HkdfSha256,
-    Aes128Gcm
-);
-named!(
-    DH_KEM_P256_HKDF_SHA256_AES_256,
-    DhKemP256,
-    HkdfSha256,
-    Aes256Gcm
-);
-named!(
-    DH_KEM_P256_HKDF_SHA256_CHACHA20_POLY1305,
-    DhKemP256,
-    HkdfSha256,
-    ChaCha20Poly1305
-);
-named!(
-    DH_KEM_P384_HKDF_SHA384_AES_128,
-    DhKemP384,
-    HkdfSha384,
-    Aes128Gcm
-);
-named!(
-    DH_KEM_P384_HKDF_SHA384_AES_256,
-    DhKemP384,
-    HkdfSha384,
-    Aes256Gcm
-);
-named!(
-    DH_KEM_P384_HKDF_SHA384_CHACHA20_POLY1305,
-    DhKemP384,
-    HkdfSha384,
-    ChaCha20Poly1305
-);
-named!(
-    DH_KEM_P521_HKDF_SHA512_AES_128,
-    DhKemP521,
-    HkdfSha512,
-    Aes128Gcm
-);
-named!(
-    DH_KEM_P521_HKDF_SHA512_AES_256,
-    DhKemP521,
-    HkdfSha512,
-    Aes256Gcm
-);
-named!(
-    DH_KEM_P521_HKDF_SHA512_CHACHA20_POLY1305,
-    DhKemP521,
-    HkdfSha512,
-    ChaCha20Poly1305
-);
-named!(
-    DH_KEM_X25519_HKDF_SHA256_AES_128,
-    DhKemX25519,
-    HkdfSha256,
-    Aes128Gcm
-);
-named!(
-    DH_KEM_X25519_HKDF_SHA256_AES_256,
-    DhKemX25519,
-    HkdfSha256,
-    Aes256Gcm
-);
-named!(
-    DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305,
-    DhKemX25519,
-    HkdfSha256,
-    ChaCha20Poly1305
-);
-named!(
-    DH_KEM_X448_HKDF_SHA512_AES_128,
-    DhKemX448,
-    HkdfSha512,
-    Aes128Gcm
-);
-named!(
-    DH_KEM_X448_HKDF_SHA512_AES_256,
-    DhKemX448,
-    HkdfSha512,
-    Aes256Gcm
-);
-named!(
-    DH_KEM_X448_HKDF_SHA512_CHACHA20_POLY1305,
-    DhKemX448,
-    HkdfSha512,
-    ChaCha20Poly1305
-);
+named! {
+    DH_KEM_P256_HKDF_SHA256_AES_128: DhKemP256, HkdfSha256, Aes128Gcm;
+    DH_KEM_P256_HKDF_SHA256_AES_256: DhKemP256, HkdfSha256, Aes256Gcm;
+    DH_KEM_P256_HKDF_SHA256_CHACHA20_POLY1305: DhKemP256, HkdfSha256, ChaCha20Poly1305;
+    DH_KEM_P384_HKDF_SHA384_AES_128: DhKemP384, HkdfSha384, Aes128Gcm;
+    DH_KEM_P384_HKDF_SHA384_AES_256: DhKemP384, HkdfSha384, Aes256Gcm;
+    DH_KEM_P384_HKDF_SHA384_CHACHA20_POLY1305: DhKemP384, HkdfSha384, ChaCha20Poly1305;
+    DH_KEM_P521_HKDF_SHA512_AES_128: DhKemP521, HkdfSha512, Aes128Gcm;
+    DH_KEM_P521_HKDF_SHA512_AES_256: DhKemP521, HkdfSha512, Aes256Gcm;
+    DH_KEM_P521_HKDF_SHA512_CHACHA20_POLY1305: DhKemP521, HkdfSha512, ChaCha20Poly1305;
+    DH_KEM_X25519_HKDF_SHA256_AES_128: DhKemX25519, HkdfSha256, Aes128Gcm;
+    DH_KEM_X25519_HKDF_SHA256_AES_256: DhKemX25519, HkdfSha256, Aes256Gcm;
+    DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305: DhKemX25519, HkdfSha256, ChaCha20Poly1305;
+    DH_KEM_X448_HKDF_SHA512_AES_128: DhKemX448, HkdfSha512, Aes128Gcm;
+    DH_KEM_X448_HKDF_SHA512_AES_256: DhKemX448, HkdfSha512, Aes256Gcm;
+    DH_KEM_X448_HKDF_SHA512_CHACHA20_POLY1305: DhKemX448, HkdfSha512, ChaCha20Poly1305;
+}
 
 #[derive(Debug)]
 struct Sealer(SenderContext);
 
+/// `N_t` of every sealing AEAD (RFC 9180 section 7.3).
+const TAG_LEN: usize = 16;
+
 impl HpkeSealer for Sealer {
+    /// Room for the tag up front: growing the buffer would leave a copy of
+    /// the plaintext, ECH's inner `ClientHello`, in freed memory.
     fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut sealed = plaintext.to_vec();
+        let mut sealed =
+            Zeroizing::new(Vec::with_capacity(plaintext.len().saturating_add(TAG_LEN)));
+        sealed.extend_from_slice(plaintext);
         self.0
-            .seal_in_place_append_tag(aad, &mut sealed)
+            .seal_in_place_append_tag(aad, &mut *sealed)
             .map_err(|_| Error::EncryptError)?;
-        Ok(sealed)
+        Ok(std::mem::take(&mut *sealed))
     }
 }
 

@@ -73,18 +73,6 @@ cargo audit -q -f fuzz/Cargo.lock
 # The workspace's rust-version.
 msrv="$(rg -o '^rust-version = "\K[^"]+' -P Cargo.toml)"
 CARGO_TARGET_DIR="$target/msrv" cargo "+$msrv" check -q --workspace --lib
-# The wipes, for every input (src/platform/zeroize.rs); dispatch and the SIMD
-# moves are cpu-dispatch's, proven there. Every harness in src must verify.
-kani_harnesses="$(rg --count-matches '#\[kani::proof\]' src | awk -F: '{n += $2} END {print n + 0}')"
-kani="$(cargo kani -p glomar --lib -j "$(parallel_jobs 1500)" --output-format terse 2>&1)" || {
-    printf '%s\n' "$kani" | tail -40 >&2
-    exit 1
-}
-verified="$(rg -o 'Complete - \K\d+(?= successfully verified harnesses)' -P <<<"$kani")"
-if ((${verified:-0} != kani_harnesses)); then
-    echo "check: Kani verified ${verified:-0} harnesses; src has $kani_harnesses" >&2
-    exit 1
-fi
 
 # Every lib test on the software tiers (src/platform/cpu.rs).
 CARGO_TARGET_DIR="$target/soft" RUSTFLAGS="--cfg glomar_static_dispatch" \

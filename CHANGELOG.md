@@ -8,6 +8,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Added
+
+- `zeroize`: `Zeroize`, `Zeroable` and `Zeroizing`, a replacement for the
+  `zeroize` crate's types. A slice is wiped by one `memset` and an `asm!`
+  barrier. `Zeroizing` has no variable-time `PartialEq` and its `Debug`
+  prints nothing. An `Option` is zeroed whole and left `None`. `Vec` and
+  `String` are zeroed across their whole capacity.
+- `zeroize::scrub_stack`: runs a closure, then wipes the stack below it to a
+  depth you choose and the registers it may have left secrets in, as each
+  glomar call does for its own frames.
+- `tests/zeroize.rs`: checks through a global allocator that every block a
+  wiped value frees is zero.
+
+### Fixed
+
+- Targets without stable inline asm (WebAssembly, PowerPC, MIPS, SPARC) wiped
+  with a `memset` behind `black_box`, weaker than the `zeroize` crate's
+  volatile writes, which SECURITY.md wrongly called equal. They now wipe with
+  volatile writes.
+- `with_scrubbed_stack`'s docs gave its depth as 256 KiB. It is 384 KiB.
+- `glomar-rustls`: the integrity-only TLS 1.3 suites MAC'd records under an
+  all-zero key if HKDF expansion failed. They now fail every record. The
+  TLS 1.3 record key likewise fails closed on a key/IV split it can't hold,
+  instead of panicking or using a zero IV. Not reachable with today's
+  suites.
+- `glomar-rustls`: the CBC and HPKE sealers left a copy of the plaintext
+  (for ECH, the inner ClientHello) in freed heap memory. Both now wipe it,
+  and the CBC sealer wipes its output if sealing fails.
+
+### Removed
+
+- The Kani proofs of the wipes, which restated `slice::fill` and
+  `write_volatile`. `tests/zeroize.rs` checks the wipes instead. They were
+  the last proofs in `src`, so `check.sh` no longer runs Kani and the
+  `cfg(kani)` fallbacks are gone.
+
+### Changed
+
+- `glomar-rustls`: rustls 0.23.46 → 0.23.48, which includes the 0.23.47
+  fix for a TLS 1.3 server accepting a message after `EndOfEarlyData` at
+  the wrong encryption level (GHSA-2mjx-qc3c-rqvc). rustls now refuses a
+  QUIC config without `TLS13_AES_128_GCM_SHA256`, which RFC 9001 requires
+  for Initial packets; glomar's provider has it.
+- `glomar-rustls`: the TLS 1.2 suites, TLS 1.3 AEADs, HPKE suites and
+  signature verifiers are now declared as tables, about 470 lines shorter.
+  No API change.
+
 ## [0.4.4] - 2026-12-01
 
 ### Added

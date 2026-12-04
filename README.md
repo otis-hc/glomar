@@ -71,7 +71,7 @@ constant time. Its runtime dependencies are `getrandom` (plus
 on x86 and `AArch64`, [`cpu-dispatch`](https://crates.io/crates/cpu-dispatch)
 for feature detection, so it cross-compiles to any target Rust supports. `unsafe` is denied across the
 crate and allowed one item at a time, each with a stated reason and an
-automated check: a [Kani](https://github.com/model-checking/kani) proof, an
+automated check: a test, an
 audit of the inline `asm!`, or s2n-bignum's theorems.
 
 Field and scalar arithmetic for every curve is
@@ -126,6 +126,7 @@ it before depending on this crate.
 | [`dhe`](https://docs.rs/glomar/latest/glomar/dhe/) | Finite-field Diffie-Hellman over RFC 7919's FFDHE and RFC 3526's MODP groups |
 | [`sm2`](https://docs.rs/glomar/latest/glomar/sm2/) | SM2 public-key encryption (GB/T 32918.4) |
 | [`elgamal`](https://docs.rs/glomar/latest/glomar/elgamal/) | OpenPGP's ElGamal encryption (legacy) |
+| [`zeroize`](https://docs.rs/glomar/latest/glomar/zeroize/) | `Zeroize` and `Zeroizing`, a replacement for the `zeroize` crate's, and `scrub_stack`, which wipes the stack and registers your own code used |
 | [`hazmat`](https://docs.rs/glomar/latest/glomar/hazmat/) | Raw primitives that are easy to misuse on their own: ChaCha20 and XChaCha20, Poly1305, SipHash-2-4, Threefish-256/512/1024, Elligator 2 |
 
 Each module's docs give the exact variants and standards. Legacy algorithms are
@@ -162,7 +163,7 @@ guarantees vary:
 | x86-64, AArch64 | Checked on the machine code | `asm!` barrier; stack and registers wiped in `asm!` |
 | 32-bit x86 | Same code and barriers, machine code unchecked | `asm!` barrier; stack and registers wiped in `asm!` |
 | Arm, RISC-V, LoongArch, s390x, Arm64EC | `asm!` barriers, software paths only | `asm!` barrier; stack wiped through a zeroed local |
-| Everything else (WebAssembly, PowerPC, MIPS, SPARC, …) | **Best effort**, volatile reads in place of barriers | **Best effort**, as the `zeroize` crate: `memset` behind `black_box` and a volatile read |
+| Everything else (WebAssembly, PowerPC, MIPS, SPARC, …) | **Best effort**, volatile reads in place of barriers | As the `zeroize` crate: volatile writes; stack wiped through a zeroed local |
 
 > [!WARNING]
 > Don't count on constant time under WebAssembly for secrets an attacker on the

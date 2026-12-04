@@ -20,7 +20,7 @@ use rustls::crypto::cipher::{
 };
 use rustls::crypto::tls12::{Prf, PrfUsingHmac};
 use rustls::{ConnectionTrafficSecrets, Error};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::hash;
 
@@ -199,16 +199,20 @@ impl MessageEncrypter for Sealer {
         seq: u64,
     ) -> Result<OutboundOpaqueMessage, Error> {
         let key = self.0.as_ref().ok_or(Error::EncryptError)?;
-        let plaintext = msg.payload.to_vec();
-        let mut payload = PrefixedPayload::with_capacity(key.sealed_len(plaintext.len()));
-        payload.extend_from_slice(&vec![0; key.sealed_len(plaintext.len())]);
-        key.seal(
+        let plaintext = Zeroizing::new(msg.payload.to_vec());
+        let sealed_len = key.sealed_len(plaintext.len());
+        let mut payload = PrefixedPayload::with_capacity(sealed_len);
+        payload.extend_from_slice(&vec![0; sealed_len]);
+        let sealed = key.seal(
             &SystemRandom::new(),
             header(seq, msg.typ, msg.version),
             &plaintext,
             payload.as_mut(),
-        )
-        .map_err(|_| Error::EncryptError)?;
+        );
+        if sealed.is_err() {
+            payload.as_mut().zeroize();
+            return Err(Error::EncryptError);
+        }
         Ok(OutboundOpaqueMessage::new(msg.typ, msg.version, payload))
     }
 

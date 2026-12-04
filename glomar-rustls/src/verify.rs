@@ -258,227 +258,84 @@ impl SignatureVerificationAlgorithm for Algorithm {
     }
 }
 
-macro_rules! algorithm {
-    ($name:ident, $public_key:expr, $signature:expr, $verify:ident) => {
+macro_rules! algorithms {
+    ($($name:ident: $public_key:path, $signature:path, $verify:ident;)+) => {$(
         static $name: &dyn SignatureVerificationAlgorithm = &Algorithm {
             public_key_alg_id: $public_key,
             signature_alg_id: $signature,
             verification_alg: &signature::$verify,
         };
-    };
+    )+};
 }
 
-algorithm!(
-    ECDSA_P256_SHA256,
-    alg_id::ECDSA_P256,
-    alg_id::ECDSA_SHA256,
-    ECDSA_P256_SHA256_ASN1
-);
-algorithm!(
-    ECDSA_P256_SHA384,
-    alg_id::ECDSA_P256,
-    alg_id::ECDSA_SHA384,
-    ECDSA_P256_SHA384_ASN1
-);
-algorithm!(
-    ECDSA_P384_SHA256,
-    alg_id::ECDSA_P384,
-    alg_id::ECDSA_SHA256,
-    ECDSA_P384_SHA256_ASN1
-);
-algorithm!(
-    ECDSA_P384_SHA384,
-    alg_id::ECDSA_P384,
-    alg_id::ECDSA_SHA384,
-    ECDSA_P384_SHA384_ASN1
-);
-algorithm!(
-    ECDSA_P256_SHA512,
-    alg_id::ECDSA_P256,
-    alg_id::ECDSA_SHA512,
-    ECDSA_P256_SHA512_ASN1
-);
-algorithm!(
-    ECDSA_P384_SHA512,
-    alg_id::ECDSA_P384,
-    alg_id::ECDSA_SHA512,
-    ECDSA_P384_SHA512_ASN1
-);
-algorithm!(
-    ECDSA_P521_SHA256,
-    alg_id::ECDSA_P521,
-    alg_id::ECDSA_SHA256,
-    ECDSA_P521_SHA256_ASN1
-);
-algorithm!(
-    ECDSA_P521_SHA384,
-    alg_id::ECDSA_P521,
-    alg_id::ECDSA_SHA384,
-    ECDSA_P521_SHA384_ASN1
-);
-algorithm!(
-    ECDSA_P521_SHA512,
-    alg_id::ECDSA_P521,
-    alg_id::ECDSA_SHA512,
-    ECDSA_P521_SHA512_ASN1
-);
-algorithm!(
-    ECDSA_BRAINPOOLP256R1_SHA256,
-    alg_id::ECDSA_BRAINPOOLP256R1,
-    alg_id::ECDSA_SHA256,
-    ECDSA_BRAINPOOLP256R1_SHA256_ASN1
-);
-algorithm!(
-    ECDSA_BRAINPOOLP384R1_SHA384,
-    alg_id::ECDSA_BRAINPOOLP384R1,
-    alg_id::ECDSA_SHA384,
-    ECDSA_BRAINPOOLP384R1_SHA384_ASN1
-);
-algorithm!(
-    ECDSA_BRAINPOOLP512R1_SHA512,
-    alg_id::ECDSA_BRAINPOOLP512R1,
-    alg_id::ECDSA_SHA512,
-    ECDSA_BRAINPOOLP512R1_SHA512_ASN1
-);
-// Certificates: GM/T 0015's SM2 with the default identifier.
-algorithm!(SM2_SM3, alg_id::SM2, SM2_WITH_SM3, SM2_SM3_ASN1);
-algorithm!(ED25519, alg_id::ED25519, alg_id::ED25519, ED25519);
-algorithm!(ED448, alg_id::ED448, alg_id::ED448, ED448);
-algorithm!(
-    RSA_PSS_SHA256,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PSS_SHA256,
-    RSA_PSS_2048_8192_SHA256
-);
-algorithm!(
-    RSA_PSS_SHA384,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PSS_SHA384,
-    RSA_PSS_2048_8192_SHA384
-);
-algorithm!(
-    RSA_PSS_SHA512,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PSS_SHA512,
-    RSA_PSS_2048_8192_SHA512
-);
-// RFC 8446's rsa_pss_pss_*: the key is id-RSASSA-PSS. Only keys without
-// parameters match, as the signature's hash may then be any (RFC 4055 section 3.1).
-algorithm!(
-    RSA_PSS_PSS_SHA256,
-    RSASSA_PSS,
-    alg_id::RSA_PSS_SHA256,
-    RSA_PSS_2048_8192_SHA256
-);
-algorithm!(
-    RSA_PSS_PSS_SHA384,
-    RSASSA_PSS,
-    alg_id::RSA_PSS_SHA384,
-    RSA_PSS_2048_8192_SHA384
-);
-algorithm!(
-    RSA_PSS_PSS_SHA512,
-    RSASSA_PSS,
-    alg_id::RSA_PSS_SHA512,
-    RSA_PSS_2048_8192_SHA512
-);
-algorithm!(
-    RSA_PKCS1_SHA256,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PKCS1_SHA256,
-    RSA_PKCS1_2048_8192_SHA256
-);
-algorithm!(
-    RSA_PKCS1_SHA384,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PKCS1_SHA384,
-    RSA_PKCS1_2048_8192_SHA384
-);
-algorithm!(
-    RSA_PKCS1_SHA512,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PKCS1_SHA512,
-    RSA_PKCS1_2048_8192_SHA512
-);
-
-algorithm!(
-    RSA_PKCS1_SHA256_LEGACY,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PKCS1_SHA256,
-    RSA_PKCS1_2048_8192_SHA256
-);
-algorithm!(
-    RSA_PKCS1_SHA384_LEGACY,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PKCS1_SHA384,
-    RSA_PKCS1_2048_8192_SHA384
-);
-algorithm!(
-    RSA_PKCS1_SHA512_LEGACY,
-    alg_id::RSA_ENCRYPTION,
-    alg_id::RSA_PKCS1_SHA512,
-    RSA_PKCS1_2048_8192_SHA512
-);
-
-// RFC 4055 section 5: the NULL parameters MUST be present, but implementations
-// MUST also accept them absent.
-algorithm!(
-    RSA_PKCS1_SHA256_ABSENT_PARAMS,
-    alg_id::RSA_ENCRYPTION,
-    ABSENT_PARAMS_SHA256,
-    RSA_PKCS1_2048_8192_SHA256
-);
-algorithm!(
-    RSA_PKCS1_SHA384_ABSENT_PARAMS,
-    alg_id::RSA_ENCRYPTION,
-    ABSENT_PARAMS_SHA384,
-    RSA_PKCS1_2048_8192_SHA384
-);
-algorithm!(
-    RSA_PKCS1_SHA512_ABSENT_PARAMS,
-    alg_id::RSA_ENCRYPTION,
-    ABSENT_PARAMS_SHA512,
-    RSA_PKCS1_2048_8192_SHA512
-);
+algorithms! {
+    ECDSA_P256_SHA256: alg_id::ECDSA_P256, alg_id::ECDSA_SHA256, ECDSA_P256_SHA256_ASN1;
+    ECDSA_P256_SHA384: alg_id::ECDSA_P256, alg_id::ECDSA_SHA384, ECDSA_P256_SHA384_ASN1;
+    ECDSA_P384_SHA256: alg_id::ECDSA_P384, alg_id::ECDSA_SHA256, ECDSA_P384_SHA256_ASN1;
+    ECDSA_P384_SHA384: alg_id::ECDSA_P384, alg_id::ECDSA_SHA384, ECDSA_P384_SHA384_ASN1;
+    ECDSA_P256_SHA512: alg_id::ECDSA_P256, alg_id::ECDSA_SHA512, ECDSA_P256_SHA512_ASN1;
+    ECDSA_P384_SHA512: alg_id::ECDSA_P384, alg_id::ECDSA_SHA512, ECDSA_P384_SHA512_ASN1;
+    ECDSA_P521_SHA256: alg_id::ECDSA_P521, alg_id::ECDSA_SHA256, ECDSA_P521_SHA256_ASN1;
+    ECDSA_P521_SHA384: alg_id::ECDSA_P521, alg_id::ECDSA_SHA384, ECDSA_P521_SHA384_ASN1;
+    ECDSA_P521_SHA512: alg_id::ECDSA_P521, alg_id::ECDSA_SHA512, ECDSA_P521_SHA512_ASN1;
+    ECDSA_BRAINPOOLP256R1_SHA256:
+        alg_id::ECDSA_BRAINPOOLP256R1, alg_id::ECDSA_SHA256, ECDSA_BRAINPOOLP256R1_SHA256_ASN1;
+    ECDSA_BRAINPOOLP384R1_SHA384:
+        alg_id::ECDSA_BRAINPOOLP384R1, alg_id::ECDSA_SHA384, ECDSA_BRAINPOOLP384R1_SHA384_ASN1;
+    ECDSA_BRAINPOOLP512R1_SHA512:
+        alg_id::ECDSA_BRAINPOOLP512R1, alg_id::ECDSA_SHA512, ECDSA_BRAINPOOLP512R1_SHA512_ASN1;
+    // Certificates: GM/T 0015's SM2 with the default identifier.
+    SM2_SM3: alg_id::SM2, SM2_WITH_SM3, SM2_SM3_ASN1;
+    ED25519: alg_id::ED25519, alg_id::ED25519, ED25519;
+    ED448: alg_id::ED448, alg_id::ED448, ED448;
+    RSA_PSS_SHA256: alg_id::RSA_ENCRYPTION, alg_id::RSA_PSS_SHA256, RSA_PSS_2048_8192_SHA256;
+    RSA_PSS_SHA384: alg_id::RSA_ENCRYPTION, alg_id::RSA_PSS_SHA384, RSA_PSS_2048_8192_SHA384;
+    RSA_PSS_SHA512: alg_id::RSA_ENCRYPTION, alg_id::RSA_PSS_SHA512, RSA_PSS_2048_8192_SHA512;
+    // RFC 8446's rsa_pss_pss_*: the key is id-RSASSA-PSS. Only keys without
+    // parameters match, as the signature's hash may then be any (RFC 4055 section 3.1).
+    RSA_PSS_PSS_SHA256: RSASSA_PSS, alg_id::RSA_PSS_SHA256, RSA_PSS_2048_8192_SHA256;
+    RSA_PSS_PSS_SHA384: RSASSA_PSS, alg_id::RSA_PSS_SHA384, RSA_PSS_2048_8192_SHA384;
+    RSA_PSS_PSS_SHA512: RSASSA_PSS, alg_id::RSA_PSS_SHA512, RSA_PSS_2048_8192_SHA512;
+    RSA_PKCS1_SHA256: alg_id::RSA_ENCRYPTION, alg_id::RSA_PKCS1_SHA256, RSA_PKCS1_2048_8192_SHA256;
+    RSA_PKCS1_SHA384: alg_id::RSA_ENCRYPTION, alg_id::RSA_PKCS1_SHA384, RSA_PKCS1_2048_8192_SHA384;
+    RSA_PKCS1_SHA512: alg_id::RSA_ENCRYPTION, alg_id::RSA_PKCS1_SHA512, RSA_PKCS1_2048_8192_SHA512;
+    RSA_PKCS1_SHA256_LEGACY:
+        alg_id::RSA_ENCRYPTION, alg_id::RSA_PKCS1_SHA256, RSA_PKCS1_2048_8192_SHA256;
+    RSA_PKCS1_SHA384_LEGACY:
+        alg_id::RSA_ENCRYPTION, alg_id::RSA_PKCS1_SHA384, RSA_PKCS1_2048_8192_SHA384;
+    RSA_PKCS1_SHA512_LEGACY:
+        alg_id::RSA_ENCRYPTION, alg_id::RSA_PKCS1_SHA512, RSA_PKCS1_2048_8192_SHA512;
+    // RFC 4055 section 5: the NULL parameters MUST be present, but implementations
+    // MUST also accept them absent.
+    RSA_PKCS1_SHA256_ABSENT_PARAMS:
+        alg_id::RSA_ENCRYPTION, ABSENT_PARAMS_SHA256, RSA_PKCS1_2048_8192_SHA256;
+    RSA_PKCS1_SHA384_ABSENT_PARAMS:
+        alg_id::RSA_ENCRYPTION, ABSENT_PARAMS_SHA384, RSA_PKCS1_2048_8192_SHA384;
+    RSA_PKCS1_SHA512_ABSENT_PARAMS:
+        alg_id::RSA_ENCRYPTION, ABSENT_PARAMS_SHA512, RSA_PKCS1_2048_8192_SHA512;
+    // TLS 1.2's SHA-1 schemes (RFC 9155 forbids them), for handshakes only.
+    RSA_PKCS1_SHA1:
+        alg_id::RSA_ENCRYPTION, SHA1_WITH_RSA, RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY;
+    ECDSA_P256_SHA1: alg_id::ECDSA_P256, ECDSA_WITH_SHA1, ECDSA_P256_SHA1_ASN1;
+    ECDSA_P384_SHA1: alg_id::ECDSA_P384, ECDSA_WITH_SHA1, ECDSA_P384_SHA1_ASN1;
+    ECDSA_P521_SHA1: alg_id::ECDSA_P521, ECDSA_WITH_SHA1, ECDSA_P521_SHA1_ASN1;
+}
 
 // The OIDs sha{256,384,512}WithRSAEncryption, 1.2.840.113549.1.1.{11,12,13}.
 const ABSENT_PARAMS_SHA256: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b");
+
 const ABSENT_PARAMS_SHA384: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0c");
+
 const ABSENT_PARAMS_SHA512: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d");
-
-// TLS 1.2's SHA-1 schemes (RFC 9155 forbids them), for handshakes only.
-algorithm!(
-    RSA_PKCS1_SHA1,
-    alg_id::RSA_ENCRYPTION,
-    SHA1_WITH_RSA,
-    RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY
-);
-algorithm!(
-    ECDSA_P256_SHA1,
-    alg_id::ECDSA_P256,
-    ECDSA_WITH_SHA1,
-    ECDSA_P256_SHA1_ASN1
-);
-algorithm!(
-    ECDSA_P384_SHA1,
-    alg_id::ECDSA_P384,
-    ECDSA_WITH_SHA1,
-    ECDSA_P384_SHA1_ASN1
-);
-algorithm!(
-    ECDSA_P521_SHA1,
-    alg_id::ECDSA_P521,
-    ECDSA_WITH_SHA1,
-    ECDSA_P521_SHA1_ASN1
-);
 
 // sha1WithRSAEncryption, 1.2.840.113549.1.1.5, with NULL parameters; and
 // ecdsa-with-SHA1, 1.2.840.10045.4.1.
 const SHA1_WITH_RSA: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x05\x05\x00");
+
 const ECDSA_WITH_SHA1: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x07\x2a\x86\x48\xce\x3d\x04\x01");
 
@@ -493,7 +350,7 @@ const RSASSA_PSS: AlgorithmIdentifier =
 // The key and signature share an algorithm identifier (RFC 9881, RFC 9909).
 macro_rules! pq {
     ($($name:ident),+) => {$(
-        algorithm!($name, alg_id::$name, alg_id::$name, $name);
+        algorithms! { $name: alg_id::$name, alg_id::$name, $name; }
     )+};
 }
 

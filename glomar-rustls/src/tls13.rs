@@ -38,11 +38,10 @@ pub static TLS13_AES_256_GCM_SHA384: SupportedCipherSuite =
             confidentiality_limit: 1 << 24,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SHA384),
-        aead_alg: &Aead {
-            alg: &aead::AES_256_GCM,
-            secrets: Some(|key, iv| ConnectionTrafficSecrets::Aes256Gcm { key, iv }),
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(
+            &aead::AES_256_GCM,
+            Some(|key, iv| ConnectionTrafficSecrets::Aes256Gcm { key, iv }),
+        ),
         quic: Some(&quic::KeyBuilder {
             packet_alg: &aead::AES_256_GCM,
             header_alg: &aead::quic::AES_256,
@@ -60,11 +59,10 @@ pub static TLS13_AES_128_GCM_SHA256: SupportedCipherSuite =
             confidentiality_limit: 1 << 24,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SHA256),
-        aead_alg: &Aead {
-            alg: &aead::AES_128_GCM,
-            secrets: Some(|key, iv| ConnectionTrafficSecrets::Aes128Gcm { key, iv }),
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(
+            &aead::AES_128_GCM,
+            Some(|key, iv| ConnectionTrafficSecrets::Aes128Gcm { key, iv }),
+        ),
         quic: Some(&quic::KeyBuilder {
             packet_alg: &aead::AES_128_GCM,
             header_alg: &aead::quic::AES_128,
@@ -83,11 +81,10 @@ pub static TLS13_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
             confidentiality_limit: u64::MAX,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SHA256),
-        aead_alg: &Aead {
-            alg: &aead::CHACHA20_POLY1305,
-            secrets: Some(|key, iv| ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv }),
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(
+            &aead::CHACHA20_POLY1305,
+            Some(|key, iv| ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv }),
+        ),
         quic: Some(&quic::KeyBuilder {
             packet_alg: &aead::CHACHA20_POLY1305,
             header_alg: &aead::quic::CHACHA20,
@@ -108,11 +105,7 @@ pub static TLS13_AES_128_CCM_SHA256: SupportedCipherSuite =
             confidentiality_limit: 1 << 23,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SHA256),
-        aead_alg: &Aead {
-            alg: &aead::AES_128_CCM,
-            secrets: None,
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(&aead::AES_128_CCM, None),
         quic: Some(&quic::KeyBuilder {
             packet_alg: &aead::AES_128_CCM,
             header_alg: &aead::quic::AES_128,
@@ -133,11 +126,7 @@ pub static TLS13_AES_128_CCM_8_SHA256: SupportedCipherSuite =
             confidentiality_limit: 1 << 23,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SHA256),
-        aead_alg: &Aead {
-            alg: &aead::AES_128_CCM_8,
-            secrets: None,
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(&aead::AES_128_CCM_8, None),
         // RFC 9001 section 5.3: QUIC must not negotiate it.
         quic: None,
     });
@@ -197,11 +186,10 @@ pub static TLS13_AES_128_GCM_ASCONHASH256: SupportedCipherSuite =
             confidentiality_limit: 1 << 24,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_ASCON_HASH256),
-        aead_alg: &Aead {
-            alg: &aead::AES_128_GCM,
-            secrets: Some(|key, iv| ConnectionTrafficSecrets::Aes128Gcm { key, iv }),
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(
+            &aead::AES_128_GCM,
+            Some(|key, iv| ConnectionTrafficSecrets::Aes128Gcm { key, iv }),
+        ),
         quic: None,
     });
 
@@ -215,11 +203,7 @@ pub static TLS13_AES_128_CCM_ASCONHASH256: SupportedCipherSuite =
             confidentiality_limit: 1 << 23,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_ASCON_HASH256),
-        aead_alg: &Aead {
-            alg: &aead::AES_128_CCM,
-            secrets: None,
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(&aead::AES_128_CCM, None),
         quic: None,
     });
 
@@ -235,11 +219,7 @@ pub static TLS13_SM4_GCM_SM3: SupportedCipherSuite =
             confidentiality_limit: 1 << 24,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SM3),
-        aead_alg: &Aead {
-            alg: &aead::SM4_GCM,
-            secrets: None,
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(&aead::SM4_GCM, None),
         quic: None,
     });
 
@@ -252,11 +232,7 @@ pub static TLS13_SM4_CCM_SM3: SupportedCipherSuite =
             confidentiality_limit: 1 << 23,
         },
         hkdf_provider: &HkdfUsingHmac(&hash::HMAC_SM3),
-        aead_alg: &Aead {
-            alg: &aead::SM4_CCM,
-            secrets: None,
-            iv_in_key: false,
-        },
+        aead_alg: &Aead::new(&aead::SM4_CCM, None),
         quic: None,
     });
 
@@ -293,6 +269,17 @@ struct Aead {
 }
 
 impl Aead {
+    const fn new(
+        alg: &'static aead::Algorithm,
+        secrets: Option<fn(AeadKey, Iv) -> ConnectionTrafficSecrets>,
+    ) -> Self {
+        Self {
+            alg,
+            secrets,
+            iv_in_key: false,
+        }
+    }
+
     const fn wide_iv(alg: &'static aead::Algorithm) -> Self {
         Self {
             alg,
@@ -302,23 +289,26 @@ impl Aead {
     }
 
     fn record_key(&self, key: &AeadKey, iv: &Iv) -> RecordKey {
-        let (key, iv) = if self.iv_in_key {
-            key.as_ref().split_at(self.alg.key_len())
+        let parts = if self.iv_in_key {
+            key.as_ref().split_at_checked(self.alg.key_len())
         } else {
-            (key.as_ref(), iv.as_ref())
+            Some((key.as_ref(), iv.as_ref()))
         };
         let mut record_iv = [0; MAX_IV_LEN];
-        if let Some(r) = record_iv.get_mut(..iv.len()) {
-            r.copy_from_slice(iv);
-        }
-        RecordKey {
-            // rustls hands over exactly `key_len()` bytes, so only a broken
-            // caller gets `None`, and then every record fails.
-            key: aead::UnboundKey::new(self.alg, key)
+        let mut iv_len = 0;
+        // rustls hands over exactly `key_len()` bytes, so only a broken
+        // caller gets `None`, and then every record fails.
+        let key = parts.and_then(|(key, iv)| {
+            record_iv.get_mut(..iv.len())?.copy_from_slice(iv);
+            iv_len = iv.len();
+            aead::UnboundKey::new(self.alg, key)
                 .ok()
-                .map(aead::LessSafeKey::new),
+                .map(aead::LessSafeKey::new)
+        });
+        RecordKey {
+            key,
             iv: record_iv,
-            iv_len: iv.len().min(MAX_IV_LEN),
+            iv_len,
             tag_len: self.alg.tag_len(),
         }
     }

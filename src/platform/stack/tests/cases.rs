@@ -990,3 +990,19 @@ pub(super) fn scrubbed_load_case(scan: &mut Scan) {
         },
     );
 }
+
+/// [`crate::zeroize::scrub_stack`] around the caller's own code: neither the
+/// copy in its frame nor the one a vector copy leaves in registers survives.
+pub(super) fn scrub_stack_case(scan: &mut Scan) {
+    let key = random_bytes(64);
+    scan.check("zeroize::scrub_stack", &[("key", &key[..])], || {
+        crate::zeroize::scrub_stack::<{ 4 << 10 }, _>(|| holds_a_copy(&key));
+    });
+}
+
+#[inline(never)]
+fn holds_a_copy(key: &[u8]) {
+    let mut frame = [0u8; 1024];
+    frame[512..512 + key.len()].copy_from_slice(key);
+    black_box(&mut frame);
+}

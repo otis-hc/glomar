@@ -58,11 +58,12 @@
 //! | Get random bytes | [`rand`] |
 //! | See which CPU paths are in use | [`cpu`] |
 //! | Raw primitives: `ChaCha20`, Poly1305, Threefish, ... | [`hazmat`] |
+//! | Wipe secrets from memory, the stack and registers | [`zeroize`] |
 //!
 //! Most of this follows both crates. Some modules have only one model:
 //! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
 //! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`dhe`], [`elgamal`],
-//! [`gmac`], [`hazmat`], [`hpke`], [`kmac`] or [`sm2`]. Inside the shared modules, the additions
+//! [`gmac`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`] or [`zeroize`]. Inside the shared modules, the additions
 //! are AES-EAX, AEGIS, Ascon (SP 800-232), XChaCha20-Poly1305, BLAKE2,
 //! cSHAKE, `TurboSHAKE`, parallel SHAKE, SHA-1 with collision detection,
 //! X448, ECDH on secp256k1, ECDSA and ECDH on the Brainpool curves, the
@@ -250,6 +251,7 @@ pub mod sm2;
 pub mod tls_cbc;
 pub mod tls_prf;
 pub mod umac;
+pub mod zeroize;
 
 // Internal paths predate `hazmat`.
 use hazmat::{chacha, poly1305};
@@ -301,8 +303,9 @@ pub const fn init() {}
 /// Every call here wipes its own stack, but a key returned by value still gets
 /// moved in the caller's frame: `new(..)?` copies it out of its `Result`, and
 /// [`Box::new`] off the stack, and nothing wipes those copies. Build the key
-/// and store it inside `load`, whose frames this wipes. It needs 256 KiB of
-/// stack, and clears every copy only in optimised builds.
+/// and store it inside `load`, whose frames this wipes. It needs 384 KiB of
+/// stack, and clears every copy only in optimised builds. For a depth of your
+/// own, see [`zeroize::scrub_stack`].
 ///
 /// [`Box::new`]: https://doc.rust-lang.org/std/boxed/struct.Box.html#method.new
 ///

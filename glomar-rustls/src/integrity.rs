@@ -104,24 +104,23 @@ impl Tls13AeadAlgorithm for Sha256 {
 }
 
 struct RecordKey {
-    key: hmac::Key,
+    /// `None` if HKDF failed, and then every record fails: a zero key would
+    /// let anyone forge records.
+    key: Option<hmac::Key>,
     iv: Zeroizing<[u8; HASH_LEN]>,
 }
 
 impl RecordKey {
     fn new(secret: &AeadKey) -> Self {
         let prk = hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, secret.as_ref());
-        // One block of output each, so infallible.
         let expand = |info: &[&[u8]], out: &mut [u8]| {
-            let filled = prk.expand(info, Len).and_then(|okm| okm.fill(out));
-            debug_assert!(filled.is_ok());
+            prk.expand(info, Len).and_then(|okm| okm.fill(out)).is_ok()
         };
         let mut key = Zeroizing::new([0; HASH_LEN]);
         let mut iv = Zeroizing::new([0; HASH_LEN]);
-        expand(&KEY_INFO, key.as_mut());
-        expand(&IV_INFO, iv.as_mut());
+        let derived = expand(&KEY_INFO, key.as_mut()) && expand(&IV_INFO, iv.as_mut());
         Self {
-            key: hmac::Key::new(hmac::HMAC_SHA256, key.as_ref()),
+            key: derived.then(|| hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())),
             iv,
         }
     }
@@ -136,12 +135,12 @@ impl RecordKey {
         nonce
     }
 
-    fn tag(&self, seq: u64, record_len: usize, inner: &[u8]) -> hmac::Tag {
-        let mut ctx = hmac::Context::with_key(&self.key);
+    fn tag(&self, seq: u64, record_len: usize, inner: &[u8]) -> Option<hmac::Tag> {
+        let mut ctx = hmac::Context::with_key(self.key.as_ref()?);
         ctx.update(&self.nonce(seq));
         ctx.update(&make_tls13_aad(record_len));
         ctx.update(inner);
-        ctx.sign()
+        Some(ctx.sign())
     }
 }
 
@@ -163,7 +162,9 @@ impl MessageEncrypter for RecordKey {
         let mut payload = PrefixedPayload::with_capacity(total_len);
         payload.extend_from_chunks(&msg.payload);
         payload.extend_from_slice(&msg.typ.to_array());
-        let tag = self.tag(seq, total_len, payload.as_ref());
+        let tag = self
+            .tag(seq, total_len, payload.as_ref())
+            .ok_or(Error::EncryptError)?;
         payload.extend_from_slice(tag.as_ref());
         // TLS 1.3 records carry the legacy 0x0303 version (RFC 8446 section 5.1).
         Ok(OutboundOpaqueMessage::new(
@@ -190,7 +191,9 @@ impl MessageDecrypter for RecordKey {
             .checked_sub(HASH_LEN)
             .ok_or(Error::DecryptError)?;
         let (inner, received) = payload.split_at(inner_len);
-        let expected = self.tag(seq, record_len, inner);
+        let expected = self
+            .tag(seq, record_len, inner)
+            .ok_or(Error::DecryptError)?;
         if glomar::constant_time::verify_slices_are_equal(expected.as_ref(), received).is_err() {
             return Err(Error::DecryptError);
         }
@@ -236,7 +239,8 @@ mod tests {
             &hmac::Key::new(hmac::HMAC_SHA256, write_key.as_ref()),
             &[&nonce[..], &aad, &inner].concat(),
         );
-        assert_eq!(record.tag(seq, 52, &inner).as_ref(), tag.as_ref());
+        let ours = record.tag(seq, 52, &inner).ok_or("no record key")?;
+        assert_eq!(ours.as_ref(), tag.as_ref());
         Ok(())
     }
 }

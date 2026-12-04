@@ -305,9 +305,19 @@ fn quic_interoperates_with_aws_lc_rs() -> Result {
         .iter()
         .copied()
         .filter(|suite| suite.tls13().is_some_and(|suite| suite.quic.is_some()));
+    // rustls needs AES-128-GCM for Initial packets (RFC 9001 §5.2);
+    // `suite` stays first so it's negotiated.
+    let with_initial = |all: &[SupportedCipherSuite], suite: SupportedCipherSuite| {
+        let initial = CipherSuite::TLS13_AES_128_GCM_SHA256;
+        let fallback = all
+            .iter()
+            .copied()
+            .filter(|s| s.suite() == initial && suite.suite() != initial);
+        std::iter::once(suite).chain(fallback).collect()
+    };
     for suite in quic_suites {
         let ours = Arc::new(CryptoProvider {
-            cipher_suites: vec![suite],
+            cipher_suites: with_initial(glomar_rustls::ALL_CIPHER_SUITES, suite),
             ..all()
         });
         // AWS-LC has no CCM; there, both sides are ours.
@@ -318,7 +328,7 @@ fn quic_interoperates_with_aws_lc_rs() -> Result {
                 || Arc::clone(&ours),
                 |&theirs| {
                     Arc::new(CryptoProvider {
-                        cipher_suites: vec![theirs],
+                        cipher_suites: with_initial(aws_lc_rs::ALL_CIPHER_SUITES, theirs),
                         ..aws_lc_rs::default_provider()
                     })
                 },
@@ -375,6 +385,10 @@ fn quic_interoperates_with_aws_lc_rs() -> Result {
             assert_eq!(
                 server.quic_transport_parameters(),
                 Some(&b"client parameters"[..])
+            );
+            assert_eq!(
+                server.negotiated_cipher_suite().map(|s| s.suite()),
+                Some(suite.suite())
             );
 
             quic_key_changes(client_keys, server_keys)?;
@@ -708,10 +722,15 @@ fn quic_transfer(
 ) -> Result<bool> {
     let mut sent = false;
     loop {
+        let space = match keys.len() {
+            0 => quic::Space::Initial,
+            1 => quic::Space::Handshake,
+            _ => quic::Space::ApplicationData,
+        };
         let mut data = Vec::new();
         let change = from.write_hs(&mut data);
         if !data.is_empty() {
-            to.read_hs(&data)?;
+            to.read_hs_in_space(&data, space)?;
             sent = true;
         }
         match change {

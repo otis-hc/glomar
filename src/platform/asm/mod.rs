@@ -4,10 +4,9 @@
 //! machine code around it.
 //!
 //! The optimiser barriers are empty `asm!` blocks where Rust has stable
-//! inline asm. Elsewhere (e.g. WebAssembly, PowerPC, MIPS, SPARC), and
-//! under Kani, which cannot run asm, they fall back to what the `zeroize`
-//! crate uses there: `black_box` and volatile reads, whose machine code
-//! nothing checks (SECURITY.md).
+//! inline asm. Elsewhere (e.g. WebAssembly, PowerPC, MIPS, SPARC) they fall
+//! back to what the `zeroize` crate relies on: volatile reads, and wipes made of volatile writes,
+//! which Rust guarantees are not removed (SECURITY.md).
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -49,19 +48,16 @@ macro_rules! stack_pointer {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use stack_pointer;
 
-#[cfg(all(
-    not(kani),
-    any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "arm64ec",
-        target_arch = "riscv32",
-        target_arch = "riscv64",
-        target_arch = "loongarch64",
-        target_arch = "s390x",
-    )
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "arm",
+    target_arch = "aarch64",
+    target_arch = "arm64ec",
+    target_arch = "riscv32",
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "s390x",
 ))]
 mod barrier {
     /// Returns `value` unchanged, opaque to the optimiser.
@@ -101,11 +97,13 @@ mod barrier {
         u64::from(high) << 32 | u64::from(low)
     }
 
-    /// Keeps every store to `*ptr` before it: the asm may read memory
-    /// through `ptr`, so those stores are not dead (`BoringSSL`'s
-    /// `OPENSSL_cleanse`).
+    /// Sets every element of `slice` to `value`, then keeps the stores: the
+    /// asm may read memory through `slice`'s pointer, so they are not dead
+    /// (`BoringSSL`'s `OPENSSL_cleanse`).
     #[inline]
-    pub(crate) fn retain(ptr: *const u8) {
+    pub(crate) fn fill<T: Copy>(slice: &mut [T], value: T) {
+        slice.fill(value);
+        let ptr = slice.as_ptr();
         #[allow(unsafe_code, reason = "an empty asm block")]
         // SAFETY: reads one register; writes no memory, stack or flags.
         unsafe {
@@ -114,19 +112,16 @@ mod barrier {
     }
 }
 
-#[cfg(not(all(
-    not(kani),
-    any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "arm64ec",
-        target_arch = "riscv32",
-        target_arch = "riscv64",
-        target_arch = "loongarch64",
-        target_arch = "s390x",
-    )
+#[cfg(not(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "arm",
+    target_arch = "aarch64",
+    target_arch = "arm64ec",
+    target_arch = "riscv32",
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "s390x",
 )))]
 mod barrier {
     /// Returns `value` unchanged, through a volatile read.
@@ -139,20 +134,20 @@ mod barrier {
         }
     }
 
-    /// Keeps every store to `*ptr` before it, as `zeroize::optimization_barrier`
-    /// does without asm: `ptr` escapes to `black_box` and to a volatile read
-    /// in a function that is not inlined.
+    /// Sets every element of `slice` to `value`, a volatile write each, as
+    /// the `zeroize` crate wipes.
     #[inline]
-    pub(crate) fn retain(ptr: *const u8) {
-        #[inline(never)]
-        fn read(ptr: *const u8) {
-            #[allow(unsafe_code, reason = "a volatile read is the barrier without asm")]
-            // SAFETY: `ptr` points into a live, initialised buffer of at
-            // least one byte (`super::super::zeroize::zero`'s).
-            let _: u8 = unsafe { core::ptr::read_volatile(ptr) };
+    pub(crate) fn fill<T: Copy>(slice: &mut [T], value: T) {
+        for element in slice {
+            #[allow(unsafe_code, reason = "volatile writes are the barrier without asm")]
+            // SAFETY: `element` is a valid, aligned, exclusive reference, and
+            // `T: Copy` has no destructor to skip.
+            unsafe {
+                core::ptr::write_volatile(element, value);
+            }
         }
-        read(core::hint::black_box(ptr));
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
-pub(crate) use barrier::{retain, value};
+pub(crate) use barrier::{fill, value};

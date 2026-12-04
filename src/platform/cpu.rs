@@ -238,14 +238,14 @@ macro_rules! arch {
         $cb! { $($pre)* (target_arch = "aarch64") $($post)* }
     };
     // x86-64 and little-endian `AArch64` with 64-bit pointers on Unix other
-    // than Apple's (ELF: Mach-O lacks the table relocations), but not under
-    // Kani, which cannot run assembly: s2n-bignum's (System V and AAPCS64,
-    // whose stack below the stack pointer holds nothing live).
+    // than Apple's (ELF: Mach-O lacks the table relocations): s2n-bignum's
+    // (System V and AAPCS64, whose stack below the stack pointer holds
+    // nothing live).
     (x64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
-        $cb! { $($pre)* (all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64", not(kani))) $($post)* }
+        $cb! { $($pre)* (all(target_arch = "x86_64", unix, not(target_vendor = "apple"), target_pointer_width = "64")) $($post)* }
     };
     (a64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
-        $cb! { $($pre)* (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", unix, not(target_vendor = "apple"), not(kani))) $($post)* }
+        $cb! { $($pre)* (all(target_arch = "aarch64", target_endian = "little", target_pointer_width = "64", unix, not(target_vendor = "apple"))) $($post)* }
     };
 }
 
