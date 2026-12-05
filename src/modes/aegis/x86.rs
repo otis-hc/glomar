@@ -24,14 +24,14 @@ mod sse {
     }
 
     cpu::kernel! { AesNi =>
-        pub(in super::super) fn run_ni<const K: usize>(
+        pub(in super::super) fn run_ni<const K: usize, const D: usize>(
             key: &[u8; K],
             nonce: &[u8; K],
             aad: &[u8],
             data: &mut [u8],
             direction: Direction,
         ) -> Block {
-            run(key, nonce, aad, data, direction)
+            run::<K, D>(key, nonce, aad, data, direction)
         }
     }
 }
@@ -46,14 +46,14 @@ mod avx {
     }
 
     cpu::kernel! { AesNiAvx =>
-        pub(in super::super) fn run_avx<const K: usize>(
+        pub(in super::super) fn run_avx<const K: usize, const D: usize>(
             key: &[u8; K],
             nonce: &[u8; K],
             aad: &[u8],
             data: &mut [u8],
             direction: Direction,
         ) -> Block {
-            run(key, nonce, aad, data, direction)
+            run::<K, D>(key, nonce, aad, data, direction)
         }
     }
 }

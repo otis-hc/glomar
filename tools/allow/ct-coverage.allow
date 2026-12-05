@@ -10,32 +10,36 @@
 # GAP:    computes on secrets outside the audit. Each is a known hole.
 
 src/lib.rs 4 4 public: FIPS-mode queries, `init`
-src/error.rs 13 13 public: error types
+src/error.rs 12 12 public: error types
 src/io.rs 3 3 public: DER integer helpers
 src/iv.rs 5 5 public: IV containers
-src/der.rs 19 19 glue: DER reader and writer; private keys pass through as bytes of public length
-src/encoding.rs 70 70 glue: key-byte containers, their `Drop` wipes
+src/der.rs 14 14 glue: DER reader and writer; private keys pass through as bytes of public length
+src/encoding.rs 69 69 glue: key-byte containers, their `Drop` wipes
 src/pkcs8.rs 33 33 glue: PKCS#8 and RFC 5915 parsing and writing; structure and lengths are public
 src/cpu.rs 6 6 public: backend reporting
-src/platform/cpu.rs 57 57 public: tier names and reports; `Never`'s impls (uninhabited, never run)
+src/platform/cpu.rs 61 61 public: tier names and reports; `Never`'s impls (uninhabited, never run)
 src/platform/array.rs 8 8 glue: fixed buffers
 src/platform/buffer.rs 1 1 glue: block buffering
 src/platform/ct.rs 2 2 public: `is_zero_public`
 src/platform/hex.rs 2 2 public: `Debug` as hex
 src/platform/stack.rs 4 4 glue: stack scrubbing around a call
-src/platform/zeroize.rs 4 4 glue: wipes
-src/rand.rs 2 2 public: `Debug`, `fill_public`
+src/platform/zeroize.rs 6 6 glue: wipes, `Zeroizing`
+src/platform/asm/mod.rs 1 1 glue: the wipe barrier
 src/rand/drbg.rs 1 1 public: `Debug`
 src/rand/jitter.rs 1 1 public: raw samples for tools/jitter-dump
 src/audit/mod.rs 2 2 public: tools/jitter-dump's entry points
 
-src/aead/mod.rs 31 31 glue: `LessSafeKey`/`UnboundKey` over the audited seal and open; metadata
-src/aead/limits.rs 4 4 public: usage counters
+src/aead/mod.rs 24 24 glue: `LessSafeKey`/`UnboundKey` over the audited seal and open; metadata
+src/aead/limits.rs 2 2 public: usage counters
 src/aead/nonce_sequence.rs 20 20 public: nonce counters
 src/aead/quic.rs 19 19 glue: QUIC header protection over audited AES and ChaCha20
 src/aead/randomized.rs 5 5 glue: random nonce, then the audited seal
 src/aead/tls.rs 14 14 glue: TLS record keys over the audited AEADs
 src/aead/chacha20_poly1305_openssh.rs 21 21 GAP: OpenSSH chacha20-poly1305: packet length decryption and masking, tag check
+src/aead/cbc_hmac.rs 4 4 public: `Debug`, equality, `algorithm`
+src/aead/secretstream.rs 2 2 public: `Debug`
+src/modes/aegis/mod.rs 2 2 public: the AEGIS-X draft's per-lane context constant
+src/modes/xaes_gcm.rs 1 1 glue: `Aead::seal`, which the dispatch never calls
 src/cipher/mod.rs 37 37 glue: cipher key wrappers, XTS setup, over audited modes
 src/cipher/streaming.rs 21 21 glue: streaming contexts over audited modes
 src/cmac.rs 21 21 glue: CMAC context API over the audited kernel
@@ -47,43 +51,43 @@ src/umac.rs 7 7 public: metadata, `Debug`
 src/key_wrap.rs 14 14 glue: AES-KW trait impls over the audited wrap
 src/modes/kw.rs 2 2 glue: semiblock splitting
 src/constant_time.rs 1 1 GAP: `verify_slices_are_equal` (the comparison all MAC verifies share)
-src/blake2.rs 20 20 GAP: BLAKE2s contexts, keyed MAC and `verify`
+src/blake2.rs 15 15 GAP: keyed MAC contexts and `verify`; metadata
 src/blake2/engine.rs 2 2 GAP: BLAKE2s rounds (only BLAKE2b is audited)
 src/argon2.rs 17 17 GAP: `hash`/`verify` and H' on the password (only Argon2i's core is audited)
 src/pbkdf2.rs 7 7 GAP: PBKDF2 derive and verify
 src/kdf.rs 27 27 GAP: SSKDF and KBKDF
 src/tls_prf.rs 11 11 GAP: TLS 1.2 PRF
 src/tls_cbc.rs 15 15 GAP: TLS CBC record sealing (MAC-then-encrypt); opening is audited
-src/hazmat.rs 36 36 GAP: hazmat SipHash and Poly1305 contexts, Elligator2 key pairs
+src/hazmat.rs 38 38 GAP: hazmat SipHash and Poly1305 contexts, Elligator2 key pairs; `modular` metadata
 src/digest/mod.rs 9 9 public: metadata, `Debug`, `import_less_safe`
 src/digest/ascon.rs 3 3 public: `Debug`
 src/digest/checked.rs 6 6 public: SHA-1 collision detection, on signed data
 src/digest/xof.rs 8 8 GAP: TurboSHAKE contexts; metadata
-src/sha1/dc.rs 12 12 public: SHA-1 collision detection, on signed data
+src/sha1/dc.rs 13 13 public: SHA-1 collision detection, on signed data
 src/sha1/avx2.rs 6 0 public: collision detection's AVX2 tier, as sha1/dc.rs
 src/keccak/sponge.rs 1 1 glue: sponge setup
 src/keccak/x86.rs 1 0 GAP: 4-way AVX-512VL Keccak, never linked in the baseline build
 
-src/agreement/mod.rs 59 59 GAP: ECDH and X25519/X448 API: key import, generation, `agree`, public-key computation
-src/agreement/parsed.rs 15 15 public: peer public-key parsing
-src/dhe.rs 11 11 GAP: DHE key generation; metadata
+src/agreement/mod.rs 40 40 GAP: ECDH and X25519/X448 API: `agree` outside crypto_box's, ephemeral keys, DER import, key encoding
+src/agreement/parsed.rs 7 7 public: peer public-key parsing
+src/dhe.rs 12 12 GAP: DHE key generation; metadata
 src/elgamal.rs 13 13 GAP: ElGamal key import and encryption's random exponent
-src/ffc.rs 1 1 GAP: group multiplication
-src/bignum/mod.rs 9 9 GAP: modular inversion and exponentiation outside RSA's audited CRT
+src/ffc.rs 3 3 GAP: group multiplication; `bits` (public)
+src/bignum/mod.rs 10 10 GAP: modular inversion and exponentiation outside RSA's audited CRT
 src/bignum/division.rs 13 13 GAP: RSA key generation's trial division and gcd
 src/field.rs 11 11 GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
 src/fiat.rs 17 17 GAP: fiat-crypto byte decoding, as private-key import calls it
-src/weierstrass/mod.rs 16 16 GAP: scalar range checks and ECDH/public-key glue; point decoding (public)
+src/weierstrass/mod.rs 1 1 public: `Affine::negate`
 src/weierstrass/point.rs 27 27 public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
 src/weierstrass/ecdsa.rs 6 6 GAP: `sign`'s glue and hash-to-scalar; `verify` (public)
-src/weierstrass/p256.rs 6 6 GAP: `from_be` (validity verdict, on private scalars too), `vartime_eq`
-src/weierstrass/p384.rs 6 6 GAP: as p256.rs
-src/weierstrass/p521.rs 5 8 GAP: as p256.rs, but `Scalar::from_be_unchecked` (s2n-bignum's output); dead on aarch64: `asm_ops`, x86-64 only
+src/weierstrass/p256.rs 3 3 public: `from_be_unchecked` (constants), `Scalar::vartime_eq` (verification)
+src/weierstrass/p384.rs 3 3 public: as p256.rs
+src/weierstrass/p521.rs 2 5 public: as p256.rs, but no `Fe::from_be_unchecked`; dead on aarch64: `asm_ops`, x86-64 only
 src/weierstrass/s2n.rs 0 4 dead on aarch64: P-521's `Ops`, x86-64 only
 src/platform/asm/s2n.rs 0 2 dead on aarch64: `X64Only`, uninhabited there
-src/weierstrass/secp256k1.rs 6 6 GAP: as p256.rs
-src/weierstrass/brainpool.rs 18 18 GAP: as p256.rs, three curves
-src/weierstrass/sm2.rs 6 6 GAP: as p256.rs
+src/weierstrass/secp256k1.rs 3 3 public: as p256.rs
+src/weierstrass/brainpool.rs 9 9 public: as p256.rs, three curves
+src/weierstrass/sm2.rs 3 3 public: as p256.rs
 src/weierstrass/sm2/dsa.rs 8 8 GAP: private-key check; `verify` and Z_A (public)
 src/weierstrass/sm2/pke.rs 2 2 GAP: SM2 encryption and decryption glue
 src/sm2.rs 22 22 GAP: SM2 PKE API: key import, generation, decryption
@@ -115,11 +119,14 @@ src/rsa/keypair.rs 39 39 GAP: blinding, `decrypt_raw`, `rejection_key`, signing,
 src/rsa/encryption.rs 54 54 GAP: PKCS#1 v1.5 and OAEP decryption glue
 src/rsa/keygen.rs 22 22 GAP: prime generation, Miller-Rabin, d
 
-src/kem/mod.rs 34 34 glue: KEM API over the audited ML-KEM, NTRU Prime and HQC
-src/kem/scheme.rs 44 44 glue: dispatch over KEM schemes
+src/kem/mod.rs 32 32 glue: KEM API over the audited ML-KEM, NTRU Prime, HQC and FrodoKEM
+src/kem/scheme.rs 65 65 glue: dispatch over KEM schemes
 src/kem/ml_kem.rs 17 17 glue: ML-KEM trait impls
 src/kem/ntru_prime.rs 19 19 glue: NTRU Prime trait impls
 src/kem/hqc.rs 16 16 glue: HQC trait impls
+src/kem/frodo.rs 21 21 glue: FrodoKEM trait impls
+src/frodo/mod.rs 4 4 glue: the KEM API's instance of the audited `keygen`; `hash_pk` (public)
+src/frodo/matrix.rs 3 3 public: `A`'s expansion from its public seed, in the KEM API's instance
 src/kem/ml_kem_ecdh.rs 29 29 GAP: hybrid ML-KEM + ECDH: ECDH half, random scalar, combiner
 src/kem/x_wing.rs 14 14 GAP: X-Wing combiner and glue
 src/mlkem/mod.rs 8 8 GAP: `check_dk` (hash check of the decapsulation key); encapsulation-key checks (public)

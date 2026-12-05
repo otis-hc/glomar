@@ -9,7 +9,7 @@ use crate::encoding::{
     EcPrivateKeyRfc5915Der, Pkcs8V1Der, Pkcs8V2Der, PqdsaPrivateKeyRaw, PqdsaSeedRaw,
 };
 use crate::error::Unspecified;
-use crate::hazmat::{chacha, elligator2, poly1305, siphash, threefish};
+use crate::hazmat::{chacha, elligator2, poly1305, salsa, siphash, threefish};
 use crate::key_wrap::{KeyWrap, KeyWrapPadded};
 use crate::rand::SystemRandom;
 use crate::rsa::{
@@ -120,6 +120,15 @@ pub(super) fn aead_doors(scan: &mut Scan) {
     });
     scan.check("XChaCha20", &secrets, || {
         black_box(&chacha::xchacha20(&key, &[7; 24], 1, &mut data));
+    });
+    scan.check("XSalsa20", &secrets, || {
+        black_box(&salsa::xsalsa20(&key, &[7; 24], 1, &mut data));
+    });
+    scan.check("HSalsa20", &secrets, || {
+        black_box(&salsa::hsalsa20(&key, &[7; 16]));
+    });
+    scan.check("HChaCha20", &secrets, || {
+        black_box(&chacha::hchacha20(&key, &[7; 16]));
     });
 }
 

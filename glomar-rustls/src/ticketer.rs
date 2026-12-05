@@ -148,7 +148,7 @@ pub struct TicketerBuilder {
 
 impl TicketerBuilder {
     /// The AEAD that seals tickets: any of [`aead::ALL_ALGORITHMS`] with a
-    /// 16-byte tag. Nonces are random; under 16 bytes long, a key seals at
+    /// 16-byte tag that takes associated data. Nonces are random; under 16 bytes long, a key seals at
     /// most `2^32` tickets (SP 800-38D §8.3). A key past that, or past its
     /// usage limits, is replaced at once.
     #[must_use]
@@ -180,7 +180,8 @@ impl TicketerBuilder {
     ///
     /// # Errors
     ///
-    /// If the AEAD's tag is not 16 bytes, the rotation period is out of
+    /// If the AEAD's tag is not 16 bytes, it takes no associated data or
+    /// nonces too short to pick at random, the rotation period is out of
     /// range, the system RNG fails, or the eraser thread cannot start.
     pub fn build(self) -> Result<Ticketer, Error> {
         let rotation_secs = Some(self.rotation.as_secs())
@@ -190,6 +191,11 @@ impl TicketerBuilder {
         let aead = self.aead.unwrap_or_else(auto_aead);
         if aead.tag_len() != TAG_LEN {
             return Err(Error::General("ticket AEAD must have a 16-byte tag".into()));
+        }
+        if aead.max_aad_len() == 0 || aead.nonce_len() < aead::NONCE_LEN {
+            return Err(Error::General(
+                "ticket AEAD must take associated data and random nonces".into(),
+            ));
         }
         let current = TicketKey::new(aead)?;
         let rotator = Arc::new(Rotator {
@@ -432,7 +438,7 @@ mod tests {
     fn rejects_any_changed_byte() -> Result {
         for &aead in aead::ALL_ALGORITHMS
             .iter()
-            .filter(|a| a.tag_len() == TAG_LEN)
+            .filter(|a| a.tag_len() == TAG_LEN && a.max_aad_len() > 0)
         {
             let key = TicketKey::new(aead).map_err(|_| "RNG failed")?;
             let message = random_message();
@@ -537,18 +543,13 @@ mod tests {
     }
 
     #[test]
-    fn shortened_tags_are_rejected() -> Result {
-        let short: Vec<_> = aead::ALL_ALGORITHMS
+    fn unsuitable_aeads_are_rejected() {
+        for &aead in aead::ALL_ALGORITHMS
             .iter()
-            .copied()
-            .filter(|a| a.tag_len() != TAG_LEN)
-            .collect();
-        let aead = short
-            .get(rand::random_range(0..short.len()))
-            .copied()
-            .ok_or("no shortened tags")?;
-        assert!(Ticketer::builder().aead(aead).build().is_err(), "{aead:?}");
-        Ok(())
+            .filter(|a| a.tag_len() != TAG_LEN || a.max_aad_len() == 0)
+        {
+            assert!(Ticketer::builder().aead(aead).build().is_err(), "{aead:?}");
+        }
     }
 
     #[test]

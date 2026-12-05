@@ -9,22 +9,22 @@
 //! unpacks only, so 128-bit lane `l` of transposed row `r` is block `4l + r`,
 //! and each 16-byte piece of it goes straight into the data.
 
-use super::{BLOCK_LEN, chacha_rounds, piece, piece_mut, quarter_round, xor_chunks, xor_lanes};
+use super::{
+    BLOCK_LEN, advance, chacha_rounds, quarter_round, xor_chunks, xor_keystream, xor_lanes,
+};
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
-    __m128i, __m256i, __m512i, _mm_add_epi32, _mm_or_si128, _mm_set1_epi32, _mm_setr_epi32,
-    _mm_slli_epi32, _mm_srli_epi32, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64, _mm_xor_si128, _mm256_add_epi32, _mm256_broadcastsi128_si256,
-    _mm256_or_si256, _mm256_permute2x128_si256, _mm256_set1_epi32, _mm256_setr_epi32,
-    _mm256_shuffle_epi32, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_unpackhi_epi32,
-    _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64, _mm256_xor_si256,
-    _mm512_add_epi32, _mm512_or_si512, _mm512_set1_epi32, _mm512_setr_epi32, _mm512_slli_epi32,
-    _mm512_srli_epi32, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi32,
+    __m128i, __m256i, __m512i, _mm_add_epi32, _mm_set1_epi32, _mm_setr_epi32, _mm_unpackhi_epi32,
+    _mm_unpackhi_epi64, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm_xor_si128, _mm256_add_epi32,
+    _mm256_broadcastsi128_si256, _mm256_permute2x128_si256, _mm256_set1_epi32, _mm256_setr_epi32,
+    _mm256_shuffle_epi32, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
+    _mm256_unpacklo_epi64, _mm256_xor_si256, _mm512_add_epi32, _mm512_set1_epi32,
+    _mm512_setr_epi32, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi32,
     _mm512_unpacklo_epi64, _mm512_xor_si512,
 };
 use crate::platform::simd::{
-    load_u8x32, load_u32x4, load_u32x8, load128, load256, load512, opaque128, opaque256,
-    store_u8x32, store128, store256, store512,
+    load_u8x32, load_u32x4, load_u32x8, load128, load256, load512, store_u8x32, store128, store256,
+    store512,
 };
 use crate::platform::zeroize::overwrite;
 use cpu_dispatch::cast;
@@ -129,7 +129,7 @@ fn apply_rows(state: &mut [u32; 16], in_out: &mut [u8]) {
         [a, b, c, add256(d, load_u32x8(&[2, 0, 0, 0, 2, 0, 0, 0]))],
     ];
     let step = load_u32x8(&[4, 0, 0, 0, 4, 0, 0, 0]);
-    xor_chunks::<{ 4 * BLOCK_LEN }>(state, in_out, 0, |chunk| {
+    xor_chunks::<{ 4 * BLOCK_LEN }>(state, in_out, 0, advance, |chunk| {
         let mut keystream = keystream_rows(inputs);
         let pieces = chunk.as_chunks_mut::<32>().0;
         for (piece, k) in pieces.iter_mut().zip(keystream.as_flattened()) {
@@ -190,31 +190,32 @@ fn double_round_rows(mut rows: [__m256i; 4]) -> [__m256i; 4] {
 }
 
 #[target_feature(enable = "ssse3")]
-fn add128(a: __m128i, b: __m128i) -> __m128i {
+pub(crate) fn add128(a: __m128i, b: __m128i) -> __m128i {
     _mm_add_epi32(a, b)
 }
 
 #[target_feature(enable = "ssse3")]
-fn xor128(a: __m128i, b: __m128i) -> __m128i {
+pub(crate) fn xor128(a: __m128i, b: __m128i) -> __m128i {
     _mm_xor_si128(a, b)
 }
 
 macro_rules! rotl128 {
     ($x:expr, $n:literal) => {{
+        use $crate::platform::simd::arch::{_mm_or_si128, _mm_slli_epi32, _mm_srli_epi32};
         let x = $x;
         let r = _mm_or_si128(_mm_slli_epi32::<$n>(x), _mm_srli_epi32::<{ 32 - $n }>(x));
         if matches!($n, 8 | 16) {
-            opaque128(r)
+            $crate::platform::simd::opaque128(r)
         } else {
             r
         }
     }};
 }
-use rotl128;
+pub(crate) use rotl128;
 
 /// Rows `r` of four words of each block `r`.
 #[target_feature(enable = "ssse3")]
-fn transpose128([a, b, c, d]: [__m128i; 4]) -> [__m128i; 4] {
+pub(crate) fn transpose128([a, b, c, d]: [__m128i; 4]) -> [__m128i; 4] {
     let (ab_lo, cd_lo) = (_mm_unpacklo_epi32(a, b), _mm_unpacklo_epi32(c, d));
     let (ab_hi, cd_hi) = (_mm_unpackhi_epi32(a, b), _mm_unpackhi_epi32(c, d));
     [
@@ -226,43 +227,44 @@ fn transpose128([a, b, c, d]: [__m128i; 4]) -> [__m128i; 4] {
 }
 
 #[target_feature(enable = "ssse3")]
-fn load1([piece]: &[Block; 1]) -> __m128i {
+pub(crate) const fn load1([piece]: &[Block; 1]) -> __m128i {
     load128(piece)
 }
 
 #[target_feature(enable = "ssse3")]
-fn store1(v: __m128i) -> [Block; 1] {
+pub(crate) const fn store1(v: __m128i) -> [Block; 1] {
     [store128(v)]
 }
 
 #[target_feature(enable = "avx2")]
-fn add256(a: __m256i, b: __m256i) -> __m256i {
+pub(crate) fn add256(a: __m256i, b: __m256i) -> __m256i {
     _mm256_add_epi32(a, b)
 }
 
 #[target_feature(enable = "avx2")]
-fn xor256(a: __m256i, b: __m256i) -> __m256i {
+pub(crate) fn xor256(a: __m256i, b: __m256i) -> __m256i {
     _mm256_xor_si256(a, b)
 }
 
 macro_rules! rotl256 {
     ($x:expr, $n:literal) => {{
+        use $crate::platform::simd::arch::{_mm256_or_si256, _mm256_slli_epi32, _mm256_srli_epi32};
         let x = $x;
         let r = _mm256_or_si256(
             _mm256_slli_epi32::<$n>(x),
             _mm256_srli_epi32::<{ 32 - $n }>(x),
         );
         if matches!($n, 8 | 16) {
-            opaque256(r)
+            $crate::platform::simd::opaque256(r)
         } else {
             r
         }
     }};
 }
-use rotl256;
+pub(crate) use rotl256;
 
 #[target_feature(enable = "avx2")]
-fn transpose256([a, b, c, d]: [__m256i; 4]) -> [__m256i; 4] {
+pub(crate) fn transpose256([a, b, c, d]: [__m256i; 4]) -> [__m256i; 4] {
     let (ab_lo, cd_lo) = (_mm256_unpacklo_epi32(a, b), _mm256_unpacklo_epi32(c, d));
     let (ab_hi, cd_hi) = (_mm256_unpackhi_epi32(a, b), _mm256_unpackhi_epi32(c, d));
     [
@@ -274,17 +276,18 @@ fn transpose256([a, b, c, d]: [__m256i; 4]) -> [__m256i; 4] {
 }
 
 #[target_feature(enable = "avx512f")]
-fn add512(a: __m512i, b: __m512i) -> __m512i {
+pub(crate) fn add512(a: __m512i, b: __m512i) -> __m512i {
     _mm512_add_epi32(a, b)
 }
 
 #[target_feature(enable = "avx512f")]
-fn xor512(a: __m512i, b: __m512i) -> __m512i {
+pub(crate) fn xor512(a: __m512i, b: __m512i) -> __m512i {
     _mm512_xor_si512(a, b)
 }
 
 macro_rules! rotl512 {
     ($x:expr, $n:literal) => {{
+        use $crate::platform::simd::arch::{_mm512_or_si512, _mm512_slli_epi32, _mm512_srli_epi32};
         let x = $x;
         _mm512_or_si512(
             _mm512_slli_epi32::<$n>(x),
@@ -292,10 +295,10 @@ macro_rules! rotl512 {
         )
     }};
 }
-use rotl512;
+pub(crate) use rotl512;
 
 #[target_feature(enable = "avx512f")]
-fn transpose512([a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
+pub(crate) fn transpose512([a, b, c, d]: [__m512i; 4]) -> [__m512i; 4] {
     let (ab_lo, cd_lo) = (_mm512_unpacklo_epi32(a, b), _mm512_unpacklo_epi32(c, d));
     let (ab_hi, cd_hi) = (_mm512_unpackhi_epi32(a, b), _mm512_unpackhi_epi32(c, d));
     [

@@ -3,7 +3,7 @@
 use crate::{Buffer, debug, opaque_len, opaque_slice};
 use core::hint::black_box;
 use glomar::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::hazmat::{chacha, poly1305};
+use glomar::hazmat::{chacha, poly1305, salsa};
 
 pub(super) fn exercise_aead() {
     let data = [0x5au8; 300];
@@ -136,6 +136,73 @@ pub(super) fn exercise_randomized_nonce_key() {
     }
 }
 
+/// AES-CBC-HMAC-SHA2, libsodium's secretstream and `NaCl` boxes.
+pub(super) fn exercise_cbc_hmac_secretstream_crypto_box() {
+    use glomar::aead::{cbc_hmac, secretstream};
+    use glomar::agreement::{PrivateKey, X25519};
+    use glomar::crypto_box;
+    let data = [0x5au8; 300];
+    for algorithm in [
+        &cbc_hmac::AES_128_CBC_HMAC_SHA_256,
+        &cbc_hmac::AES_192_CBC_HMAC_SHA_384,
+        &cbc_hmac::AES_256_CBC_HMAC_SHA_512,
+    ] {
+        let Ok(key) = cbc_hmac::Key::new(black_box(algorithm), opaque_len(&data, 64)) else {
+            continue;
+        };
+        debug(&key);
+        let _ = black_box(key.algorithm().tag_len());
+        let mut buffer = Buffer {
+            bytes: [0x5a; 400],
+            len: black_box(137),
+        };
+        let _ = black_box(key.algorithm().key_len());
+        if let Ok(iv) = key.seal_in_place_append_tag(Aad::from(opaque_slice(&data)), &mut buffer) {
+            black_box(iv);
+        }
+        let _ = black_box(key.open_in_place(opaque_len(&data, 16), Aad::empty(), buffer.as_mut()));
+    }
+
+    if let Ok((mut sealing, header)) = secretstream::SealingStream::new(opaque_len(&data, 32)) {
+        debug(&sealing);
+        let mut buffer = Buffer {
+            bytes: [0x5a; 400],
+            len: black_box(137),
+        };
+        for tag in [
+            secretstream::MessageTag::Rekey,
+            secretstream::MessageTag::Final,
+        ] {
+            let _ = black_box(sealing.seal_in_place_append_tag(
+                black_box(tag),
+                Aad::from(opaque_slice(&data)),
+                &mut buffer,
+            ));
+        }
+        sealing.rekey();
+        if let Ok(mut opening) = secretstream::OpeningStream::new(opaque_len(&data, 32), &header) {
+            debug(&opening);
+            opening.rekey();
+            let _ = black_box(opening.open_in_place(Aad::empty(), buffer.as_mut()));
+        }
+    }
+
+    if let Ok(recipient) = PrivateKey::generate(black_box(&X25519)) {
+        let mut buffer = Buffer {
+            bytes: [0x5a; 400],
+            len: black_box(137),
+        };
+        let _ = black_box(crypto_box::seal_in_place(
+            opaque_len(&data, 32),
+            &mut buffer,
+        ));
+        let _ = black_box(crypto_box::open_in_place(&recipient, buffer.as_mut()));
+        if let Ok(key) = crypto_box::precompute(&recipient, opaque_len(&data, 32)) {
+            debug(&key);
+        }
+    }
+}
+
 pub(super) fn exercise_chacha_poly1305() {
     let data = [0x5au8; 300];
     let key = black_box(&[0x5a; 32]);
@@ -154,6 +221,14 @@ pub(super) fn exercise_chacha_poly1305() {
         black_box(u32::MAX),
         in_out,
     ));
+    let _ = black_box(salsa::xsalsa20(
+        key,
+        black_box(&[0; 24]),
+        black_box(u64::MAX),
+        in_out,
+    ));
+    let _ = black_box(chacha::hchacha20(key, black_box(&[0; 16])));
+    let _ = black_box(salsa::hsalsa20(key, black_box(&[0; 16])));
     if let Ok(k) = poly1305::Key::new(opaque_len(&data, 32)) {
         debug(&k);
         let tag = poly1305::sign(k, opaque_slice(&data));

@@ -36,8 +36,13 @@ impl RandomizedNonceKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
+    /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes,
+    /// or `algorithm`'s nonces are under 96 bits, too short to pick at
+    /// random (SP 800-38D §8.2.2).
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
+        if algorithm.nonce_len < super::NONCE_LEN {
+            return Err(Unspecified);
+        }
         scrubbed::<{ stack::KEY }, _>(|| {
             Ok(Self {
                 key: UnboundKey::new(algorithm, key_bytes)?,

@@ -8,8 +8,11 @@
 # fails if that set changes; `-`: outside the audit, reviewed only.
 
 # Verdicts the caller gets anyway, as `Ok` or `Err`.
+src/aead/cbc_hmac.rs open_in_place 3 ct whether the tag matched; then, under a valid tag, whether the PKCS#7 padding was valid (only a key holder can seal bad padding), then the unpadded length, which the caller gets with the plaintext
 src/aead/chacha20_poly1305_openssh.rs open_in_place 1 - whether the tag matched
-src/aead/mod.rs open 1 - whether the tag matched
+src/aead/mod.rs open 1 ct whether the tag matched
+src/aead/secretstream.rs open 2 ct whether the tag matched; then, under a valid tag, the chunk's tag byte, which the caller gets
+src/agreement/mod.rs x_agree 1 ct whether the X25519/X448 secret is all zero (a small-order peer key), which is rejected
 src/argon2.rs verify 1 - whether the derived key matched
 src/blake2.rs verify_unscrubbed 1 - whether the tag matched
 src/cipher/mod.rs decrypt 1 ct PKCS#7 and ISO 10126 unpadding: whether the padding was valid (padding oracle: the caller must authenticate first)

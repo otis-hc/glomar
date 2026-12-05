@@ -669,10 +669,28 @@ fn aes(key: &[u8], blocks: &[u8]) -> Vec<u8> {
 }
 
 /// The AES secrets an AEAD derives: GCM's `H` and `E(J0)`, GCM-SIV's
-/// per-nonce keys (RFC 8452 §4), SIV's two keys.
-fn aead_secrets(name: &str, key: &[u8], nonce: &[u8; 12]) -> Vec<Vec<u8>> {
+/// per-nonce keys (RFC 8452 §4), SIV's two keys, XAES's CMAC subkey and
+/// per-nonce key.
+fn aead_secrets(name: &str, key: &[u8], long_nonce: &[u8; 24]) -> Vec<Vec<u8>> {
+    let (nonce, rest) = long_nonce.split_first_chunk::<12>().unwrap();
     let block = |prefix: &[u8]| [prefix, nonce].concat();
-    if name.contains("SIV-CMAC") {
+    if name.starts_with("XAES") {
+        let l = u128::from_be_bytes(aes(key, &[0; 16]).try_into().unwrap());
+        let k1 = (l << 1) ^ if l >> 127 == 1 { 0x87 } else { 0 };
+        let blocks: Vec<u8> = [1u8, 2]
+            .iter()
+            .flat_map(|&i| {
+                let m = u128::from_be_bytes(block(&[0, i, b'X', 0]).try_into().unwrap());
+                (m ^ k1).to_be_bytes()
+            })
+            .collect();
+        let derived = aes(key, &blocks);
+        let mut long = [0; 24];
+        long[..12].copy_from_slice(rest);
+        let mut out = aead_secrets("AES-256-GCM", &derived, &long);
+        out.extend([l.to_be_bytes().to_vec(), k1.to_be_bytes().to_vec(), derived]);
+        out
+    } else if name.contains("SIV-CMAC") {
         let (mac, ctr) = key.split_at(key.len() >> 1);
         vec![aes_round_keys(mac), aes_round_keys(ctr)]
     } else if name.contains("GCM-SIV") {
@@ -703,7 +721,7 @@ fn aead_secrets(name: &str, key: &[u8], nonce: &[u8; 12]) -> Vec<Vec<u8>> {
 /// Seal and open with every AEAD: a tail alone, every kernel's groups and
 /// tail, and its widest loop.
 pub(super) fn aead_op_cases(scan: &mut Scan) {
-    let nonce: [u8; 12] = rand::random();
+    let nonce: [u8; 24] = rand::random();
     for len in [37, 1000, 5000] {
         aead_op_cases_of_len(scan, &nonce, &random_bytes(len));
     }
@@ -728,7 +746,11 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
         &aead::CAMELLIA_128_GCM,
         &aead::CAMELLIA_256_GCM,
         &aead::AEGIS_128L,
+        &aead::AEGIS_128X2,
+        &aead::AEGIS_128X4,
         &aead::AEGIS_256,
+        &aead::AEGIS_256X2,
+        &aead::AEGIS_256X4,
         &aead::ASCON_AEAD128,
         &aead::ASCON_AEAD128_NONCE_MASKING,
     ] {
@@ -748,6 +770,10 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
         });
     }
 
+    cbc_hmac_cases(scan, &plaintext);
+    secretstream_cases(scan, &plaintext);
+    crypto_box_cases(scan, &plaintext);
+
     let key = random_bytes(16);
     let round_keys = aes_round_keys(&key);
     secrets = vec![("key", &key[..]), ("round keys", &round_keys[..])];
@@ -757,11 +783,102 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
     });
 }
 
-fn aead_op_cases_of_len(scan: &mut Scan, nonce: &[u8; 12], plaintext: &[u8]) {
-    let (nonce, len) = (*nonce, plaintext.len());
+fn cbc_hmac_cases(scan: &mut Scan, plaintext: &[u8]) {
+    use aead::cbc_hmac::{AES_128_CBC_HMAC_SHA_256, Key};
+    let key = random_bytes(32);
+    let (mac_key, enc_key) = key.split_at(16);
+    let round_keys = aes_round_keys(enc_key);
+    let hmac_state = hmac_sha256_state(mac_key);
+    let mut secrets = vec![
+        ("key", &key[..]),
+        ("round keys", &round_keys[..]),
+        ("plaintext", plaintext),
+    ];
+    secrets.extend(hmac_state.iter().map(|s| ("HMAC state", &s[..])));
+    scan.check("AES-CBC-HMAC key", &secrets, || {
+        black_box(&Key::new(&AES_128_CBC_HMAC_SHA_256, &key));
+    });
+    let sealing = Box::new(Key::new(&AES_128_CBC_HMAC_SHA_256, &key).unwrap());
+    let mut sealed = plaintext.to_vec();
+    let mut iv = [0; 16];
+    scan.check("AES-CBC-HMAC seal", &secrets, || {
+        iv = sealing
+            .seal_in_place_append_tag(aead::Aad::empty(), &mut sealed)
+            .unwrap();
+    });
+    scan.check("AES-CBC-HMAC open", &secrets, || {
+        black_box(&sealing.open_in_place(&iv, aead::Aad::empty(), &mut sealed));
+    });
+}
+
+fn secretstream_cases(scan: &mut Scan, plaintext: &[u8]) {
+    use aead::secretstream::{MessageTag, OpeningStream, SealingStream};
+    let key: [u8; 32] = rand::random();
+    let mut subkey = vec![];
+    let mut secrets = vec![("key", &key[..]), ("plaintext", plaintext)];
+    // A stream moved out of the call is the caller's copy to wipe, so each
+    // is checked where it is built and dropped.
+    scan.check("secretstream sealing", &secrets, || {
+        black_box(&SealingStream::new(&key));
+    });
+    let (sealing, h) = SealingStream::new(&key).unwrap();
+    let (mut sealing, header) = (Box::new(sealing), h);
+    subkey.extend(crate::hazmat::chacha::hchacha20(
+        &key,
+        header.first_chunk().unwrap(),
+    ));
+    secrets.push(("subkey", &subkey[..]));
+    scan.check("secretstream opening", &secrets, || {
+        black_box(&OpeningStream::new(&key, &header));
+    });
+    let mut opening = Box::new(OpeningStream::new(&key, &header).unwrap());
+    let mut chunk = plaintext.to_vec();
+    scan.check("secretstream seal", &secrets, || {
+        black_box(&sealing.seal_in_place_append_tag(
+            MessageTag::Rekey,
+            aead::Aad::empty(),
+            &mut chunk,
+        ));
+    });
+    scan.check("secretstream open", &secrets, || {
+        black_box(&opening.open_in_place(aead::Aad::empty(), &mut chunk));
+    });
+    scan.check("secretstream rekey", &secrets, || sealing.rekey());
+    scan.check("secretstream rekey (opening)", &secrets, || opening.rekey());
+}
+
+fn crypto_box_cases(scan: &mut Scan, plaintext: &[u8]) {
+    use crate::crypto_box;
+    let secret: [u8; 32] = rand::random();
+    let recipient =
+        Box::new(agreement::PrivateKey::from_private_key(&agreement::X25519, &secret).unwrap());
+    let public = recipient.compute_public_key().unwrap();
+    let mut sealed = plaintext.to_vec();
+    scan.check("sealed box seal", &[("plaintext", plaintext)], || {
+        black_box(&crypto_box::seal_in_place(public.as_ref(), &mut sealed));
+    });
+    let shared = ::x25519_dalek::x25519(secret, sealed[..32].try_into().unwrap());
+    let key = crate::hazmat::salsa::hsalsa20(&shared, &[0; 16]);
+    let secrets = [
+        ("private key", &secret[..]),
+        ("shared secret", &shared[..]),
+        ("box key", &key[..]),
+        ("plaintext", plaintext),
+    ];
+    scan.check("crypto_box precompute", &secrets, || {
+        black_box(&crypto_box::precompute(&recipient, &sealed[..32]));
+    });
+    scan.check("sealed box open", &secrets, || {
+        black_box(&crypto_box::open_in_place(&recipient, &mut sealed));
+    });
+}
+
+fn aead_op_cases_of_len(scan: &mut Scan, nonce: &[u8; 24], plaintext: &[u8]) {
+    let len = plaintext.len();
     for (name, alg) in [
         ("AES-128-GCM", &aead::AES_128_GCM),
         ("AES-256-GCM", &aead::AES_256_GCM),
+        ("XAES-256-GCM", &aead::XAES_256_GCM),
         ("AES-128-GCM-SIV", &aead::AES_128_GCM_SIV),
         ("AES-256-GCM-SIV", &aead::AES_256_GCM_SIV),
         ("AES-128-CCM", &aead::AES_128_CCM),
@@ -769,15 +886,16 @@ fn aead_op_cases_of_len(scan: &mut Scan, nonce: &[u8; 12], plaintext: &[u8]) {
         ("AES-SIV-CMAC-256", &aead::AES_SIV_CMAC_256),
         ("AES-256-EAX", &aead::AES_256_EAX),
         ("ChaCha20-Poly1305", &aead::CHACHA20_POLY1305),
+        ("XSalsa20-Poly1305", &aead::XSALSA20_POLY1305),
     ] {
         let key = random_bytes(alg.key_len());
-        let derived = aead_secrets(name, &key, &nonce);
+        let derived = aead_secrets(name, &key, nonce);
         let mut secrets = vec![("key", &key[..]), ("plaintext", plaintext)];
         secrets.extend(derived.iter().map(|d| ("derived", &d[..])));
         let sealing = Box::new(aead::LessSafeKey::new(
             aead::UnboundKey::new(alg, &key).unwrap(),
         ));
-        let nonce = || aead::Nonce::assume_unique_for_key(nonce);
+        let nonce = || aead::Nonce::try_assume_unique_for_key(&nonce[..alg.nonce_len()]).unwrap();
         let mut sealed = plaintext.to_vec();
         scan.check(&format!("{name} seal {len}"), &secrets, || {
             black_box(&sealing.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut sealed));
@@ -887,8 +1005,9 @@ pub(super) fn mac_op_cases(scan: &mut Scan) {
     let data = random_bytes(1000);
     let key = random_bytes(32);
     let round_keys = aes_round_keys(&key);
-    let nonce: [u8; 12] = rand::random();
-    let gcm = aead_secrets("GCM", &key, &nonce);
+    let long_nonce: [u8; 24] = rand::random();
+    let nonce: [u8; 12] = *long_nonce.first_chunk().unwrap();
+    let gcm = aead_secrets("GCM", &key, &long_nonce);
     let aes_secrets = [("key", &key[..]), ("round keys", &round_keys[..])];
 
     let cmac_key = Box::new(cmac::Key::new(cmac::AES_256, &key).unwrap());

@@ -3,6 +3,7 @@
 //! | Algorithm | Standard | Key | Nonce | Tag |
 //! |---|---|---|---|---|
 //! | [`AES_128_GCM`], [`AES_192_GCM`], [`AES_256_GCM`] | SP 800-38D | 16, 24, 32 | 12 | 16 |
+//! | [`XAES_256_GCM`] | C2SP `XAES-256-GCM` | 32 | 24 | 16 |
 //! | [`CAMELLIA_128_GCM`], [`CAMELLIA_256_GCM`] | SP 800-38D with Camellia (RFC 3713, RFC 6367) | 16, 32 | 12 | 16 |
 //! | [`SM4_GCM`], [`SM4_CCM`] | RFC 8998 §2.2: SP 800-38D and SP 800-38C with SM4 | 16 | 12 | 16 |
 //! | [`AES_128_GCM_SIV`], [`AES_256_GCM_SIV`] | RFC 8452 | 16, 32 | 12 | 16 |
@@ -14,7 +15,9 @@
 //! | [`AES_128_EAX`], [`AES_192_EAX`], [`AES_256_EAX`] | Bellare, Rogaway and Wagner (FSE 2004) | 16, 24, 32 | 1–128 (16 recommended) | 16 |
 //! | [`CHACHA20_POLY1305`] | RFC 8439 | 32 | 12 | 16 |
 //! | [`XCHACHA20_POLY1305`] | draft-irtf-cfrg-xchacha-03 | 32 | 24 | 16 |
+//! | [`XSALSA20_POLY1305`], [`SALSA20_POLY1305`] | `NaCl` `crypto_secretbox`, no associated data | 32 | 24, 8 | 16 |
 //! | [`AEGIS_128L`], [`AEGIS_256`] | draft-irtf-cfrg-aegis-aead-18 | 16, 32 | 16, 32 | 16 |
+//! | [`AEGIS_128X2`], [`AEGIS_128X4`], [`AEGIS_256X2`], [`AEGIS_256X4`] | draft-irtf-cfrg-aegis-aead-18 §5 | 16, 32 | 16, 32 | 16 |
 //! | [`ASCON_AEAD128`] and `_TAGLEN96`, `_TAGLEN64`, `_TAGLEN32` | SP 800-232 | 16 | 16 | 16, 12, 8, 4 |
 //! | [`ASCON_AEAD128_NONCE_MASKING`] and `_TAGLEN96`, `_TAGLEN64`, `_TAGLEN32` | SP 800-232 §4.2.2 | 32 | 16 | 16, 12, 8, 4 |
 //!
@@ -33,13 +36,15 @@
 //! `2^36 - 32` and `2^61 - 1` bytes; GCM-SIV: `2^36` each; OCB: `2^32 - 1`
 //! blocks each; CCM: the length field's range; (X)ChaCha20-Poly1305:
 //! `2^32 - 1` blocks of 64 bytes; AEGIS: `2^61 - 1` bytes each; Ascon:
-//! `2^54` bytes per key, nonces included); longer inputs fail.
+//! `2^54` bytes per key, nonces included; (X)Salsa20-Poly1305: no
+//! associated data); longer inputs fail.
 //!
 //! GCM-SIV and SIV resist nonce reuse: repeating a nonce reveals only
 //! whether two messages are equal. With the others it is catastrophic.
-//! XChaCha20-Poly1305's 24-byte nonces are long enough to pick at random, as
-//! are AEGIS-256's 32-byte ones; AEGIS-128L's and Ascon-AEAD128's 16-byte
-//! nonces are, for up to `2^48` messages per key.
+//! XAES-256-GCM's, XChaCha20-Poly1305's and XSalsa20-Poly1305's 24-byte
+//! nonces are long enough to pick at random, as are AEGIS-256's and
+//! AEGIS-256X's 32-byte ones; AEGIS-128L's, AEGIS-128X's and
+//! Ascon-AEAD128's 16-byte nonces are, for up to `2^48` messages per key.
 //! Short tags make forgeries likelier (SP 800-38C Appendix B): 4- and 8-byte
 //! tags suit only protocols that bound the number of decryption failures.
 //!
@@ -76,6 +81,13 @@
 //! good; one that closes on the first bad message, as TLS over TCP does, is
 //! unaffected.
 //!
+//! [`secretstream`] is libsodium's `crypto_secretstream_xchacha20poly1305`,
+//! a stream of chunks under one key that rejects reordered, dropped or
+//! replayed chunks; a reader that waits for the final tag also detects
+//! truncation.
+//! [`cbc_hmac`] is RFC 7518's AES-CBC-HMAC-SHA2, for JWE. `NaCl`'s
+//! public-key boxes are in [`crate::crypto_box`].
+//!
 //! # Example
 //!
 //! ```
@@ -95,7 +107,9 @@ use crate::block::{BLOCK_LEN, Block};
 use crate::camellia::Camellia;
 use crate::error::Unspecified;
 use crate::hkdf;
-use crate::modes::{Aead, aegis, ccm, chacha20_poly1305, eax, gcm, gcm_siv, ocb, siv};
+use crate::modes::{
+    Aead, aegis, ccm, chacha20_poly1305, eax, gcm, gcm_siv, ocb, salsa20_poly1305, siv, xaes_gcm,
+};
 use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
 use crate::platform::stack::{self, scrubbed};
@@ -106,11 +120,13 @@ use core::ops::{RangeFrom, RangeInclusive};
 use limits::{Limits, Usage};
 
 mod bound;
+pub mod cbc_hmac;
 pub mod chacha20_poly1305_openssh;
 pub(crate) mod limits;
 pub mod nonce_sequence;
 pub mod quic;
 mod randomized;
+pub mod secretstream;
 mod tls;
 
 pub use bound::{
@@ -213,6 +229,7 @@ macro_rules! modes {
 
 modes! {
     Gcm => gcm::Key<Aes>,
+    XaesGcm => xaes_gcm::Key,
     CamelliaGcm => gcm::Key<Camellia>,
     Sm4Gcm => gcm::Key<Sm4>,
     Sm4Ccm => ccm::Key<Sm4>,
@@ -223,8 +240,14 @@ modes! {
     Eax => eax::Key<Aes>,
     ChaCha20Poly1305 => chacha20_poly1305::Key<12>,
     XChaCha20Poly1305 => chacha20_poly1305::Key<24>,
-    Aegis128L => aegis::Key<16>,
-    Aegis256 => aegis::Key<32>,
+    Salsa20Poly1305 => salsa20_poly1305::Key<8>,
+    XSalsa20Poly1305 => salsa20_poly1305::Key<24>,
+    Aegis128L => aegis::Key<16, 1>,
+    Aegis128X2 => aegis::Key<16, 2>,
+    Aegis128X4 => aegis::Key<16, 4>,
+    Aegis256 => aegis::Key<32, 1>,
+    Aegis256X2 => aegis::Key<32, 2>,
+    Aegis256X4 => aegis::Key<32, 4>,
     AsconAead128 => ascon::aead::Key<16>,
     AsconAead128NonceMasking => ascon::aead::Key<32>,
 }
@@ -233,6 +256,7 @@ impl Id {
     /// [`scrubbed`] as deep as this mode's kernels go.
     fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
         match self {
+            Self::XaesGcm => scrubbed::<{ stack::XAES_OP }, _>(f),
             Self::Gcm
             | Self::CamelliaGcm
             | Self::Sm4Gcm
@@ -240,27 +264,38 @@ impl Id {
             | Self::Sm4Ccm
             | Self::Ocb
             | Self::Siv
-            | Self::Eax => scrubbed::<{ stack::AES_OP }, _>(f),
+            | Self::Eax
+            | Self::Aegis128X4
+            | Self::Aegis256X4 => scrubbed::<{ stack::AES_OP }, _>(f),
             Self::AsconAead128
             | Self::AsconAead128NonceMasking
             | Self::Aegis128L
-            | Self::Aegis256 => scrubbed::<{ stack::SMALL_OP }, _>(f),
-            Self::GcmSiv | Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => {
-                scrubbed::<{ stack::LARGE_OP }, _>(f)
-            }
+            | Self::Aegis128X2
+            | Self::Aegis256
+            | Self::Aegis256X2 => scrubbed::<{ stack::SMALL_OP }, _>(f),
+            Self::GcmSiv
+            | Self::ChaCha20Poly1305
+            | Self::XChaCha20Poly1305
+            | Self::Salsa20Poly1305
+            | Self::XSalsa20Poly1305 => scrubbed::<{ stack::LARGE_OP }, _>(f),
         }
     }
 
     /// The longest plaintext, in bytes, with a `nonce_len`-byte nonce.
     const fn max_input_len(self, nonce_len: usize) -> u64 {
         match self {
-            Self::Gcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_MAX,
+            Self::Gcm | Self::XaesGcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
             Self::Ccm | Self::Sm4Ccm => ccm_max(nonce_len),
             Self::Ocb => OCB_MAX,
-            Self::Siv | Self::Eax => u64::MAX,
+            Self::Siv | Self::Eax | Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => u64::MAX,
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => CHACHA_MAX,
-            Self::Aegis128L | Self::Aegis256 => AEGIS_MAX,
+            Self::Aegis128L
+            | Self::Aegis128X2
+            | Self::Aegis128X4
+            | Self::Aegis256
+            | Self::Aegis256X2
+            | Self::Aegis256X4 => AEGIS_MAX,
             Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
         }
     }
@@ -268,11 +303,17 @@ impl Id {
     /// The longest associated data, in bytes.
     const fn max_aad_len(self) -> u64 {
         match self {
-            Self::Gcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_AAD_MAX,
+            Self::Gcm | Self::XaesGcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_AAD_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
             Self::Ocb => OCB_MAX,
-            Self::Aegis128L | Self::Aegis256 => AEGIS_MAX,
+            Self::Aegis128L
+            | Self::Aegis128X2
+            | Self::Aegis128X4
+            | Self::Aegis256
+            | Self::Aegis256X2
+            | Self::Aegis256X4 => AEGIS_MAX,
             Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
+            Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => 0,
             Self::Ccm
             | Self::Sm4Ccm
             | Self::Siv
@@ -285,13 +326,23 @@ impl Id {
     /// The usage bounds with a `tag_len`-byte tag.
     const fn limits(self, tag_len: usize) -> Limits {
         match self {
-            Self::Gcm | Self::CamelliaGcm | Self::Sm4Gcm => limits::gcm(tag_len),
+            // Every per-nonce XAES subkey sees at most the key's total.
+            Self::Gcm | Self::XaesGcm | Self::CamelliaGcm | Self::Sm4Gcm => limits::gcm(tag_len),
             Self::GcmSiv | Self::Siv => limits::misuse_resistant(tag_len),
             Self::Ccm | Self::Sm4Ccm => limits::ccm(tag_len),
             Self::Ocb => limits::ocb(tag_len),
             Self::Eax => limits::eax(tag_len),
-            Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => limits::chacha20_poly1305(tag_len),
-            Self::Aegis128L | Self::Aegis256 => limits::aegis(tag_len),
+            // Poly1305's bound; with no length block it charges one too many.
+            Self::ChaCha20Poly1305
+            | Self::XChaCha20Poly1305
+            | Self::Salsa20Poly1305
+            | Self::XSalsa20Poly1305 => limits::chacha20_poly1305(tag_len),
+            Self::Aegis128L
+            | Self::Aegis128X2
+            | Self::Aegis128X4
+            | Self::Aegis256
+            | Self::Aegis256X2
+            | Self::Aegis256X4 => limits::aegis(tag_len),
             Self::AsconAead128 | Self::AsconAead128NonceMasking => limits::ascon(tag_len),
         }
     }
@@ -320,6 +371,14 @@ impl Algorithm {
     #[must_use]
     pub fn nonce_lens(&self) -> RangeInclusive<usize> {
         self.nonce_lens.clone()
+    }
+
+    /// The longest associated data the algorithm accepts, in bytes: 0 for
+    /// [`XSALSA20_POLY1305`] and [`SALSA20_POLY1305`]. Not in `ring` or
+    /// `aws-lc-rs`.
+    #[must_use]
+    pub const fn max_aad_len(&self) -> u64 {
+        self.max_aad_len
     }
 }
 
@@ -404,6 +463,14 @@ algorithms! {
     AES_192_GCM: Gcm, key 24, nonce 12, tag 16;
     /// AES-256 in GCM (SP 800-38D).
     AES_256_GCM: Gcm, key 32, nonce 12, tag 16;
+    /// XAES-256-GCM (C2SP), with 24-byte nonces safe to pick at random.
+    /// Not in `ring` or `aws-lc-rs`.
+    ///
+    /// AES-256-GCM under a subkey derived from the first half of the nonce,
+    /// with the second as its IV: `2^80` random nonces collide with
+    /// probability about `2^-32`. The key's usage bound is AES-GCM's over all its messages, which
+    /// holds for every subkey whatever the nonces.
+    XAES_256_GCM: XaesGcm, key 32, nonce 24, tag 16;
     /// Camellia-128 in GCM, as in TLS's `CAMELLIA_128_GCM` suites (RFC
     /// 6367), for legacy protocols only. Not in `ring` or `aws-lc-rs`.
     CAMELLIA_128_GCM: CamelliaGcm, key 16, nonce 12, tag 16;
@@ -481,6 +548,20 @@ algorithms! {
     /// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 §2), with 24-byte
     /// nonces safe to pick at random. Not in `ring` or `aws-lc-rs`.
     XCHACHA20_POLY1305: XChaCha20Poly1305, key 32, nonce 24, tag 16;
+    /// XSalsa20-Poly1305: `NaCl`'s `crypto_secretbox` ("Cryptography in
+    /// `NaCl`" §9), as in libsodium and `DNSCrypt`. Not in `ring` or
+    /// `aws-lc-rs`.
+    ///
+    /// 24-byte nonces are safe to pick at random. No associated data: a
+    /// non-empty [`Aad`] fails. `NaCl` puts the tag before the ciphertext: seal with
+    /// [`LessSafeKey::seal_in_place_separate_tag`].
+    XSALSA20_POLY1305: XSalsa20Poly1305, key 32, nonce 24, tag 16;
+    /// [`XSALSA20_POLY1305`]'s construction over `Salsa20`. Not in `ring` or
+    /// `aws-lc-rs`.
+    ///
+    /// `crypto_secretbox` under a precomputed `HSalsa20` subkey; no standard
+    /// names it. Its 8-byte nonces are too short to pick at random.
+    SALSA20_POLY1305: Salsa20Poly1305, key 32, nonce 8, tag 16;
     /// AEGIS-128L (draft-irtf-cfrg-aegis-aead-18 §3) with a 128-bit tag.
     /// Commits to the key, but not fully to the associated data (§10.1.2).
     /// Not in `ring` or `aws-lc-rs`.
@@ -488,6 +569,21 @@ algorithms! {
     /// AEGIS-256 (draft-irtf-cfrg-aegis-aead-18 §4) with a 128-bit tag, and
     /// a 32-byte nonce safe to pick at random. Not in `ring` or `aws-lc-rs`.
     AEGIS_256: Aegis256, key 32, nonce 32, tag 16;
+    /// AEGIS-128X2 (draft-irtf-cfrg-aegis-aead-18 §5.4): two AEGIS-128L
+    /// states in parallel, for 256-bit vector units. As [`AEGIS_128L`] for
+    /// security. Not in `ring` or `aws-lc-rs`.
+    AEGIS_128X2: Aegis128X2, key 16, nonce 16, tag 16;
+    /// AEGIS-128X4 (draft-irtf-cfrg-aegis-aead-18 §5.4): four AEGIS-128L
+    /// states in parallel, for 512-bit vector units. Not in `ring` or
+    /// `aws-lc-rs`.
+    AEGIS_128X4: Aegis128X4, key 16, nonce 16, tag 16;
+    /// AEGIS-256X2 (draft-irtf-cfrg-aegis-aead-18 §5.5): two AEGIS-256
+    /// states in parallel. As [`AEGIS_256`] for security. Not in `ring` or
+    /// `aws-lc-rs`.
+    AEGIS_256X2: Aegis256X2, key 32, nonce 32, tag 16;
+    /// AEGIS-256X4 (draft-irtf-cfrg-aegis-aead-18 §5.5): four AEGIS-256
+    /// states in parallel. Not in `ring` or `aws-lc-rs`.
+    AEGIS_256X4: Aegis256X4, key 32, nonce 32, tag 16;
     /// Ascon-AEAD128 (NIST SP 800-232 §4) with its full 128-bit tag, for
     /// constrained devices. Not in `ring` or `aws-lc-rs`.
     ASCON_AEAD128: AsconAead128, key 16, nonce 16, tag 16;

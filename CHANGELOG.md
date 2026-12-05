@@ -25,9 +25,51 @@ compatible.
 - An `alloc` feature (`std` implies it): `Zeroize` for `Vec`, `String` and
   `Box<[T]>` in `no_std` builds with an allocator.
 - docs.rs builds with every feature and marks feature-gated items.
+- `hazmat::salsa`: the `Salsa20` and `XSalsa20` stream ciphers and
+  `HSalsa20`, for `NaCl`'s `crypto_secretbox`/`crypto_box` and protocols
+  built on them, such as `DNSCrypt`. It runs on `ChaCha20`'s tiers: AVX-512 (16 blocks), AVX2 (8),
+  SSSE3 (4) and Advanced SIMD (4), with a last single block in software.
+  AVX2 is 4.9× and SSSE3 2.3× the software speed on 8 KiB.
+- `hazmat::chacha::hchacha20`, public for the same `crypto_box`-style key
+  derivation over `XChaCha20`.
+- Poly1305: an Advanced SIMD tier on `AArch64`. From 28 blocks (448 bytes)
+  up, two blocks run at once in 26-bit limbs, as on SSE2, under
+  ChaCha20-Poly1305 too.
+- `aead::XSALSA20_POLY1305`: `NaCl`'s `crypto_secretbox`, as in libsodium
+  and `DNSCrypt`, and `aead::SALSA20_POLY1305`, the same construction over
+  `Salsa20`. Neither takes associated data: a non-empty `Aad` fails.
+  `NaCl` puts the tag before the ciphertext, so seal with
+  `seal_in_place_separate_tag`. Checked against libsodium's `secretbox`
+  vector and RustCrypto's `salsa20` with `poly1305`.
+- `aead::Algorithm::max_aad_len`: the longest associated data an algorithm
+  takes, 0 for the two above.
+- `crypto_box`: `NaCl`'s `crypto_box` and libsodium's sealed boxes, over
+  X25519, `HSalsa20` and `XSALSA20_POLY1305`. `precompute` is
+  `crypto_box_beforenm` and returns a `LessSafeKey`; `seal_in_place` and
+  `open_in_place` are `crypto_box_seal` and `crypto_box_seal_open`, in
+  libsodium's layout. Checked against libsodium 1.0.18 and RustCrypto.
+- `aead::secretstream`: libsodium's
+  `crypto_secretstream_xchacha20poly1305`, byte-exact with libsodium 1.0.18
+  (its tags, rekeying and counter wrap). A failed open leaves the chunk and
+  the stream as they were; unknown tags are refused, and nothing seals or
+  opens after `Final`.
+- `aead::XAES_256_GCM` (C2SP): AES-256-GCM under a key derived per 24-byte
+  nonce, so nonces can be drawn at random. Usage is bounded by GCM's limits
+  per key, which is stricter than C2SP requires.
+- `aead::AEGIS_128X2`, `AEGIS_128X4`, `AEGIS_256X2` and `AEGIS_256X4`
+  (draft-irtf-cfrg-aegis-aead-18 §5), on the same AES tiers as AEGIS-128L
+  and AEGIS-256, one 128-bit lane per state. VAES kernels are not in yet.
+- `aead::cbc_hmac`: AES-CBC-HMAC-SHA2 as an AEAD (RFC 7518 §5.2), JOSE's
+  `A128CBC-HS256`, `A192CBC-HS384` and `A256CBC-HS512`. The key draws each
+  IV and returns it; opening checks the tag before it decrypts.
 
 ### Fixed
 
+- `aead::RandomizedNonceKey::new` refuses algorithms with nonces under 96
+  bits (SP 800-38D §8.2.2), as `SALSA20_POLY1305`'s 8-byte nonces would
+  likely repeat within the `2^32` seals a key allows.
+- glomar-rustls: `TicketerBuilder::build` refuses an AEAD that takes no
+  associated data, which every ticket would have failed to seal under.
 - Soft-float x86 targets (`x86_64-unknown-uefi`, `x86_64-unknown-none`,
   `i686-unknown-uefi`) and i586 failed to build: the vector tiers enable
   `sse`, which those targets forbid. x86 without SSE2 now builds the

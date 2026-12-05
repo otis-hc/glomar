@@ -769,7 +769,7 @@ fn x_agree<const N: usize>(
     let peer: &[u8; N] = peer.try_into().map_err(|_| Unspecified)?;
     let mut out = x(peer);
     copy(shared, &out);
-    let zero = ct::is_zero_public(&out);
+    let zero = ct::bytes_equal(&out, &[0; N]).declassify();
     out.zeroize();
     if zero { Err(Unspecified) } else { Ok(()) }
 }

@@ -10,8 +10,8 @@
 //! |---|---|---|---|
 //! | AES | VAES-512, VAES-256, AES-NI | AESE, AESD, AESMC, AESIMC | Bitsliced software |
 //! | GHASH, POLYVAL | VPCLMULQDQ-512, VPCLMULQDQ-256, PCLMULQDQ | PMULL | Integer multiply (32-bit multiplies on 32-bit targets) |
-//! | `ChaCha20`, `XChaCha20` | AVX-512 (16 blocks), AVX2 (8), SSSE3 (4) | Advanced SIMD (4) | Software |
-//! | Poly1305 | AVX-512 (8 blocks), AVX2 (4), SSE2 (2) | | Software |
+//! | `ChaCha20`, `XChaCha20`, `XSalsa20` | AVX-512 (16 blocks), AVX2 (8), SSSE3 (4) | Advanced SIMD (4) | Software |
+//! | Poly1305 | AVX-512 (8 blocks), AVX2 (4), SSE2 (2) | Advanced SIMD (2) | Software |
 //! | SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | Software |
 //! | SHA-224, SHA-256 | SHA-NI, AVX2 + BMI2 | SHA256H/H2/SU0/SU1 | Software |
 //! | SHA-384, SHA-512 | AVX2 + BMI2 | `FEAT_SHA512` | Software |

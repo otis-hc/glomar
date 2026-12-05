@@ -200,20 +200,20 @@ macro_rules! families {
             };
             (@fn [$d($d feature:literal),+] ($d($d token:tt)*) $d enter:expr,
                 $d(#[$d attr:meta])*
-                $d vis:vis fn $d name:ident $d(<const $d n:ident: usize>)?
+                $d vis:vis fn $d name:ident $d(<$d(const $d n:ident: usize),+>)?
                 ($d($d arg:ident: $d ty:ty),* $d(,)?) $d(-> $d ret:ty)?
                 $d body:block
             ) => {
                 $d(#[$d attr])*
-                $d vis fn $d name $d(<const $d n: usize>)?(
+                $d vis fn $d name $d(<$d(const $d n: usize),+>)?(
                     $d($d token)*,
                     $d($d arg: $d ty),*
                 ) $d(-> $d ret)? {
                     ::cpu_dispatch::kernel! { $d($d feature),+ =>
                         #[inline]
-                        fn kernel $d(<const $d n: usize>)?($d($d arg: $d ty),*) $d(-> $d ret)? $d body
+                        fn kernel $d(<$d(const $d n: usize),+>)?($d($d arg: $d ty),*) $d(-> $d ret)? $d body
                     }
-                    kernel $d(::<$d n>)?($d enter, $d($d arg),*)
+                    kernel $d(::<$d($d n),+>)?($d enter, $d($d arg),*)
                 }
             };
             ($d first:ident $d(+ $d more:ident)* => $d($d item:tt)*) => {
@@ -322,7 +322,7 @@ families!($
         _ => SoftClmul "integer multiply";
     }
 
-    /// `ChaCha20` and `XChaCha20`.
+    /// `ChaCha20`, `XChaCha20` and `XSalsa20`.
     ChaChaTier chacha20 "ChaCha20" {
         /// Sixteen blocks in 512-bit registers.
         ChaChaAvx512: x86 ["avx512f", "avx512bw"] "AVX-512" Extension;
@@ -344,6 +344,8 @@ families!($
         Poly1305Avx2: x86 ["avx2"] "AVX2" Extension;
         /// Two blocks in 128-bit registers, in 26-bit limbs.
         Poly1305Sse2: x86 ["sse2"] "SSE2" Extension;
+        /// Two blocks in 128-bit Advanced SIMD registers, in 26-bit limbs.
+        Poly1305Neon: arm ["neon"] "Advanced SIMD" Extension;
         // fiat-crypto's 64-bit arithmetic, one block at a time.
         _ => SoftPoly1305 "portable";
     }

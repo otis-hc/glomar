@@ -53,7 +53,7 @@
 //! | Agree on a secret | [`agreement`], [`kem`] for post-quantum, [`dhe`] for finite-field groups |
 //! | Hide X25519 keys as random bytes | [`hazmat::elligator2`] |
 //! | Sign and verify | [`signature`], [`rsa`] |
-//! | Encrypt to a public key | [`rsa`], [`sm2`] |
+//! | Encrypt to a public key | [`crypto_box`], [`hpke`], [`rsa`], [`sm2`] |
 //! | Read and write legacy OpenPGP data | [`elgamal`], and see [Legacy algorithms](#legacy-algorithms) |
 //! | Get random bytes | [`rand`] |
 //! | See which CPU paths are in use | [`cpu`] |
@@ -63,8 +63,9 @@
 //! Most of this follows both crates. Some modules have only one model:
 //! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
 //! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`dhe`], [`elgamal`],
-//! [`gmac`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`] or [`zeroize`]. Inside the shared modules, the additions
-//! are AES-EAX, AEGIS, Ascon (SP 800-232), XChaCha20-Poly1305, BLAKE2,
+//! [`crypto_box`], [`gmac`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`] or [`zeroize`]. Inside the shared modules, the additions
+//! are AES-EAX, AEGIS, Ascon (SP 800-232), XAES-256-GCM, XChaCha20-Poly1305,
+//! (X)Salsa20-Poly1305, AES-CBC-HMAC-SHA2, libsodium's secretstream, BLAKE2,
 //! cSHAKE, `TurboSHAKE`, parallel SHAKE, SHA-1 with collision detection,
 //! X448, ECDH on secp256k1, ECDSA and ECDH on the Brainpool curves, the
 //! Chinese national algorithms (SM2 signatures and ECDH, SM3, SM4 and its
@@ -229,6 +230,7 @@ pub mod cipher;
 pub mod cmac;
 pub mod constant_time;
 pub mod cpu;
+pub mod crypto_box;
 pub mod dhe;
 pub mod digest;
 pub mod elgamal;

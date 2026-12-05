@@ -665,7 +665,9 @@ impl Params {
             let word = u64::from_le_bytes(word);
             for (j, x) in (0..8u32).zip(row.iter_mut()) {
                 let bits = word.wrapping_shr(b.wrapping_mul(j)) & mask;
-                let value = u16::try_from(bits).unwrap_or(0).wrapping_shl(shift);
+                // `bits` fits 16 bits; `try_from` would branch on it unoptimised.
+                let [low, high, ..] = bits.to_le_bytes();
+                let value = u16::from_le_bytes([low, high]).wrapping_shl(shift);
                 *x = value.cast_signed();
             }
         }

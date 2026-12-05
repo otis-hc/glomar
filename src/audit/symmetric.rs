@@ -1,10 +1,11 @@
 //! Block ciphers and their modes, AEADs, MACs, hashes, KDFs and the DRBGs.
 
-use super::{cycled, fold};
+use super::{cycled, fold, unpoison};
 use crate::block::BlockCipher;
 use crate::digest::{
     AsconXofContext, ParallelXofContext, SHA3_256, SHA256, SHA512, SHAKE128, SHAKE256, XofContext,
 };
+use crate::hazmat::salsa;
 use crate::rand::ctr_drbg::CtrDrbg;
 use crate::rand::hmac_drbg::HmacDrbg;
 use crate::rand::jitter;
@@ -96,12 +97,13 @@ pub(super) fn op_aes(secret: &[u8; 64]) -> [u8; 32] {
 }
 
 /// Every AEAD seals and opens a secret message under a secret key; the
-/// verdict stays secret.
+/// verdict stays secret. Associated data is public where the AEAD takes any.
 #[inline(never)]
 pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let mut out = [0; 32];
     for algorithm in [
         &aead::AES_256_GCM,
+        &aead::XAES_256_GCM,
         &aead::CAMELLIA_128_GCM,
         &aead::SM4_GCM,
         &aead::SM4_CCM,
@@ -112,8 +114,14 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &aead::AES_128_EAX,
         &aead::CHACHA20_POLY1305,
         &aead::XCHACHA20_POLY1305,
+        &aead::XSALSA20_POLY1305,
+        &aead::SALSA20_POLY1305,
         &aead::AEGIS_128L,
+        &aead::AEGIS_128X2,
+        &aead::AEGIS_128X4,
         &aead::AEGIS_256,
+        &aead::AEGIS_256X2,
+        &aead::AEGIS_256X4,
         &aead::ASCON_AEAD128,
         &aead::ASCON_AEAD128_NONCE_MASKING_TAGLEN64,
     ] {
@@ -128,6 +136,11 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
                 public.get(..algorithm.nonce_len()).unwrap_or_default(),
             )
         };
+        let aad = if algorithm.max_aad_len() == 0 {
+            &[][..]
+        } else {
+            public.get(..7).unwrap_or_default()
+        };
         // Each tail around a block, and long enough for the fused kernels'
         // groups; then a forged tag.
         for len in [0, 1, 15, 16, 17, 600] {
@@ -139,7 +152,7 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             let (Ok(n1), Ok(n2), Ok(n3)) = (nonce(), nonce(), nonce()) else {
                 continue;
             };
-            let Ok(tag) = key.seal(n1, &public[..7], data) else {
+            let Ok(tag) = key.seal(n1, aad, data) else {
                 continue;
             };
             let mut forged = [0; aead::MAX_TAG_LEN];
@@ -152,9 +165,9 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             else {
                 continue;
             };
-            let ok = key.open_choice(n2, &public[..7], data, &tag);
+            let ok = key.open_choice(n2, aad, data, &tag);
             fold(&mut out, data);
-            let rejected = key.open_choice(n3, &public[..7], data, &forged);
+            let rejected = key.open_choice(n3, aad, data, &forged);
             fold(&mut out, tag.as_ref());
             fold(&mut out, &[ok.bit(), rejected.bit()]);
         }
@@ -162,8 +175,110 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     out
 }
 
+/// AES-CBC-HMAC-SHA2, secretstream and `NaCl` boxes, sealing and opening
+/// secret messages under secret keys, then a forgery; associated data is
+/// public, verdicts stay secret.
+#[inline(never)]
+pub(super) fn op_aead_constructions(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use crate::aead::{Aad, cbc_hmac, secretstream};
+    use crate::agreement::{PrivateKey, X25519};
+    use crate::crypto_box;
+    let mut out = [0; 32];
+    let message = || -> std::vec::Vec<u8> { secret.iter().rev().take(37).copied().collect() };
+    let aad = || Aad::from(public.get(..7).unwrap_or_default());
+
+    for algorithm in [
+        &cbc_hmac::AES_128_CBC_HMAC_SHA_256,
+        &cbc_hmac::AES_192_CBC_HMAC_SHA_384,
+        &cbc_hmac::AES_256_CBC_HMAC_SHA_512,
+    ] {
+        let Ok(key) = cbc_hmac::Key::new(
+            algorithm,
+            secret.get(..algorithm.key_len()).unwrap_or_default(),
+        ) else {
+            continue;
+        };
+        let mut sealed = message();
+        let Ok(iv) = key.seal_in_place_append_tag(aad(), &mut sealed) else {
+            continue;
+        };
+        let mut forged = sealed.clone();
+        if let Ok(opened) = key.open_in_place(&iv, aad(), &mut sealed) {
+            fold(&mut out, opened);
+        }
+        forge(&mut out, &mut forged);
+        let _ = key.open_in_place(&iv, aad(), &mut forged);
+    }
+
+    let stream_key = secret.get(..secretstream::KEY_LEN).unwrap_or_default();
+    if let Ok((mut sealing, header)) = secretstream::SealingStream::new(stream_key)
+        && let Ok(mut opening) = secretstream::OpeningStream::new(stream_key, &header)
+    {
+        for tag in [
+            secretstream::MessageTag::Rekey,
+            secretstream::MessageTag::Final,
+        ] {
+            let mut sealed = message();
+            if sealing
+                .seal_in_place_append_tag(tag, aad(), &mut sealed)
+                .is_err()
+            {
+                continue;
+            }
+            // A failed open leaves the stream as it was.
+            let mut forged = sealed.clone();
+            forge(&mut out, &mut forged);
+            let _ = opening.open_in_place(aad(), &mut forged);
+            if let Ok((_, opened)) = opening.open_in_place(aad(), &mut sealed) {
+                fold(&mut out, opened);
+            }
+        }
+        sealing.rekey();
+        opening.rekey();
+    }
+
+    let private_key = cycled::<32>(secret.get(32..).unwrap_or_default());
+    let Ok(recipient) = PrivateKey::from_private_key(&X25519, &private_key) else {
+        return out;
+    };
+    let Ok(public_key) = recipient.compute_public_key() else {
+        return out;
+    };
+    let mut public_key = cycled::<32>(public_key.as_ref());
+    unpoison(&mut public_key);
+    let mut sealed = message();
+    if crypto_box::seal_in_place(&public_key, &mut sealed).is_ok() {
+        let mut forged = sealed.clone();
+        if let Ok(opened) = crypto_box::open_in_place(&recipient, &mut sealed) {
+            fold(&mut out, opened);
+        }
+        forge(&mut out, &mut forged);
+        let _ = crypto_box::open_in_place(&recipient, &mut forged);
+    }
+    if let Ok(key) = crypto_box::precompute(&recipient, public.as_slice())
+        && let Ok(nonce) =
+            aead::Nonce::try_assume_unique_for_key(public.get(..24).unwrap_or_default())
+    {
+        let mut sealed = message();
+        if let Ok(tag) = key.seal_in_place_separate_tag(nonce, Aad::empty(), &mut sealed) {
+            fold(&mut out, &sealed);
+            fold(&mut out, tag.as_ref());
+        }
+    }
+    out
+}
+
+/// Folds `sealed` into `out`, then flips its last bit.
+fn forge(out: &mut [u8; 32], sealed: &mut [u8]) {
+    fold(out, sealed);
+    if let Some(last) = sealed.last_mut() {
+        *last ^= 1;
+    }
+}
+
 /// Raw `ChaCha20` and `XChaCha20` over every SIMD group size with a partial
-/// block, and a Poly1305 tag compared in constant time.
+/// block, `HChaCha20`, `Salsa20`, `XSalsa20` and `HSalsa20`, and a Poly1305
+/// tag compared in constant time.
 #[inline(never)]
 pub(super) fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     let mut out = [0; 32];
@@ -178,6 +293,15 @@ pub(super) fn op_chacha_poly1305(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 3
     let xnonce = public.first_chunk().unwrap_or(&[0; 24]);
     let _ = chacha::xchacha20(key, xnonce, 0, &mut data[..333]);
     fold(&mut out, &data);
+    // Every group size, then a single block, which the scalar code takes.
+    let _ = salsa::xsalsa20(key, xnonce, 0, &mut data);
+    let _ = salsa::xsalsa20(key, xnonce, 0, data.get_mut(..64).unwrap_or_default());
+    let salsa_nonce = public.first_chunk().unwrap_or(&[0; 8]);
+    let _ = salsa::salsa20(key, salsa_nonce, 3, &mut data[..200]);
+    fold(&mut out, &data);
+    let input = public.first_chunk().unwrap_or(&[0; 16]);
+    fold(&mut out, &chacha::hchacha20(key, input));
+    fold(&mut out, &salsa::hsalsa20(key, input));
     // Partial blocks, and short ones that no SIMD group takes.
     for len in [0, 1, 63, 64, 65] {
         let _ = chacha::chacha20(key, nonce, 7, data.get_mut(..len).unwrap_or_default());

@@ -111,7 +111,8 @@ it before depending on this crate.
 
 | Module | What's in it |
 |---|---|
-| [`aead`](https://docs.rs/glomar/latest/glomar/aead/) | AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, AES-EAX, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-128L, AEGIS-256, Ascon-AEAD128 (SP 800-232), SM4-GCM, SM4-CCM, Camellia-GCM (legacy), QUIC header protection, OpenSSH's ChaCha20-Poly1305 |
+| [`aead`](https://docs.rs/glomar/latest/glomar/aead/) | AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, AES-EAX, ChaCha20-Poly1305, XChaCha20-Poly1305, XAES-256-GCM, XSalsa20-Poly1305 (`NaCl` `crypto_secretbox`), Salsa20-Poly1305, AEGIS-128L, AEGIS-256, AEGIS-128X2/X4, AEGIS-256X2/X4, Ascon-AEAD128 (SP 800-232), SM4-GCM, SM4-CCM, Camellia-GCM (legacy), AES-CBC-HMAC-SHA2 (JWE), libsodium's secretstream, QUIC header protection, OpenSSH's ChaCha20-Poly1305 |
+| [`crypto_box`](https://docs.rs/glomar/latest/glomar/crypto_box/) | `NaCl`'s `crypto_box` and libsodium's sealed boxes |
 | [`cipher`](https://docs.rs/glomar/latest/glomar/cipher/) | AES in CTR, CFB, CBC, ECB and XTS; SM4; Camellia, Twofish, DES, 3DES, CAST5, IDEA and Blowfish (legacy) |
 | [`digest`](https://docs.rs/glomar/latest/glomar/digest/), [`blake2`](https://docs.rs/glomar/latest/glomar/blake2/) | SHA-2, SHA-3, SHAKE, cSHAKE, TurboSHAKE, BLAKE2b and BLAKE2s (keyed too), Ascon-Hash256 and Ascon-XOF128, SM3; SHA-1 (also with Git's collision detection), MD5 and RIPEMD-160 (legacy) |
 | [`hmac`](https://docs.rs/glomar/latest/glomar/hmac/), [`cmac`](https://docs.rs/glomar/latest/glomar/cmac/), [`gmac`](https://docs.rs/glomar/latest/glomar/gmac/), [`kmac`](https://docs.rs/glomar/latest/glomar/kmac/), [`umac`](https://docs.rs/glomar/latest/glomar/umac/) | The MACs they're named after |
@@ -127,7 +128,7 @@ it before depending on this crate.
 | [`sm2`](https://docs.rs/glomar/latest/glomar/sm2/) | SM2 public-key encryption (GB/T 32918.4) |
 | [`elgamal`](https://docs.rs/glomar/latest/glomar/elgamal/) | OpenPGP's ElGamal encryption (legacy) |
 | [`zeroize`](https://docs.rs/glomar/latest/glomar/zeroize/) | `Zeroize` and `Zeroizing`, a replacement for the `zeroize` crate's, and `scrub_stack`, which wipes the stack and registers your own code used |
-| [`hazmat`](https://docs.rs/glomar/latest/glomar/hazmat/) | Raw primitives that are easy to misuse on their own: ChaCha20 and XChaCha20, Poly1305, SipHash-2-4, Threefish-256/512/1024, Elligator 2 |
+| [`hazmat`](https://docs.rs/glomar/latest/glomar/hazmat/) | Raw primitives that are easy to misuse on their own: ChaCha20, XChaCha20, Salsa20, XSalsa20 and HSalsa20, Poly1305, SipHash-2-4, Threefish-256/512/1024, Elligator 2 |
 
 Each module's docs give the exact variants and standards. Legacy algorithms are
 there to read and write what older protocols require, and each one says how

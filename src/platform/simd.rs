@@ -65,6 +65,7 @@ moves! {
         load load512: [[u8; 16]; 4] => __m512i;
         load load_u128x4: [u128; 4] => __m512i;
         load load_u64x8: [u64; 8] => __m512i;
+        load load_u32x16: [u32; 16] => __m512i;
     "avx512f":
         store store512: __m512i => [[u8; 16]; 4];
         store store_u64x8: __m512i => [u64; 8];

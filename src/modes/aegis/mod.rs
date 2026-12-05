@@ -1,5 +1,5 @@
-//! AEGIS-128L and AEGIS-256 (draft-irtf-cfrg-aegis-aead-18 §3, §4) with
-//! 128-bit tags.
+//! AEGIS-128L and AEGIS-256 (draft-irtf-cfrg-aegis-aead-18 §3, §4) and
+//! their parallel forms AEGIS-128X and AEGIS-256X (§5), with 128-bit tags.
 //!
 //! `aegis!` writes the algorithm once over a backend's 128-bit lane and
 //! `AESRound`; each AES tier instantiates it with its target features, so
@@ -8,11 +8,11 @@
 
 /// The algorithm over a backend: `$v` holds a block, `$load` and `$store`
 /// move one, `$xor` and `$and` combine two, and `$rounds` takes `[$v; N]`
-/// states and round keys to `AESRound` of each. Defines `run`, AEGIS-128L
-/// for 16-byte keys and nonces and AEGIS-256 for 32-byte ones, which
+/// states and round keys to `AESRound` of each. Defines `run`, which
 /// encrypts or decrypts `data` in place and returns the tag (expected, when
-/// decrypting). Whole blocks go between `data` and registers with no copy
-/// on the stack.
+/// decrypting): AEGIS-128X for 16-byte keys and nonces and AEGIS-256X for
+/// 32-byte ones, of degree `D`; degree 1 is AEGIS-128L and AEGIS-256.
+/// Whole blocks go between `data` and registers with no copy on the stack.
 macro_rules! aegis {
     (
         $(#[$attr:meta])*
@@ -20,12 +20,12 @@ macro_rules! aegis {
         rounds: $rounds:path $(,)?
     ) => {
         use crate::block::{Block, Direction};
-        use crate::modes::aegis::{C0, C1, lengths, padded, pairs, pairs_mut};
+        use crate::modes::aegis::{C0, C1, chunks, chunks_mut, context, lengths, padded};
         use crate::platform::array::copy;
         use crate::platform::zeroize::overwrite;
 
         $(#[$attr])*
-        pub(super) fn run<const K: usize>(
+        pub(super) fn run<const K: usize, const D: usize>(
             key: &[u8; K],
             nonce: &[u8; K],
             aad: &[u8],
@@ -34,9 +34,9 @@ macro_rules! aegis {
         ) -> Block {
             let (key, nonce) = (key.as_slice(), nonce.as_slice());
             if let (Ok(key), Ok(nonce)) = (key.try_into(), nonce.try_into()) {
-                aegis128l(key, nonce, aad, data, direction)
+                aegis128x::<D>(key, nonce, aad, data, direction)
             } else if let (Ok(key), Ok(nonce)) = (key.try_into(), nonce.try_into()) {
-                aegis256(key, nonce, aad, data, direction)
+                aegis256x::<D>(key, nonce, aad, data, direction)
             } else {
                 [0; 16]
             }
@@ -65,61 +65,90 @@ macro_rules! aegis {
             out
         }
 
-        /// §3.1 and §3.2, without the tag check.
+        /// §5.4.3: lane `i` absorbs block `i` of each half.
         $(#[$attr])*
-        fn aegis128l(
+        fn absorb128x<const D: usize>(s: &mut [[$v; 8]; D], [a0, a1]: &[[Block; D]; 2]) {
+            for ((s, a0), a1) in s.iter_mut().zip(a0).zip(a1) {
+                update128l(s, $load(a0), $load(a1));
+            }
+        }
+
+        /// §5.4.4 and §5.4.5, in place.
+        $(#[$attr])*
+        fn crypt128x<const D: usize>(
+            s: &mut [[$v; 8]; D],
+            [b0, b1]: &mut [[Block; D]; 2],
+            direction: Direction,
+        ) {
+            for ((s, b0), b1) in s.iter_mut().zip(b0).zip(b1) {
+                let [y0, y1] = crypt128l(s, [$load(b0), $load(b1)], direction);
+                (*b0, *b1) = ($store(y0), $store(y1));
+            }
+        }
+
+        /// §3.1, §3.2, §5.3 and §5.4, without the tag check.
+        $(#[$attr])*
+        fn aegis128x<const D: usize>(
             key: &[u8; 16],
             nonce: &[u8; 16],
             aad: &[u8],
             data: &mut [u8],
             direction: Direction,
         ) -> Block {
-            // §3.4.
+            // §3.4 and §5.4.2.
             let (k, n, c0, c1) = ($load(key), $load(nonce), $load(&C0), $load(&C1));
-            let mut s = [$xor(k, n), c1, c0, c1, $xor(k, n), $xor(k, c0), $xor(k, c1), $xor(k, c0)];
+            let lane = [$xor(k, n), c1, c0, c1, $xor(k, n), $xor(k, c0), $xor(k, c1), $xor(k, c0)];
+            let mut s = [lane; D];
             for _ in 0..10 {
-                update128l(&mut s, n, k);
+                for (i, s) in s.iter_mut().enumerate() {
+                    if D > 1 {
+                        let ctx = $load(&context::<D>(i));
+                        let [_, _, _, s3, _, _, _, s7] = s;
+                        (*s3, *s7) = ($xor(*s3, ctx), $xor(*s7, ctx));
+                    }
+                    update128l(s, n, k);
+                }
             }
-            let (blocks, tail) = pairs(aad);
-            for [a0, a1] in blocks {
-                update128l(&mut s, $load(a0), $load(a1));
+            let (blocks, tail) = chunks::<D, 2>(aad);
+            for block in blocks {
+                absorb128x(&mut s, block);
             }
             if !tail.is_empty() {
-                let [a0, a1] = padded(tail);
-                update128l(&mut s, $load(&a0), $load(&a1));
+                absorb128x(&mut s, &padded(tail));
             }
-            let (blocks, tail) = pairs_mut(data);
-            for [b0, b1] in blocks {
-                let [y0, y1] = crypt128l(&mut s, [$load(b0), $load(b1)], direction);
-                (*b0, *b1) = ($store(y0), $store(y1));
+            let (blocks, tail) = chunks_mut::<D, 2>(data);
+            for block in blocks {
+                crypt128x(&mut s, block, direction);
             }
             if !tail.is_empty() {
                 let before = s;
-                let mut block = padded::<2>(tail);
-                let [b0, b1] = &block;
-                let [y0, y1] = crypt128l(&mut s, [$load(b0), $load(b1)], direction);
-                let mut out = [$store(y0), $store(y1)];
-                copy(tail, out.as_flattened());
-                // §3.8: the plaintext absorbed is zero past the tail.
+                let mut block = padded(tail);
+                crypt128x(&mut s, &mut block, direction);
+                copy(tail, block.as_flattened().as_flattened());
+                // §3.8 and §5.4.6: the plaintext absorbed is zero past the
+                // tail.
                 if direction == Direction::Decrypt {
                     s = before;
                     block = padded(tail);
-                    let [b0, b1] = &block;
-                    crypt128l(&mut s, [$load(b0), $load(b1)], Direction::Encrypt);
+                    crypt128x(&mut s, &mut block, Direction::Encrypt);
                 }
-                overwrite(&mut block, [[0; 16]; 2]);
-                overwrite(&mut out, [[0; 16]; 2]);
+                overwrite(&mut block, [[[0; 16]; D]; 2]);
             }
-            // §3.9.
-            let [_, _, s2, ..] = s;
-            let t = $xor(s2, $load(&lengths(aad, data)));
-            for _ in 0..7 {
-                update128l(&mut s, t, t);
+            // §3.9 and §5.4.7.
+            let u = $load(&lengths(aad, data));
+            let mut tag = $load(&[0; 16]);
+            for s in &mut s {
+                let [_, _, s2, ..] = *s;
+                let t = $xor(s2, u);
+                for _ in 0..7 {
+                    update128l(s, t, t);
+                }
+                let [s0, s1, s2, s3, s4, s5, s6, _] = *s;
+                let lane = $xor($xor($xor(s0, s1), $xor(s2, s3)), $xor($xor(s4, s5), s6));
+                tag = $xor(tag, lane);
             }
-            let [s0, s1, s2, s3, s4, s5, s6, _] = s;
-            let tag = $store($xor($xor($xor(s0, s1), $xor(s2, s3)), $xor($xor(s4, s5), s6)));
-            overwrite(&mut s, [$load(&[0; 16]); 8]);
-            tag
+            overwrite(&mut s, [[$load(&[0; 16]); 8]; D]);
+            $store(tag)
         }
 
         /// §4.3: `S'i = AESRound(S{i-1}, Si)`, `M` into `S0`.
@@ -138,62 +167,94 @@ macro_rules! aegis {
             out
         }
 
-        /// §4.1 and §4.2, without the tag check.
+        /// §5.5.3: lane `i` absorbs block `i`.
         $(#[$attr])*
-        fn aegis256(
+        fn absorb256x<const D: usize>(s: &mut [[$v; 6]; D], [a]: &[[Block; D]; 1]) {
+            for (s, a) in s.iter_mut().zip(a) {
+                update256(s, $load(a));
+            }
+        }
+
+        /// §5.5.4 and §5.5.5, in place.
+        $(#[$attr])*
+        fn crypt256x<const D: usize>(
+            s: &mut [[$v; 6]; D],
+            [b]: &mut [[Block; D]; 1],
+            direction: Direction,
+        ) {
+            for (s, b) in s.iter_mut().zip(b) {
+                *b = $store(crypt256(s, $load(b), direction));
+            }
+        }
+
+        /// §4.1, §4.2, §5.3 and §5.5, without the tag check.
+        $(#[$attr])*
+        fn aegis256x<const D: usize>(
             key: &[u8; 32],
             nonce: &[u8; 32],
             aad: &[u8],
             data: &mut [u8],
             direction: Direction,
         ) -> Block {
-            // §4.4.
-            let ([[k0, k1]], [[n0, n1]]) = (pairs(key).0, pairs(nonce).0) else {
+            // §4.4 and §5.5.2.
+            let ([[[k0, k1]]], [[[n0, n1]]]) = (chunks::<2, 1>(key).0, chunks::<2, 1>(nonce).0)
+            else {
                 return [0; 16];
             };
             let (k0, k1, n0, n1) = ($load(k0), $load(k1), $load(n0), $load(n1));
             let (c0, c1) = ($load(&C0), $load(&C1));
-            let mut s = [$xor(k0, n0), $xor(k1, n1), c1, c0, $xor(k0, c0), $xor(k1, c1)];
+            let lane = [$xor(k0, n0), $xor(k1, n1), c1, c0, $xor(k0, c0), $xor(k1, c1)];
+            let mut s = [lane; D];
             for _ in 0..4 {
                 for m in [k0, k1, $xor(k0, n0), $xor(k1, n1)] {
-                    update256(&mut s, m);
+                    for (i, s) in s.iter_mut().enumerate() {
+                        if D > 1 {
+                            let ctx = $load(&context::<D>(i));
+                            let [_, _, _, s3, _, s5] = s;
+                            (*s3, *s5) = ($xor(*s3, ctx), $xor(*s5, ctx));
+                        }
+                        update256(s, m);
+                    }
                 }
             }
-            let (blocks, tail) = aad.as_chunks::<16>();
+            let (blocks, tail) = chunks::<D, 1>(aad);
             for block in blocks {
-                update256(&mut s, $load(block));
+                absorb256x(&mut s, block);
             }
             if !tail.is_empty() {
-                update256(&mut s, $load(&padded::<1>(tail)[0]));
+                absorb256x(&mut s, &padded(tail));
             }
-            let (blocks, tail) = data.as_chunks_mut::<16>();
+            let (blocks, tail) = chunks_mut::<D, 1>(data);
             for block in blocks {
-                *block = $store(crypt256(&mut s, $load(block), direction));
+                crypt256x(&mut s, block, direction);
             }
             if !tail.is_empty() {
                 let before = s;
-                let [mut block] = padded(tail);
-                let mut out = $store(crypt256(&mut s, $load(&block), direction));
-                copy(tail, &out);
-                // §4.8, as §3.8.
+                let mut block = padded(tail);
+                crypt256x(&mut s, &mut block, direction);
+                copy(tail, block.as_flattened().as_flattened());
+                // §4.8 and §5.5.6, as §3.8.
                 if direction == Direction::Decrypt {
                     s = before;
-                    [block] = padded(tail);
-                    crypt256(&mut s, $load(&block), Direction::Encrypt);
+                    block = padded(tail);
+                    crypt256x(&mut s, &mut block, Direction::Encrypt);
                 }
-                overwrite(&mut block, [0; 16]);
-                overwrite(&mut out, [0; 16]);
+                overwrite(&mut block, [[[0; 16]; D]; 1]);
             }
-            // §4.9.
-            let [_, _, _, s3, ..] = s;
-            let t = $xor(s3, $load(&lengths(aad, data)));
-            for _ in 0..7 {
-                update256(&mut s, t);
+            // §4.9 and §5.5.7.
+            let u = $load(&lengths(aad, data));
+            let mut tag = $load(&[0; 16]);
+            for s in &mut s {
+                let [_, _, _, s3, ..] = *s;
+                let t = $xor(s3, u);
+                for _ in 0..7 {
+                    update256(s, t);
+                }
+                let [s0, s1, s2, s3, s4, s5] = *s;
+                tag = $xor(tag, $xor($xor($xor(s0, s1), $xor(s2, s3)), $xor(s4, s5)));
             }
-            let [s0, s1, s2, s3, s4, s5] = s;
-            let tag = $store($xor($xor($xor(s0, s1), $xor(s2, s3)), $xor(s4, s5)));
-            overwrite(&mut s, [$load(&[0; 16]); 6]);
-            tag
+            overwrite(&mut s, [[$load(&[0; 16]); 6]; D]);
+            $store(tag)
         }
     };
 }
@@ -219,22 +280,28 @@ const C1: Block = [
     0xdb, 0x3d, 0x18, 0x55, 0x6d, 0xc2, 0x2f, 0xf1, 0x20, 0x11, 0x31, 0x42, 0x73, 0xb5, 0x28, 0xdd,
 ];
 
-/// An AEGIS key: AEGIS-128L for `K = 16`, AEGIS-256 for `K = 32`. Wiped on
-/// drop (best effort).
-pub(crate) struct Key<const K: usize> {
+/// An AEGIS key of degree `D`: AEGIS-128L or AEGIS-128X for `K = 16`,
+/// AEGIS-256 or AEGIS-256X for `K = 32`. Wiped on drop (best effort).
+pub(crate) struct Key<const K: usize, const D: usize> {
     key: [u8; K],
 }
 
-impl<const K: usize> Aead for Key<K> {
+impl<const K: usize, const D: usize> Aead for Key<K, D> {
     fn new(key: &[u8], tag_len: usize) -> Option<Self> {
-        const { assert!(K == 16 || K == 32) };
+        const { assert!((K == 16 || K == 32) && matches!(D, 1 | 2 | 4)) };
         let key = key.try_into().ok().filter(|_| tag_len == 16)?;
         Some(Self { key })
     }
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8]) -> Option<Block> {
         let nonce = nonce.try_into().ok()?;
-        Some(crypt(&self.key, nonce, aad, in_out, Direction::Encrypt))
+        Some(crypt::<K, D>(
+            &self.key,
+            nonce,
+            aad,
+            in_out,
+            Direction::Encrypt,
+        ))
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Choice {
@@ -242,31 +309,31 @@ impl<const K: usize> Aead for Key<K> {
             in_out.fill(0);
             return Choice::from_bit(0);
         };
-        let expected = crypt(&self.key, nonce, aad, in_out, Direction::Decrypt);
+        let expected = crypt::<K, D>(&self.key, nonce, aad, in_out, Direction::Decrypt);
         let valid = tag_matches(expected, tag);
         ct::keep_or_wipe(in_out, valid);
         valid
     }
 }
 
-impl<const K: usize> Drop for Key<K> {
+impl<const K: usize, const D: usize> Drop for Key<K, D> {
     fn drop(&mut self) {
         overwrite(&mut self.key, [0; K]);
     }
 }
 
 /// The algorithm on the best AES tier.
-fn crypt<const K: usize>(
+fn crypt<const K: usize, const D: usize>(
     key: &[u8; K],
     nonce: &[u8; K],
     aad: &[u8],
     data: &mut [u8],
     direction: Direction,
 ) -> Block {
-    crypt_on(AesTier::get(), key, nonce, aad, data, direction)
+    crypt_on::<K, D>(AesTier::get(), key, nonce, aad, data, direction)
 }
 
-fn crypt_on<const K: usize>(
+fn crypt_on<const K: usize, const D: usize>(
     tier: AesTier,
     key: &[u8; K],
     nonce: &[u8; K],
@@ -276,32 +343,33 @@ fn crypt_on<const K: usize>(
 ) -> Block {
     match tier {
         #[cfg(target_feature = "sse2")]
-        AesTier::AesNi(t) => x86::run_ni(t, key, nonce, aad, data, direction),
+        AesTier::AesNi(t) => x86::run_ni::<K, D>(t, key, nonce, aad, data, direction),
         #[cfg(target_feature = "sse2")]
-        AesTier::AesNiAvx(t) => x86::run_avx(t, key, nonce, aad, data, direction),
+        AesTier::AesNiAvx(t) => x86::run_avx::<K, D>(t, key, nonce, aad, data, direction),
         #[cfg(target_feature = "sse2")]
-        AesTier::Vaes256(t) => x86::run_avx(t, key, nonce, aad, data, direction),
+        AesTier::Vaes256(t) => x86::run_avx::<K, D>(t, key, nonce, aad, data, direction),
         #[cfg(target_feature = "sse2")]
-        AesTier::Vaes512(t) => x86::run_avx(t, key, nonce, aad, data, direction),
+        AesTier::Vaes512(t) => x86::run_avx::<K, D>(t, key, nonce, aad, data, direction),
         #[cfg(target_arch = "aarch64")]
-        AesTier::ArmAes(t) => aarch64::run_arm(t, key, nonce, aad, data, direction),
-        AesTier::SoftAes(_) => soft::run(key, nonce, aad, data, direction),
+        AesTier::ArmAes(t) => aarch64::run_arm::<K, D>(t, key, nonce, aad, data, direction),
+        AesTier::SoftAes(_) => soft::run::<K, D>(key, nonce, aad, data, direction),
     }
 }
 
-/// [`crypt`]'s encryption on the bitsliced tier, for `fuzz/`.
+/// [`crypt`]'s encryption of AEGIS-128L or AEGIS-256 on the bitsliced tier,
+/// for `fuzz/`.
 #[cfg(fuzzing)]
 pub(crate) fn soft_seal(key: &[u8], nonce: &[u8], aad: &[u8], data: &mut [u8]) -> Block {
     let encrypt = Direction::Encrypt;
     match (key.len(), nonce.len()) {
-        (16, 16) => soft::run::<16>(
+        (16, 16) => soft::run::<16, 1>(
             key.try_into().unwrap_or(&[0; 16]),
             nonce.try_into().unwrap_or(&[0; 16]),
             aad,
             data,
             encrypt,
         ),
-        (32, 32) => soft::run::<32>(
+        (32, 32) => soft::run::<32, 1>(
             key.try_into().unwrap_or(&[0; 32]),
             nonce.try_into().unwrap_or(&[0; 32]),
             aad,
@@ -321,27 +389,43 @@ fn lengths(aad: &[u8], data: &[u8]) -> Block {
     block
 }
 
-/// `ZeroPad(bytes, 128N)`, for at most `16N` bytes.
-fn padded<const N: usize>(bytes: &[u8]) -> [Block; N] {
-    let mut out = [[0; 16]; N];
-    copy(out.as_flattened_mut(), bytes);
+/// §5's `ctx[i] = ZeroPad(Byte(i) || Byte(D - 1), 128)`.
+fn context<const D: usize>(i: usize) -> Block {
+    let byte = |x: usize| u8::try_from(x).unwrap_or(u8::MAX);
+    let mut block = [0; 16];
+    copy(&mut block, &[byte(i), byte(D.saturating_sub(1))]);
+    block
+}
+
+/// `ZeroPad(bytes, 128NM)`, for at most `16NM` bytes, as `M` runs of `N`
+/// blocks.
+fn padded<const N: usize, const M: usize>(bytes: &[u8]) -> [[Block; N]; M] {
+    let mut out = [[[0; 16]; N]; M];
+    copy(out.as_flattened_mut().as_flattened_mut(), bytes);
     out
 }
 
-/// `bytes` as 256-bit blocks, as block pairs, and the rest.
-const fn pairs(bytes: &[u8]) -> (&[[Block; 2]], &[u8]) {
-    let (pairs, tail) = bytes.as_chunks::<32>();
+/// `bytes` as `M` runs of `N` blocks each, and the rest.
+fn chunks<const N: usize, const M: usize>(bytes: &[u8]) -> (&[[[Block; N]; M]], &[u8]) {
+    let (head, tail) = bytes.split_at(whole::<N, M>(bytes));
+    (head.as_chunks().0.as_chunks().0.as_chunks().0, tail)
+}
+
+/// [`chunks`], mutable.
+fn chunks_mut<const N: usize, const M: usize>(
+    bytes: &mut [u8],
+) -> (&mut [[[Block; N]; M]], &mut [u8]) {
+    let (head, tail) = bytes.split_at_mut(whole::<N, M>(bytes));
     (
-        pairs.as_flattened().as_chunks::<16>().0.as_chunks::<2>().0,
+        head.as_chunks_mut().0.as_chunks_mut().0.as_chunks_mut().0,
         tail,
     )
 }
 
-/// [`pairs`], mutable.
-const fn pairs_mut(bytes: &mut [u8]) -> (&mut [[Block; 2]], &mut [u8]) {
-    let (pairs, tail) = bytes.as_chunks_mut::<32>();
-    let pairs = pairs.as_flattened_mut().as_chunks_mut::<16>().0;
-    (pairs.as_chunks_mut::<2>().0, tail)
+/// The length of the leading runs of `N * M` blocks in `bytes`.
+fn whole<const N: usize, const M: usize>(bytes: &[u8]) -> usize {
+    let runs: &[[[Block; N]; M]] = bytes.as_chunks().0.as_chunks().0.as_chunks().0;
+    runs.as_flattened().as_flattened().as_flattened().len()
 }
 
 #[cfg(test)]

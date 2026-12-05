@@ -20,13 +20,13 @@ fn rounds<const N: usize>(mut x: [uint8x16_t; N], k: [uint8x16_t; N]) -> [uint8x
 }
 
 cpu::kernel! { ArmAes =>
-    pub(super) fn run_arm<const K: usize>(
+    pub(super) fn run_arm<const K: usize, const D: usize>(
         key: &[u8; K],
         nonce: &[u8; K],
         aad: &[u8],
         data: &mut [u8],
         direction: Direction,
     ) -> Block {
-        run(key, nonce, aad, data, direction)
+        run::<K, D>(key, nonce, aad, data, direction)
     }
 }

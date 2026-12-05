@@ -59,6 +59,7 @@ extern "C" fn main() -> i32 {
     aead_keys::exercise_aead();
     aead_keys::exercise_randomized_nonce_key();
     aead_keys::exercise_chacha_poly1305();
+    aead_keys::exercise_cbc_hmac_secretstream_crypto_box();
     symmetric::exercise_cipher();
     symmetric::exercise_mac_and_wrap();
     symmetric::exercise_umac_tls_cbc();

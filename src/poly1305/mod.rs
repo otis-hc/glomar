@@ -22,8 +22,12 @@
 //! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+mod vector;
 #[cfg(target_feature = "sse2")]
 mod x86;
 
@@ -49,13 +53,15 @@ type Block = [u8; TAG_LEN];
 
 /// Fewer blocks than these cost more to vectorise, with the powers of `r`
 /// to compute and the lanes to sum, than they save (measured on Coffee Lake;
-/// AVX-512 against AVX2 on Sapphire Rapids).
+/// AVX-512 against AVX2 on Sapphire Rapids; Advanced SIMD on Graviton4).
 #[cfg(target_feature = "sse2")]
 const AVX512_MIN_BLOCKS: usize = 128;
 #[cfg(target_feature = "sse2")]
 const AVX2_MIN_BLOCKS: usize = 20;
 #[cfg(target_feature = "sse2")]
 const SSE2_MIN_BLOCKS: usize = 28;
+#[cfg(target_arch = "aarch64")]
+const NEON_MIN_BLOCKS: usize = 28;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
 pub struct Key([u8; KEY_LEN]);
@@ -280,7 +286,16 @@ impl Poly1305 {
             }
             _ => blocks,
         };
-        #[cfg(not(target_feature = "sse2"))]
+        #[cfg(target_arch = "aarch64")]
+        let blocks = match tier {
+            Poly1305Tier::Poly1305Neon(t) if blocks.len() >= NEON_MIN_BLOCKS => {
+                let (pairs, rest) = blocks.as_chunks::<2>();
+                aarch64::absorb_neon(t, &mut self.h, &self.r, &self.r2, pairs);
+                rest
+            }
+            _ => blocks,
+        };
+        #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
         let Poly1305Tier::SoftPoly1305(_) = tier;
         let (pairs, blocks) = blocks.as_chunks::<2>();
         if !pairs.is_empty() {

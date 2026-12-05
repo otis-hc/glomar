@@ -14,8 +14,10 @@ pub(crate) mod gcm_siv;
 pub(crate) mod kw;
 pub(crate) mod ocb;
 pub(crate) mod pkcs7;
+pub(crate) mod salsa20_poly1305;
 pub(crate) mod siv;
 pub(crate) mod sp800_38a;
+pub(crate) mod xaes_gcm;
 pub(crate) mod xts;
 
 use crate::block::Block;

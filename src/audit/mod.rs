@@ -36,9 +36,9 @@ use ec::{
 use pq::{op_frodo, op_hqc, op_ml_dsa, op_ml_kem, op_ntru_prime, op_slh_dsa};
 use rsa_ffc::{op_dhe, op_ffc, op_modular, op_rsa, op_rsa_padding};
 use symmetric::{
-    kernel_aes_sbox, kernel_polyval_soft, op_aead, op_aes, op_aes_soft, op_argon2i,
-    op_chacha_poly1305, op_cipher, op_cipher_streaming, op_cmac, op_drbg, op_gmac, op_hashes,
-    op_key_wrap, op_kmac_cshake, op_kwp, op_mac_kdf, op_threefish, op_tls_cbc, op_umac,
+    kernel_aes_sbox, kernel_polyval_soft, op_aead, op_aead_constructions, op_aes, op_aes_soft,
+    op_argon2i, op_chacha_poly1305, op_cipher, op_cipher_streaming, op_cmac, op_drbg, op_gmac,
+    op_hashes, op_key_wrap, op_kmac_cshake, op_kwp, op_mac_kdf, op_threefish, op_tls_cbc, op_umac,
     plane_bytes, planes,
 };
 
@@ -74,7 +74,7 @@ pub fn run(
     public: &[u8; 32],
     scratch: &mut [u8],
     (shard, shards): (usize, usize),
-) -> [[u8; 32]; 62] {
+) -> [[u8; 32]; 63] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -125,6 +125,7 @@ pub fn run(
         op_aes_soft(secret),
         op_aes(secret),
         op_aead(secret, public),
+        op_aead_constructions(secret, public),
         op_chacha_poly1305(secret, public),
         op_cipher(secret, public),
         op_cipher_streaming(secret, public),

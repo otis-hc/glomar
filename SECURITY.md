@@ -181,9 +181,9 @@ variable-latency instructions.
 | S-boxes read by a tree of masked selects over every entry | CAST5 and Blowfish (four 8-to-32-bit boxes per select; Blowfish's key-dependent, in its key schedule too) |
 | Truth tables as immediates, each output bit read by a rotation by the S-box input (`ROR` by a register); on 32-bit targets, whose `u64` rotations branch on the amount, a masked select of `u32` halves first | DES and Triple DES |
 | No tables; branch-free multiplication mod `2^16 + 1` | IDEA |
-| Additions, rotations and xors only | Threefish, ChaCha20, MD5, RIPEMD-160; CAST5's rotations by key bits are `ROL` by a register |
+| Additions, rotations and xors only | Threefish, ChaCha20, Salsa20, MD5, RIPEMD-160; CAST5's rotations by key bits are `ROL` by a register |
 | Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |
-| `AESRound` on AES instructions or bitsliced | AEGIS-128L, AEGIS-256 |
+| `AESRound` on AES instructions or bitsliced | AEGIS-128L, AEGIS-256 and their X2 and X4 forms |
 | 64-bit xor, and, not and rotations only (bitsliced S-box) | Ascon-AEAD128, Ascon-Hash256 |
 | AES's field inversion through an isomorphism (GFNI, AES-NI, Arm SM4, or the bitsliced AES circuit) | SM4 |
 | Additions, rotations and logic only | SM3 |
@@ -535,8 +535,16 @@ Everything hand-written on top of the proven arithmetic:
   Lai's IDEA example and Eric Young's Blowfish vectors, and RustCrypto's
   `des`, `cast5`, `idea` and `blowfish` on random keys. Camellia-GCM against
   RustCrypto's `AesGcm` over its `camellia`, and in TLS against GnuTLS.
-- **AEGIS:** draft-irtf-cfrg-aegis-aead-18's Appendix A, on every AES tier
-  the CPU has.
+- **AEGIS:** draft-irtf-cfrg-aegis-aead-18's Appendix A, AEGIS-128X and
+  AEGIS-256X (A.4-A.7) included, on every AES tier the CPU has.
+- **XAES-256-GCM:** C2SP's two vectors and its 10,000-message accumulated
+  test, and a composition of RustCrypto's AES-256 and AES-256-GCM.
+- **AES-CBC-HMAC-SHA2:** RFC 7518 Appendix B, and RustCrypto's `cbc` with
+  `hmac` on random keys, messages and associated data.
+- **secretstream, `crypto_box`:** libsodium 1.0.18's output (every tag, a
+  rekey and a counter wrap; `crypto_box_easy` and a sealed box), and sealed
+  boxes opened by RustCrypto's `x25519-dalek`, `salsa20`, `blake2` and
+  `poly1305`.
 - **SM2, SM3, SM4:** the standards' examples, RFC 8998 Appendix A
   (SM4-GCM, SM4-CCM), OpenSSL's SM2 ciphertext and signature, and
   RustCrypto's `sm2`, `sm3` and `sm4` both ways on random keys, messages and
@@ -805,12 +813,13 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128, AEGIS | 4 KiB |
+| A context's key setup and update, Poly1305, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128, AEGIS but AEGIS-128X4 and AEGIS-256X4 | 4 KiB |
 | Random bytes from a DRBG already instantiated | 6 KiB |
-| AES-GCM, CCM, OCB, SIV and EAX, Camellia-GCM, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
-| HMAC, KMAC, BLAKE2, ChaCha20, XTS, `cipher`'s other ciphers, `tls_cbc` records, Elligator 2 | 8 KiB |
-| ChaCha20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
-| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AES `cipher` keys | 24 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX, Camellia-GCM, AEGIS-128X4 and AEGIS-256X4, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
+| HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, AES-CBC-HMAC-SHA2, secretstream, Elligator 2 | 8 KiB |
+| ChaCha20-Poly1305, (X)Salsa20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
+| XAES-256-GCM, which expands an AES-256-GCM key per message | 10 KiB |
+| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AES `cipher` keys, every `crypto_box` call (each agrees a key) | 24 KiB |
 | Classical private-key operations | 32 KiB |
 | Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 36 KiB |
 

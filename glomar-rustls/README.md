@@ -118,7 +118,8 @@ opened.
 
 The AEAD defaults to AES-256-GCM-SIV when the CPU has AES and CLMUL instructions,
 and XChaCha20-Poly1305 otherwise. Any `aead::ALL_ALGORITHMS` entry with a 16-byte
-tag works. Tags are never shortened, since tickets come from the network.
+tag that takes associated data works (not the `NaCl` `XSALSA20_POLY1305` or
+`SALSA20_POLY1305`). Tags are never shortened, since tickets come from the network.
 
 Keys with nonces under 16 bytes, which is all but XChaCha20-Poly1305, seal at
 most `2^32` tickets (SP 800-38D §8.3). Past that, no ticket is issued until the

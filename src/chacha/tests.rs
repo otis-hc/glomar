@@ -82,6 +82,14 @@ fn matches_rustcrypto() {
     }
 }
 
+/// `HChaCha20` agrees with `RustCrypto`'s on random inputs.
+#[test]
+fn hchacha20_matches_rustcrypto() {
+    let (key, nonce): ([u8; KEY_LEN], [u8; 16]) = (rand::random(), rand::random());
+    let theirs = ::chacha20::hchacha::<::chacha20::R20>((&key).into(), (&nonce).into());
+    assert_eq!(hchacha20(&key, &nonce), <[u8; KEY_LEN]>::from(theirs));
+}
+
 /// The 32-bit block counter may reach `2^32 - 1` but not wrap.
 #[test]
 fn counter_does_not_wrap() {

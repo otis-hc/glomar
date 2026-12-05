@@ -18,17 +18,20 @@
 
 /// One step of a context (key setup, update), Poly1305, `SipHash`, a
 /// Threefish block, key wrapping, QUIC header protection, Ascon-AEAD128 and
-/// AEGIS.
+/// AEGIS but AEGIS-128X4 and AEGIS-256X4.
 pub(crate) const SMALL_OP: usize = 4 << 10;
 /// Random bytes from a [`Drbg`](crate::rand::Drbg) already instantiated.
 pub(crate) const RANDOM: usize = 6 << 10;
-/// AES modes: AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC.
+/// AES modes: AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC;
+/// AEGIS-128X4 and AEGIS-256X4.
 pub(crate) const AES_OP: usize = 7 << 10;
-/// Other symmetric operations: HMAC, KMAC, BLAKE2, `ChaCha20`, XTS, the
+/// Other symmetric operations: HMAC, KMAC, BLAKE2, `ChaCha20`, `XSalsa20`, XTS, the
 /// other `cipher` ciphers; and Elligator 2.
 pub(crate) const OP: usize = 8 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
+/// XAES-256-GCM seal and open, which expand an AES-256-GCM key per message.
+pub(crate) const XAES_OP: usize = 10 << 10;
 /// Key loading, generation, export and derivation (PBKDF2, Argon2, KBKDF,
 /// SSKDF), symmetric and classical; DRBG instantiation; AES `cipher` keys.
 pub(crate) const KEY: usize = 24 << 10;

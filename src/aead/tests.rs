@@ -298,7 +298,7 @@ fn eax_mode(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u
 
 /// AEGIS has no audited pure-Rust oracle, so likewise its mode, which the
 /// draft's vectors check, stands in.
-fn aegis_mode<const K: usize>(
+fn aegis_mode<const K: usize, const D: usize>(
     key: &[u8],
     nonce: &[u8],
     aad: &[u8],
@@ -306,11 +306,30 @@ fn aegis_mode<const K: usize>(
 ) -> (Vec<u8>, Vec<u8>) {
     use crate::modes::Aead as _;
     let mut ct = msg.to_vec();
-    let tag = aegis::Key::<K>::new(key, 16)
+    let tag = aegis::Key::<K, D>::new(key, 16)
         .unwrap()
         .seal(nonce, aad, &mut ct)
         .unwrap();
     (ct, tag.to_vec())
+}
+
+/// XAES-256-GCM as C2SP composes it: `RustCrypto`'s AES-256 for the KDF,
+/// then its AES-256-GCM.
+fn xaes_256_gcm(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use ::aes::cipher::{BlockCipherEncrypt, KeyInit};
+    let aes = ::aes::Aes256::new_from_slice(key).unwrap();
+    let encrypt = |block: u128| {
+        let mut block = block.to_be_bytes().into();
+        aes.encrypt_block(&mut block);
+        u128::from_be_bytes(block.into())
+    };
+    let l = encrypt(0);
+    let k1 = (l << 1) ^ if l >> 127 == 1 { 0x87 } else { 0 };
+    let context = u128::from_be_bytes([&[0; 4], &nonce[..12]].concat().try_into().unwrap());
+    let kx = [1u128, 2]
+        .map(|i| encrypt((i << 112 | 0x58 << 104 | context) ^ k1).to_be_bytes())
+        .concat();
+    rustcrypto::<::aes_gcm::Aes256Gcm>(&kx, &nonce[12..], aad, msg)
 }
 
 /// `ascon-aead` has no nonce masking, which is (52): Ascon-AEAD128 under
@@ -328,8 +347,29 @@ fn ascon_masked<const T: usize>(
     (ct, tag)
 }
 
+/// `NaCl`'s `crypto_secretbox` from `RustCrypto`'s `salsa20` and `poly1305`:
+/// the first 32 keystream bytes key Poly1305, the message takes the rest.
+fn secretbox<C: ::salsa20::cipher::KeyIvInit + ::salsa20::cipher::StreamCipher>(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    msg: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    use ::poly1305::universal_hash::KeyInit;
+    assert_eq!(aad, b"");
+    let mut buffer = [&[0; 32], msg].concat();
+    C::new_from_slices(key, nonce)
+        .unwrap()
+        .apply_keystream(&mut buffer);
+    let (mac_key, ct) = buffer.split_at(32);
+    let tag = ::poly1305::Poly1305::new_from_slice(mac_key)
+        .unwrap()
+        .compute_unpadded(ct);
+    (ct.to_vec(), tag.to_vec())
+}
+
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 43] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 50] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
     type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
@@ -344,6 +384,7 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 43] {
         (&AES_128_GCM, 12, rustcrypto::<Gcm<A128>>),
         (&AES_192_GCM, 12, rustcrypto::<Gcm<A192>>),
         (&AES_256_GCM, 12, rustcrypto::<Gcm<A256>>),
+        (&XAES_256_GCM, 24, xaes_256_gcm),
         (
             &CAMELLIA_128_GCM,
             12,
@@ -382,8 +423,14 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 43] {
         (&AES_256_EAX, 16, eax_mode),
         (&CHACHA20_POLY1305, 12, rustcrypto::<ChaCha20Poly1305>),
         (&XCHACHA20_POLY1305, 24, rustcrypto::<XChaCha20Poly1305>),
-        (&AEGIS_128L, 16, aegis_mode::<16>),
-        (&AEGIS_256, 32, aegis_mode::<32>),
+        (&XSALSA20_POLY1305, 24, secretbox::<::salsa20::XSalsa20>),
+        (&SALSA20_POLY1305, 8, secretbox::<::salsa20::Salsa20>),
+        (&AEGIS_128L, 16, aegis_mode::<16, 1>),
+        (&AEGIS_128X2, 16, aegis_mode::<16, 2>),
+        (&AEGIS_128X4, 16, aegis_mode::<16, 4>),
+        (&AEGIS_256, 32, aegis_mode::<32, 1>),
+        (&AEGIS_256X2, 32, aegis_mode::<32, 2>),
+        (&AEGIS_256X4, 32, aegis_mode::<32, 4>),
         (&ASCON_AEAD128, 16, rustcrypto::<::ascon_aead::AsconAead128>),
         (&ASCON_AEAD128_TAGLEN96, 16, rustcrypto::<Ascon<U12>>),
         (&ASCON_AEAD128_TAGLEN64, 16, rustcrypto::<Ascon<U8>>),
@@ -415,10 +462,12 @@ fn matches_rustcrypto() {
     for (algorithm, nonce_len, oracle) in algorithms {
         let (key_bytes, nonce) = (random(algorithm.key_len()), random(nonce_len));
         let max = 700;
-        let (aad, msg) = (
-            random(rand::random_range(0..40)),
-            random(rand::random_range(0..max)),
-        );
+        let aad_len = if algorithm.max_aad_len() == 0 {
+            0
+        } else {
+            rand::random_range(0..40)
+        };
+        let (aad, msg) = (random(aad_len), random(rand::random_range(0..max)));
         let key = LessSafeKey::new(UnboundKey::new(algorithm, &key_bytes).unwrap());
         let nonce_for = || Nonce::try_assume_unique_for_key(&nonce).unwrap();
 
@@ -730,6 +779,7 @@ fn randomized_nonce_keys_round_trip() {
             msg
         );
     }
+    assert!(RandomizedNonceKey::new(&SALSA20_POLY1305, &[0; 32]).is_err());
 }
 
 /// `CCM_8`'s integrity limit (draft-irtf-cfrg-aead-limits §6.5): 64
@@ -869,4 +919,87 @@ fn unusable_key_fails_closed() {
     let tag = Tag::from(rand::random::<[u8; MAX_TAG_LEN]>());
     assert!(key.open(nonce(), &[], &mut in_out, &tag).is_err());
     assert!(in_out.iter().all(|&b| b == 0));
+}
+
+/// libsodium's `secretbox` test ("Cryptography in `NaCl`" §9): the tag, then
+/// the ciphertext. Associated data is refused, unread.
+#[test]
+fn xsalsa20_poly1305_nacl_vector() {
+    let key = hex("1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389");
+    let nonce = hex("69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37");
+    let msg = hex(concat!(
+        "be075fc53c81f2d5cf141316ebeb0c7b5228c52a4c62cbd44b66849b64244ffc",
+        "e5ecbaaf33bd751a1ac728d45e6c61296cdc3c01233561f41db66cce314adb31",
+        "0e3be8250c46f06dceea3a7fa1348057e2f6556ad6b1318a024a838f21af1fde",
+        "048977eb48f59ffd4924ca1c60902e52f0a089bc76897040e082f93776384864",
+        "5e0705",
+    ));
+    let boxed = hex(concat!(
+        "f3ffc7703f9400e52a7dfb4b3d3305d9",
+        "8e993b9f48681273c29650ba32fc76ce48332ea7164d96a4476fb8c531a1186a",
+        "c0dfc17c98dce87b4da7f011ec48c97271d2c20f9b928fe2270d6fb863d51738",
+        "b48eeee314a7cc8ab932164548e526ae90224368517acfeabd6bb3732bc0e9da",
+        "99832b61ca01b6de56244a9e88d5f9b37973f622a43d14a6599b1f654cb45a74",
+        "e355a5",
+    ));
+    let key = LessSafeKey::new(UnboundKey::new(&XSALSA20_POLY1305, &key).unwrap());
+    let nonce = || Nonce::try_assume_unique_for_key(&nonce).unwrap();
+    let mut ct = msg.clone();
+    let tag = key
+        .seal_in_place_separate_tag(nonce(), Aad::empty(), &mut ct)
+        .unwrap();
+    assert_eq!([tag.as_ref(), &ct].concat(), boxed);
+
+    let mut refused = msg.clone();
+    assert!(
+        key.seal_in_place_separate_tag(nonce(), Aad::from([0]), &mut refused)
+            .is_err()
+    );
+    assert_eq!(refused, msg);
+}
+
+/// C2SP's two vectors (`MSB(L)` clear, then set) and its accumulated test:
+/// 10,000 random messages from a SHAKE-128 stream, their sealed outputs
+/// hashed with another.
+#[test]
+fn xaes_256_gcm_c2sp() {
+    let seal = |key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]| {
+        let key = LessSafeKey::new(UnboundKey::new(&XAES_256_GCM, key).unwrap());
+        let nonce = Nonce::try_assume_unique_for_key(nonce).unwrap();
+        let mut sealed = msg.to_vec();
+        key.seal_in_place_append_tag(nonce, Aad::from(aad), &mut sealed)
+            .unwrap();
+        sealed
+    };
+    let nonce = b"ABCDEFGHIJKLMNOPQRSTUVWX";
+    assert_eq!(
+        seal(&[1; 32], nonce, b"", b"XAES-256-GCM"),
+        hex("ce546ef63c9cc60765923609b33a9a1974e96e52daf2fcf7075e2271")
+    );
+    assert_eq!(
+        seal(&[3; 32], nonce, b"c2sp.org/XAES-256-GCM", b"XAES-256-GCM"),
+        hex("986ec1832593df5443a179437fd083bf3fdb41abd740a21f71eb769d")
+    );
+
+    let mut rng = crate::keccak::sponge::shake128(&[]);
+    let mut read = |len: usize| {
+        let mut out = std::vec![0; len];
+        rng.squeeze(&mut out);
+        out
+    };
+    let mut sealed = Vec::new();
+    for _ in 0..10_000 {
+        let (key, nonce) = (read(32), read(24));
+        let len = read(1)[0];
+        let msg = read(len.into());
+        let len = read(1)[0];
+        let aad = read(len.into());
+        sealed.extend(seal(&key, &nonce, &aad, &msg));
+    }
+    let mut hash = [0; 32];
+    crate::keccak::sponge::shake128(&[&sealed]).squeeze(&mut hash);
+    assert_eq!(
+        hash.to_vec(),
+        hex("e6b9edf2df6cec60c8cbd864e2211b597fb69a529160cd040d56c0c210081939")
+    );
 }
