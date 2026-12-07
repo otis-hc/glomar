@@ -97,8 +97,11 @@ impl TlsRecordSealingKey {
         InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
     {
         self.advance(&nonce)?;
-        self.key
-            .seal_append(nonce, aad.into_inner().as_ref(), in_out)
+        self.key.seal_append(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+        )
     }
 
     /// Encrypts `in_out` in place and returns the tag.
@@ -113,7 +116,11 @@ impl TlsRecordSealingKey {
         in_out: &mut [u8],
     ) -> Result<Tag, Unspecified> {
         self.advance(&nonce)?;
-        self.key.seal(nonce, aad.into_inner().as_ref(), in_out)
+        self.key.seal(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+        )
     }
 
     /// As [`LessSafeKey::seal_out_of_place_scatter`]: `extra_in` is TLS
@@ -145,7 +152,7 @@ impl TlsRecordSealingKey {
         }
         self.advance(&nonce)?;
         self.key.seal_out_of_place_scatter(
-            nonce,
+            nonce.into_inner().as_ref(),
             aad.into_inner().as_ref(),
             in_plaintext,
             out_ciphertext,
@@ -228,8 +235,12 @@ impl TlsRecordOpeningKey {
         in_out: &'in_out mut [u8],
         ciphertext_and_tag: RangeFrom<usize>,
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        self.key
-            .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
+        self.key.open_within(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+            ciphertext_and_tag,
+        )
     }
 
     /// The key's algorithm.

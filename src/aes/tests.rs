@@ -42,7 +42,10 @@ fn tiers_match_rustcrypto() {
 /// first block alone, through its single-block path.
 #[test]
 fn fused_kernels_match_portable() {
-    use crate::block::{Counter, Direction, portable_ctr, portable_gctr_ghash, portable_xex};
+    use crate::block::{
+        BlockCipher, Counter, Direction, portable_ctr, portable_gctr_ghash, portable_xex,
+    };
+    use crate::modes::sp800_38a::cbc_decrypt_blocks;
     use crate::polyval::HashKey;
 
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
@@ -56,8 +59,9 @@ fn fused_kernels_match_portable() {
 
             let mut start: Block = rand::random();
             start[8..].fill(0xff);
-            start[..4].copy_from_slice(&0xffff_fff0u32.to_le_bytes());
-            start[12..].copy_from_slice(&0xffff_fff0u32.to_be_bytes());
+            let wrap = u32::MAX - rand::random_range(0..40);
+            start[..4].copy_from_slice(&wrap.to_le_bytes());
+            start[12..].copy_from_slice(&wrap.to_be_bytes());
             for kind in [Counter::Be128, Counter::Be32, Counter::Le32] {
                 let (mut ours, mut theirs) = (data.clone(), data.clone());
                 let (mut c1, mut c2) = (start, start);
@@ -76,6 +80,12 @@ fn fused_kernels_match_portable() {
                 let t2 = portable_xex(&aes, direction, tweak, &mut theirs);
                 assert_eq!((ours, t1), (theirs, t2), "xex AES-{}", key_len * 8);
             }
+
+            let iv: Block = rand::random();
+            let (mut ours, mut theirs) = (whole.clone(), whole);
+            BlockCipher::cbc_decrypt(&aes, iv, &mut ours);
+            cbc_decrypt_blocks(&aes, iv, &mut theirs);
+            assert_eq!(ours, theirs, "cbc AES-{}", key_len * 8);
 
             for clmul in cpu::ClmulTier::available() {
                 let ghash = HashKey::ghash_with(&h, clmul);

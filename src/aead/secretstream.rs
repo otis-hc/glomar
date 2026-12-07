@@ -106,7 +106,12 @@ impl SealingStream {
         let key = <&[u8; KEY_LEN]>::try_from(key).map_err(|_| Unspecified)?;
         let mut header = [0; HEADER_LEN];
         crate::rand::fill_public(&mut header)?;
-        scrubbed::<{ stack::OP }, _>(|| Ok((Self(State::new(key, &header)), header)))
+        Ok((Self::with_header(key, &header), header))
+    }
+
+    /// [`Self::new`] under `header`, for ct-audit.
+    pub(crate) fn with_header(key: &[u8; KEY_LEN], header: &[u8; HEADER_LEN]) -> Self {
+        scrubbed::<{ stack::OP }, _>(|| Self(State::new(key, header)))
     }
 
     /// Encrypts `in_out` in place into the next chunk: it moves up a byte

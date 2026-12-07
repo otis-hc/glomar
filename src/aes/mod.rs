@@ -16,6 +16,7 @@ use crate::block::{
     BLOCK_LEN, Block, BlockCipher, Counter, Direction, portable_ctr, portable_gctr_ghash,
     portable_xex,
 };
+use crate::modes::sp800_38a::cbc_decrypt_blocks;
 use crate::platform::cpu::{self, AesTier};
 use crate::platform::zeroize::{Zeroize, overwrite};
 use crate::polyval::Hash;
@@ -161,6 +162,19 @@ impl BlockCipher for Aes {
             tweak,
             blocks.get_mut(done..).unwrap_or_default(),
         )
+    }
+
+    /// The fused kernel on the whole registers at the end, then the portable
+    /// loop on the blocks before them, still ciphertext.
+    fn cbc_decrypt(&self, iv: Block, blocks: &mut [Block]) {
+        #[cfg(target_feature = "sse2")]
+        let done = self.hardware().map_or(0, |(keys, width)| {
+            x86::cbc_decrypt(width, keys, self.rounds, &iv, blocks)
+        });
+        #[cfg(not(target_feature = "sse2"))]
+        let done = 0usize;
+        let rest = blocks.len().wrapping_sub(done);
+        cbc_decrypt_blocks(self, iv, blocks.get_mut(..rest).unwrap_or_default());
     }
 
     /// The stitched kernel on whole groups, then the portable loop.

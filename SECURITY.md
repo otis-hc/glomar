@@ -277,7 +277,10 @@ and SM4.
 AEAD tags, PKCS#7 padding, KW and KWP integrity checks, GMAC, KMAC, UMAC,
 BLAKE2, HMAC and CMAC tags, and PBKDF2 and Argon2 hashes stay `Choice`s until
 the final `Ok` or `Err`. On failure the output is
-zeroed with a mask rather than a branch, and the expected tag is wiped. AEAD
+zeroed with a mask rather than a branch, and the expected tag is wiped.
+AES-GCM is the exception: its verdict is made public as soon as the tag is
+compared, and a failure's output is zeroed by a branch. The `Err` reveals
+the verdict anyway, and masking every byte cost 6% of a 64 KiB open. AEAD
 usage counters are charged from public lengths only, and a failed open is
 charged once its `Err` is returned.
 
@@ -763,7 +766,8 @@ its peak on x86-64 and AArch64:
 | ML-DSA signing | 320 KiB |
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
 | RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 140 KiB |
-| HQC and FrodoKEM key generation, loading, encapsulation and decapsulation | 128 KiB |
+| FrodoKEM key generation, loading, encapsulation and decapsulation | 152 KiB |
+| HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
 | Other KEMs' key generation and loading | 96 KiB |
 | NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 64 KiB |
 | RSA private-key operations, DSA parameters, signing and verification | 52 KiB |
@@ -813,13 +817,14 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128, AEGIS but AEGIS-128X4 and AEGIS-256X4 | 4 KiB |
+| A context's key setup and update, Poly1305 key setup, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128, AEGIS-128L and AEGIS-256 on hardware AES | 4 KiB |
 | Random bytes from a DRBG already instantiated | 6 KiB |
-| AES-GCM, CCM, OCB, SIV and EAX, Camellia-GCM, AEGIS-128X4 and AEGIS-256X4, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
-| HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, AES-CBC-HMAC-SHA2, secretstream, Elligator 2 | 8 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX on AES-NI with PCLMULQDQ (x86 without VAES), whose 128-bit kernels keep smaller frames; AEGIS-128X2 and AEGIS-256X2 on hardware AES, AEGIS-128L and AEGIS-256 on the bitsliced tier | 5 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX on other tiers, Camellia-GCM, AEGIS-128X4 and AEGIS-256X4, AEGIS-128X2 and AEGIS-256X2 on the bitsliced tier, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
+| Poly1305, HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, secretstream, Elligator 2 | 8 KiB |
 | ChaCha20-Poly1305, (X)Salsa20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
-| XAES-256-GCM, which expands an AES-256-GCM key per message | 10 KiB |
-| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AES `cipher` keys, every `crypto_box` call (each agrees a key) | 24 KiB |
+| AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key per message, and AES-CBC-HMAC-SHA2 | 12 KiB |
+| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AES `cipher` keys, every `crypto_box` call (each agrees a key) | 26 KiB |
 | Classical private-key operations | 32 KiB |
 | Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 36 KiB |
 

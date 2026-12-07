@@ -20,6 +20,9 @@ pub(crate) trait Blocks<const N: usize> {
 
     fn encrypt_one(&self, block: [u8; N]) -> [u8; N];
 
+    /// CBC decryption of `blocks` chained from `iv`.
+    fn cbc_decrypt(&self, iv: [u8; N], blocks: &mut [[u8; N]]);
+
     /// CTR with the whole block a big-endian counter, left at the block
     /// after the last one used.
     fn ctr(&self, counter: &mut [u8; N], data: &mut [u8]);
@@ -36,6 +39,10 @@ impl<C: BlockCipher> Blocks<16> for C {
 
     fn encrypt_one(&self, block: [u8; 16]) -> [u8; 16] {
         self.encrypt_block(block)
+    }
+
+    fn cbc_decrypt(&self, iv: [u8; 16], blocks: &mut [[u8; 16]]) {
+        BlockCipher::cbc_decrypt(self, iv, blocks);
     }
 
     fn ctr(&self, counter: &mut [u8; 16], data: &mut [u8]) {
@@ -58,6 +65,10 @@ impl<C: BlockCipher64> Blocks<8> for C {
 
     fn encrypt_one(&self, block: [u8; 8]) -> [u8; 8] {
         self.encrypt_block(block)
+    }
+
+    fn cbc_decrypt(&self, iv: [u8; 8], blocks: &mut [[u8; 8]]) {
+        cbc_decrypt_blocks(self, iv, blocks);
     }
 
     fn ctr(&self, counter: &mut [u8; 8], data: &mut [u8]) {
@@ -114,19 +125,34 @@ pub(crate) fn cbc_encrypt<const N: usize, C: Blocks<N>>(
     Ok(())
 }
 
-/// `P_i = D(C_i) ^ C_{i-1}`, a batch at a time.
+/// `P_i = D(C_i) ^ C_{i-1}`.
 pub(crate) fn cbc_decrypt<const N: usize, C: Blocks<N>>(
     cipher: &C,
     iv: [u8; N],
     data: &mut [u8],
 ) -> Result<(), Unspecified> {
+    cipher.cbc_decrypt(iv, whole_blocks(data)?);
+    Ok(())
+}
+
+/// [`Blocks::cbc_decrypt`] a batch at a time, through `decrypt_blocks`.
+pub(crate) fn cbc_decrypt_blocks<const N: usize, C: Blocks<N>>(
+    cipher: &C,
+    iv: [u8; N],
+    blocks: &mut [[u8; N]],
+) {
     let mut previous = [[0; N]; BATCH];
     let mut chain = iv;
-    for batch in whole_blocks(data)?.chunks_mut(BATCH) {
+    for batch in blocks.chunks_mut(BATCH) {
         let previous = previous.get_mut(..batch.len()).unwrap_or_default();
-        for (p, c) in previous.iter_mut().zip(batch.iter()) {
-            *p = chain;
-            chain = *c;
+        // The batch shifted by a block, not threaded through `chain`: that
+        // is a store-to-load chain across the batch.
+        if let Some((first, rest)) = previous.split_first_mut() {
+            *first = chain;
+            rest.iter_mut().zip(batch.iter()).for_each(|(p, c)| *p = *c);
+        }
+        if let Some(last) = batch.last() {
+            chain = *last;
         }
         cipher.decrypt_blocks(batch);
         batch
@@ -134,7 +160,6 @@ pub(crate) fn cbc_decrypt<const N: usize, C: Blocks<N>>(
             .zip(previous.iter())
             .for_each(|(b, p)| xor_into(b, p));
     }
-    Ok(())
 }
 
 /// `C_i = P_i ^ E(C_{i-1})`; a final partial segment uses a prefix.
@@ -158,13 +183,14 @@ pub(crate) fn cfb_decrypt<const N: usize, C: Blocks<N>>(cipher: &C, iv: [u8; N],
         let blocks = batch.len().div_ceil(N);
         let keystream = keystream.get_mut(..blocks).unwrap_or_default();
         // Not `chunks`: zipping it divides by a runtime chunk size.
-        let (whole, tail) = batch.as_chunks::<N>();
-        for (k, segment) in keystream.iter_mut().zip(whole) {
-            *k = chain;
-            chain = *segment;
+        let (whole, _) = batch.as_chunks::<N>();
+        // As in `cbc_decrypt`; a partial tail takes the last whole segment.
+        if let Some((first, rest)) = keystream.split_first_mut() {
+            *first = chain;
+            rest.iter_mut().zip(whole).for_each(|(k, s)| *k = *s);
         }
-        if let (Some(k), false) = (keystream.last_mut(), tail.is_empty()) {
-            *k = chain;
+        if let Some(last) = whole.last() {
+            chain = *last;
         }
         cipher.encrypt_blocks(keystream);
         xor_into(batch, keystream.as_flattened());

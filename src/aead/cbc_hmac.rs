@@ -157,8 +157,8 @@ impl Key {
     }
 
     /// [`Self::seal_in_place_append_tag`] under `iv`, for known-answer
-    /// tests.
-    fn seal_with_iv<InOut>(
+    /// tests and ct-audit.
+    pub(crate) fn seal_with_iv<InOut>(
         &self,
         iv: &[u8; IV_LEN],
         aad: &[u8],
@@ -170,7 +170,7 @@ impl Key {
         let al = aad_bits(aad)?;
         let padding = pkcs7::padding(in_out.as_mut().len(), BLOCK_LEN);
         in_out.extend(padding.as_ref());
-        let mut tag = scrubbed::<{ stack::OP }, _>(|| {
+        let mut tag = scrubbed::<{ stack::COMPOSED_OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
             let data = in_out.as_mut();
             cbc_encrypt(&self.cipher, *iv, data).map(|()| self.tag(aad, iv, data, al))
@@ -204,7 +204,7 @@ impl Key {
         if ciphertext.is_empty() || !ciphertext.as_chunks::<BLOCK_LEN>().1.is_empty() {
             return Err(Unspecified);
         }
-        let len = scrubbed::<{ stack::OP }, _>(|| {
+        let len = scrubbed::<{ stack::COMPOSED_OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
             let mut expected = self.tag(aad.as_ref(), &iv, ciphertext, al);
             let authentic = ct::bytes_equal(expected.get(..tag_len).unwrap_or_default(), tag);

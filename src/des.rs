@@ -355,11 +355,12 @@ fn f(r: u32, key: u64) -> u32 {
 }
 
 /// One S-box's output for the input in the low six bits of `x`, each bit
-/// where `P` sends it.
+/// where `P` sends it. Scalar: AVX2 builds vectorise the rotations into
+/// shifts by an xmm count, which Memcheck rejects when the count is secret.
 #[cfg(target_pointer_width = "64")]
 fn outputs(sbox: &[[u64; 3]; 4], x: u32) -> u64 {
     sbox.iter().fold(0, |out, &[wide, _, place]| {
-        out | (wide.rotate_right(x) & place)
+        out | (ct::opaque(wide.rotate_right(x)) & place)
     })
 }
 

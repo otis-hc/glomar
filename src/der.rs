@@ -4,6 +4,7 @@
 
 use crate::error::KeyRejected;
 use crate::platform::array::{ArrayBuf, copy};
+use crate::platform::ct;
 
 pub(crate) const INTEGER: u8 = 0x02;
 pub(crate) const BIT_STRING: u8 = 0x03;
@@ -133,7 +134,7 @@ impl<'a> Writer<'a> {
     /// key's; only the length the encoding reveals anyway leaks.
     pub(crate) fn unsigned(&mut self, be: &[u8]) {
         let (start, _) = be.iter().fold((0usize, 1u8), |(count, leading), &b| {
-            let leading = leading & crate::platform::ct::Choice::equal(b, 0).bit();
+            let leading = leading & ct::Choice::equal(b, 0).bit();
             (count.wrapping_add(usize::from(leading)), leading)
         });
         let magnitude = be.get(start..).unwrap_or_default();
@@ -175,12 +176,18 @@ pub(crate) fn spki_key<'a>(
     let mut info = Reader::new(outer.read(SEQUENCE).ok_or_else(bad)?);
     let [oid, params] = algorithm;
     let actual = info.read(SEQUENCE).ok_or_else(bad)?;
-    if actual.strip_prefix(oid) != Some(params) {
+    let matches = actual
+        .split_at_checked(oid.len())
+        .is_some_and(|(o, p)| ct::public_equal(o, oid) && ct::public_equal(p, params));
+    if !matches {
         return Err(KeyRejected::wrong_algorithm());
     }
     let key = info
         .read(BIT_STRING)
-        .and_then(|bits| bits.strip_prefix(&[0]))
+        .and_then(|bits| match bits {
+            [0, key @ ..] => Some(key),
+            _ => None,
+        })
         .ok_or_else(bad)?;
     if outer.is_empty() && info.is_empty() {
         Ok(key)

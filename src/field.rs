@@ -49,7 +49,7 @@ pub(crate) trait Field: Copy + Select + Zeroize {
 
     /// Equality, for public values only.
     fn vartime_eq(&self, other: &Self) -> bool {
-        self.to_be() == other.to_be()
+        crate::platform::ct::public_equal(&self.to_be(), &other.to_be())
     }
 }
 

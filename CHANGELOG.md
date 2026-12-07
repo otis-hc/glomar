@@ -80,6 +80,19 @@ compatible.
   volatile writes, which SECURITY.md wrongly called equal. They now wipe with
   volatile writes.
 - `with_scrubbed_stack`'s docs gave its depth as 256 KiB. It is 384 KiB.
+- Some stack wipes fell short of SECURITY.md's margin (a quarter of the
+  peak plus 1 KiB). At opt-level `s`, key calls now wipe 26 KiB, not
+  24 KiB (Ed448 and X448 peak at 20 KiB); FrodoKEM 152 KiB, not 128 KiB
+  (118 KiB); Poly1305 8 KiB, not 4 KiB (3.4 KiB). AEGIS-128L and AEGIS-256
+  on the bitsliced tier (no hardware AES) peak at 2.8 KiB, and now wipe
+  5 KiB there, not 4 KiB.
+- DES on AVX2 builds (`-C target-cpu`) turned its S-box rotations into
+  vector shifts by a secret count. Intel lists those as data-independent,
+  but Valgrind's checks can't tell, so the rotations stay scalar.
+- Montgomery multiplication (RSA, finite-field DH, DSA) built for
+  `-C target-cpu=znver5` counted secret carries with POPCNT, which is not
+  in Intel's data-independent timing list. It now adds them one by one;
+  AVX2 builds sign RSA-2048 about 6% faster for the same change.
 - `glomar-rustls`: the integrity-only TLS 1.3 suites MAC'd records under an
   all-zero key if HKDF expansion failed. They now fail every record. The
   TLS 1.3 record key likewise fails closed on a key/IV split it can't hold,
@@ -105,7 +118,41 @@ compatible.
 
 ### Changed
 
-- AES `cipher` keys wipe 24 KiB of stack, not the 36 KiB that Blowfish's
+- AES-GCM is faster on AES-NI. The bulk loop has one copy per direction
+  with its first group peeled, so no hot branch crosses a 32-byte boundary
+  (Intel's JCC erratum flushes such loops from the decoded-uop cache). The
+  data XOR is folded into the last round's key. The nonce is borrowed, not
+  copied, through every AEAD call, and the lengths block is built in a
+  register. Opening makes the tag verdict public and zeroes a failure's
+  output by a branch, instead of masking every byte of a success (see
+  SECURITY.md). On an i7-8750H, AES-128-GCM takes 4–8% fewer cycles to
+  seal from 0 bytes to 64 KiB, and 9–10% fewer to open 8–64 KiB;
+  AES-256-GCM 3–8% fewer up to 1 KiB, and 5% fewer to open 64 KiB.
+- AES-GCM, CCM, OCB, SIV and EAX wipe 5 KiB of stack per call, not 7 KiB,
+  on AES-NI with PCLMULQDQ: the 128-bit kernels peak at 2.7 KiB in every
+  build the depths cover. VAES and the other tiers keep 7 KiB. A 64-byte
+  AES-GCM seal or open takes 9–10% fewer cycles, 1 KiB 4% fewer.
+- AES-CTR, XTS, CBC and CFB decryption are faster on AES-NI, 64 KiB on an
+  i7-8750H, in cycles per block (AES-128, AES-256):
+  - CTR 11.33 → 10.29 and 15.47 → 14.30. The 128-bit counter carries
+    through a 64-bit compare per register, not per block. The `AesNi` tier
+    now needs SSE4.2 as well, which every AES-NI CPU has.
+  - XTS 13.19 → 10.62 and 17.16 → 14.65. The tweak doubles in 5
+    instructions, down from 13, and a register's tweak a group on is a
+    byte shift and one carry-less multiply, off AESENC's port and with no
+    chain between registers. On VAES-512 (Sapphire Rapids) XTS goes from
+    10.49 to 3.02 and 11.53 to 4.10, near ECB's 2.83. The XTS kernels
+    need PCLMULQDQ (VPCLMULQDQ for VAES), which every AES-NI (VAES) CPU
+    has; without it XTS runs portable.
+  - CBC decryption 14.01 → 10.23 and 17.99 → 14.23. A fused kernel
+    decrypts from the last block back, with each block's predecessor still
+    in place. 1 KiB costs 13% less.
+  - CFB decryption 14.05 → 12.44 and 18.09 → 16.48. The chaining is no
+    longer a store-to-load chain across the batch.
+
+  ECB, CTR and CBC decryption now run at AESENC's one block per 10 (14)
+  cycles.
+- AES `cipher` keys wipe 26 KiB of stack, not the 36 KiB that Blowfish's
   S-boxes need: their setup peaks at 18 KiB at most (the portable tier),
   and small stacks such as a kernel's have little room to spare.
 - `glomar-rustls`: rustls 0.23.46 → 0.23.48, which includes the 0.23.47

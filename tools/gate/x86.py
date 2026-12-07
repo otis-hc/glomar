@@ -18,7 +18,7 @@ DOIT = re.compile(
       | v?pack(ss|us)(wb|dw) | v?(pand|pandn|por|pxor|pmovmskb|palignr|ptest)
       | v?p(add|sub)[bwdq] | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
       | v?ps(ll|rl|ra)[wdq] | v?ps(ll|rl)dq | v?pcmp(eq|gt)[bwdq]
-      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pmaddwd | v?phadd[wd] | v?phsubd | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
+      | v?pmul(udq|dq|ld|lw|hw|huw) | v?pmaddwd | v?phadd[wd] | v?phsub[wd] | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
       | vperm(q|d|2i128) | vinserti128 | vextracti128 | vbroadcasti128
       | vpbroadcast[bwdq] | vzeroupper
       | v?aes(enc|enclast|dec|declast|imc|keygenassist) | v?pclmulqdq

@@ -132,7 +132,7 @@ impl Context {
 
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        scrubbed::<{ stack::OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
             self.0.update(data);
         });
@@ -141,7 +141,7 @@ impl Context {
     /// Finishes and returns the tag.
     #[must_use]
     pub fn sign(self) -> Tag {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        scrubbed::<{ stack::OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
             Tag(self.0.finish())
         })
@@ -153,7 +153,7 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        scrubbed::<{ stack::OP }, _>(|| {
             let _dit = crate::platform::dit::enable();
             check(self.0, tag)
         })
@@ -169,7 +169,7 @@ impl fmt::Debug for Context {
 /// The tag of `data` under `key`.
 #[must_use]
 pub fn sign(key: Key, data: &[u8]) -> Tag {
-    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+    scrubbed::<{ stack::OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
         let mut mac = key.start();
         mac.update(data);
@@ -183,7 +183,7 @@ pub fn sign(key: Key, data: &[u8]) -> Tag {
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    scrubbed::<{ stack::SMALL_OP }, _>(|| {
+    scrubbed::<{ stack::OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
         let mut mac = key.start();
         mac.update(data);

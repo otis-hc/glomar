@@ -85,9 +85,8 @@ impl RandomizedNonceKey {
         InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
     {
         let nonce = self.nonce()?;
-        let copy = Nonce::try_assume_unique_for_key(nonce.as_ref())?;
         self.key
-            .seal_append(copy, aad.into_inner().as_ref(), in_out)?;
+            .seal_append(nonce.as_ref(), aad.into_inner().as_ref(), in_out)?;
         Ok(nonce)
     }
 
@@ -102,8 +101,9 @@ impl RandomizedNonceKey {
         in_out: &mut [u8],
     ) -> Result<(Nonce, Tag), Unspecified> {
         let nonce = self.nonce()?;
-        let copy = Nonce::try_assume_unique_for_key(nonce.as_ref())?;
-        let tag = self.key.seal(copy, aad.into_inner().as_ref(), in_out)?;
+        let tag = self
+            .key
+            .seal(nonce.as_ref(), aad.into_inner().as_ref(), in_out)?;
         Ok((nonce, tag))
     }
 
@@ -119,8 +119,11 @@ impl RandomizedNonceKey {
         aad: Aad<A>,
         in_out: &'in_out mut [u8],
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        self.key
-            .open_in_place(nonce, aad.into_inner().as_ref(), in_out)
+        self.key.open_in_place(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+        )
     }
 
     /// As [`super::LessSafeKey::open_within`].
@@ -135,8 +138,12 @@ impl RandomizedNonceKey {
         in_out: &'in_out mut [u8],
         ciphertext_and_tag: RangeFrom<usize>,
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        self.key
-            .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
+        self.key.open_within(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+            ciphertext_and_tag,
+        )
     }
 }
 

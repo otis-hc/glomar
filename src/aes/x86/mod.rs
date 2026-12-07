@@ -183,11 +183,49 @@ pub(super) fn xex(
         Direction::Encrypt => &keys.enc,
         Direction::Decrypt => &keys.dec,
     };
+    let clmul = cpu::ClmulTier::get();
+    let narrow = || match clmul {
+        cpu::ClmulTier::Vpclmul512(c) => Some(c.narrow()),
+        cpu::ClmulTier::Vpclmul256(c) => Some(c.narrow()),
+        cpu::ClmulTier::Clmul(c) => Some(c),
+        _ => None,
+    };
+    // No CPU has VAES without VPCLMULQDQ, or AES-NI without PCLMULQDQ: there
+    // the portable loop does it all.
+    match (width, clmul) {
+        (Width::W512(a), cpu::ClmulTier::Vpclmul512(c)) => {
+            kernels::xex512((a, c), keys, rounds, direction, tweak, blocks)
+        }
+        (Width::W256(a), cpu::ClmulTier::Vpclmul512(c)) => {
+            kernels::xex256((a, c), keys, rounds, direction, tweak, blocks)
+        }
+        (Width::W256(a), cpu::ClmulTier::Vpclmul256(c)) => {
+            kernels::xex256((a, c), keys, rounds, direction, tweak, blocks)
+        }
+        (Width::W128Avx(a), _) => narrow().map_or((0, tweak), |c| {
+            kernels::xex128v((a, c), keys, rounds, direction, tweak, blocks)
+        }),
+        (Width::W128(a), _) => narrow().map_or((0, tweak), |c| {
+            kernels::xex128((a, c), keys, rounds, direction, tweak, blocks)
+        }),
+        _ => (0, tweak),
+    }
+}
+
+/// CBC decryption of the whole registers that end `blocks`; see [`kernels`].
+pub(super) fn cbc_decrypt(
+    width: Width,
+    keys: &RoundKeys,
+    rounds: usize,
+    iv: &Block,
+    blocks: &mut [Block],
+) -> usize {
+    let keys = &keys.dec;
     match width {
-        Width::W128(t) => kernels::xex128(t, keys, rounds, direction, tweak, blocks),
-        Width::W128Avx(t) => kernels::xex128v(t, keys, rounds, direction, tweak, blocks),
-        Width::W256(t) => kernels::xex256(t, keys, rounds, direction, tweak, blocks),
-        Width::W512(t) => kernels::xex512(t, keys, rounds, direction, tweak, blocks),
+        Width::W128(t) => kernels::cbc128(t, keys, rounds, iv, blocks),
+        Width::W128Avx(t) => kernels::cbc128v(t, keys, rounds, iv, blocks),
+        Width::W256(t) => kernels::cbc256(t, keys, rounds, iv, blocks),
+        Width::W512(t) => kernels::cbc512(t, keys, rounds, iv, blocks),
     }
 }
 

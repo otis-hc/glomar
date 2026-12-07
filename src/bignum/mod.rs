@@ -315,7 +315,9 @@ impl Column {
         let low = u128::from(a1) << 64 | u128::from(a0);
         let (sum, carry) = low.overflowing_add(u128::from(x).wrapping_mul(u128::from(y)));
         let (a0, a1) = split(sum);
-        self.0 = [a0, a1, a2.wrapping_add(u64::from(carry))];
+        // The top limb passes a barrier: on znver5 LLVM otherwise sums a
+        // loop's carries as a mask count, POPCNT, as in `add`.
+        self.0 = [a0, a1, ct::opaque(a2.wrapping_add(u64::from(carry)))];
     }
 
     fn add(&mut self, other: Self) {

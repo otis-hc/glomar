@@ -16,25 +16,30 @@
 //! SECURITY.md lists the depths. On x86 and `AArch64` the wipe also covers a
 //! signal frame below that ([`signal_frame`]).
 
-/// One step of a context (key setup, update), Poly1305, `SipHash`, a
-/// Threefish block, key wrapping, QUIC header protection, Ascon-AEAD128 and
-/// AEGIS but AEGIS-128X4 and AEGIS-256X4.
+/// One step of a context (key setup, update), Poly1305 key setup,
+/// `SipHash`, a Threefish block, key wrapping, QUIC header protection,
+/// Ascon-AEAD128; AEGIS-128L and AEGIS-256 on hardware AES.
 pub(crate) const SMALL_OP: usize = 4 << 10;
 /// Random bytes from a [`Drbg`](crate::rand::Drbg) already instantiated.
 pub(crate) const RANDOM: usize = 6 << 10;
 /// AES modes: AES-GCM, CCM, OCB, SIV and EAX, `cipher` but XTS, CMAC, GMAC;
-/// AEGIS-128X4 and AEGIS-256X4.
+/// AEGIS-128X4 and AEGIS-256X4, and the X2s on the bitsliced tier.
 pub(crate) const AES_OP: usize = 7 << 10;
-/// Other symmetric operations: HMAC, KMAC, BLAKE2, `ChaCha20`, `XSalsa20`, XTS, the
-/// other `cipher` ciphers; and Elligator 2.
+/// AES-GCM, CCM, OCB, SIV and EAX on AES-NI and PCLMULQDQ, whose 128-bit
+/// kernels keep smaller frames than VAES's; AEGIS-128X2 and AEGIS-256X2 on
+/// hardware AES, AEGIS-128L and AEGIS-256 on the bitsliced tier.
+pub(crate) const AES_NI_OP: usize = 5 << 10;
+/// Other symmetric operations: Poly1305, HMAC, KMAC, BLAKE2, `ChaCha20`,
+/// `XSalsa20`, XTS, the other `cipher` ciphers; and Elligator 2.
 pub(crate) const OP: usize = 8 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
-/// XAES-256-GCM seal and open, which expand an AES-256-GCM key per message.
-pub(crate) const XAES_OP: usize = 10 << 10;
+/// AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key
+/// per message, and AES-CBC-HMAC-SHA2.
+pub(crate) const COMPOSED_OP: usize = 12 << 10;
 /// Key loading, generation, export and derivation (PBKDF2, Argon2, KBKDF,
 /// SSKDF), symmetric and classical; DRBG instantiation; AES `cipher` keys.
-pub(crate) const KEY: usize = 24 << 10;
+pub(crate) const KEY: usize = 26 << 10;
 /// Classical private-key operations.
 pub(crate) const PRIVATE_OP: usize = 32 << 10;
 /// Other `cipher` keys: Blowfish's 4 KiB of S-boxes make every key that
@@ -52,7 +57,7 @@ pub(crate) const PQ_OP: usize = 64 << 10;
 /// HQC key generation, loading, encapsulation and decapsulation.
 pub(crate) const HQC: usize = 128 << 10;
 /// `FrodoKEM` key generation, loading, encapsulation and decapsulation.
-pub(crate) const FRODO: usize = 128 << 10;
+pub(crate) const FRODO: usize = 152 << 10;
 /// KEM key generation and loading.
 pub(crate) const KEM_KEY: usize = 96 << 10;
 /// ML-DSA and SLH-DSA key generation and loading.
@@ -135,6 +140,21 @@ pub(crate) fn scrubbed<const DEPTH: usize, R>(f: impl FnOnce() -> R) -> R {
     probe::enter(top);
     let _scrub = Scrub::<DEPTH> { top };
     run(f)
+}
+
+/// [`scrubbed`] `NARROW` deep when `narrow`, else `DEPTH`: for calls whose
+/// deepest kernels only some CPUs run.
+#[inline]
+#[cfg_attr(test, track_caller)]
+pub(crate) fn scrubbed_either<const DEPTH: usize, const NARROW: usize, R>(
+    narrow: bool,
+    f: impl FnOnce() -> R,
+) -> R {
+    if narrow {
+        scrubbed::<NARROW, R>(f)
+    } else {
+        scrubbed::<DEPTH, R>(f)
+    }
 }
 
 /// Zeroes the vector registers, the caller-saved general-purpose ones, and

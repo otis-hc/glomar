@@ -84,6 +84,13 @@ pub(crate) fn bytes_equal(a: &[u8], b: &[u8]) -> Choice {
     }
 }
 
+/// `a == b` for public values. Not `==`, which calls `bcmp`, outside
+/// asm-audit's reach; the barrier keeps the test scalar (no `vptest`).
+pub(crate) fn public_equal(a: &[u8], b: &[u8]) -> bool {
+    let diff = a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y));
+    a.len() == b.len() && opaque(u64::from(diff)) == 0
+}
+
 /// Zeroes `bytes` unless `keep` is 1, without branching on it.
 pub(crate) fn keep_or_wipe(bytes: &mut [u8], keep: Choice) {
     let mask = keep.mask();

@@ -236,6 +236,52 @@ pub(super) fn op_ecdh(secret: &[u8; 64]) -> [u8; 32] {
     out
 }
 
+/// Public-API agreement on every curve, from key import to the shared
+/// secret. The peer's key comes from the public input.
+#[inline(never)]
+pub(super) fn op_agree(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    use crate::agreement::{self, PrivateKey, UnparsedPublicKey};
+    use crate::error::Unspecified;
+    // A leading zero keeps every ECDH scalar below the order.
+    fn key(alg: &'static agreement::Algorithm, len: usize, bytes: &[u8]) -> Option<PrivateKey> {
+        let mut raw = cycled::<66>(bytes);
+        if let Some(first) = raw.first_mut() {
+            *first = 0;
+        }
+        PrivateKey::from_private_key(alg, raw.get(..len)?).ok()
+    }
+    let mut out = [0; 32];
+    for (alg, len) in [
+        (&agreement::X25519, 32),
+        (&agreement::X448, 56),
+        (&agreement::ECDH_P256, 32),
+        (&agreement::ECDH_P384, 48),
+        (&agreement::ECDH_P521, 66),
+        (&agreement::ECDH_P256K1, 32),
+        (&agreement::ECDH_BRAINPOOLP256R1, 32),
+        (&agreement::ECDH_BRAINPOOLP384R1, 48),
+        (&agreement::ECDH_BRAINPOOLP512R1, 64),
+        (&agreement::ECDH_SM2, 32),
+    ] {
+        let (Some(mine), Some(peer)) = (key(alg, len, secret), key(alg, len, public)) else {
+            continue;
+        };
+        let Ok(peer) = peer.compute_public_key() else {
+            continue;
+        };
+        let _ = agreement::agree(
+            &mine,
+            UnparsedPublicKey::new(alg, peer.as_ref()),
+            Unspecified,
+            |shared| {
+                fold(&mut out, shared);
+                Ok(())
+            },
+        );
+    }
+    out
+}
+
 /// ECDSA signing's secret steps on every curve: the hedged RFC 6979 nonce
 /// from the key and noise, then `(r, s)`. The message hash is public.
 #[inline(never)]

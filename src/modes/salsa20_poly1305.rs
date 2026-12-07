@@ -115,14 +115,31 @@ impl Keystream {
     }
 
     /// XORs `data`, the next part of the message, with the keystream.
+    ///
+    /// The message starts 32 bytes into a block, so a split piece can end
+    /// mid-block: the rest of that block is kept for the next piece.
     fn apply(&mut self, data: &mut [u8]) {
-        let first = self.first.get(self.used..self.end).unwrap_or_default();
-        let (head, rest) = data.split_at_mut(first.len().min(data.len()));
-        for (d, k) in head.iter_mut().zip(first) {
-            *d ^= k;
-        }
+        let buffered = self.first.get(self.used..self.end).unwrap_or_default();
+        let (head, rest) = data.split_at_mut(buffered.len().min(data.len()));
+        xor(head, buffered);
         self.used = self.used.saturating_add(head.len());
-        salsa::apply_keystream(&mut self.state, rest);
+        let (blocks, tail) = rest.split_at_mut(rest.len() & !(BLOCK_LEN - 1));
+        salsa::apply_keystream(&mut self.state, blocks);
+        if let Some(block) = self.first.first_chunk_mut::<BLOCK_LEN>()
+            && !tail.is_empty()
+        {
+            *block = [0; BLOCK_LEN];
+            salsa::apply_keystream(&mut self.state, block);
+            xor(tail, block);
+            self.used = tail.len();
+            self.end = BLOCK_LEN;
+        }
+    }
+}
+
+fn xor(data: &mut [u8], keystream: &[u8]) {
+    for (d, k) in data.iter_mut().zip(keystream) {
+        *d ^= k;
     }
 }
 

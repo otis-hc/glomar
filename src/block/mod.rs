@@ -96,6 +96,11 @@ pub(crate) trait BlockCipher: Sized {
         portable_xex(self, direction, tweak, blocks)
     }
 
+    /// CBC decryption of `blocks` chained from `iv` (SP 800-38A §6.2).
+    fn cbc_decrypt(&self, iv: Block, blocks: &mut [Block]) {
+        crate::modes::sp800_38a::cbc_decrypt_blocks(self, iv, blocks);
+    }
+
     /// GCM's `GCTR` with `inc32` counters, and GHASH over the ciphertext
     /// (SP 800-38D §7.1 steps 3-5): the output when encrypting, the input
     /// when decrypting. A partial last block is zero-padded into the hash.

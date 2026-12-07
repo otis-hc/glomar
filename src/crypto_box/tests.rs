@@ -1,4 +1,5 @@
 use super::*;
+use crate::agreement;
 use crate::test_vectors::hex;
 use std::vec::Vec;
 

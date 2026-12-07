@@ -297,9 +297,9 @@ families!($
         /// AES-NI with AVX's three-operand encoding: no register copies
         /// for the destructive SSE forms.
         AesNiAvx: x86 ["aes", "ssse3", "avx"] "AES-NI (AVX)" Hardware;
-        /// AES-NI, one 128-bit block per instruction, with SSSE3 (which every
-        /// AES-NI CPU has) for byte shuffles.
-        AesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
+        /// AES-NI, one 128-bit block per instruction, with SSE4.2 (which every
+        /// AES-NI CPU has) for byte shuffles and 64-bit compares.
+        AesNi: x86 ["aes", "ssse3", "sse4.2"] "AES-NI" Hardware;
         /// The Armv8 Cryptographic Extension: AESE, AESD, AESMC, AESIMC.
         ArmAes: arm ["aes"] "Armv8 AES" Hardware;
         // Bitsliced AES.

@@ -31,7 +31,7 @@
 //! ```
 
 use crate::aead::{self, Aad, LessSafeKey, Nonce, Tag, UnboundKey};
-use crate::agreement::{self, PrivateKey, UnparsedPublicKey, X25519};
+use crate::agreement::{PrivateKey, X25519};
 use crate::blake2;
 use crate::error::Unspecified;
 use crate::hazmat::salsa;
@@ -60,26 +60,16 @@ pub fn precompute(
     my_private_key: &PrivateKey,
     peer_public_key: &[u8],
 ) -> Result<LessSafeKey, Unspecified> {
-    scrubbed::<{ stack::KEY }, _>(|| shared_key(my_private_key, peer_public_key))
-}
-
-/// [`precompute`], for callers already in [`scrubbed`].
-fn shared_key(
-    my_private_key: &PrivateKey,
-    peer_public_key: &[u8],
-) -> Result<LessSafeKey, Unspecified> {
-    agreement::agree(
-        my_private_key,
-        UnparsedPublicKey::new(&X25519, peer_public_key),
-        Unspecified,
-        |shared| {
-            let shared = <&[u8; 32]>::try_from(shared).map_err(|_| Unspecified)?;
-            let mut key = salsa::hsalsa(shared, &[0; 16]);
-            let unbound = UnboundKey::new(&aead::XSALSA20_POLY1305, &key);
-            overwrite(&mut key, [0; 32]);
-            unbound.map(LessSafeKey::new)
-        },
-    )
+    // The secret and the key's derivation stay in `x25519_with`'s wipe.
+    my_private_key.x25519_with(peer_public_key, |shared| {
+        let shared = <&[u8; 32]>::try_from(shared).map_err(|_| Unspecified)?;
+        // Wiped on its own: `UnboundKey::new` copies the whole key enum,
+        // stale bytes and all, out of frames where HSalsa20's stood.
+        let mut key = salsa::hsalsa20(shared, &[0; 16]);
+        let unbound = UnboundKey::new(&aead::XSALSA20_POLY1305, &key);
+        overwrite(&mut key, [0; 32]);
+        unbound.map(LessSafeKey::new)
+    })
 }
 
 /// Seals `in_out` to `recipient_public_key` under a fresh ephemeral key, in
@@ -99,26 +89,37 @@ where
     InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
 {
     scrubbed::<{ stack::KEY }, _>(|| {
-        let ephemeral = PrivateKey::generate(&X25519)?;
-        let ephemeral_public_key = ephemeral.compute_public_key()?;
-        let key = shared_key(&ephemeral, recipient_public_key)?;
-        drop(ephemeral);
-        let nonce = nonce(ephemeral_public_key.as_ref(), recipient_public_key)?;
-        let len = in_out.as_mut().len();
-        let tag = key.seal_in_place_separate_tag(nonce, Aad::empty(), in_out.as_mut())?;
-        in_out.extend(&[0; SEAL_OVERHEAD]);
-        // Exactly `len + SEAL_OVERHEAD` long, which proves `copy_within` in
-        // bounds.
-        let sealed = in_out
-            .as_mut()
-            .get_mut(..len.checked_add(SEAL_OVERHEAD).ok_or(Unspecified)?)
-            .ok_or(Unspecified)?;
-        sealed.copy_within(..len, SEAL_OVERHEAD);
-        let (public_key_out, tag_out) = sealed.split_at_mut(PUBLIC_KEY_LEN);
-        array::copy(public_key_out, ephemeral_public_key.as_ref());
-        array::copy(tag_out, tag.as_ref());
-        Ok(())
+        seal_in_place_with(PrivateKey::generate(&X25519)?, recipient_public_key, in_out)
     })
+}
+
+/// [`seal_in_place`] under `ephemeral`, for ct-audit.
+pub(crate) fn seal_in_place_with<InOut>(
+    ephemeral: PrivateKey,
+    recipient_public_key: &[u8],
+    in_out: &mut InOut,
+) -> Result<(), Unspecified>
+where
+    InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
+{
+    let ephemeral_public_key = ephemeral.compute_public_key()?;
+    let key = precompute(&ephemeral, recipient_public_key)?;
+    drop(ephemeral);
+    let nonce = nonce(ephemeral_public_key.as_ref(), recipient_public_key)?;
+    let len = in_out.as_mut().len();
+    let tag = key.seal_in_place_separate_tag(nonce, Aad::empty(), in_out.as_mut())?;
+    in_out.extend(&[0; SEAL_OVERHEAD]);
+    // Exactly `len + SEAL_OVERHEAD` long, which proves `copy_within` in
+    // bounds.
+    let sealed = in_out
+        .as_mut()
+        .get_mut(..len.checked_add(SEAL_OVERHEAD).ok_or(Unspecified)?)
+        .ok_or(Unspecified)?;
+    sealed.copy_within(..len, SEAL_OVERHEAD);
+    let (public_key_out, tag_out) = sealed.split_at_mut(PUBLIC_KEY_LEN);
+    array::copy(public_key_out, ephemeral_public_key.as_ref());
+    array::copy(tag_out, tag.as_ref());
+    Ok(())
 }
 
 /// Opens the sealed box `in_out` with the recipient's key, in place,
@@ -139,7 +140,7 @@ pub fn open_in_place<'in_out>(
         let tag = Tag::try_from(rest.get(..TAG_LEN).ok_or(Unspecified)?)?;
         let my_public_key = my_private_key.compute_public_key()?;
         let nonce = nonce(public_key, my_public_key.as_ref())?;
-        let key = shared_key(my_private_key, public_key)?;
+        let key = precompute(my_private_key, public_key)?;
         let message = in_out.get_mut(PUBLIC_KEY_LEN..).ok_or(Unspecified)?;
         key.open_in_place_separate_tag(nonce, Aad::empty(), tag, message, TAG_LEN..)
     })

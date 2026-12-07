@@ -256,23 +256,36 @@ impl Id {
     /// [`scrubbed`] as deep as this mode's kernels go.
     fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
         match self {
-            Self::XaesGcm => scrubbed::<{ stack::XAES_OP }, _>(f),
-            Self::Gcm
-            | Self::CamelliaGcm
+            Self::XaesGcm => scrubbed::<{ stack::COMPOSED_OP }, _>(f),
+            Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv | Self::Eax => {
+                use crate::platform::cpu::{AesTier, ClmulTier};
+                // The tiers whose frames fit `AES_NI_OP`.
+                let aes_ni = matches!(AesTier::get(), AesTier::AesNi(_) | AesTier::AesNiAvx(_))
+                    && matches!(ClmulTier::get(), ClmulTier::Clmul(_));
+                stack::scrubbed_either::<{ stack::AES_OP }, { stack::AES_NI_OP }, _>(aes_ni, f)
+            }
+            Self::CamelliaGcm
             | Self::Sm4Gcm
-            | Self::Ccm
             | Self::Sm4Ccm
-            | Self::Ocb
-            | Self::Siv
-            | Self::Eax
             | Self::Aegis128X4
             | Self::Aegis256X4 => scrubbed::<{ stack::AES_OP }, _>(f),
-            Self::AsconAead128
-            | Self::AsconAead128NonceMasking
-            | Self::Aegis128L
-            | Self::Aegis128X2
-            | Self::Aegis256
-            | Self::Aegis256X2 => scrubbed::<{ stack::SMALL_OP }, _>(f),
+            Self::Aegis128L | Self::Aegis256 | Self::Aegis128X2 | Self::Aegis256X2 => {
+                use crate::platform::cpu::AesTier;
+                // The bitsliced tier's frames are deeper.
+                let hardware = !matches!(AesTier::get(), AesTier::SoftAes(_));
+                if matches!(self, Self::Aegis128L | Self::Aegis256) {
+                    stack::scrubbed_either::<{ stack::AES_NI_OP }, { stack::SMALL_OP }, _>(
+                        hardware, f,
+                    )
+                } else {
+                    stack::scrubbed_either::<{ stack::AES_OP }, { stack::AES_NI_OP }, _>(
+                        hardware, f,
+                    )
+                }
+            }
+            Self::AsconAead128 | Self::AsconAead128NonceMasking => {
+                scrubbed::<{ stack::SMALL_OP }, _>(f)
+            }
             Self::GcmSiv
             | Self::ChaCha20Poly1305
             | Self::XChaCha20Poly1305
@@ -640,6 +653,12 @@ impl Nonce {
     pub fn assume_unique_for_key(value: [u8; NONCE_LEN]) -> Self {
         Self(ArrayBuf::from_array(value))
     }
+
+    /// The bytes, using the nonce up: it is for one seal or open. Passed on
+    /// borrowed, as a 136-byte move per call costs ~5% of a small seal.
+    pub(crate) const fn into_inner(self) -> ArrayBuf<MAX_NONCE_LEN> {
+        self.0
+    }
 }
 
 impl From<&[u8; NONCE_LEN]> for Nonce {
@@ -667,13 +686,6 @@ impl From<&[u32; 3]> for Nonce {
             .zip(words)
             .for_each(|(b, w)| *b = w.to_le_bytes());
         Self::assume_unique_for_key(bytes)
-    }
-}
-
-impl Nonce {
-    /// The bytes, consuming the nonce: it is for one seal or open.
-    pub(crate) const fn into_inner(self) -> ArrayBuf<MAX_NONCE_LEN> {
-        self.0
     }
 }
 
@@ -820,7 +832,7 @@ impl UnboundKey {
 
     pub(crate) fn seal(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &mut [u8],
     ) -> Result<Tag, Unspecified> {
@@ -830,14 +842,11 @@ impl UnboundKey {
     /// Seals `in_out || extra` as one message, each part in place.
     fn seal_split(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &mut [u8],
         extra: &mut [u8],
     ) -> Result<Tag, Unspecified> {
-        // Public, so borrowed in rather than moved: 136 bytes a copy.
-        let nonce = nonce.into_inner();
-        let nonce = nonce.as_ref();
         self.algorithm.id.scrubbed(|| {
             let _dit = crate::platform::dit::enable();
             let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
@@ -862,7 +871,7 @@ impl UnboundKey {
     /// zeroes it.
     pub(crate) fn seal_scatter(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &mut [u8],
         extra_in: &[u8],
@@ -900,7 +909,7 @@ impl UnboundKey {
     /// them.
     pub(crate) fn seal_out_of_place_scatter(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_plaintext: &[u8],
         out_ciphertext: &mut [u8],
@@ -923,7 +932,7 @@ impl UnboundKey {
     /// Decrypts `in_out` in place if `tag` is valid; zeroes it if not.
     fn open(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &mut [u8],
         tag: &Tag,
@@ -944,13 +953,11 @@ impl UnboundKey {
     /// gives it back.
     pub(crate) fn open_choice(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &mut [u8],
         tag: &Tag,
     ) -> Choice {
-        let nonce = nonce.into_inner();
-        let nonce = nonce.as_ref();
         self.algorithm.id.scrubbed(|| {
             let _dit = crate::platform::dit::enable();
             let tag = tag.as_ref();
@@ -967,7 +974,7 @@ impl UnboundKey {
 
     fn seal_append<InOut>(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &mut InOut,
     ) -> Result<(), Unspecified>
@@ -981,7 +988,7 @@ impl UnboundKey {
 
     fn open_in_place<'in_out>(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &'in_out mut [u8],
     ) -> Result<&'in_out mut [u8], Unspecified> {
@@ -990,7 +997,7 @@ impl UnboundKey {
 
     fn open_within<'in_out>(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         in_out: &'in_out mut [u8],
         ciphertext_and_tag: RangeFrom<usize>,
@@ -1008,7 +1015,7 @@ impl UnboundKey {
     /// plaintext to the start of `in_out`.
     fn open_separate_within<'in_out>(
         &self,
-        nonce: Nonce,
+        nonce: &[u8],
         aad: &[u8],
         tag: &Tag,
         in_out: &'in_out mut [u8],
@@ -1017,7 +1024,7 @@ impl UnboundKey {
         let start = ciphertext.start;
         let len = in_out.len().checked_sub(start).ok_or(Unspecified)?;
         // Refused before anything moves, however long `in_out` is.
-        self.check(nonce.as_ref(), aad, len)?;
+        self.check(nonce, aad, len)?;
         in_out.copy_within(start.., 0);
         let plaintext = in_out.get_mut(..len).ok_or(Unspecified)?;
         self.open(nonce, aad, plaintext, tag)?;
@@ -1093,8 +1100,11 @@ impl LessSafeKey {
         A: AsRef<[u8]>,
         InOut: AsMut<[u8]> + for<'in_out> Extend<&'in_out u8>,
     {
-        self.key
-            .seal_append(nonce, aad.into_inner().as_ref(), in_out)
+        self.key.seal_append(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+        )
     }
 
     /// Renamed to [`Self::seal_in_place_append_tag`].
@@ -1127,7 +1137,11 @@ impl LessSafeKey {
         aad: Aad<A>,
         in_out: &mut [u8],
     ) -> Result<Tag, Unspecified> {
-        self.key.seal(nonce, aad.into_inner().as_ref(), in_out)
+        self.key.seal(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+        )
     }
 
     /// Authenticates and decrypts `in_out` (ciphertext then tag) in place,
@@ -1143,8 +1157,11 @@ impl LessSafeKey {
         aad: Aad<A>,
         in_out: &'in_out mut [u8],
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        self.key
-            .open_in_place(nonce, aad.into_inner().as_ref(), in_out)
+        self.key.open_in_place(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+        )
     }
 
     /// As [`Self::open_within`], with the tag passed separately:
@@ -1163,8 +1180,13 @@ impl LessSafeKey {
         in_out: &'in_out mut [u8],
         ciphertext: RangeFrom<usize>,
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        self.key
-            .open_separate_within(nonce, aad.into_inner().as_ref(), &tag, in_out, ciphertext)
+        self.key.open_separate_within(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            &tag,
+            in_out,
+            ciphertext,
+        )
     }
 
     /// Authenticates and decrypts `in_out[ciphertext_and_tag]`, writing the
@@ -1181,8 +1203,12 @@ impl LessSafeKey {
         in_out: &'in_out mut [u8],
         ciphertext_and_tag: RangeFrom<usize>,
     ) -> Result<&'in_out mut [u8], Unspecified> {
-        self.key
-            .open_within(nonce, aad.into_inner().as_ref(), in_out, ciphertext_and_tag)
+        self.key.open_within(
+            nonce.into_inner().as_ref(),
+            aad.into_inner().as_ref(),
+            in_out,
+            ciphertext_and_tag,
+        )
     }
 
     /// Authenticates and decrypts `in_ciphertext` into `out_plaintext`, of
@@ -1205,17 +1231,20 @@ impl LessSafeKey {
         }
         let tag = Tag::try_from(in_tag)?;
         let aad = aad.into_inner();
+        let nonce = nonce.into_inner();
         self.key
             .check(nonce.as_ref(), aad.as_ref(), in_ciphertext.len())?;
         copy(out_plaintext, in_ciphertext);
-        self.key.open(nonce, aad.as_ref(), out_plaintext, &tag)
+        self.key
+            .open(nonce.as_ref(), aad.as_ref(), out_plaintext, &tag)
     }
 
     /// Seals `in_out || extra_in` as one message, as in `aws-lc-rs`: `in_out`
     /// in place, and `extra_in`'s ciphertext and then the tag into
     /// `extra_out_and_tag`. `extra_in` is extra plaintext such as TLS 1.3's
-    /// inner content type; it must be empty except for GCM and
-    /// (X)ChaCha20-Poly1305, as in `aws-lc-rs` for GCM-SIV.
+    /// inner content type; it must be empty except for GCM, XAES-256-GCM,
+    /// (X)ChaCha20-Poly1305 and (X)Salsa20-Poly1305, as in `aws-lc-rs` for
+    /// GCM-SIV.
     ///
     /// # Errors
     ///
@@ -1232,7 +1261,7 @@ impl LessSafeKey {
         extra_out_and_tag: &mut [u8],
     ) -> Result<(), Unspecified> {
         self.key.seal_scatter(
-            nonce,
+            nonce.into_inner().as_ref(),
             aad.into_inner().as_ref(),
             in_out,
             extra_in,
@@ -1258,7 +1287,7 @@ impl LessSafeKey {
         extra_out_and_tag: &mut [u8],
     ) -> Result<(), Unspecified> {
         self.key.seal_out_of_place_scatter(
-            nonce,
+            nonce.into_inner().as_ref(),
             aad.into_inner().as_ref(),
             in_plaintext,
             out_ciphertext,

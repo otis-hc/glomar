@@ -12,6 +12,7 @@ src/aead/cbc_hmac.rs open_in_place 3 ct whether the tag matched; then, under a v
 src/aead/chacha20_poly1305_openssh.rs open_in_place 1 - whether the tag matched
 src/aead/mod.rs open 1 ct whether the tag matched
 src/aead/secretstream.rs open 2 ct whether the tag matched; then, under a valid tag, the chunk's tag byte, which the caller gets
+src/modes/gcm.rs open 1 ct whether the tag matched, so a failure is wiped by a branch rather than every success by a mask
 src/agreement/mod.rs x_agree 1 ct whether the X25519/X448 secret is all zero (a small-order peer key), which is rejected
 src/argon2.rs verify 1 - whether the derived key matched
 src/blake2.rs verify_unscrubbed 1 - whether the tag matched
@@ -27,7 +28,7 @@ src/elgamal.rs decrypt 2 ct whether c2 is zero (rejected); the message's length,
 src/elgamal.rs from_components 1 - whether x gives y, which is rejected
 src/elgamal.rs is_exponent 1 - whether x or a random exponent is 0 or p - 1: rejected on import, redrawn in encryption
 src/ffc.rs element 1 ct DSA and ElGamal decoding: whether a value is below p, which is rejected (or, for a random exponent, redrawn)
-src/field.rs from_be 1 - field and scalar decoding: whether the encoding was canonical
+src/field.rs from_be 1 ct field and scalar decoding: whether the encoding was canonical
 src/gmac.rs verify 1 - whether the tag matched
 src/hmac.rs verify 1 - whether the tag matched
 src/key_wrap.rs unwrap 1 - whether the integrity check passed
@@ -47,8 +48,8 @@ src/signature/pqdsa.rs from_raw_private_key 1 - whether the private key matches 
 src/siphash.rs verify 1 - whether the tag matched
 src/tls_cbc.rs check 2 ct TLS CBC record open: whether padding and MAC both passed (one combined verdict, Lucky13-safe), then the plaintext length, which the caller gets with the record
 src/umac.rs verify 1 ct whether the tag matched
-src/weierstrass/mod.rs ecdh 1 - whether the shared point is the identity (unreachable for valid keys: prime order, d in [1, n - 1])
-src/weierstrass/mod.rs in_range 1 - private-key import: whether the scalar is zero, which is rejected
+src/weierstrass/mod.rs ecdh 1 ct whether the shared point is the identity (unreachable for valid keys: prime order, d in [1, n - 1])
+src/weierstrass/mod.rs in_range 1 ct private-key import: whether the scalar is zero, which is rejected
 src/weierstrass/mod.rs public_key 1 ct whether the scalar was valid and the public point is not the identity, which is rejected
 src/weierstrass/sm2/dsa.rs usable 1 - SM2 private key import: whether d is in [1, n - 2], which is rejected
 src/weierstrass/sm2/pke.rs decrypt_with 1 ct whether C1 and C3 checked out

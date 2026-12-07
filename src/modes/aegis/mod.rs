@@ -53,16 +53,24 @@ macro_rules! aegis {
             );
         }
 
+        /// All ones when decrypting, so `x ^ (z & mask)` is the plaintext
+        /// either way. Opaque: a select on `direction` compiles to BLENDVPS
+        /// on the bitsliced tier, which is not in Intel's DOIT list.
+        $(#[$attr])*
+        fn plaintext_mask(direction: Direction) -> $v {
+            let decrypting = u64::from(direction == Direction::Decrypt);
+            let [byte, ..] = crate::platform::ct::opaque(decrypting).wrapping_neg().to_le_bytes();
+            $load(&[byte; 16])
+        }
+
         /// §3.6 and §3.7: Enc or Dec of a 256-bit block.
         $(#[$attr])*
-        fn crypt128l(s: &mut [$v; 8], [x0, x1]: [$v; 2], direction: Direction) -> [$v; 2] {
+        fn crypt128l(s: &mut [$v; 8], [x0, x1]: [$v; 2], mask: $v) -> [$v; 2] {
             let [_, s1, s2, s3, _, s5, s6, s7] = *s;
             let z0 = $xor($xor(s1, s6), $and(s2, s3));
             let z1 = $xor($xor(s2, s5), $and(s6, s7));
-            let out = [$xor(x0, z0), $xor(x1, z1)];
-            let [m0, m1] = if direction == Direction::Encrypt { [x0, x1] } else { out };
-            update128l(s, m0, m1);
-            out
+            update128l(s, $xor(x0, $and(z0, mask)), $xor(x1, $and(z1, mask)));
+            [$xor(x0, z0), $xor(x1, z1)]
         }
 
         /// §5.4.3: lane `i` absorbs block `i` of each half.
@@ -80,8 +88,9 @@ macro_rules! aegis {
             [b0, b1]: &mut [[Block; D]; 2],
             direction: Direction,
         ) {
+            let mask = plaintext_mask(direction);
             for ((s, b0), b1) in s.iter_mut().zip(b0).zip(b1) {
-                let [y0, y1] = crypt128l(s, [$load(b0), $load(b1)], direction);
+                let [y0, y1] = crypt128l(s, [$load(b0), $load(b1)], mask);
                 (*b0, *b1) = ($store(y0), $store(y1));
             }
         }
@@ -160,11 +169,11 @@ macro_rules! aegis {
 
         /// §4.6 and §4.7: Enc or Dec of a 128-bit block.
         $(#[$attr])*
-        fn crypt256(s: &mut [$v; 6], x: $v, direction: Direction) -> $v {
+        fn crypt256(s: &mut [$v; 6], x: $v, mask: $v) -> $v {
             let [_, s1, s2, s3, s4, s5] = *s;
-            let out = $xor(x, $xor($xor($xor(s1, s4), s5), $and(s2, s3)));
-            update256(s, if direction == Direction::Encrypt { x } else { out });
-            out
+            let z = $xor($xor($xor(s1, s4), s5), $and(s2, s3));
+            update256(s, $xor(x, $and(z, mask)));
+            $xor(x, z)
         }
 
         /// §5.5.3: lane `i` absorbs block `i`.
@@ -182,8 +191,9 @@ macro_rules! aegis {
             [b]: &mut [[Block; D]; 1],
             direction: Direction,
         ) {
+            let mask = plaintext_mask(direction);
             for (s, b) in s.iter_mut().zip(b) {
-                *b = $store(crypt256(s, $load(b), direction));
+                *b = $store(crypt256(s, $load(b), mask));
             }
         }
 

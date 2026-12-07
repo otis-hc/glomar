@@ -25,6 +25,7 @@ src/platform/hex.rs 2 2 public: `Debug` as hex
 src/platform/stack.rs 4 4 glue: stack scrubbing around a call
 src/platform/zeroize.rs 6 6 glue: wipes, `Zeroizing`
 src/platform/asm/mod.rs 1 1 glue: the wipe barrier
+src/rand.rs 2 2 public: `fill_public` (nonces, headers) and `Debug`
 src/rand/drbg.rs 1 1 public: `Debug`
 src/rand/jitter.rs 1 1 public: raw samples for tools/jitter-dump
 src/audit/mod.rs 2 2 public: tools/jitter-dump's entry points
@@ -37,7 +38,7 @@ src/aead/randomized.rs 5 5 glue: random nonce, then the audited seal
 src/aead/tls.rs 14 14 glue: TLS record keys over the audited AEADs
 src/aead/chacha20_poly1305_openssh.rs 21 21 GAP: OpenSSH chacha20-poly1305: packet length decryption and masking, tag check
 src/aead/cbc_hmac.rs 4 4 public: `Debug`, equality, `algorithm`
-src/aead/secretstream.rs 2 2 public: `Debug`
+src/aead/secretstream.rs 4 4 glue: `SealingStream::new`'s random header, then the audited `with_header`; `Debug`
 src/modes/aegis/mod.rs 2 2 public: the AEGIS-X draft's per-lane context constant
 src/modes/xaes_gcm.rs 1 1 glue: `Aead::seal`, which the dispatch never calls
 src/cipher/mod.rs 37 37 glue: cipher key wrappers, XTS setup, over audited modes
@@ -68,7 +69,7 @@ src/sha1/avx2.rs 6 0 public: collision detection's AVX2 tier, as sha1/dc.rs
 src/keccak/sponge.rs 1 1 glue: sponge setup
 src/keccak/x86.rs 1 0 GAP: 4-way AVX-512VL Keccak, never linked in the baseline build
 
-src/agreement/mod.rs 40 40 GAP: ECDH and X25519/X448 API: `agree` outside crypto_box's, ephemeral keys, DER import, key encoding
+src/agreement/mod.rs 45 45 GAP: ECDH and X25519/X448 API: key generation, DER import, key encoding, and the instances of `agree` other callers' types make
 src/agreement/parsed.rs 7 7 public: peer public-key parsing
 src/dhe.rs 12 12 GAP: DHE key generation; metadata
 src/elgamal.rs 13 13 GAP: ElGamal key import and encryption's random exponent
@@ -77,7 +78,7 @@ src/bignum/mod.rs 10 10 GAP: modular inversion and exponentiation outside RSA's 
 src/bignum/division.rs 13 13 GAP: RSA key generation's trial division and gcd
 src/field.rs 11 11 GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
 src/fiat.rs 17 17 GAP: fiat-crypto byte decoding, as private-key import calls it
-src/weierstrass/mod.rs 1 1 public: `Affine::negate`
+src/weierstrass/mod.rs 2 2 GAP: `generate_scalar`, key generation from the RNG; `Affine::negate` is public
 src/weierstrass/point.rs 27 27 public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
 src/weierstrass/ecdsa.rs 6 6 GAP: `sign`'s glue and hash-to-scalar; `verify` (public)
 src/weierstrass/p256.rs 3 3 public: `from_be_unchecked` (constants), `Scalar::vartime_eq` (verification)

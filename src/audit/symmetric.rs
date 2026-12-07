@@ -152,7 +152,7 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             let (Ok(n1), Ok(n2), Ok(n3)) = (nonce(), nonce(), nonce()) else {
                 continue;
             };
-            let Ok(tag) = key.seal(n1, aad, data) else {
+            let Ok(tag) = key.seal(n1.as_ref(), aad, data) else {
                 continue;
             };
             let mut forged = [0; aead::MAX_TAG_LEN];
@@ -165,9 +165,9 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
             else {
                 continue;
             };
-            let ok = key.open_choice(n2, aad, data, &tag);
+            let ok = key.open_choice(n2.as_ref(), aad, data, &tag);
             fold(&mut out, data);
-            let rejected = key.open_choice(n3, aad, data, &forged);
+            let rejected = key.open_choice(n3.as_ref(), aad, data, &forged);
             fold(&mut out, tag.as_ref());
             fold(&mut out, &[ok.bit(), rejected.bit()]);
         }
@@ -177,14 +177,15 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 
 /// AES-CBC-HMAC-SHA2, secretstream and `NaCl` boxes, sealing and opening
 /// secret messages under secret keys, then a forgery; associated data is
-/// public, verdicts stay secret.
+/// public, verdicts stay secret. IVs, headers and the ephemeral key come
+/// from the inputs, as the RNG's thread-local setup allocates.
 #[inline(never)]
 pub(super) fn op_aead_constructions(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     use crate::aead::{Aad, cbc_hmac, secretstream};
     use crate::agreement::{PrivateKey, X25519};
     use crate::crypto_box;
     let mut out = [0; 32];
-    let message = || -> std::vec::Vec<u8> { secret.iter().rev().take(37).copied().collect() };
+    let message = || Buffer::from_iter(secret.iter().rev().take(37));
     let aad = || Aad::from(public.get(..7).unwrap_or_default());
 
     for algorithm in [
@@ -199,21 +200,24 @@ pub(super) fn op_aead_constructions(secret: &[u8; 64], public: &[u8; 32]) -> [u8
             continue;
         };
         let mut sealed = message();
-        let Ok(iv) = key.seal_in_place_append_tag(aad(), &mut sealed) else {
+        let iv = *public.first_chunk().unwrap_or(&[0; cbc_hmac::IV_LEN]);
+        if key.seal_with_iv(&iv, aad().as_ref(), &mut sealed).is_err() {
             continue;
-        };
-        let mut forged = sealed.clone();
-        if let Ok(opened) = key.open_in_place(&iv, aad(), &mut sealed) {
+        }
+        let mut forged = sealed;
+        if let Ok(opened) = key.open_in_place(&iv, aad(), sealed.as_mut()) {
             fold(&mut out, opened);
         }
-        forge(&mut out, &mut forged);
-        let _ = key.open_in_place(&iv, aad(), &mut forged);
+        forge(&mut out, forged.as_mut());
+        let _ = key.open_in_place(&iv, aad(), forged.as_mut());
     }
 
-    let stream_key = secret.get(..secretstream::KEY_LEN).unwrap_or_default();
-    if let Ok((mut sealing, header)) = secretstream::SealingStream::new(stream_key)
-        && let Ok(mut opening) = secretstream::OpeningStream::new(stream_key, &header)
-    {
+    let stream_key = secret.first_chunk().unwrap_or(&[0; secretstream::KEY_LEN]);
+    let header = public
+        .first_chunk()
+        .unwrap_or(&[0; secretstream::HEADER_LEN]);
+    let mut sealing = secretstream::SealingStream::with_header(stream_key, header);
+    if let Ok(mut opening) = secretstream::OpeningStream::new(stream_key, header) {
         for tag in [
             secretstream::MessageTag::Rekey,
             secretstream::MessageTag::Final,
@@ -226,10 +230,10 @@ pub(super) fn op_aead_constructions(secret: &[u8; 64], public: &[u8; 32]) -> [u8
                 continue;
             }
             // A failed open leaves the stream as it was.
-            let mut forged = sealed.clone();
-            forge(&mut out, &mut forged);
-            let _ = opening.open_in_place(aad(), &mut forged);
-            if let Ok((_, opened)) = opening.open_in_place(aad(), &mut sealed) {
+            let mut forged = sealed;
+            forge(&mut out, forged.as_mut());
+            let _ = opening.open_in_place(aad(), forged.as_mut());
+            if let Ok((_, opened)) = opening.open_in_place(aad(), sealed.as_mut()) {
                 fold(&mut out, opened);
             }
         }
@@ -246,26 +250,63 @@ pub(super) fn op_aead_constructions(secret: &[u8; 64], public: &[u8; 32]) -> [u8
     };
     let mut public_key = cycled::<32>(public_key.as_ref());
     unpoison(&mut public_key);
+    let ephemeral_key = cycled::<32>(secret.get(16..48).unwrap_or_default());
+    let Ok(ephemeral) = PrivateKey::from_private_key(&X25519, &ephemeral_key) else {
+        return out;
+    };
     let mut sealed = message();
-    if crypto_box::seal_in_place(&public_key, &mut sealed).is_ok() {
-        let mut forged = sealed.clone();
-        if let Ok(opened) = crypto_box::open_in_place(&recipient, &mut sealed) {
+    if crypto_box::seal_in_place_with(ephemeral, &public_key, &mut sealed).is_ok() {
+        let mut forged = sealed;
+        if let Ok(opened) = crypto_box::open_in_place(&recipient, sealed.as_mut()) {
             fold(&mut out, opened);
         }
-        forge(&mut out, &mut forged);
-        let _ = crypto_box::open_in_place(&recipient, &mut forged);
+        forge(&mut out, forged.as_mut());
+        let _ = crypto_box::open_in_place(&recipient, forged.as_mut());
     }
     if let Ok(key) = crypto_box::precompute(&recipient, public.as_slice())
         && let Ok(nonce) =
             aead::Nonce::try_assume_unique_for_key(public.get(..24).unwrap_or_default())
     {
         let mut sealed = message();
-        if let Ok(tag) = key.seal_in_place_separate_tag(nonce, Aad::empty(), &mut sealed) {
-            fold(&mut out, &sealed);
+        if let Ok(tag) = key.seal_in_place_separate_tag(nonce, Aad::empty(), sealed.as_mut()) {
+            fold(&mut out, sealed.as_mut());
             fold(&mut out, tag.as_ref());
         }
     }
     out
+}
+
+/// Room for a 37-byte message plus the largest overhead (`crypto_box`, 48),
+/// so sealing never allocates: asm-audit rejects calls to `malloc`.
+#[derive(Clone, Copy)]
+struct Buffer {
+    bytes: [u8; 96],
+    len: usize,
+}
+
+impl<'a> FromIterator<&'a u8> for Buffer {
+    fn from_iter<I: IntoIterator<Item = &'a u8>>(iter: I) -> Self {
+        let mut buffer = Self {
+            bytes: [0; 96],
+            len: 0,
+        };
+        buffer.extend(iter);
+        buffer
+    }
+}
+
+impl<'a> Extend<&'a u8> for Buffer {
+    fn extend<I: IntoIterator<Item = &'a u8>>(&mut self, iter: I) {
+        let free = self.bytes.get_mut(self.len..).unwrap_or_default();
+        let written = free.iter_mut().zip(iter).map(|(b, &i)| *b = i).count();
+        self.len = self.len.saturating_add(written);
+    }
+}
+
+impl AsMut<[u8]> for Buffer {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.bytes.get_mut(..self.len).unwrap_or_default()
+    }
 }
 
 /// Folds `sealed` into `out`, then flips its last bit.

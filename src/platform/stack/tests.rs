@@ -9,7 +9,8 @@
 //!   caller or in the vector registers, which covers the frames above each
 //!   wipe too.
 //!
-//! Every `scrubbed` call site in `src/` must run in some case. Results stay
+//! Every `scrubbed` and `scrubbed_either` call site in `src/` must run in
+//! some case. Results stay
 //! in the slot the call wrote, as moving them is a copy no library can wipe
 //! (see `with_scrubbed_stack`). Debug builds keep every move, so this only
 //! means anything optimised. `GLOMAR_STACK_PEAKS=<file>` writes each call
@@ -351,7 +352,8 @@ impl Scan {
             }
             let source = fs::read_to_string(&path).unwrap();
             let file = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap();
-            if file.starts_with("src/platform/stack") {
+            // `scrubbed_either`'s calls report its caller's site.
+            if file.starts_with("src/platform/stack") || file.ends_with("src/platform/stack.rs") {
                 continue;
             }
             // A macro's call sites report where it is invoked: `coverage`
@@ -361,7 +363,9 @@ impl Scan {
                 if macro_depth > 0 || line.contains("macro_rules!") {
                     macro_depth += line.matches('{').count();
                     macro_depth = macro_depth.saturating_sub(line.matches('}').count());
-                } else if line.contains("scrubbed::<") && !line.trim_start().starts_with("//") {
+                } else if (line.contains("scrubbed::<") || line.contains("scrubbed_either::<"))
+                    && !line.trim_start().starts_with("//")
+                {
                     sites.push(format!("{}:{}", file.display(), i + 1));
                 }
             }

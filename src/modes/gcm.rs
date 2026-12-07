@@ -5,7 +5,7 @@
 use super::{Aead, bits, split_blocks, tag_matches};
 use crate::aead::NONCE_LEN;
 use crate::block::{BLOCK_LEN, Block, BlockCipher, Direction};
-use crate::platform::ct::{self, Choice};
+use crate::platform::ct::Choice;
 use crate::platform::zeroize::overwrite;
 use crate::polyval::HashKey;
 
@@ -49,7 +49,12 @@ impl<C: BlockCipher> Aead for Key<C> {
             self.crypt(iv, aad, in_out, &mut [], Direction::Decrypt),
             tag,
         );
-        ct::keep_or_wipe(in_out, ok);
+        // The caller's `Err` reveals the verdict anyway. Public here, it
+        // wipes a failure by a branch, not a success by a masking pass (6%
+        // of a 64 KiB open).
+        if !ok.declassify() {
+            in_out.fill(0);
+        }
         ok
     }
 }
@@ -86,10 +91,9 @@ impl<C: BlockCipher> Key<C> {
             self.cipher
                 .gctr_ghash(&mut counter, piece, &mut ghash, direction);
         });
-        let mut lengths = [0; BLOCK_LEN];
-        lengths[..8].copy_from_slice(&bits(aad.len()).to_be_bytes());
-        lengths[8..].copy_from_slice(&bits(len).to_be_bytes());
-        ghash.update(&[lengths]);
+        // `[len(A)]_64 || [len(C)]_64` in a register, read as GHASH reads it.
+        let lengths = u128::from(bits(aad.len())) << 64 | u128::from(bits(len));
+        ghash.update_le(lengths.swap_bytes());
         (mask ^ u128::from_ne_bytes(ghash.finish())).to_ne_bytes()
     }
 }

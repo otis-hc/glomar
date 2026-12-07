@@ -119,9 +119,8 @@ impl Key {
         self.algorithm
     }
 
-    fn tag(&self, nonce: Nonce, data: &[u8]) -> Result<[u8; TAG_LEN], Unspecified> {
-        let nonce = nonce.into_inner();
-        let iv = <&[u8; NONCE_LEN]>::try_from(nonce.as_ref()).map_err(|_| Unspecified)?;
+    fn tag(&self, nonce: &[u8], data: &[u8]) -> Result<[u8; TAG_LEN], Unspecified> {
+        let iv = <&[u8; NONCE_LEN]>::try_from(nonce).map_err(|_| Unspecified)?;
         if u64::try_from(data.len()).map_err(|_| Unspecified)? > MAX_DATA_LEN {
             return Err(Unspecified);
         }
@@ -164,7 +163,7 @@ impl fmt::Debug for Tag {
 pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
-        let tag = key.tag(nonce, data)?;
+        let tag = key.tag(nonce.into_inner().as_ref(), data)?;
         if key.usage.seal(&LIMITS, data.len(), 0) {
             Ok(Tag(tag))
         } else {
@@ -181,7 +180,7 @@ pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
 pub fn verify(key: &Key, nonce: Nonce, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
         let _dit = crate::platform::dit::enable();
-        let mut expected = key.tag(nonce, data)?;
+        let mut expected = key.tag(nonce.into_inner().as_ref(), data)?;
         let ok = ct::bytes_equal(&expected, tag);
         overwrite(&mut expected, [0; TAG_LEN]);
         if ok.declassify() {

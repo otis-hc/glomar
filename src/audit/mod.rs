@@ -30,8 +30,9 @@ use ec::{
     kernel_fe_encode, kernel_fe_mul, kernel_fe_square, kernel_fe_swap, kernel_ladder_step,
     kernel_p256_fe, kernel_p256_point, kernel_p256_scalar, kernel_p448_fe, kernel_p448_ladder_step,
     kernel_p521_fe, kernel_point_add_double, kernel_point_select, kernel_scalar_mul_add,
-    kernel_scalar_reduce, kernel_secp256k1_point, op_ecdh, op_ecdsa, op_ed448, op_ed25519,
-    op_point_mul, op_select_signed, op_sm2, op_x448, op_x25519, op_x25519_base, wide_fields,
+    kernel_scalar_reduce, kernel_secp256k1_point, op_agree, op_ecdh, op_ecdsa, op_ed448,
+    op_ed25519, op_point_mul, op_select_signed, op_sm2, op_x448, op_x25519, op_x25519_base,
+    wide_fields,
 };
 use pq::{op_frodo, op_hqc, op_ml_dsa, op_ml_kem, op_ntru_prime, op_slh_dsa};
 use rsa_ffc::{op_dhe, op_ffc, op_modular, op_rsa, op_rsa_padding};
@@ -74,7 +75,7 @@ pub fn run(
     public: &[u8; 32],
     scratch: &mut [u8],
     (shard, shards): (usize, usize),
-) -> [[u8; 32]; 63] {
+) -> [[u8; 32]; 64] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -158,6 +159,7 @@ pub fn run(
             k448,
         ))),
         op_ecdh(secret),
+        op_agree(secret, public),
         op_ecdsa(secret, public),
         op_sm2(secret, public),
         op_x448(secret, public),

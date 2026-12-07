@@ -61,11 +61,19 @@ use crate::{curve448, curve25519};
 use core::fmt;
 
 /// A key agreement algorithm.
-#[derive(PartialEq, Eq)]
 pub struct Algorithm {
     id: Id,
     name: &'static str,
 }
+
+/// By id: a derived `eq` would compare names through `bcmp`.
+impl PartialEq for Algorithm {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Algorithm {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Id {
@@ -397,30 +405,55 @@ impl PrivateKey {
     /// Agrees on a secret with `peer`, an X25519 or X448 u-coordinate or an
     /// uncompressed point, and passes it to `kdf`, then wipes it.
     fn agree_with<R>(&self, peer: &[u8], kdf: impl FnOnce(&[u8]) -> R) -> Result<R, Unspecified> {
+        let d = &self.scalar;
+        self.agree_by(
+            |shared| Ok(kdf(shared)),
+            |shared, dit| match self.algorithm.id {
+                Id::X25519 => x_agree(shared, peer, |p| curve25519::x25519(prefix(d), p, dit)),
+                Id::X448 => x_agree(shared, peer, |p| curve448::x448(prefix(d), p, dit)),
+                Id::P256 => ecdh::<P256>(d, peer, shared, dit),
+                Id::P384 => ecdh::<P384>(d, peer, shared, dit),
+                Id::P521 => ecdh::<P521>(d, peer, shared, dit),
+                Id::P256K1 => ecdh::<Secp256k1>(d, peer, shared, dit),
+                Id::BrainpoolP256R1 => ecdh::<BrainpoolP256R1>(d, peer, shared, dit),
+                Id::BrainpoolP384R1 => ecdh::<BrainpoolP384R1>(d, peer, shared, dit),
+                Id::BrainpoolP512R1 => ecdh::<BrainpoolP512R1>(d, peer, shared, dit),
+                Id::Sm2 => ecdh::<Sm2>(d, peer, shared, dit),
+            },
+        )
+    }
+
+    /// [`Self::agree_with`] for an X25519 key only, so a caller that needs
+    /// no other curve links none, with a fallible `kdf`.
+    pub(crate) fn x25519_with<R>(
+        &self,
+        peer: &[u8],
+        kdf: impl FnOnce(&[u8]) -> Result<R, Unspecified>,
+    ) -> Result<R, Unspecified> {
+        if self.algorithm.id != Id::X25519 {
+            return Err(Unspecified);
+        }
+        self.agree_by(kdf, |shared, dit| {
+            x_agree(shared, peer, |p| {
+                curve25519::x25519(prefix(&self.scalar), p, dit)
+            })
+        })
+    }
+
+    /// The secret that `agree` writes, passed to `kdf`, then wiped.
+    fn agree_by<R>(
+        &self,
+        kdf: impl FnOnce(&[u8]) -> Result<R, Unspecified>,
+        agree: impl FnOnce(&mut [u8; MAX_LEN], &Guard) -> Result<(), Unspecified>,
+    ) -> Result<R, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
-            let id = self.algorithm.id;
-            let d = &self.scalar;
             let mut shared = [0; MAX_LEN];
-            let agreed = match id {
-                Id::X25519 => x_agree(&mut shared, peer, |p| {
-                    curve25519::x25519(prefix(d), p, &dit)
-                }),
-                Id::X448 => x_agree(&mut shared, peer, |p| curve448::x448(prefix(d), p, &dit)),
-                Id::P256 => ecdh::<P256>(d, peer, &mut shared, &dit),
-                Id::P384 => ecdh::<P384>(d, peer, &mut shared, &dit),
-                Id::P521 => ecdh::<P521>(d, peer, &mut shared, &dit),
-                Id::P256K1 => ecdh::<Secp256k1>(d, peer, &mut shared, &dit),
-                Id::BrainpoolP256R1 => ecdh::<BrainpoolP256R1>(d, peer, &mut shared, &dit),
-                Id::BrainpoolP384R1 => ecdh::<BrainpoolP384R1>(d, peer, &mut shared, &dit),
-                Id::BrainpoolP512R1 => ecdh::<BrainpoolP512R1>(d, peer, &mut shared, &dit),
-                Id::Sm2 => ecdh::<Sm2>(d, peer, &mut shared, &dit),
-            };
-            let result = agreed.and_then(|()| {
+            let result = agree(&mut shared, &dit).and_then(|()| {
                 shared
-                    .get(..id.private_key_len())
-                    .map(kdf)
+                    .get(..self.algorithm.id.private_key_len())
                     .ok_or(Unspecified)
+                    .and_then(kdf)
             });
             shared.zeroize();
             result

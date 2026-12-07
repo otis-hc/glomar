@@ -202,7 +202,7 @@ impl<N: NonceSequence> SealingKeyPreparedNonce<'_, N> {
     {
         self.key
             .key
-            .seal_append(self.nonce, aad.into_inner().as_ref(), in_out)
+            .seal_append(self.nonce.as_ref(), aad.into_inner().as_ref(), in_out)
     }
 
     /// As [`SealingKey::seal_in_place_separate_tag`].
@@ -217,7 +217,7 @@ impl<N: NonceSequence> SealingKeyPreparedNonce<'_, N> {
     ) -> Result<Tag, Unspecified> {
         self.key
             .key
-            .seal(self.nonce, aad.into_inner().as_ref(), in_out)
+            .seal(self.nonce.as_ref(), aad.into_inner().as_ref(), in_out)
     }
 }
 
@@ -267,7 +267,7 @@ impl<N: NonceSequence> OpeningKeyPreparedNonce<'_, N> {
         ciphertext_and_tag: RangeFrom<usize>,
     ) -> Result<&mut [u8], Unspecified> {
         self.key.key.open_within(
-            self.nonce,
+            self.nonce.as_ref(),
             aad.into_inner().as_ref(),
             in_out,
             ciphertext_and_tag,

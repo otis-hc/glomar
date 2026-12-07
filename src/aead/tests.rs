@@ -585,14 +585,21 @@ fn scatter_and_gather() {
         &AES_256_GCM,
         &CHACHA20_POLY1305,
         &XCHACHA20_POLY1305,
+        &XAES_256_GCM,
+        &XSALSA20_POLY1305,
         &AES_256_GCM_SIV,
     ] {
         let key = LessSafeKey::new(UnboundKey::new(algorithm, &random(32)).unwrap());
         let nonce_bytes = random(algorithm.nonce_len());
         let nonce = || Nonce::try_assume_unique_for_key(&nonce_bytes).unwrap();
-        let aad = random(rand::random_range(0..40));
+        let aad_len = if algorithm.max_aad_len() == 0 {
+            0
+        } else {
+            rand::random_range(0..40)
+        };
+        let aad = random(aad_len);
         let aad = || Aad::from(aad.as_slice());
-        let msg = random(rand::random_range(0..200));
+        let msg = random(rand::random_range(0..400));
         let extra = random(rand::random_range(1..100));
 
         let mut expected = [msg.as_slice(), &extra].concat();
@@ -915,9 +922,12 @@ fn unusable_key_fails_closed() {
         .map(|_| rand::random())
         .collect();
     let nonce = || Nonce::assume_unique_for_key(rand::random());
-    assert!(key.seal(nonce(), &[], &mut in_out.clone()).is_err());
+    assert!(
+        key.seal(nonce().as_ref(), &[], &mut in_out.clone())
+            .is_err()
+    );
     let tag = Tag::from(rand::random::<[u8; MAX_TAG_LEN]>());
-    assert!(key.open(nonce(), &[], &mut in_out, &tag).is_err());
+    assert!(key.open(nonce().as_ref(), &[], &mut in_out, &tag).is_err());
     assert!(in_out.iter().all(|&b| b == 0));
 }
 

@@ -17,17 +17,20 @@ use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_add_epi32, _mm_add_epi64, _mm_aesdec_si128,
     _mm_aesdeclast_si128, _mm_aesenc_si128, _mm_aesenclast_si128, _mm_and_si128, _mm_andnot_si128,
-    _mm_clmulepi64_si128, _mm_or_si128, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi64,
-    _mm_slli_si128, _mm_srli_epi64, _mm_srli_si128, _mm_xor_si128, _mm256_add_epi32,
-    _mm256_add_epi64, _mm256_aesdec_epi128, _mm256_aesdeclast_epi128, _mm256_aesenc_epi128,
-    _mm256_aesenclast_epi128, _mm256_and_si256, _mm256_andnot_si256, _mm256_broadcastsi128_si256,
-    _mm256_bslli_epi128, _mm256_bsrli_epi128, _mm256_clmulepi64_epi128, _mm256_or_si256,
-    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_slli_epi64, _mm256_srli_epi64,
-    _mm256_xor_si256, _mm256_zextsi128_si256, _mm512_add_epi32, _mm512_add_epi64,
-    _mm512_aesdec_epi128, _mm512_aesdeclast_epi128, _mm512_aesenc_epi128, _mm512_aesenclast_epi128,
-    _mm512_and_si512, _mm512_andnot_si512, _mm512_broadcast_i32x4, _mm512_bslli_epi128,
-    _mm512_bsrli_epi128, _mm512_clmulepi64_epi128, _mm512_or_si512, _mm512_setzero_si512,
-    _mm512_shuffle_epi8, _mm512_slli_epi64, _mm512_srli_epi64, _mm512_xor_si512,
+    _mm_clmulepi64_si128, _mm_cmpgt_epi64, _mm_or_si128, _mm_setzero_si128, _mm_shuffle_epi8,
+    _mm_shuffle_epi32, _mm_slli_epi64, _mm_slli_si128, _mm_srai_epi32, _mm_srli_epi64,
+    _mm_srli_si128, _mm_sub_epi64, _mm_xor_si128, _mm256_add_epi32, _mm256_add_epi64,
+    _mm256_aesdec_epi128, _mm256_aesdeclast_epi128, _mm256_aesenc_epi128, _mm256_aesenclast_epi128,
+    _mm256_and_si256, _mm256_andnot_si256, _mm256_broadcastsi128_si256, _mm256_bslli_epi128,
+    _mm256_bsrli_epi128, _mm256_clmulepi64_epi128, _mm256_cmpgt_epi64, _mm256_or_si256,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_slli_epi64,
+    _mm256_srai_epi32, _mm256_srli_epi64, _mm256_sub_epi64, _mm256_xor_si256,
+    _mm256_zextsi128_si256, _mm512_add_epi32, _mm512_add_epi64, _mm512_aesdec_epi128,
+    _mm512_aesdeclast_epi128, _mm512_aesenc_epi128, _mm512_aesenclast_epi128, _mm512_and_si512,
+    _mm512_andnot_si512, _mm512_broadcast_i32x4, _mm512_bslli_epi128, _mm512_bsrli_epi128,
+    _mm512_clmulepi64_epi128, _mm512_cmpgt_epi64_mask, _mm512_maskz_set1_epi64, _mm512_or_si512,
+    _mm512_setzero_si512, _mm512_shuffle_epi8, _mm512_shuffle_epi32, _mm512_slli_epi64,
+    _mm512_srai_epi32, _mm512_srli_epi64, _mm512_sub_epi64, _mm512_xor_si512,
     _mm512_zextsi128_si512,
 };
 use crate::platform::simd::{load128, load256, load512, store256, store512};
@@ -36,6 +39,31 @@ use crate::polyval::x86::{
     fold256, fold512, from_vector, identity, keys128, keys256, keys512, reduce, reverse_mask,
     to_vector,
 };
+
+/// Every lane holds `r W` in its low qword.
+fn lane_advance<const W: usize>(r: usize) -> [Block; W] {
+    let mut block = [0; 16];
+    let advance = u64::try_from(r.wrapping_mul(W)).unwrap_or(0);
+    block[..8].copy_from_slice(&advance.to_le_bytes());
+    [block; W]
+}
+
+/// Every lane holds `i64::MAX` in its low qword and `i64::MAX - r W` in its
+/// high one: a biased low qword in the high one above this carries when
+/// advanced by `r W`.
+fn carry_limit<const W: usize>(r: usize) -> [Block; W] {
+    let max = u64::MAX >> 1;
+    let advance = u64::try_from(r.wrapping_mul(W)).unwrap_or(0);
+    let mut block = [0; 16];
+    block[..8].copy_from_slice(&max.to_le_bytes());
+    block[8..].copy_from_slice(&max.wrapping_sub(advance).to_le_bytes());
+    [block; W]
+}
+
+#[target_feature(enable = "avx512f")]
+fn cmpgt64_512(a: __m512i, b: __m512i) -> __m512i {
+    _mm512_maskz_set1_epi64(_mm512_cmpgt_epi64_mask(a, b), -1)
+}
 
 /// Lane `j` holds `j` in its low 32 bits.
 fn lane_offsets<const W: usize>() -> [Block; W] {
@@ -68,10 +96,11 @@ macro_rules! kernels {
     (
         lanes: $lanes:literal, group: $group:literal, vec: $vec:ty,
         tiers: ($aes_tier:ident, $clmul_tier:ident), gcm: $gcm_features:literal,
-        fns: ($ctr:ident, $xex:ident, $gcm:ident, $ghash:ident),
+        fns: ($ctr:ident, $xex:ident, $cbc:ident, $gcm:ident, $ghash:ident),
         load: $load:ident, store: $store:ident, zero: $zero:ident, broadcast: $bc:ident,
         zext: $zext:ident, fold: $fold:ident, xor: $xor:ident, and: $and:ident, or: $or:ident,
-        andnot: $andnot:ident, add32: $add32:ident, add64: $add64:ident, slli: $slli:ident,
+        andnot: $andnot:ident, add32: $add32:ident, add64: $add64:ident, sub64: $sub64:ident,
+        cmpgt64: $cmpgt64:ident, srai32: $srai32:ident, shuffle32: $shuffle32:ident, slli: $slli:ident,
         srli: $srli:ident, bslli: $bslli:ident, bsrli: $bsrli:ident, shuffle: $shuffle:ident,
         enc: $enc:ident, enclast: $enclast:ident, dec: $dec:ident, declast: $declast:ident,
         clmul: $clmul:ident, keys: $keys:ident $(,)?
@@ -134,12 +163,32 @@ macro_rules! kernels {
                     $load(&lane_offsets::<$lanes>()),
                 );
 
+                // Be128 counters register by register from `next`, each
+                // carrying into its high qword where its low one wraps: a
+                // signed compare of `wrap` (that low qword, biased by 2^63,
+                // in the high one) with a limit, as SSE has no unsigned one.
+                // Half the uops of carrying block by block.
+                let advance: [$vec; 9] =
+                    core::array::from_fn(|r| $load(&lane_advance::<$lanes>(r)));
+                let limit: [$vec; 9] = core::array::from_fn(|r| $load(&carry_limit::<$lanes>(r)));
+                let mut bias = [0; 16];
+                bias[15] = 0x80;
+                let mut wrap = $xor($bslli::<8>(next), $load(&[bias; $lanes]));
+                let wrap_step = $bslli::<8>(advance[8]);
                 let (groups, rest) = blocks.as_chunks_mut::<$group>();
                 for group in groups.iter_mut() {
                     let mut state = [$zero(); 8];
-                    for s in &mut state {
-                        *s = swap(next);
-                        next = add(next, step);
+                    if kind == Counter::Be128 {
+                        for ((s, &a), &l) in state.iter_mut().zip(&advance).zip(&limit) {
+                            *s = $shuffle($sub64($add64(next, a), $cmpgt64(wrap, l)), reverse);
+                        }
+                        next = $sub64($add64(next, advance[8]), $cmpgt64(wrap, limit[8]));
+                        wrap = $add64(wrap, wrap_step);
+                    } else {
+                        for s in &mut state {
+                            *s = swap(next);
+                            next = add(next, step);
+                        }
                     }
                     encrypt(&mut state);
                     for (s, chunk) in state.iter().zip(group.as_chunks_mut::<$lanes>().0) {
@@ -167,7 +216,7 @@ macro_rules! kernels {
             }
         }
 
-        cpu::kernel! { $aes_tier =>
+        cpu::kernel! { $aes_tier + $clmul_tier =>
             /// XEX over the whole registers of `blocks`, the first under
             /// `tweak`; the number of blocks done and the next tweak. `keys` are
             /// the decryption round keys when decrypting.
@@ -214,25 +263,43 @@ macro_rules! kernels {
                 // `t α^k` per 128-bit lane, k = $lanes: shift both qwords left
                 // by k, carry the low one's top bits into the high one, and fold
                 // the high one's top bits `c` back in as `c (x^7 + x^2 + x + 1)`.
+                // For k = 1, both carries are masks picked from sign bits: a
+                // third of the uops, and fewer shifts on AESENC's port.
+                let mut carries = [0; 16];
+                carries[0] = 0x87;
+                carries[8] = 1;
+                let carries = $load(&[carries; $lanes]);
                 let advance = |t: $vec| {
+                    if $lanes == 1 {
+                        let signs = $shuffle32::<0x13>($srai32::<31>(t));
+                        return $xor($add64(t, t), $and(signs, carries));
+                    }
                     let spill = $srli::<{ 64 - $lanes }>(t);
                     let c = $bsrli::<8>(spill);
                     let fold = $xor($xor(c, $slli::<1>(c)), $xor($slli::<2>(c), $slli::<7>(c)));
                     $xor($xor($slli::<$lanes>(t), $bslli::<8>(spill)), fold)
                 };
+                // A register's tweak a group on is `t α^(8k)`: a shift by k bytes,
+                // the k bytes spilled multiplied into the low qword by 0x87. No
+                // chain between registers, and no bit shifts on AESENC's port.
+                let leap = |t: $vec| {
+                    $xor($bslli::<$lanes>(t), $clmul::<0x00>($bsrli::<{ 16 - $lanes }>(t), carries))
+                };
                 let mut t = $load(&tweak_lanes::<$lanes>(tweak));
+                let mut tweaks: [$vec; 8] = core::array::from_fn(|_| {
+                    let tweak = t;
+                    t = advance(t);
+                    tweak
+                });
 
                 let (groups, rest) = blocks.as_chunks_mut::<$group>();
                 for group in groups.iter_mut() {
-                    let mut tweaks = [$zero(); 8];
                     let mut state = [$zero(); 8];
                     for ((s, tw), chunk) in state
                         .iter_mut()
-                        .zip(tweaks.iter_mut())
+                        .zip(&tweaks)
                         .zip(group.as_chunks::<$lanes>().0)
                     {
-                        *tw = t;
-                        t = advance(t);
                         *s = $xor($load(chunk), *tw);
                     }
                     cipher(&mut state);
@@ -243,7 +310,9 @@ macro_rules! kernels {
                     {
                         *chunk = $store($xor(*s, *tw));
                     }
+                    tweaks = tweaks.map(leap);
                 }
+                let [mut t, ..] = tweaks;
                 let (singles, _) = rest.as_chunks_mut::<$lanes>();
                 let mut tweaks = [$zero(); 8];
                 let mut state = [$zero(); 8];
@@ -267,6 +336,92 @@ macro_rules! kernels {
                     .wrapping_mul($group)
                     .wrapping_add(singles.len().wrapping_mul($lanes));
                 (done, u128::from_le_bytes(next))
+            }
+        }
+
+        cpu::kernel! { $aes_tier =>
+            /// CBC decryption of the whole registers that end `blocks`, the
+            /// block before them or `iv` chaining into the first; the number
+            /// of blocks done. `keys` are the decryption round keys.
+            pub(super) fn $cbc(
+                keys: &[Block; MAX_ROUNDS + 1],
+                rounds: usize,
+                iv: &Block,
+                blocks: &mut [Block],
+            ) -> usize {
+                let [first, ..] = keys;
+                let middle = keys.get(1..rounds).unwrap_or_default();
+                let last = $bc(load128(keys.get(rounds).unwrap_or(first)));
+                let first = $bc(load128(first));
+                let decrypt = |state: &mut [$vec]| {
+                    for s in state.iter_mut() {
+                        *s = $xor(*s, first);
+                    }
+                    for key in middle {
+                        let key = $bc(load128(key));
+                        for s in state.iter_mut() {
+                            *s = $dec(*s, key);
+                        }
+                    }
+                    for s in state.iter_mut() {
+                        *s = $declast(*s, last);
+                    }
+                };
+                let (head, registers) = blocks.as_rchunks::<$lanes>();
+                let (singles, _) = registers.as_rchunks::<8>();
+                let (start, registers, singles) = (head.len(), registers.len(), singles.len());
+                let mut before = [*iv; $lanes];
+                for (b, block) in before.iter_mut().skip(1).zip(blocks.iter()) {
+                    *b = *block;
+                }
+                // The blocks chaining into the register at block `j`.
+                let chained = |blocks: &[Block], j: usize| {
+                    let previous = blocks.get(j.wrapping_sub(1)..);
+                    $load(previous.and_then(<[Block]>::first_chunk).unwrap_or(&before))
+                };
+                let groups = start.wrapping_add(singles.wrapping_mul($lanes));
+
+                // Back to front, every output computed before any store: each
+                // block's predecessor is still ciphertext when read.
+                for j in (groups..blocks.len()).step_by($group).rev() {
+                    let mut state = [$zero(); 8];
+                    if let Some(group) = blocks.get(j..).and_then(<[Block]>::first_chunk::<$group>) {
+                        for (s, chunk) in state.iter_mut().zip(group.as_chunks::<$lanes>().0) {
+                            *s = $load(chunk);
+                        }
+                    }
+                    decrypt(&mut state);
+                    for (r, s) in (0..state.len()).zip(state.iter_mut()) {
+                        *s = $xor(*s, chained(blocks, j.wrapping_add(r.wrapping_mul($lanes))));
+                    }
+                    if let Some(group) =
+                        blocks.get_mut(j..).and_then(<[Block]>::first_chunk_mut::<$group>)
+                    {
+                        for (s, chunk) in state.iter().zip(group.as_chunks_mut::<$lanes>().0) {
+                            *chunk = $store(*s);
+                        }
+                    }
+                }
+                let at = |r: usize| start.wrapping_add(r.wrapping_mul($lanes));
+                let mut state = [$zero(); 8];
+                // Lane by lane over all eight (see `bulk!`).
+                for (r, s) in (0..state.len()).zip(state.iter_mut()) {
+                    if let Some(chunk) = blocks.get(at(r)..).filter(|_| r < singles).and_then(<[Block]>::first_chunk) {
+                        *s = $load(chunk);
+                    }
+                }
+                batch(&mut state, singles, &decrypt);
+                for (r, s) in (0..state.len()).zip(state.iter_mut()) {
+                    if r < singles {
+                        *s = $xor(*s, chained(blocks, at(r)));
+                    }
+                }
+                for (r, s) in (0..state.len()).zip(state.iter()) {
+                    if let Some(chunk) = blocks.get_mut(at(r)..).filter(|_| r < singles).and_then(<[Block]>::first_chunk_mut) {
+                        *chunk = $store(*s);
+                    }
+                }
+                registers.wrapping_mul($lanes)
             }
         }
 
@@ -424,34 +579,50 @@ macro_rules! kernels {
 
                 let step = $load(&lane_step::<$lanes>());
                 let mut next = counters(counter);
-                for i in 0..groups.len() {
+                let mut start = || {
                     let mut state = [$zero(); 8];
                     for s in &mut state {
                         *s = $xor($shuffle(next, reverse), first);
                         next = $add32(next, step);
                     }
-                    let hashed = match direction {
-                        Direction::Encrypt => i.checked_sub(1),
-                        Direction::Decrypt => Some(i),
-                    };
-                    match hashed.and_then(|j| groups.get(j)) {
-                        Some(group) => acc = stitched(&mut state, group.as_chunks().0, acc),
-                        None => {
+                    state
+                };
+                let finish = |state: [$vec; 8], group: &mut [Block; $group]| {
+                    for (s, chunk) in state.iter().zip(group.as_chunks_mut::<$lanes>().0) {
+                        *chunk = $store($enclast(*s, $xor(last, $load(chunk))));
+                    }
+                };
+                // A loop per direction, the first group peeled: a branch in
+                // the loop body can push it out of the decoded-uop cache
+                // (Intel's JCC erratum microcode drops any 32-byte window
+                // that a jump crosses or ends at).
+                match direction {
+                    Direction::Encrypt => {
+                        let mut groups = groups.iter_mut();
+                        if let Some(group) = groups.next() {
+                            let mut state = start();
                             for &key in middle {
                                 for s in &mut state {
                                     *s = $enc(*s, key);
                                 }
                             }
+                            finish(state, group);
+                            let mut previous: &[Block; $group] = group;
+                            for group in groups {
+                                let mut state = start();
+                                acc = stitched(&mut state, previous.as_chunks().0, acc);
+                                finish(state, group);
+                                previous = group;
+                            }
+                            acc = absorb(previous.as_chunks().0, hash_keys, reverse, acc);
                         }
                     }
-                    let group = groups.get_mut(i).map(|g| g.as_chunks_mut::<$lanes>().0);
-                    for (s, chunk) in state.iter().zip(group.unwrap_or_default()) {
-                        *chunk = $store($xor($load(chunk), $enclast(*s, last)));
-                    }
-                }
-                if direction == Direction::Encrypt {
-                    if let Some(group) = groups.last() {
-                        acc = absorb(group.as_chunks().0, hash_keys, reverse, acc);
+                    Direction::Decrypt => {
+                        for group in groups.iter_mut() {
+                            let mut state = start();
+                            acc = stitched(&mut state, group.as_chunks().0, acc);
+                            finish(state, group);
+                        }
                     }
                 }
                 // A register at a time: as one volatile store, an array this
@@ -532,10 +703,10 @@ fn swap_128(block: __m128i, kind: Counter) -> __m128i {
 
 kernels!(
     lanes: 1, group: 8, vec: __m128i,
-    tiers: (AesNi, Clmul), gcm: "aes,ssse3,pclmulqdq", fns: (ctr128, xex128, gcm128, ghash128),
+    tiers: (AesNi, Clmul), gcm: "aes,ssse3,pclmulqdq", fns: (ctr128, xex128, cbc128, gcm128, ghash128),
     load: load1, store: store1, zero: _mm_setzero_si128, broadcast: identity,
     zext: identity, fold: identity, xor: _mm_xor_si128, and: _mm_and_si128, or: _mm_or_si128,
-    andnot: _mm_andnot_si128, add32: _mm_add_epi32, add64: _mm_add_epi64, slli: _mm_slli_epi64,
+    andnot: _mm_andnot_si128, add32: _mm_add_epi32, add64: _mm_add_epi64, sub64: _mm_sub_epi64, cmpgt64: _mm_cmpgt_epi64, srai32: _mm_srai_epi32, shuffle32: _mm_shuffle_epi32, slli: _mm_slli_epi64,
     srli: _mm_srli_epi64, bslli: _mm_slli_si128, bsrli: _mm_srli_si128, shuffle: _mm_shuffle_epi8,
     enc: _mm_aesenc_si128, enclast: _mm_aesenclast_si128, dec: _mm_aesdec_si128,
     declast: _mm_aesdeclast_si128, clmul: _mm_clmulepi64_si128, keys: keys128,
@@ -543,21 +714,21 @@ kernels!(
 kernels!(
     lanes: 1, group: 8, vec: __m128i,
     tiers: (AesNiAvx, Clmul), gcm: "aes,ssse3,avx,pclmulqdq",
-    fns: (ctr128v, xex128v, gcm128v, ghash128v),
+    fns: (ctr128v, xex128v, cbc128v, gcm128v, ghash128v),
     load: load1, store: store1, zero: _mm_setzero_si128, broadcast: identity,
     zext: identity, fold: identity, xor: _mm_xor_si128, and: _mm_and_si128, or: _mm_or_si128,
-    andnot: _mm_andnot_si128, add32: _mm_add_epi32, add64: _mm_add_epi64, slli: _mm_slli_epi64,
+    andnot: _mm_andnot_si128, add32: _mm_add_epi32, add64: _mm_add_epi64, sub64: _mm_sub_epi64, cmpgt64: _mm_cmpgt_epi64, srai32: _mm_srai_epi32, shuffle32: _mm_shuffle_epi32, slli: _mm_slli_epi64,
     srli: _mm_srli_epi64, bslli: _mm_slli_si128, bsrli: _mm_srli_si128, shuffle: _mm_shuffle_epi8,
     enc: _mm_aesenc_si128, enclast: _mm_aesenclast_si128, dec: _mm_aesdec_si128,
     declast: _mm_aesdeclast_si128, clmul: _mm_clmulepi64_si128, keys: keys128,
 );
 kernels!(
     lanes: 2, group: 16, vec: __m256i,
-    tiers: (Vaes256, Vpclmul256), gcm: "aes,avx2,vaes,vpclmulqdq", fns: (ctr256, xex256, gcm256, ghash256),
+    tiers: (Vaes256, Vpclmul256), gcm: "aes,avx2,vaes,vpclmulqdq", fns: (ctr256, xex256, cbc256, gcm256, ghash256),
     load: load256, store: store256, zero: _mm256_setzero_si256,
     broadcast: _mm256_broadcastsi128_si256, zext: _mm256_zextsi128_si256, fold: fold256,
     xor: _mm256_xor_si256, and: _mm256_and_si256, or: _mm256_or_si256,
-    andnot: _mm256_andnot_si256, add32: _mm256_add_epi32, add64: _mm256_add_epi64,
+    andnot: _mm256_andnot_si256, add32: _mm256_add_epi32, add64: _mm256_add_epi64, sub64: _mm256_sub_epi64, cmpgt64: _mm256_cmpgt_epi64, srai32: _mm256_srai_epi32, shuffle32: _mm256_shuffle_epi32,
     slli: _mm256_slli_epi64, srli: _mm256_srli_epi64, bslli: _mm256_bslli_epi128,
     bsrli: _mm256_bsrli_epi128, shuffle: _mm256_shuffle_epi8, enc: _mm256_aesenc_epi128,
     enclast: _mm256_aesenclast_epi128, dec: _mm256_aesdec_epi128,
@@ -566,11 +737,11 @@ kernels!(
 kernels!(
     lanes: 4, group: 32, vec: __m512i,
     tiers: (Vaes512, Vpclmul512), gcm: "aes,avx512f,avx512bw,vaes,vpclmulqdq",
-    fns: (ctr512, xex512, gcm512, ghash512),
+    fns: (ctr512, xex512, cbc512, gcm512, ghash512),
     load: load512, store: store512, zero: _mm512_setzero_si512,
     broadcast: _mm512_broadcast_i32x4, zext: _mm512_zextsi128_si512, fold: fold512,
     xor: _mm512_xor_si512, and: _mm512_and_si512, or: _mm512_or_si512,
-    andnot: _mm512_andnot_si512, add32: _mm512_add_epi32, add64: _mm512_add_epi64,
+    andnot: _mm512_andnot_si512, add32: _mm512_add_epi32, add64: _mm512_add_epi64, sub64: _mm512_sub_epi64, cmpgt64: cmpgt64_512, srai32: _mm512_srai_epi32, shuffle32: _mm512_shuffle_epi32,
     slli: _mm512_slli_epi64, srli: _mm512_srli_epi64, bslli: _mm512_bslli_epi128,
     bsrli: _mm512_bsrli_epi128, shuffle: _mm512_shuffle_epi8, enc: _mm512_aesenc_epi128,
     enclast: _mm512_aesenclast_epi128, dec: _mm512_aesdec_epi128,
