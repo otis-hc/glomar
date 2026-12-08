@@ -25,30 +25,31 @@ pub fn check_known_hosts(host: &str, port: u16, pubkey: &PublicKey) -> Result<bo
 ///
 /// # Errors
 ///
-/// [`Error::KeyChanged`] with the line of a different key of the same
-/// type, or of an `@revoked` entry for `pubkey`; [`Error::IO`] if the file
-/// exists but can't be read.
+/// [`Error::KeyChanged`] with the line of an `@revoked` entry for `pubkey`,
+/// or, if no line lists `pubkey`, of the first with another key of its
+/// type: as `sshd(8)` says, any line that matches will do. [`Error::IO`]
+/// if the file exists but can't be read.
 pub fn check_known_hosts_path<P: AsRef<Path>>(
     host: &str,
     port: u16,
     pubkey: &PublicKey,
     path: P,
 ) -> Result<bool, Error> {
-    let mut known = false;
-    for entry in entries(host, port, path.as_ref())? {
-        let same = entry.key.same_key(pubkey);
-        if entry.revoked && same {
-            return Err(Error::KeyChanged { line: entry.line });
-        }
-        if entry.revoked || entry.key.algorithm() != pubkey.algorithm() {
-            continue;
-        }
-        if !same {
-            return Err(Error::KeyChanged { line: entry.line });
-        }
-        known = true;
+    let entries = entries(host, port, path.as_ref())?;
+    if let Some(revoked) = entries.iter().find(|e| e.revoked && e.key.same_key(pubkey)) {
+        return Err(Error::KeyChanged { line: revoked.line });
     }
-    Ok(known)
+    let mut changed = None;
+    for entry in entries
+        .iter()
+        .filter(|e| !e.revoked && e.key.algorithm() == pubkey.algorithm())
+    {
+        if entry.key.same_key(pubkey) {
+            return Ok(true);
+        }
+        changed.get_or_insert(entry.line);
+    }
+    changed.map_or(Ok(false), |line| Err(Error::KeyChanged { line }))
 }
 
 /// `host`'s keys in `~/.ssh/known_hosts`, with their 1-based lines.
@@ -323,6 +324,13 @@ mod tests {
         let other = key(Algorithm::Ed25519);
         assert!(matches!(
             check_known_hosts_path(&host, port, &other, &file.0),
+            Err(Error::KeyChanged { line: 1 })
+        ));
+        // A host may have several keys of a type: any line will do.
+        learn_known_hosts_path(&host, port, &other, &file.0).unwrap();
+        assert!(check_known_hosts_path(&host, port, &other, &file.0).unwrap());
+        assert!(matches!(
+            check_known_hosts_path(&host, port, &key(Algorithm::Ed25519), &file.0),
             Err(Error::KeyChanged { line: 1 })
         ));
 

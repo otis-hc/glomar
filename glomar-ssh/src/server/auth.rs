@@ -286,11 +286,15 @@ impl<H: Handler + Send> State<H> {
                 proceed_with_methods,
                 partial_success,
             } => {
-                let delay = match (probe, config.auth_rejection_time_initial) {
-                    (true, Some(initial)) if self.failures == 0 => initial,
-                    _ => config.auth_rejection_time,
-                };
-                tokio::time::sleep(delay).await;
+                // As OpenSSH, a factor that passed isn't delayed: the reply
+                // says it passed anyway.
+                if !partial_success {
+                    let delay = match (probe, config.auth_rejection_time_initial) {
+                        (true, Some(initial)) if self.failures == 0 => initial,
+                        _ => config.auth_rejection_time,
+                    };
+                    tokio::time::sleep(delay).await;
+                }
                 (
                     proceed_with_methods.unwrap_or_else(|| config.methods.clone()),
                     partial_success,

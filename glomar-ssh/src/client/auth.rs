@@ -96,7 +96,7 @@ enum Method {
     },
 }
 
-/// Events nobody waits for yet; a server can't queue more than a few.
+/// Events nobody waits for yet; an honest server queues a few at most.
 const MAX_EVENTS: usize = 16;
 
 pub(crate) struct ClientAuth {
@@ -307,12 +307,18 @@ impl ClientAuth {
         }
     }
 
-    fn emit(&mut self, event: AuthEvent) {
+    /// # Errors
+    ///
+    /// [`Error::Inconsistent`] past [`MAX_EVENTS`]: dropping one could be
+    /// the verdict, and leave the caller waiting on an authenticated
+    /// session.
+    fn emit(&mut self, event: AuthEvent) -> Result<(), Error> {
         match self.waiter.take() {
             Some(reply) => drop(reply.send(Ok(event))),
             None if self.events.len() < MAX_EVENTS => self.events.push_back(event),
-            None => {}
+            None => return Err(Error::Inconsistent),
         }
+        Ok(())
     }
 
     /// Handles `USERAUTH_SUCCESS`, `USERAUTH_FAILURE` and messages 60 to 79.
@@ -397,8 +403,7 @@ impl ClientAuth {
             }
             _ => return Ok(()),
         };
-        self.emit(event);
-        Ok(())
+        self.emit(event)
     }
 
     /// Ends what's pending, as when the session ends.
@@ -429,4 +434,40 @@ fn mic_data(conn: &Connection, user: &str) -> Vec<u8> {
     data.put_string("ssh-connection");
     data.put_string("gssapi-with-mic");
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::Transport;
+    use crate::{Limits, Preferred};
+
+    #[test]
+    fn unread_events_past_the_cap_end_the_session() {
+        let transport = Transport::new(
+            b"SSH-2.0-x".to_vec(),
+            Preferred::DEFAULT,
+            Limits::default(),
+            None,
+        )
+        .unwrap();
+        let (conn, _drained) = Connection::new(transport, 1 << 20, 1 << 15, 1);
+        let mut auth = ClientAuth::new();
+        auth.method = Method::Keyboard;
+        let mut info = vec![msg::USERAUTH_INFO_REQUEST];
+        for _ in 0..3 {
+            info.put_string("");
+        }
+        let prompts = rand::random_range(0..4);
+        info.put_u32(prompts);
+        for _ in 0..prompts {
+            info.put_string("?");
+            info.put_bool(rand::random());
+        }
+        for _ in 0..MAX_EVENTS {
+            auth.message(&conn, &info).unwrap();
+        }
+        // Dropped, the verdict would leave the caller waiting for good.
+        assert!(auth.message(&conn, &[msg::USERAUTH_SUCCESS]).is_err());
+    }
 }

@@ -108,6 +108,20 @@ compatible.
 - `glomar-pgp`: `==` on secret keys and session keys compared the secret
   octets in variable time, and RSA's and SLH-DSA's by hand. So did
   `glomar-ssh`'s `CryptoVec`. They now compare in constant time.
+- `glomar-ssh`: a server that sent more than 16 authentication messages the
+  client hadn't asked for yet, then `USERAUTH_SUCCESS`, had the success
+  dropped. The session was authenticated but the client's `authenticate_*`
+  call never returned. The client now disconnects instead.
+- `glomar-ssh`: a channel write after `eof()`, or one queued just before it,
+  went out as `CHANNEL_DATA` after our `CHANNEL_EOF` (RFC 4254 §5.3).
+  Writes now fail once EOF is sent, and data queued behind it is dropped.
+- `glomar-ssh`: `check_known_hosts_path` reported `KeyChanged` when a host
+  had several keys of one type and an earlier line held another key. As
+  `sshd(8)` says, any matching line now accepts. An `@revoked` line still
+  wins.
+- `glomar-ssh`: a server delayed partial success (a factor that passed)
+  by `auth_rejection_time`, as if it had failed. OpenSSH doesn't, and the
+  reply already says it passed.
 
 ### Removed
 

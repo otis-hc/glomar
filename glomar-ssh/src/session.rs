@@ -698,6 +698,16 @@ impl Connection {
         })
     }
 
+    /// Sends data a writer took window for, unless it was queued behind
+    /// our EOF or close.
+    fn send_written(&mut self, id: ChannelId, ext: Option<u32>, data: &[u8]) -> Result<(), Error> {
+        let state = self.channel(id)?;
+        if state.eof != Phase::Open || state.close != Phase::Open {
+            return Err(Error::WrongChannel);
+        }
+        self.send_data_now(id, ext, data)
+    }
+
     /// Sends pending data, then any deferred EOF and close; how many bytes
     /// went out. Data waits while the transport is busy:
     /// [`Self::flush_stalled`] resumes it.
@@ -781,6 +791,8 @@ impl Connection {
         if state.eof != Phase::Open || state.close == Phase::Sent {
             return Ok(());
         }
+        // No data follows EOF (RFC 4254 §5.3): writers stop here.
+        state.window.close();
         if !state.pending.is_empty() {
             state.eof = Phase::Pending;
             return Ok(());
@@ -958,8 +970,8 @@ impl Connection {
     /// Sends what a [`Channel`](crate::Channel) asked for.
     pub(crate) fn send_channel_msg(&mut self, id: ChannelId, msg: ChannelMsg) -> Result<(), Error> {
         match msg {
-            ChannelMsg::Data { data } => self.send_data_now(id, None, &data),
-            ChannelMsg::ExtendedData { data, ext } => self.send_data_now(id, Some(ext), &data),
+            ChannelMsg::Data { data } => self.send_written(id, None, &data),
+            ChannelMsg::ExtendedData { data, ext } => self.send_written(id, Some(ext), &data),
             ChannelMsg::Eof => self.eof(id),
             ChannelMsg::Close => self.close(id),
             other => match request_body(other) {

@@ -174,10 +174,16 @@ fn authentication_limits_come_before_the_handler() {
             factors: 1,
             ..Default::default()
         };
-        let (mut peer, _running) = serve_app(config(), app).await;
+        // A factor that passed isn't held back as a failure would be.
+        let mut slow = config();
+        slow.auth_rejection_time = Duration::from_secs(60);
+        let (mut peer, _running) = serve_app(slow, app).await;
         peer.request_userauth().await;
         peer.userauth("password", &password).await.unwrap();
-        peer.expect(USERAUTH_FAILURE).await;
+        let partial = timeout(Duration::from_secs(10), peer.expect(USERAUTH_FAILURE))
+            .await
+            .expect("partial success was delayed");
+        assert_eq!(partial.last(), Some(&1));
         let mut other = vec![USERAUTH_REQUEST];
         for field in ["eve", "ssh-connection", "password"] {
             other.string(field.as_bytes());
@@ -404,6 +410,41 @@ fn cancelled_write_and_repeated_eof() {
             let read = timeout(Duration::from_secs(2), reader.read(&mut [0; 8])).await;
             assert!(matches!(read, Ok(Ok(0))), "{read:?}");
         }
+    });
+}
+
+/// No data follows our EOF on the wire (RFC 4254 §5.3), whether a write
+/// was queued behind it or came after.
+#[test]
+fn no_data_after_eof() {
+    block_on(async {
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let target = Target {
+            tell: Some(tell),
+            ..Default::default()
+        };
+        let (stream, _running) = serve(config(), target).await;
+        let mut peer = Peer::connect(stream).await;
+        peer.login().await;
+        peer.open_session(1 << 20).await;
+        let channel = told.recv().await.unwrap();
+
+        let written = random_bytes(rand::random_range(1..100));
+        channel.data_bytes(written.clone()).await.unwrap();
+        channel.eof().await.unwrap();
+        // Queued before the session saw the EOF, or refused after.
+        drop(channel.data_bytes(random_bytes(10)).await);
+        let status = rand::random();
+        channel.exit_status(status).await.unwrap();
+
+        let data = peer.expect(CHANNEL_DATA).await;
+        assert_eq!(Cursor(&data[5..]).string(), written);
+        peer.expect(CHANNEL_EOF).await;
+        let request = peer.expect(CHANNEL_REQUEST).await;
+        let mut r = Cursor(&request[5..]);
+        assert_eq!(r.string(), b"exit-status");
+        assert_eq!(Cursor(&request[request.len() - 4..]).u32(), status);
+        assert!(channel.data_bytes(random_bytes(10)).await.is_err());
     });
 }
 
