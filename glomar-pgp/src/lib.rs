@@ -8,7 +8,7 @@
 //! limits under [Differences from rPGP](#differences-from-rpgp):
 //!
 //! ```toml
-//! pgp = { package = "glomar-pgp", version = "0.4" }
+//! pgp = { package = "glomar-pgp", version = "0.5" }
 //! ```
 //!
 //! # Example

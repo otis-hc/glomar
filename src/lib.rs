@@ -11,9 +11,9 @@
 //! so existing code can switch with a dependency rename:
 //!
 //! ```toml
-//! ring = { package = "glomar", version = "0.4" }
+//! ring = { package = "glomar", version = "0.5" }
 //! # or
-//! aws-lc-rs = { package = "glomar", version = "0.4" }
+//! aws-lc-rs = { package = "glomar", version = "0.5" }
 //! ```
 //!
 //! [`glomar-rustls`], [`glomar-ssh`] and [`glomar-pgp`] do the same for

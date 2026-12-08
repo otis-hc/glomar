@@ -14,7 +14,7 @@ default-members = [".", "glomar-rustls", "glomar-ssh", "glomar-pgp"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.4.4"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 license = "0BSD OR Apache-2.0"
@@ -27,7 +27,7 @@ bzip2-turbo-rs = "0.2"
 deflate-turbo = "0.2"
 futures-core = { version = "0.3", default-features = false }
 getrandom = { version = "0.4", default-features = false }
-glomar = { path = ".", version = "0.4" }
+glomar = { path = ".", version = "0.5" }
 rand = "0.10"
 # Exact: `hpke` uses `rustls::internal`, which has no semver guarantee.
 rustls = { version = "=0.23.48", default-features = false, features = ["std", "tls12"] }

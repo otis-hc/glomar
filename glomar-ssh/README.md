@@ -18,7 +18,7 @@ Code written for russh 0.65 ports with a dependency rename, within the limits
 below:
 
 ```toml
-russh = { package = "glomar-ssh", version = "0.4" }
+russh = { package = "glomar-ssh", version = "0.5" }
 ```
 
 The protocol core is a state machine without I/O; the tokio session tasks

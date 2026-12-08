@@ -18,7 +18,7 @@ Code written for rPGP 0.21 ports with a dependency rename, within the limits
 below:
 
 ```toml
-pgp = { package = "glomar-pgp", version = "0.4" }
+pgp = { package = "glomar-pgp", version = "0.5" }
 ```
 
 [rPGP]: https://github.com/rpgp/rpgp

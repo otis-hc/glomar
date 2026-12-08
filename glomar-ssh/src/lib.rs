@@ -8,7 +8,7 @@
 //! limits under [Differences from russh](#differences-from-russh):
 //!
 //! ```toml
-//! russh = { package = "glomar-ssh", version = "0.4" }
+//! russh = { package = "glomar-ssh", version = "0.5" }
 //! ```
 //!
 //! # Example

@@ -19,9 +19,9 @@ legacy ones older protocols still need. To try it in place of `ring` or
 `aws-lc-rs`, rename the dependency:
 
 ```toml
-ring = { package = "glomar", version = "0.4" }
+ring = { package = "glomar", version = "0.5" }
 # or
-aws-lc-rs = { package = "glomar", version = "0.4" }
+aws-lc-rs = { package = "glomar", version = "0.5" }
 ```
 
 Code using the algorithms below should keep compiling. A few signatures and
