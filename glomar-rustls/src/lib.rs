@@ -140,11 +140,11 @@
 //! | `X25519MLKEM768` | `0x11ec` | hybrid | 1.3 | RFC 10024 |
 //! | `SECP256R1MLKEM768` | `0x11eb` | hybrid | 1.3 | RFC 10024 |
 //! | `SECP384R1MLKEM1024` | `0x11ed` | hybrid | 1.3 | RFC 10024 |
-//! | `X25519` | `0x001d` | classical | 1.3, 1.2 | RFC 7748, RFC 8422 |
-//! | `SECP256R1` (P-256) | `0x0017` | classical | 1.3, 1.2 | RFC 8422 |
-//! | `SECP384R1` (P-384) | `0x0018` | classical | 1.3, 1.2 | RFC 8422 |
 //! | `SECP521R1` (P-521) | `0x0019` | classical | 1.3, 1.2 | RFC 8422 |
-//! | `X448` | `0x001e` | classical | 1.3, 1.2 | RFC 7748, RFC 8422 |
+//! | `SECP384R1` (P-384) | `0x0018` | classical | 1.3, 1.2 | RFC 8422 |
+//! | `X448` ¹ | `0x001e` | classical | 1.3, 1.2 | RFC 7748, RFC 8422 |
+//! | `X25519` ¹ | `0x001d` | classical | 1.3, 1.2 | RFC 7748, RFC 8422 |
+//! | `SECP256R1` (P-256) ¹ | `0x0017` | classical | 1.3, 1.2 | RFC 8422 |
 //! | `MLKEM768` ¹ | `0x0201` | post-quantum | 1.3 | draft-ietf-tls-mlkem |
 //! | `MLKEM1024` ¹ | `0x0202` | post-quantum | 1.3 | draft-ietf-tls-mlkem |
 //! | `MLKEM512` ¹ | `0x0200` | post-quantum | 1.3 | draft-ietf-tls-mlkem |
@@ -166,11 +166,17 @@
 //! | `FFDHE8192` ¹ | `0x0104` | finite field | 1.3, 1.2 (`DHE`) | RFC 7919 |
 //! | `FFDHE2048` ¹ | `0x0100` | finite field | 1.3, 1.2 (`DHE`) | RFC 7919 |
 //!
+//! `X25519`, `SECP256R1` and `X448` are out of the defaults since the NSA's
+//! December 2026 advisory (CSA PP-26-4956), which lists elliptic curves
+//! other than P-384 and P-521 as not approved under CNSA. X25519 and P-256
+//! stay inside RFC 10024's hybrids, where ML-KEM carries the handshake's
+//! security. A peer with neither a hybrid nor P-521 or P-384 can't connect
+//! to the defaults; [`ALL_KX_GROUPS`] still has all three curves.
+//!
 //! `FFDHE2048` comes last for its strength of about 103 bits. A client sends
-//! a key share for the first group only, plus that group's
-//! classical half when it is a hybrid. A server that supports only X25519 can
-//! therefore still accept a client preferring `X25519MLKEM768`, with no extra
-//! round trip.
+//! a key share for the first group only, plus that group's classical half
+//! when it is a hybrid. A server without a hybrid answers with a
+//! `HelloRetryRequest` for P-521 or P-384, at the cost of one round trip.
 //!
 //! ## Signature schemes
 //!
@@ -446,32 +452,31 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
 ];
 
 /// The key exchange groups of [`default_provider`], most preferred first:
-/// RFC 10024's hybrids, then the classical groups.
+/// RFC 10024's hybrids, then P-521 and P-384.
 ///
-/// A client sends a key share for the first only, plus its classical half.
+/// Plain `X25519`, `SECP256R1` and `X448` are left out, following the NSA's
+/// December 2026 advisory; they stay in [`ALL_KX_GROUPS`]. A client sends a
+/// key share for the first group only, plus its classical half.
 pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,
     SECP384R1MLKEM1024,
-    X25519,
-    SECP256R1,
-    SECP384R1,
     SECP521R1,
-    X448,
+    SECP384R1,
 ];
 
 /// All key exchange groups, most preferred first: [`DEFAULT_KX_GROUPS`],
-/// then pure ML-KEM, the hybrids of individual drafts, Brainpool, SM2's
-/// curve, secp256k1 and FFDHE.
+/// then X448, plain X25519 and P-256, pure ML-KEM, the hybrids of individual
+/// drafts, Brainpool, SM2's curve, secp256k1 and FFDHE.
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,
     SECP384R1MLKEM1024,
+    SECP521R1,
+    SECP384R1,
+    X448,
     X25519,
     SECP256R1,
-    SECP384R1,
-    SECP521R1,
-    X448,
     MLKEM768,
     MLKEM1024,
     MLKEM512,

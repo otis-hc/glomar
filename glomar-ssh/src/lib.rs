@@ -70,8 +70,6 @@
 //! |---|---|---|
 //! | Key exchange | `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256` | RFC 10042 |
 //! | | `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com` | draft-ietf-sshm-ntruprime-ssh |
-//! | | `curve25519-sha256`, `curve25519-sha256@libssh.org`, `curve448-sha512` | RFC 8731 |
-//! | | `ecdh-sha2-nistp256`, `-nistp384`, `-nistp521` | RFC 5656 |
 //! | Host and user keys | `ssh-ed25519`, `ssh-ed448` | RFC 8709 |
 //! | | `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521` | RFC 5656 |
 //! | | `rsa-sha2-512`, `rsa-sha2-256` (2048 to 8192 bits) | RFC 8332 |
@@ -91,7 +89,9 @@
 //!
 //! | Kind | Algorithms | Specification |
 //! |---|---|---|
-//! | Key exchange | `mlkem1024-sha384`, `mlkem768-sha256`, `mlkem512-sha256` (ML-KEM alone) | draft-harrison-sshm-mlkem |
+//! | Key exchange | `curve25519-sha256`, `curve25519-sha256@libssh.org`, `curve448-sha512` | RFC 8731 |
+//! | | `ecdh-sha2-nistp256`, `-nistp384`, `-nistp521` | RFC 5656 |
+//! | | `mlkem1024-sha384`, `mlkem768-sha256`, `mlkem512-sha256` (ML-KEM alone) | draft-harrison-sshm-mlkem |
 //! | Host and user keys | `ssh-rsa` (SHA-1), `ssh-dss`, verification only | RFC 4253 |
 //! | Ciphers | `AEAD_AES_256_GCM`, `AEAD_AES_128_GCM` | RFC 5647 |
 //! | | `aes256-cbc` (and `rijndael-cbc@lysator.liu.se`), `aes192-cbc`, `aes128-cbc` | RFC 4253 |
@@ -100,6 +100,11 @@
 //! | MACs | `umac-128-etm@openssh.com`, `umac-64-etm@openssh.com`, `umac-128@openssh.com`, `umac-64@openssh.com` | RFC 4418, OpenSSH `PROTOCOL` §1.6 |
 //! | | `hmac-sha1-96`, `hmac-md5`, `hmac-md5-96`, `hmac-ripemd160` (and `@openssh.com`), each also `-etm@openssh.com` | RFC 4253 |
 //! | Compression | `zlib@openssh.com`, `zlib`, with the `zlib` feature ([`Preferred::COMPRESSED`]) | OpenSSH `PROTOCOL` §1.2, RFC 4253 |
+//!
+//! Key exchange is post-quantum only by default: every OpenSSH since 9.0
+//! offers `sntrup761x25519-sha512@openssh.com`. A peer with only the
+//! classical methods fails with [`Error::NoCommonAlgo`]; list them in
+//! [`Preferred::kex`] to accept it.
 //!
 //! Strict key exchange (OpenSSH's `PROTOCOL` §1.10, against the Terrapin
 //! attack, CVE-2023-48795) is used whenever the peer offers it, as every

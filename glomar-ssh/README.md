@@ -57,7 +57,7 @@ every host key by default. Servers implement `server::Handler` and run with
 
 | Kind | Algorithms |
 |---|---|
-| Key exchange | `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256`, `sntrup761x25519-sha512`, `curve25519-sha256`, `curve448-sha512`, `ecdh-sha2-nistp256/384/521` |
+| Key exchange | `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256`, `sntrup761x25519-sha512` |
 | Keys | `ssh-ed25519`, `ssh-ed448`, `ecdsa-sha2-nistp256/384/521`, `rsa-sha2-512`, `rsa-sha2-256`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384` |
 | Ciphers | `chacha20-poly1305@openssh.com`, `aes256/128-gcm@openssh.com`, `aes256/192/128-ctr` |
 | MACs | `hmac-sha2-512/256-etm@openssh.com`, `hmac-sha2-512/256`, `hmac-sha1(-etm)` |
@@ -69,11 +69,15 @@ better (`kex::ALL_KEX_ALGORITHMS`, `cipher::ALL_CIPHERS` and
 
 | Kind | Algorithms |
 |---|---|
-| Key exchange | `mlkem1024-sha384`, `mlkem768-sha256`, `mlkem512-sha256` (ML-KEM alone) |
+| Key exchange | `curve25519-sha256`, `curve448-sha512`, `ecdh-sha2-nistp256/384/521`; `mlkem1024-sha384`, `mlkem768-sha256`, `mlkem512-sha256` (ML-KEM alone) |
 | Keys | `ssh-rsa` (SHA-1) and `ssh-dss`, verification only |
 | Ciphers | `AEAD_AES_256/128_GCM`; `aes256/192/128-cbc`; Twofish, 3DES, Blowfish, CAST-128 and IDEA in CTR and CBC; `des-cbc` |
 | MACs | `umac-128/64(-etm)@openssh.com`; `hmac-sha1-96`, `hmac-md5(-96)`, `hmac-ripemd160`, each also `-etm@openssh.com` |
 | Compression | `zlib@openssh.com` and `zlib`, with the `zlib` feature |
+
+Key exchange is post-quantum only by default; every OpenSSH since 9.0 offers
+`sntrup761x25519`. Add the classical methods to `Preferred::kex` for older
+peers.
 
 Strict key exchange (against the Terrapin attack) is used whenever the peer
 offers it. Servers announce `server-sig-algs` (RFC 8308).

@@ -48,12 +48,6 @@ const DEFAULT_KEX: &[kex::Name] = &[
     kex::MLKEM768NISTP256_SHA256,
     kex::SNTRUP761X25519_SHA512,
     kex::SNTRUP761X25519_SHA512_OPENSSH,
-    kex::CURVE25519,
-    kex::CURVE25519_PRE_RFC_8731,
-    kex::CURVE448_SHA512,
-    kex::ECDH_SHA2_NISTP256,
-    kex::ECDH_SHA2_NISTP384,
-    kex::ECDH_SHA2_NISTP521,
 ];
 
 pub(crate) const DEFAULT_KEYS: &[Algorithm] = &[

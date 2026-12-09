@@ -25,7 +25,7 @@ use glomar::{digest, hmac};
 use glomar_ssh::keys::ssh_key::rand_core::OsRng;
 use glomar_ssh::keys::{Algorithm, PrivateKey};
 use glomar_ssh::server::{self, Auth, ChannelOpenHandle, Msg, RunningSession, Session};
-use glomar_ssh::{Channel, Error};
+use glomar_ssh::{Channel, Error, Preferred, kex};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -408,6 +408,11 @@ fn config() -> server::Config {
     server::Config {
         keys: vec![PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap()],
         auth_rejection_time: Duration::ZERO,
+        // `Peer` speaks only curve25519-sha256.
+        preferred: Preferred {
+            kex: vec![kex::CURVE25519].into(),
+            ..Preferred::DEFAULT
+        },
         ..Default::default()
     }
 }

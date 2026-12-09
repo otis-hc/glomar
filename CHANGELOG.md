@@ -32,6 +32,17 @@ compatible.
 - `vectors/composite-sigs`, from `tools/vendor.sh` through
   `tools/composite-vectors.py`.
 
+### Changed
+
+- `glomar-ssh`: key exchange is post-quantum only by default.
+  `curve25519-sha256`, `curve448-sha512` and `ecdh-sha2-nistp256/384/521`
+  move out of `Preferred::DEFAULT`; every OpenSSH since 9.0 offers
+  `sntrup761x25519-sha512`. Add them to `Preferred::kex` for older peers.
+- `glomar-rustls`: `DEFAULT_KX_GROUPS` drops plain `X25519`, `SECP256R1`
+  and `X448`, following the NSA's December 2026 CNSA advisory, and now
+  ends with P-521 then P-384. `ALL_KX_GROUPS` keeps all three; a server
+  without a hybrid costs one `HelloRetryRequest`.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

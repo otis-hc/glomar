@@ -502,7 +502,8 @@ const fn compressed(i: usize) -> bool {
     cfg!(feature = "zlib") && i.is_multiple_of(2)
 }
 
-/// Plain and compressed server configs that accept every cipher and MAC.
+/// Plain and compressed server configs that accept every key exchange,
+/// cipher and MAC.
 fn server_configs(keys: Vec<PrivateKey>) -> [Arc<server::Config>; 2] {
     let config = server::Config {
         keys,
@@ -512,6 +513,7 @@ fn server_configs(keys: Vec<PrivateKey>) -> [Arc<server::Config>; 2] {
     [Preferred::DEFAULT, Preferred::COMPRESSED].map(|preferred| {
         Arc::new(server::Config {
             preferred: Preferred {
+                kex: kex::ALL_KEX_ALGORITHMS.iter().map(|&&n| n).collect(),
                 cipher: cipher::ALL_CIPHERS.iter().map(|&&n| n).collect(),
                 mac: mac::ALL_MAC_ALGORITHMS.iter().map(|&&n| n).collect(),
                 ..preferred

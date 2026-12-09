@@ -49,7 +49,14 @@ let config = rustls::ClientConfig::builder_with_provider(Arc::new(glomar_rustls:
 
 ### Choosing algorithms
 
-`default_provider()` leaves out the `CCM_8` suites, which have a 64-bit tag and
+`default_provider()` offers RFC 10024's ML-KEM hybrids first
+(`X25519MLKEM768`, `SECP256R1MLKEM768`, `SECP384R1MLKEM1024`), then P-521
+and P-384. Plain X25519, P-256 and X448 are left out, following the NSA's
+December 2026 advisory, which lists curves other than P-384 and P-521 as not
+approved under CNSA; `ALL_KX_GROUPS` still has them for peers without a
+hybrid, P-521 or P-384.
+
+It leaves out the `CCM_8` suites, which have a 64-bit tag and
 which IANA doesn't recommend. It also leaves out SLH-DSA, AEGIS, Ascon and
 anything else that only a draft defines or that has no RFC yet, and the legacy
 and regional options: Brainpool, secp256k1, Camellia, ShangMi, the FFDHE
@@ -87,7 +94,7 @@ use glomar_rustls::{cipher_suite, kx_group};
 
 let provider = CryptoProvider {
     cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
-    kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+    kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP521R1],
     ..glomar_rustls::default_provider()
 };
 ```
