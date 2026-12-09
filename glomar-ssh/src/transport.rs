@@ -975,12 +975,21 @@ mod tests {
             Algorithm::Ecdsa {
                 curve: EcdsaCurve::NistP384,
             },
+            Algorithm::MlDsa87P384,
         ]
         .map(|alg| PrivateKey::random(&mut OsRng, alg).unwrap())
         .into();
-        for name in kex::ALL_KEX_ALGORITHMS {
+        for (i, name) in kex::ALL_KEX_ALGORITHMS.iter().enumerate() {
+            // Every other exchange signs with the composite, which no other
+            // implementation has to test against.
+            let key = if i.is_multiple_of(2) {
+                Preferred::DEFAULT.key
+            } else {
+                vec![Algorithm::MlDsa87P384].into()
+            };
             let preferred = Preferred {
                 kex: vec![**name].into(),
+                key,
                 ..Preferred::DEFAULT
             };
             let mut client = Transport::new(

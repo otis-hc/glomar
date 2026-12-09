@@ -3,8 +3,10 @@
 //! re-exports.
 //!
 //! Supported: `ssh-ed25519`, `ssh-ed448`, `ecdsa-sha2-nistp256`,
-//! `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, and RSA of 2048 to 8192
-//! bits signing with `rsa-sha2-256` and `rsa-sha2-512`. SHA-1 RSA
+//! `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, RSA of 2048 to 8192
+//! bits signing with `rsa-sha2-256` and `rsa-sha2-512`, and the
+//! post-quantum composites `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`
+//! (draft-ietf-sshm-composite-sigs). SHA-1 RSA
 //! (`ssh-rsa`) and `ssh-dss` signatures verify where
 //! [`Preferred::key`](crate::Preferred) lists them, and only there; SSH's
 //! DSA is 1024 bits, which glomar does not sign with (SP 800-131A), so DSA
@@ -12,7 +14,8 @@
 //!
 //! Private keys are read from OpenSSH, PKCS#8, PKCS#1 and RFC 5915 files,
 //! the last two also under OpenSSL's legacy `Proc-Type: 4,ENCRYPTED`
-//! headers, and from `PuTTY`'s `.ppk` versions 2 and 3.
+//! headers, and from `PuTTY`'s `.ppk` versions 2 and 3. Composite keys
+//! are OpenSSH files only: neither PKCS#8 nor `.ppk` defines them.
 
 use std::fmt;
 use std::path::Path;
@@ -21,6 +24,7 @@ use std::sync::Arc;
 pub mod agent;
 mod bcrypt;
 pub(crate) mod certificate;
+mod composite;
 mod der;
 mod encryption;
 pub mod known_hosts;
@@ -323,6 +327,15 @@ pub enum Algorithm {
     Ed25519,
     /// Ed448 (`ssh-ed448`, RFC 8709). Not in `ssh-key`, nor in OpenSSH.
     Ed448,
+    /// ML-DSA-44 and Ed25519 (`ssh-mldsa44-ed25519`,
+    /// draft-ietf-sshm-composite-sigs, over RFC 10073): a post-quantum
+    /// signature valid only if both halves are. OpenSSH 10.6 and later.
+    /// Not in `ssh-key`.
+    MlDsa44Ed25519,
+    /// ML-DSA-87 and ECDSA P-384 with SHA-384 (`ssh-mldsa87-p384`,
+    /// draft-ietf-sshm-composite-sigs, over RFC 10073), as
+    /// [`Self::MlDsa44Ed25519`]. Not yet in OpenSSH, nor in `ssh-key`.
+    MlDsa87P384,
     /// RSA. As a key type `hash` is `None` (`ssh-rsa`); as a signature
     /// algorithm it selects `rsa-sha2-256` or `rsa-sha2-512`.
     Rsa {
@@ -346,6 +359,8 @@ impl Algorithm {
             b"ssh-dss" => Self::Dsa,
             b"ssh-ed25519" => Self::Ed25519,
             b"ssh-ed448" => Self::Ed448,
+            b"ssh-mldsa44-ed25519" => Self::MlDsa44Ed25519,
+            b"ssh-mldsa87-p384" => Self::MlDsa87P384,
             b"ssh-rsa" => Self::Rsa { hash: None },
             b"rsa-sha2-256" => Self::Rsa {
                 hash: Some(HashAlg::Sha256),
@@ -380,6 +395,8 @@ impl Algorithm {
             } => "ecdsa-sha2-nistp521",
             Self::Ed25519 => "ssh-ed25519",
             Self::Ed448 => "ssh-ed448",
+            Self::MlDsa44Ed25519 => "ssh-mldsa44-ed25519",
+            Self::MlDsa87P384 => "ssh-mldsa87-p384",
             Self::Rsa { hash: None } => "ssh-rsa",
             Self::Rsa {
                 hash: Some(HashAlg::Sha256),
@@ -423,12 +440,18 @@ impl Algorithm {
         self.with_hash_alg(None)
     }
 
-    /// The name of its OpenSSH certificate type, such as
-    /// `ssh-ed25519-cert-v01@openssh.com` or
-    /// `rsa-sha2-512-cert-v01@openssh.com`.
+    /// Whether this is a composite ML-DSA algorithm.
+    pub(crate) const fn is_composite(self) -> bool {
+        matches!(self, Self::MlDsa44Ed25519 | Self::MlDsa87P384)
+    }
+
+    /// The name of its certificate type, such as
+    /// `ssh-ed25519-cert-v01@openssh.com`,
+    /// `rsa-sha2-512-cert-v01@openssh.com`, or for the composites, which
+    /// OpenSSH names after draft-ietf-sshm-cert, `ssh-mldsa44-ed25519-cert`.
     #[must_use]
     pub fn to_certificate_type(&self) -> String {
-        [self.as_str(), certificate::SUFFIX].concat()
+        [self.as_str(), certificate::suffix(*self)].concat()
     }
 
     /// Parses a certificate type or certificate signature algorithm name:
@@ -438,9 +461,7 @@ impl Algorithm {
     ///
     /// [`Error::UnsupportedKeyType`] for other names.
     pub fn new_certificate(name: &str) -> Result<Self, Error> {
-        name.strip_suffix(certificate::SUFFIX)
-            .ok_or_else(|| Error::unsupported(name.as_bytes()))
-            .and_then(Self::new)
+        certificate::certified(name.as_bytes()).ok_or_else(|| Error::unsupported(name.as_bytes()))
     }
 }
 

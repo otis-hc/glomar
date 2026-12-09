@@ -6,7 +6,7 @@ use glomar::zeroize::{Zeroize as _, Zeroizing};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use super::{AgentIdentity, AgentSessionBinding, Constraint, MAX_FRAME_LEN, msg};
-use crate::keys::certificate::SUFFIX;
+use crate::keys::certificate;
 use crate::keys::{Algorithm, Certificate, Error, HashAlg, PrivateKey, PublicKey, Signature};
 use crate::wire::{Reader, Writer as _};
 
@@ -326,7 +326,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
             let comment = String::from_utf8_lossy(r.string().map_err(bad)?).into_owned();
             let certificate = Reader::new(blob)
                 .string()
-                .is_ok_and(|name| name.ends_with(SUFFIX.as_bytes()));
+                .is_ok_and(|name| certificate::certified(name).is_some());
             let identity = if certificate {
                 Certificate::from_bytes(blob).map(|certificate| AgentIdentity::Certificate {
                     certificate,

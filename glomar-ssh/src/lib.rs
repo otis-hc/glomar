@@ -75,6 +75,7 @@
 //! | Host and user keys | `ssh-ed25519`, `ssh-ed448` | RFC 8709 |
 //! | | `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521` | RFC 5656 |
 //! | | `rsa-sha2-512`, `rsa-sha2-256` (2048 to 8192 bits) | RFC 8332 |
+//! | | `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384` (ML-DSA composites, last so they don't displace known host keys) | draft-ietf-sshm-composite-sigs |
 //! | Ciphers | `chacha20-poly1305@openssh.com` | OpenSSH `PROTOCOL.chacha20poly1305` |
 //! | | `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com` | RFC 5647 |
 //! | | `aes256-ctr`, `aes192-ctr`, `aes128-ctr` | RFC 4344 |

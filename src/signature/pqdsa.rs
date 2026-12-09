@@ -1,6 +1,7 @@
 //! Post-quantum signatures, as `aws-lc-rs` 1.x exposes them: ML-DSA
 //! (FIPS 204), and SLH-DSA (FIPS 205), which `aws-lc-rs` lacks, through the
-//! same types. Both are the pure variants, with an empty context string.
+//! same types. Both are the pure variants, with an empty context string
+//! unless signed and verified `_with_context`.
 
 use super::{KeyPair, VerificationAlgorithm, sealed};
 use crate::encoding::{
@@ -206,23 +207,71 @@ impl sealed::Sealed for PqdsaVerificationAlgorithm {
     /// `public_key` may also be an SPKI here, as in `aws-lc-rs`'s
     /// `UnparsedPublicKey`.
     fn verify(&self, public_key: &[u8], msg: &[u8], signature: &[u8]) -> bool {
-        let Ok(public_key) = self.parse(public_key) else {
+        self.verify_ctx(public_key, msg, &[], signature)
+    }
+}
+
+impl PqdsaVerificationAlgorithm {
+    /// Verifies `signature` over `msg` under the context string `ctx`
+    /// (FIPS 204 Algorithm 3, FIPS 205 Algorithm 24), as signed by
+    /// [`PqdsaKeyPair::sign_with_context`]. An empty `ctx` is what
+    /// [`UnparsedPublicKey::verify`](super::UnparsedPublicKey::verify)
+    /// checks. `public_key` is the raw key or its SPKI. Not in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unspecified`] for an invalid signature, a malformed key, or a
+    /// `ctx` longer than 255 bytes.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use glomar::signature::{KeyPair, PqdsaKeyPair, ML_DSA_65, ML_DSA_65_SIGNING};
+    ///
+    /// let key_pair = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)?;
+    /// let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+    /// key_pair.sign_with_context(b"message", b"my-protocol-v1", &mut signature)?;
+    ///
+    /// let public_key = key_pair.public_key().as_ref();
+    /// ML_DSA_65.verify_with_context(public_key, b"message", b"my-protocol-v1", &signature)?;
+    /// assert!(ML_DSA_65.verify_with_context(public_key, b"message", b"", &signature).is_err());
+    /// # Ok::<(), glomar::error::Unspecified>(())
+    /// ```
+    pub fn verify_with_context(
+        &self,
+        public_key: &[u8],
+        msg: &[u8],
+        ctx: &[u8],
+        signature: &[u8],
+    ) -> Result<(), Unspecified> {
+        if self.verify_ctx(public_key, msg, ctx, signature) {
+            Ok(())
+        } else {
+            Err(Unspecified)
+        }
+    }
+
+    fn verify_ctx(&self, public_key: &[u8], msg: &[u8], ctx: &[u8], signature: &[u8]) -> bool {
+        let Ok(public_key) = sealed::Sealed::parse(self, public_key) else {
             return false;
         };
         match self.id {
             Id::MlDsa(set) => {
                 let tr = mldsa::public_key_hash(public_key);
-                mldsa::message_representative(&tr, &[], msg)
+                mldsa::message_representative(&tr, ctx, msg)
                     .is_some_and(|mu| set.verify(public_key, &mu, signature))
             }
-            Id::SlhDsa(set) => set.verify(public_key, &[&PURE_EMPTY_CONTEXT, msg], signature),
+            Id::SlhDsa(set) => context_prefix(ctx)
+                .is_some_and(|prefix| set.verify(public_key, &[&prefix, ctx, msg], signature)),
         }
     }
 }
 
-/// `toByte(0, 1) || toByte(|ctx|, 1)`, `ctx` empty: FIPS 205 Algorithm 22's
-/// prefix of a pure signature's message.
-const PURE_EMPTY_CONTEXT: [u8; 2] = [0, 0];
+/// `toByte(0, 1) || toByte(|ctx|, 1)`: FIPS 205 Algorithm 22's prefix of a
+/// pure signature's message. `None` if `ctx` is longer than 255 bytes.
+fn context_prefix(ctx: &[u8]) -> Option<[u8; 2]> {
+    u8::try_from(ctx.len()).ok().map(|len| [0, len])
+}
 
 const MAX_PK_LEN: usize = mldsa::MAX_PK_LEN;
 const MAX_SEED_LEN: usize = slhdsa::MAX_SEED_LEN;
@@ -439,13 +488,44 @@ impl PqdsaKeyPair {
     /// [`Unspecified`] if `signature` is too short, or (with probability
     /// below `2^-256`) ML-DSA rejects every allowed attempt.
     pub fn sign(&self, msg: &[u8], signature: &mut [u8]) -> Result<usize, Unspecified> {
+        self.sign_with_context(msg, &[], signature)
+    }
+
+    /// [`Self::sign`] under the context string `ctx`, of at most 255 bytes,
+    /// which domain-separates signatures (FIPS 204 Algorithm 2, FIPS 205
+    /// Algorithm 22): a signature verifies only under the same `ctx`, with
+    /// [`PqdsaVerificationAlgorithm::verify_with_context`]. An empty `ctx` is
+    /// [`Self::sign`]. Not in `aws-lc-rs`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sign`], and [`Unspecified`] if `ctx` is longer than 255
+    /// bytes.
+    pub fn sign_with_context(
+        &self,
+        msg: &[u8],
+        ctx: &[u8],
+        signature: &mut [u8],
+    ) -> Result<usize, Unspecified> {
+        if context_prefix(ctx).is_none() {
+            return Err(Unspecified);
+        }
         match self.algorithm.0.id {
-            Id::MlDsa(_) => scrubbed::<{ stack::DSA_SIGN }, _>(|| self.sign_hedged(msg, signature)),
-            Id::SlhDsa(_) => scrubbed::<{ stack::PQ_OP }, _>(|| self.sign_hedged(msg, signature)),
+            Id::MlDsa(_) => {
+                scrubbed::<{ stack::DSA_SIGN }, _>(|| self.sign_hedged(msg, ctx, signature))
+            }
+            Id::SlhDsa(_) => {
+                scrubbed::<{ stack::PQ_OP }, _>(|| self.sign_hedged(msg, ctx, signature))
+            }
         }
     }
 
-    fn sign_hedged(&self, msg: &[u8], signature: &mut [u8]) -> Result<usize, Unspecified> {
+    fn sign_hedged(
+        &self,
+        msg: &[u8],
+        ctx: &[u8],
+        signature: &mut [u8],
+    ) -> Result<usize, Unspecified> {
         let len = self.algorithm.signature_len();
         let out = signature.get_mut(..len).ok_or(Unspecified)?;
         let mut rnd = [0; 32];
@@ -462,37 +542,35 @@ impl PqdsaKeyPair {
                 rnd.iter_mut().zip(pk_seed).for_each(|(r, &s)| *r = s);
             }
         }
-        let signed = self.sign_with(msg, rnd, out);
+        let signed = self.sign_with(msg, ctx, rnd, out);
         rnd.zeroize();
         if signed { Ok(len) } else { Err(Unspecified) }
     }
 
-    /// Signs `msg` into `out`, of [`signature_len`] bytes, with ML-DSA's
-    /// 32-byte `rnd` or SLH-DSA's `n`-byte `addrnd`. `false`, with `out`
-    /// zeroed, if ML-DSA rejects every allowed attempt.
+    /// Signs `msg` under `ctx` into `out`, of [`signature_len`] bytes, with
+    /// ML-DSA's 32-byte `rnd` or SLH-DSA's `n`-byte `addrnd`. `false`, with
+    /// `out` zeroed, if ML-DSA rejects every allowed attempt or `ctx` is
+    /// longer than 255 bytes.
     ///
     /// [`signature_len`]: PqdsaSigningAlgorithm::signature_len
-    pub(crate) fn sign_with(&self, msg: &[u8], rnd: &[u8], out: &mut [u8]) -> bool {
+    pub(crate) fn sign_with(&self, msg: &[u8], ctx: &[u8], rnd: &[u8], out: &mut [u8]) -> bool {
         let dit = crate::platform::dit::enable();
-        match self.algorithm.0.id {
-            Id::MlDsa(set) => {
-                let Some(rnd) = rnd.first_chunk() else {
-                    out.fill(0);
-                    return false;
-                };
+        let signed = match (self.algorithm.0.id, context_prefix(ctx)) {
+            (_, None) => false,
+            (Id::MlDsa(set), Some(_)) => rnd.first_chunk().is_some_and(|rnd| {
                 let tr = mldsa::secret_key_hash(self.secret());
-                let signed = mldsa::message_representative(tr, &[], msg)
-                    .is_some_and(|mu| set.sign(self.secret(), &mu, rnd, out, &dit));
-                if !signed {
-                    out.fill(0);
-                }
-                signed
-            }
-            Id::SlhDsa(set) => {
-                set.sign(self.secret(), &[&PURE_EMPTY_CONTEXT, msg], rnd, out, &dit);
+                mldsa::message_representative(tr, ctx, msg)
+                    .is_some_and(|mu| set.sign(self.secret(), &mu, rnd, out, &dit))
+            }),
+            (Id::SlhDsa(set), Some(prefix)) => {
+                set.sign(self.secret(), &[&prefix, ctx, msg], rnd, out, &dit);
                 true
             }
+        };
+        if !signed {
+            out.fill(0);
         }
+        signed
     }
 
     /// The signing algorithm of this key pair.

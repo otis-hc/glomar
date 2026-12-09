@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::keys::certificate::SUFFIX;
+use crate::keys::certificate;
 use crate::keys::{Algorithm, Certificate, EcdsaCurve, HashAlg, PrivateKey};
 use crate::wire::{Reader, Writer as _};
 use crate::{AlgorithmKind, Error, cipher, compression, kex, mac, msg};
@@ -74,6 +74,10 @@ pub(crate) const DEFAULT_KEYS: &[Algorithm] = &[
     Algorithm::Rsa {
         hash: Some(HashAlg::Sha256),
     },
+    // Last, as in OpenSSH: a server adding a composite host key must not
+    // displace the key clients already have in `known_hosts`.
+    Algorithm::MlDsa44Ed25519,
+    Algorithm::MlDsa87P384,
 ];
 
 const DEFAULT_CIPHERS: &[cipher::Name] = &[
@@ -434,7 +438,7 @@ pub(crate) fn negotiate(
     let kex = first_common(AlgorithmKind::Kex, &client_kex, &server.kex, we_are_server)?;
     let kex = kex::Name::try_from(kex).map_err(|()| Error::UnknownAlgo)?;
     let key = first_common(AlgorithmKind::Key, &client.key, &server.key, we_are_server)?;
-    let host_key_certificate = key.ends_with(SUFFIX);
+    let host_key_certificate = certificate::certified(key.as_bytes()).is_some();
     let key = if host_key_certificate {
         Algorithm::new_certificate(key)
     } else {

@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Added
+
+- `signature::PqdsaKeyPair::sign_with_context` and
+  `PqdsaVerificationAlgorithm::verify_with_context`: ML-DSA and SLH-DSA
+  under a context string of up to 255 bytes (FIPS 204 Algorithms 2 and 3,
+  FIPS 205 Algorithms 22 and 24). Wycheproof's ML-DSA cases, contexts
+  included, now run through them.
+- `glomar-ssh`: the post-quantum composite keys `ssh-mldsa44-ed25519` and
+  `ssh-mldsa87-p384` (draft-ietf-sshm-composite-sigs-01 over RFC 10073):
+  ML-DSA and Ed25519 or ECDSA P-384 over one message representative, valid
+  only if both are. Host and user keys, OpenSSH key files and the agent
+  format, and `-cert` certificates (`ssh-mldsa44-ed25519-cert`). Both are in
+  `Preferred::DEFAULT`, last, as OpenSSH 10.6 lists the first: a server
+  adding a composite host key doesn't displace the one clients already
+  know. PKCS#8 and `.ppk` don't define them, so they're refused there.
+  Tested against RFC 10073's signatures, the draft's example keys, and
+  OpenSSH 10.6p2 (`ssh-keygen` files and certificates, `ssh` and `sshd`).
+  `ssh-mldsa87-p384` has no other implementation yet: only the vectors and
+  our own handshakes check it.
+- `vectors/composite-sigs`, from `tools/vendor.sh` through
+  `tools/composite-vectors.py`.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

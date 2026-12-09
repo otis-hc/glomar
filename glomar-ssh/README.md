@@ -58,7 +58,7 @@ every host key by default. Servers implement `server::Handler` and run with
 | Kind | Algorithms |
 |---|---|
 | Key exchange | `mlkem768x25519-sha256`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256`, `sntrup761x25519-sha512`, `curve25519-sha256`, `curve448-sha512`, `ecdh-sha2-nistp256/384/521` |
-| Keys | `ssh-ed25519`, `ssh-ed448`, `ecdsa-sha2-nistp256/384/521`, `rsa-sha2-512`, `rsa-sha2-256` |
+| Keys | `ssh-ed25519`, `ssh-ed448`, `ecdsa-sha2-nistp256/384/521`, `rsa-sha2-512`, `rsa-sha2-256`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384` |
 | Ciphers | `chacha20-poly1305@openssh.com`, `aes256/128-gcm@openssh.com`, `aes256/192/128-ctr` |
 | MACs | `hmac-sha2-512/256-etm@openssh.com`, `hmac-sha2-512/256`, `hmac-sha1(-etm)` |
 | Compression | `none` |
@@ -117,6 +117,8 @@ Not supported:
 
 Beyond russh: `sntrup761x25519-sha512`, `mlkem768nistp256-sha256`,
 `mlkem1024nistp384-sha384`, ML-KEM alone, `curve448-sha512`, `ssh-ed448`,
+the post-quantum composite keys `ssh-mldsa44-ed25519` (OpenSSH 10.6) and
+`ssh-mldsa87-p384` with their `-cert` certificates,
 `.ppk` and legacy PEM keys, [limits] against hostile peers, UMAC, RFC 5647's
 `AEAD_AES_*_GCM`, the Twofish, Blowfish, CAST-128, IDEA and DES ciphers, the
 truncated, MD5 and RIPEMD-160 MACs, and writing encrypted OpenSSH keys

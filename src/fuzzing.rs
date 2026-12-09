@@ -190,7 +190,7 @@ pub fn pqdsa_sign(
     rnd: &[u8],
     signature: &mut [u8],
 ) -> bool {
-    key_pair.sign_with(msg, rnd, signature)
+    key_pair.sign_with(msg, &[], rnd, signature)
 }
 
 /// AEGIS-128L (16-byte key and nonce) or AEGIS-256 (32-byte) on bitsliced

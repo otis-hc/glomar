@@ -2,11 +2,12 @@ use std::fmt;
 
 use glomar::signature::{self, DsaPublicKey, DsaSignatureFormat, UnparsedPublicKey};
 
+use super::composite::{self, Kind};
 use super::{Algorithm, EcdsaCurve, Error, HashAlg};
 use crate::wire::{Reader, Writer as _};
 
 /// The key material, as in the SSH public key blob (RFC 4253 §6.6,
-/// RFC 5656 §3.1, RFC 8709 §4).
+/// RFC 5656 §3.1, RFC 8709 §4, draft-ietf-sshm-composite-sigs §4.1.3).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum KeyData {
     Ed25519([u8; 32]),
@@ -28,6 +29,7 @@ pub(crate) enum KeyData {
         g: Vec<u8>,
         y: Vec<u8>,
     },
+    Composite(composite::PublicKey),
 }
 
 /// An SSH public key, with its comment.
@@ -134,6 +136,13 @@ impl PublicKey {
                 Ok(KeyData::Rsa { e, n })
             }
             Algorithm::Rsa { .. } => Err(Error::unsupported(name)),
+            alg @ (Algorithm::MlDsa44Ed25519 | Algorithm::MlDsa87P384) => {
+                let kind = Kind::from_algorithm(alg).ok_or(Error::KeyIsCorrupt)?;
+                Ok(KeyData::Composite(composite::PublicKey::read(
+                    kind,
+                    r.string()?,
+                )?))
+            }
             Algorithm::Dsa => {
                 let mut mpint = || r.mpint().map(<[u8]>::to_vec);
                 Ok(KeyData::Dsa {
@@ -179,6 +188,7 @@ impl PublicKey {
                     out.put_mpint(part);
                 }
             }
+            KeyData::Composite(key) => out.put_string(key.encode()),
         }
     }
 
@@ -191,6 +201,7 @@ impl PublicKey {
             KeyData::Ecdsa { curve, .. } => Algorithm::Ecdsa { curve: *curve },
             KeyData::Rsa { .. } => Algorithm::Rsa { hash: None },
             KeyData::Dsa { .. } => Algorithm::Dsa,
+            KeyData::Composite(key) => key.kind.algorithm(),
         }
     }
 
@@ -300,6 +311,7 @@ impl PublicKey {
                     DsaSignatureFormat::Fixed,
                     sig,
                 ),
+            (KeyData::Composite(key), _) => return key.verify(msg, sig),
         };
         verified.map_err(|_| Error::InvalidSignature)
     }
@@ -316,7 +328,7 @@ pub(crate) fn ecdsa_verification(
 }
 
 /// RFC 5656 §3.1.2's `mpint r, mpint s` as fixed-length `r || s`.
-fn ecdsa_fixed(curve: EcdsaCurve, sig: &[u8]) -> Result<Vec<u8>, Error> {
+pub(super) fn ecdsa_fixed(curve: EcdsaCurve, sig: &[u8]) -> Result<Vec<u8>, Error> {
     let size = curve.field_size();
     let mut r = Reader::new(sig);
     let mut out = vec![0; size.saturating_mul(2)];

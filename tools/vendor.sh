@@ -29,6 +29,12 @@ XWING_SHA256=1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786
 # Appendix A of this draft.
 CONCRETE_KEMS=draft-irtf-cfrg-concrete-hybrid-kems-03
 CONCRETE_KEMS_SHA256=2292aa51d2b0e3bfe5f46ae67d945855c6fe8df7792f1e9af3cc7477a7b098b5
+# Composite ML-DSA (glomar-ssh): Appendix E of this RFC, and the example keys
+# of this draft, mapped to `<name> <field> <hex>` lines.
+COMPOSITE_SIGS=rfc10073
+COMPOSITE_SIGS_SHA256=f3c1a1e2499eec60c54a6334281b3341307214c41938230a65dbb711dafb43c0
+SSH_COMPOSITE=draft-ietf-sshm-composite-sigs-01
+SSH_COMPOSITE_SHA256=a051dafecc672c5a13dae5b694e7b97ca5b85d84aee241097de38821e1ae5136
 # TurboSHAKE known-answer tests: Section 5 of this RFC.
 TURBOSHAKE=rfc9861
 TURBOSHAKE_SHA256=ce6d2bc42c4f69e435fec1c3f237e100181c35c188fc672736c92d764e65899d
@@ -341,6 +347,26 @@ sed -n '/^Appendix A\.  Test Vectors$/,/^Acknowledgments$/p' "$concrete" | sed '
     sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$concrete" | sed '$d' \
         | rg -v '^(Connolly & Barnes  |Internet-Draft  )|\f' | cat -s
 } >"$out/vectors/concrete-hybrid-kems/NOTICE.md"
+composite="$work/$COMPOSITE_SIGS.txt"
+ssh_composite="$work/$SSH_COMPOSITE.txt"
+curl -sfL --proto '=https' -o "$composite" "https://www.rfc-editor.org/rfc/$COMPOSITE_SIGS.txt"
+curl -sfL --proto '=https' -o "$ssh_composite" "https://www.ietf.org/archive/id/$SSH_COMPOSITE.txt"
+echo "$COMPOSITE_SIGS_SHA256  $composite" | sha256sum --quiet -c
+echo "$SSH_COMPOSITE_SHA256  $ssh_composite" | sha256sum --quiet -c
+mkdir -p "$out/vectors/composite-sigs"
+python3 -I tools/composite-vectors.py "$composite" "$ssh_composite" \
+    "$out/vectors/composite-sigs/vectors.txt"
+{
+    for doc in "$COMPOSITE_SIGS https://www.rfc-editor.org/rfc/$COMPOSITE_SIGS.txt $composite" \
+        "$SSH_COMPOSITE https://www.ietf.org/archive/id/$SSH_COMPOSITE.txt $ssh_composite"; do
+        read -r name url file <<<"$doc"
+        echo "From $name ($url):"
+        echo
+        sed -n '/^Copyright Notice$/,/^Table of Contents$/p' "$file" | sed '$d' \
+            | rg -v '^(Ounsworth, et al\.  |RFC 10073  |Miller  |Internet-Draft  )|\f' | cat -s
+        echo
+    done
+} >"$out/vectors/composite-sigs/NOTICE.md"
 turboshake="$work/$TURBOSHAKE.txt"
 curl -sfL --proto '=https' -o "$turboshake" "https://www.rfc-editor.org/rfc/$TURBOSHAKE.txt"
 echo "$TURBOSHAKE_SHA256  $turboshake" | sha256sum --quiet -c

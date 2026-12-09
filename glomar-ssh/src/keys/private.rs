@@ -7,6 +7,7 @@ use glomar::rsa::{KeyPair as RsaKeyPair, KeySize};
 use glomar::signature::{self, EcdsaKeyPair, Ed448KeyPair, Ed25519KeyPair, KeyPair as _};
 use glomar::zeroize::Zeroizing;
 
+use super::composite::{self, Kind};
 use super::encryption::{self, Cipher, Kdf};
 use super::public::KeyData;
 use super::ssh_key::rand_core::OsRng;
@@ -38,6 +39,7 @@ enum Secret {
         p: Zeroizing<Vec<u8>>,
         q: Zeroizing<Vec<u8>>,
     },
+    Composite(Box<composite::SecretKey>),
 }
 
 /// An SSH private key. Clones share the key material, which is wiped
@@ -90,9 +92,21 @@ impl PrivateKey {
                     let pair = RsaKeyPair::generate(KeySize::Rsa4096).map_err(rng_failed)?;
                     Self::rsa(Box::new(pair))
                 }
+                Algorithm::MlDsa44Ed25519 | Algorithm::MlDsa87P384 => {
+                    let kind = Kind::from_algorithm(algorithm).ok_or(Error::KeyIsCorrupt)?;
+                    let (secret, public) = composite::SecretKey::generate(kind)?;
+                    Ok(Self::composite(secret, public))
+                }
                 Algorithm::Dsa => Err(Error::unsupported(algorithm.as_str().as_bytes())),
             }
         })
+    }
+
+    fn composite(secret: composite::SecretKey, public: composite::PublicKey) -> Self {
+        Self {
+            public: PublicKey::new(KeyData::Composite(public), String::new()),
+            secret: Arc::new(Secret::Composite(Box::new(secret))),
+        }
     }
 
     /// Takes the components OpenSSH stores from glomar's PKCS#8 encoding
@@ -241,6 +255,9 @@ impl PrivateKey {
             Secret::Ed448 { pair, .. } => pair.to_pkcs8v1().map_err(failed)?.as_ref().to_vec(),
             Secret::Ecdsa { pair, .. } => pair.to_pkcs8v1().map_err(failed)?.as_ref().to_vec(),
             Secret::Rsa { pair, .. } => pair.as_der().map_err(failed)?.as_ref().to_vec(),
+            Secret::Composite(_) => {
+                return Err(Error::unsupported(self.algorithm().as_str().as_bytes()));
+            }
         };
         Ok(Zeroizing::new(der))
     }
@@ -324,6 +341,17 @@ impl PrivateKey {
                     let point = r.string()?;
                     Self::ecdsa_parts(curve, point, r.mpint()?)
                 }
+                // draft-ietf-sshm-composite-sigs §4.1.4, which OpenSSH's
+                // files use too.
+                alg @ (Algorithm::MlDsa44Ed25519 | Algorithm::MlDsa87P384) => {
+                    let kind = Kind::from_algorithm(alg).ok_or(Error::KeyIsCorrupt)?;
+                    let public = composite::PublicKey::read(kind, r.string()?)?;
+                    let (secret, derived) = composite::SecretKey::read(kind, r.string()?)?;
+                    if derived != public {
+                        return Err(Error::KeyIsCorrupt);
+                    }
+                    Ok(Self::composite(secret, public))
+                }
                 // n, e, d, iqmp, p, q; arguments evaluate left to right.
                 Algorithm::Rsa { .. } => Self::rsa_parts(
                     r.mpint()?,
@@ -346,7 +374,9 @@ impl PrivateKey {
                 let (d, p, q, iqmp) = (r.mpint()?, r.mpint()?, r.mpint()?, r.mpint()?);
                 Self::rsa_parts(n, e, [d, iqmp, p, q])?
             }
-            KeyData::Dsa { .. } => return Err(Error::unsupported(b"ssh-dss")),
+            KeyData::Dsa { .. } | KeyData::Composite(_) => {
+                return Err(Error::unsupported(public.algorithm().as_str().as_bytes()));
+            }
         };
         if !key.public.same_key(public) {
             return Err(Error::KeyIsCorrupt);
@@ -521,6 +551,10 @@ impl PrivateKey {
                         out.put_mpint(value);
                     }
                 }
+                (KeyData::Composite(public), Secret::Composite(secret)) => {
+                    out.put_string(public.encode());
+                    secret.put(out);
+                }
                 _ => return Err(Error::KeyIsCorrupt),
             }
             Ok(())
@@ -589,6 +623,7 @@ impl PrivateKey {
                 pair.sign(padding, &rng, msg, &mut sig).map_err(failed)?;
                 (Algorithm::Rsa { hash: Some(hash) }, sig)
             }
+            Secret::Composite(secret) => (self.algorithm(), secret.sign(msg)?),
         };
         let mut out = Vec::new();
         out.put_string(alg.as_str());

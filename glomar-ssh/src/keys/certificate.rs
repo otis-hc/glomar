@@ -6,8 +6,25 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::{Algorithm, Error, Fingerprint, PublicKey};
 use crate::wire::Reader;
 
-/// The suffix of certificate algorithm names.
-pub(crate) const SUFFIX: &str = "-cert-v01@openssh.com";
+/// The suffix of `alg`'s certificate algorithm names: OpenSSH's
+/// (`PROTOCOL.certkeys`), or draft-ietf-sshm-cert's for the composites
+/// (draft-ietf-sshm-composite-sigs §5.1).
+pub(crate) const fn suffix(alg: Algorithm) -> &'static str {
+    if alg.is_composite() {
+        "-cert"
+    } else {
+        "-cert-v01@openssh.com"
+    }
+}
+
+/// The algorithm a certificate type or certificate signature algorithm
+/// name certifies, or `None` for any other name.
+pub(crate) fn certified(name: &[u8]) -> Option<Algorithm> {
+    ["-cert-v01@openssh.com", "-cert"].iter().find_map(|s| {
+        let alg = Algorithm::from_bytes(name.strip_suffix(s.as_bytes())?).ok()?;
+        (suffix(alg) == *s).then_some(alg)
+    })
+}
 
 /// Whom a certificate is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -100,11 +117,14 @@ impl Certificate {
     pub fn from_bytes(blob: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(blob);
         let name = r.string()?;
-        let plain = name
-            .strip_suffix(SUFFIX.as_bytes())
+        let plain = certified(name)
+            .filter(|alg| *alg == alg.key_type())
             .ok_or_else(|| Error::unsupported(name))?;
         let nonce = r.string()?.to_vec();
-        let key = PublicKey::new(PublicKey::read_key_fields(plain, &mut r)?, String::new());
+        let key = PublicKey::new(
+            PublicKey::read_key_fields(plain.as_str().as_bytes(), &mut r)?,
+            String::new(),
+        );
         let serial = r.u64()?;
         let cert_type = match r.u32()? {
             1 => CertType::User,
@@ -442,5 +462,37 @@ mod tests {
         let i = rand::random_range(0..blob.len());
         blob[i] ^= 1 << rand::random_range(0..8);
         assert!(Certificate::from_bytes(&blob).is_err());
+    }
+
+    /// Composite keys certify, and are certified, under draft-ietf-sshm-cert's
+    /// `-cert` names; each family keeps its own suffix.
+    #[test]
+    fn composite_certificates() {
+        let ca = PrivateKey::random(&mut OsRng, Algorithm::MlDsa87P384).unwrap();
+        let key = PrivateKey::random(&mut OsRng, Algorithm::MlDsa44Ed25519).unwrap();
+        let now = rand::random_range(1_000_000..4_000_000_000);
+        let cert = issue(&ca, key.public_key(), CertType::Host, &["h"], (0, now));
+        let line = cert.to_openssh().unwrap();
+        assert!(line.starts_with("ssh-mldsa44-ed25519-cert "));
+        assert_eq!(
+            Certificate::from_openssh(&line).unwrap().blob(),
+            cert.blob()
+        );
+        assert_eq!(cert.signature_key(), ca.public_key());
+
+        for name in ["ssh-mldsa87-p384-cert", "ssh-ed25519-cert-v01@openssh.com"] {
+            assert_eq!(
+                Algorithm::new_certificate(name)
+                    .unwrap()
+                    .to_certificate_type(),
+                name
+            );
+        }
+        for name in [
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com",
+            "ssh-ed25519-cert",
+        ] {
+            assert!(Algorithm::new_certificate(name).is_err(), "{name}");
+        }
     }
 }

@@ -689,6 +689,26 @@ fn pqdsa_round_trips() {
             peer.parse().unwrap().verify_sig(&msg, &sig).unwrap();
             assert!(peer.verify(&msg[1..], &sig).is_err(), "{alg:?}");
         }
+
+        // A context separates signatures; 255 bytes is the most it can be.
+        let ctx: Vec<u8> = (0..rand::random_range(1..=255))
+            .map(|_| rand::random())
+            .collect();
+        key.sign_with_context(&msg, &ctx, &mut sig).unwrap();
+        verification
+            .verify_with_context(&public, &msg, &ctx, &sig)
+            .unwrap();
+        assert!(
+            verification
+                .verify_with_context(&public, &msg, &[], &sig)
+                .is_err()
+        );
+        assert!(
+            verification
+                .verify_with_context(&public, &msg, &ctx[1..], &sig)
+                .is_err()
+        );
+        assert!(key.sign_with_context(&msg, &[0; 256], &mut sig).is_err());
     }
 }
 

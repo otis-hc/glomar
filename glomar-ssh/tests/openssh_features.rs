@@ -740,6 +740,217 @@ fn keyboard_interactive_and_host_key_rotation_with_ssh() {
     });
 }
 
+/// The OpenSSH root of [`sshd`] if its `ssh` lists `ssh-mldsa44-ed25519`
+/// (10.6p2 and later), for the client tools too.
+fn composite_root() -> Option<PathBuf> {
+    let (_, root) = sshd()?;
+    let ssh = root.join("usr/bin/ssh");
+    let listed = ssh.is_file().then(|| run(&ssh, &["-Q", "key"]).stdout)?;
+    let listed = String::from_utf8(listed).unwrap();
+    listed
+        .lines()
+        .any(|l| l == "ssh-mldsa44-ed25519")
+        .then_some(root)
+}
+
+fn write_private(path: &Path, pem: &str) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    std::io::Write::write_all(&mut file, pem.as_bytes()).unwrap();
+}
+
+/// `ssh-mldsa44-ed25519` both ways: `ssh-keygen`'s plain and encrypted
+/// key files and composite-CA certificates read by us, ours by
+/// `ssh-keygen`; `ssh` against our server, and our client against `sshd`,
+/// so each side signs as host and as user.
+#[test]
+fn composite_keys_with_openssh() {
+    runtime().block_on(async {
+        let Some(root) = composite_root() else {
+            return;
+        };
+        let kg = root.join("usr/bin/ssh-keygen");
+        let dir = TempDir::new();
+        let ours = composite_files(&kg, &dir.0);
+
+        let composite = ["-t", "mldsa44-ed25519"];
+        let ca_path = keygen(&kg, &dir.0, "ca", &composite);
+        let host_path = keygen(&kg, &dir.0, "host", &composite);
+        certify(&kg, &ca_path, &host_path, true, "localhost");
+        let user_path = keygen(&kg, &dir.0, "user", &composite);
+        let login = std::env::var("USER").unwrap();
+        let user_cert = certify(&kg, &ca_path, &user_path, false, &login);
+        assert_eq!(
+            user_cert.signature_key().algorithm(),
+            Algorithm::MlDsa44Ed25519
+        );
+
+        ssh_against_composite_server(&root, &dir.0, &host_path, &ours).await;
+        let user = Arc::new(keys::load_secret_key(&user_path, None).unwrap());
+        composite_client_against_sshd(&root, &dir.0, &ca_path, &host_path, &login, user, user_cert)
+            .await;
+    });
+}
+
+/// `ssh-keygen`'s encrypted composite key read by us, and ours by it; ours,
+/// also written unencrypted to `dir/ours`.
+fn composite_files(kg: &Path, dir: &Path) -> PrivateKey {
+    let password = format!("{:016x}", rand::random::<u64>());
+    let theirs = dir.join("theirs");
+    run(
+        kg,
+        &[
+            "-q",
+            "-N",
+            &password,
+            "-f",
+            theirs.to_str().unwrap(),
+            "-t",
+            "mldsa44-ed25519",
+        ],
+    );
+    let read = keys::load_secret_key(&theirs, Some(&password)).unwrap();
+    let public = keys::load_public_key(theirs.with_extension("pub")).unwrap();
+    assert!(same(read.public_key(), &public));
+
+    let ours = fresh(Algorithm::MlDsa44Ed25519);
+    write_private(
+        &dir.join("ours"),
+        &ours.to_openssh(keys::LineEnding::LF).unwrap(),
+    );
+    let encrypted = dir.join("ours_encrypted");
+    let pem = ours
+        .to_openssh_encrypted(&password, keys::LineEnding::LF)
+        .unwrap();
+    write_private(&encrypted, &pem);
+    let derived = run(
+        kg,
+        &["-y", "-P", &password, "-f", encrypted.to_str().unwrap()],
+    );
+    let derived = PublicKey::from_openssh(&String::from_utf8(derived.stdout).unwrap());
+    assert!(same(&derived.unwrap(), ours.public_key()));
+    ours
+}
+
+/// `ssh` against our server: our signature as host, its with our key file
+/// `dir/ours` as user.
+async fn ssh_against_composite_server(
+    root: &Path,
+    dir: &Path,
+    host_path: &Path,
+    ours: &PrivateKey,
+) {
+    let config = Arc::new(server::Config {
+        keys: vec![keys::load_secret_key(host_path, None).unwrap()],
+        auth_rejection_time: std::time::Duration::ZERO,
+        ..Default::default()
+    });
+    let gate = Gate {
+        keys: vec![ours.public_key().clone()],
+        ..Gate::default()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let known_hosts = dir.join("known_hosts");
+    let host_line = std::fs::read_to_string(host_path.with_extension("pub")).unwrap();
+    std::fs::write(&known_hosts, format!("[127.0.0.1]:{port} {host_line}")).unwrap();
+    let opts = [
+        options(&[
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "IdentitiesOnly=yes",
+            "LogLevel=ERROR",
+            "PreferredAuthentications=publickey",
+            "UpdateHostKeys=no",
+            "HostKeyAlgorithms=ssh-mldsa44-ed25519",
+            "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519",
+        ]),
+        vec![
+            format!("UserKnownHostsFile={}", known_hosts.display()),
+            format!("IdentityFile={}", dir.join("ours").display()),
+        ],
+    ]
+    .concat();
+    let server = tokio::spawn(serve_one(listener, config, gate.clone()));
+    let output = ssh(&root.join("usr/bin/ssh"), port, &opts, &[]).await;
+    server.await.unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let verified = gate.verified.lock().unwrap().clone();
+    assert!(verified.iter().any(|k| same(k, ours.public_key())));
+}
+
+/// Our client against `sshd`: its host certificate and proof, our user
+/// certificate.
+async fn composite_client_against_sshd(
+    root: &Path,
+    dir: &Path,
+    ca_path: &Path,
+    host_path: &Path,
+    login: &str,
+    user: Arc<PrivateKey>,
+    user_cert: Certificate,
+) {
+    let (sshd, _) = sshd().unwrap();
+    let sshd_config = dir.join("sshd_config");
+    std::fs::write(
+        &sshd_config,
+        format!(
+            "HostKey {}\nHostCertificate {}\nTrustedUserCAKeys {}\n\
+             AuthorizedKeysFile none\n{}\
+             StrictModes no\nPidFile none\nLogLevel ERROR\n",
+            host_path.display(),
+            dir.join("host-cert.pub").display(),
+            ca_path.with_extension("pub").display(),
+            libexec_options(root),
+        ),
+    )
+    .unwrap();
+    let mut child = sshd_child(&sshd, root, &sshd_config, dir);
+    let stream = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let trust = Trust {
+        ca: Some(
+            keys::load_public_key(ca_path.with_extension("pub"))
+                .unwrap()
+                .fingerprint(HashAlg::Sha256),
+        ),
+        name: "localhost".into(),
+        host: None,
+    };
+    let client_config = Arc::new(client::Config {
+        preferred: Preferred {
+            host_key_certificates: vec![Algorithm::MlDsa44Ed25519].into(),
+            ..Preferred::default()
+        },
+        ..Default::default()
+    });
+    let mut session = client::connect_stream(client_config, stream, trust)
+        .await
+        .unwrap();
+    let auth = session
+        .authenticate_openssh_cert(login, user, user_cert)
+        .await
+        .unwrap();
+    assert!(auth.success(), "{}", sshd_log(dir));
+    let host = keys::load_public_key(host_path.with_extension("pub")).unwrap();
+    session.hostkeys_prove(vec![host]).await.unwrap();
+    session
+        .disconnect(glomar_ssh::Disconnect::ByApplication, "", "")
+        .await
+        .unwrap();
+    drop(session.await);
+    child.wait().await.unwrap();
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

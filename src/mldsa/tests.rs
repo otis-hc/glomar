@@ -169,14 +169,16 @@ fn acvp_verify() {
 }
 
 /// Wycheproof's verification cases: hint encodings, norm boundaries,
-/// contexts, wrong lengths. Raw public keys only; the SPKI path is tested
-/// with the public API.
+/// contexts (some over 255 bytes), wrong lengths, through the public
+/// context API. Raw public keys only; the SPKI path is tested with the
+/// public API.
 #[test]
 fn wycheproof_verify() {
-    for (file, set) in [
-        ("mldsa_44_verify_test", ParameterSet::MlDsa44),
-        ("mldsa_65_verify_test", ParameterSet::MlDsa65),
-        ("mldsa_87_verify_test", ParameterSet::MlDsa87),
+    use crate::signature::{ML_DSA_44, ML_DSA_65, ML_DSA_87};
+    for (file, alg) in [
+        ("mldsa_44_verify_test", &ML_DSA_44),
+        ("mldsa_65_verify_test", &ML_DSA_65),
+        ("mldsa_87_verify_test", &ML_DSA_87),
     ] {
         for group in wycheproof(file)["testGroups"].as_array().unwrap() {
             let pk = hex(group["publicKey"].as_str().unwrap());
@@ -184,8 +186,7 @@ fn wycheproof_verify() {
                 let msg = hex(t["msg"].as_str().unwrap());
                 let ctx = t["ctx"].as_str().map(hex).unwrap_or_default();
                 let sig = hex(t["sig"].as_str().unwrap());
-                let ok = message_representative(&public_key_hash(&pk), &ctx, &msg)
-                    .is_some_and(|mu| set.verify(&pk, &mu, &sig));
+                let ok = alg.verify_with_context(&pk, &msg, &ctx, &sig).is_ok();
                 assert_eq!(ok, t["result"] == "valid", "{file} tcId {}", t["tcId"]);
             }
         }

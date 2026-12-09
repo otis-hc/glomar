@@ -152,6 +152,8 @@ a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499  ./blake2/COPYI
 0805c9a80972ea167f3c3b9aba0bbe8cc3f36387f57b6687c32c16b3f09dca1c  ./cfrg-hpke/CONTRIBUTING.md
 211a08f62c037812d93fa3fe1cc8b080ed7ffbc1021eb982e8a78a895a467a3f  ./cfrg-hpke/LICENSE.md
 61fc662f01996cd06d713dacf5e133167bd309a1f329442d53f1e21a47b3ede6  ./cfrg-hpke/test-vectors.json
+2c51494440c261f6fa1a432bb67e13510e0d0462ddc38cf39f78039449684775  ./composite-sigs/NOTICE.md
+57af959ad79fa6c981c907c9c1b8b7dfa9c0ef6f46364bcfa9030623f07132dd  ./composite-sigs/vectors.txt
 939f2b077b75c0fba8da45d576242e2670639b8979354e1f4bec58a0a1b88d77  ./concrete-hybrid-kems/draft-irtf-cfrg-concrete-hybrid-kems-03-appendix-a.txt
 c1df29dfde7f009273577f98f2a47a1ab303c5c6e547e2fe2485385cf1c1c1e4  ./concrete-hybrid-kems/NOTICE.md
 27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0  ./frodokem/LICENSE

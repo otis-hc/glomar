@@ -7,7 +7,7 @@ use glomar::zeroize::Zeroizing;
 use super::run::{Flow, State};
 use super::{Auth, Handler, PublicKeyOffer, Response, VerifiedPublicKey};
 use crate::auth::MethodKind;
-use crate::keys::certificate::SUFFIX;
+use crate::keys::certificate;
 use crate::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use crate::wire::{Reader, Writer as _};
 use crate::{Disconnect, Error, hostkeys, msg};
@@ -118,7 +118,7 @@ impl<H: Handler + Send> State<H> {
         let signed = r.bool()?;
         let name = r.string()?;
         let blob = r.string()?;
-        let certified = name.ends_with(SUFFIX.as_bytes());
+        let certified = certificate::certified(name).is_some();
         let algorithm = core::str::from_utf8(name)
             .ok()
             .and_then(|name| {
