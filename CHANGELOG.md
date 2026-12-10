@@ -42,6 +42,12 @@ compatible.
   and `X448`, following the NSA's December 2026 CNSA advisory, and now
   ends with P-521 then P-384. `ALL_KX_GROUPS` keeps all three; a server
   without a hybrid costs one `HelloRetryRequest`.
+- READMEs and crate docs of all four crates rewritten for docs.rs and
+  crates.io: short READMEs that link into the docs, and reference docs
+  with one fact per bullet or table row. `glomar-rustls` lists TLS 1.2
+  suites as a key exchange × cipher matrix; `glomar` documents platforms;
+  `glomar-ssh` and `glomar-pgp` document their feature flags.
+  `glomar-pgp`'s docs now list BZip2, which was already supported.
 
 ## [0.5.0] - 2026-12-08
 

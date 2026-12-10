@@ -1,14 +1,21 @@
-//! Constant-time cryptography in pure Rust, behind the API of [`ring`] and
-//! [`aws-lc-rs`]: no C, no assembly but formally proven curve code, no
-//! build script and no allocator. Post-quantum (ML-KEM, ML-DSA, SLH-DSA, hybrid KEMs, HPKE),
-//! modern and legacy algorithms in one crate.
+//! Pure-Rust cryptography with the APIs of [`ring`] 0.17 and [`aws-lc-rs`] 1.x.
 //!
-//! **Nobody independent has audited this code yet, and while it's on 0.x any
-//! release may break the API.** [`SECURITY.md`] says what is guaranteed, what
-//! is best effort and what is out of scope.
+//! - No C, no build script, no allocator; `no_std` works.
+//! - Constant time is checked on the compiled machine code (x86-64, `AArch64`).
+//! - Post-quantum (ML-KEM, ML-DSA, SLH-DSA, hybrid KEMs, HPKE), modern and
+//!   legacy algorithms in one crate.
 //!
-//! Module paths, types and signatures follow `ring` 0.17 and `aws-lc-rs` 1.x,
-//! so existing code can switch with a dependency rename:
+//! <div class="warning">
+//!
+//! Not independently audited. Any 0.x release may break the API.
+//! [`SECURITY.md`] says what is guaranteed, what is best effort and what is
+//! out of scope.
+//!
+//! </div>
+//!
+//! # Quick start
+//!
+//! Existing `ring` or `aws-lc-rs` code switches with a dependency rename:
 //!
 //! ```toml
 //! ring = { package = "glomar", version = "0.5" }
@@ -16,12 +23,7 @@
 //! aws-lc-rs = { package = "glomar", version = "0.5" }
 //! ```
 //!
-//! [`glomar-rustls`], [`glomar-ssh`] and [`glomar-pgp`] do the same for
-//! rustls's provider, `russh` and rPGP.
-//!
-//! # Example
-//!
-//! HPKE with a hybrid post-quantum KEM, which neither of those crates has:
+//! HPKE with a hybrid post-quantum KEM:
 //!
 //! ```
 //! use glomar::hpke::{Aead, Kdf, Kem, Suite};
@@ -38,162 +40,196 @@
 //! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 //!
-//! # Where things are
+//! Protocol crates built on glomar: [`glomar-rustls`] (rustls provider),
+//! [`glomar-ssh`] (`russh` API), [`glomar-pgp`] (rPGP API).
 //!
-//! | Need | Module |
+//! # Modules by task
+//!
+//! | Task | Module |
 //! |---|---|
-//! | Encrypt and authenticate | [`aead`], or [`hpke`] to a public key |
+//! | Encrypt and authenticate | [`aead`]; [`hpke`] to a public key |
 //! | Encrypt without authenticating | [`cipher`], [`hazmat::chacha`] |
-//! | Hash, or stretch output with an XOF | [`digest`], [`blake2`] |
-//! | Authenticate with a shared key | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`blake2`] |
-//! | Keyed short-input hash (`SipHash`) | [`hazmat::siphash`] |
+//! | Hash, XOF | [`digest`], [`blake2`] |
+//! | MAC | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`umac`], [`blake2`] |
+//! | Short-input keyed hash (`SipHash`) | [`hazmat::siphash`] |
 //! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`] |
 //! | Hash passwords | [`argon2`], [`pbkdf2`] |
 //! | Wrap keys | [`key_wrap`] |
-//! | Agree on a secret | [`agreement`], [`kem`] for post-quantum, [`dhe`] for finite-field groups |
+//! | Key agreement | [`agreement`]; [`kem`] (post-quantum); [`dhe`] (finite field) |
 //! | Hide X25519 keys as random bytes | [`hazmat::elligator2`] |
 //! | Sign and verify | [`signature`], [`rsa`] |
-//! | Encrypt to a public key | [`crypto_box`], [`hpke`], [`rsa`], [`sm2`] |
-//! | Read and write legacy OpenPGP data | [`elgamal`], and see [Legacy algorithms](#legacy-algorithms) |
-//! | Get random bytes | [`rand`] |
-//! | See which CPU paths are in use | [`cpu`] |
-//! | Raw primitives: `ChaCha20`, Poly1305, Threefish, ... | [`hazmat`] |
-//! | Wipe secrets from memory, the stack and registers | [`zeroize`] |
+//! | Encrypt to a public key | [`hpke`], [`crypto_box`], [`rsa`], [`sm2`], [`elgamal`] |
+//! | Random bytes | [`rand`] |
+//! | Wipe secrets from memory, stack and registers | [`zeroize`] |
+//! | Check which CPU path is in use | [`cpu`] |
+//! | Raw primitives (`ChaCha20`, Poly1305, Threefish, ...) | [`hazmat`] |
 //!
-//! Most of this follows both crates. Some modules have only one model:
-//! [`cipher`], [`cmac`], [`kdf`], [`kem`], [`key_wrap`] and [`tls_prf`] follow
-//! `aws-lc-rs`, and neither has [`argon2`], [`blake2`], [`dhe`], [`elgamal`],
-//! [`crypto_box`], [`gmac`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`] or [`zeroize`]. Inside the shared modules, the additions
-//! are AES-EAX, AEGIS, Ascon (SP 800-232), XAES-256-GCM, XChaCha20-Poly1305,
-//! (X)Salsa20-Poly1305, AES-CBC-HMAC-SHA2, libsodium's secretstream, BLAKE2,
-//! cSHAKE, `TurboSHAKE`, parallel SHAKE, SHA-1 with collision detection,
-//! X448, ECDH on secp256k1, ECDSA and ECDH on the Brainpool curves, the
-//! Chinese national algorithms (SM2 signatures and ECDH, SM3, SM4 and its
-//! AEADs), Ed448, Red25519, SLH-DSA, the hybrid KEMs, NTRU Prime, and the legacy algorithms
-//! below.
+//! # Differences from `ring` and `aws-lc-rs`
+//!
+//! ## API coverage
+//!
+//! - Follow both: every module not listed below.
+//! - Follow `aws-lc-rs` only: [`cipher`], [`cmac`], [`kdf`], [`kem`],
+//!   [`key_wrap`], [`tls_prf`].
+//! - In neither: [`argon2`], [`blake2`], [`crypto_box`], [`dhe`], [`elgamal`],
+//!   [`gmac`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`], [`zeroize`].
+//! - Extra algorithms inside shared modules: AES-EAX, AEGIS, Ascon
+//!   (SP 800-232), XAES-256-GCM, XChaCha20-Poly1305, (X)Salsa20-Poly1305,
+//!   AES-CBC-HMAC-SHA2, libsodium secretstream, cSHAKE, `TurboSHAKE`, parallel
+//!   SHAKE, SHA-1 with collision detection, X448, Ed448, Red25519, secp256k1
+//!   ECDH, Brainpool ECDSA/ECDH, SM2/SM3/SM4, SLH-DSA, hybrid KEMs, NTRU
+//!   Prime, and the [legacy algorithms](#legacy-algorithms).
+//!
+//! ## Signatures
+//!
+//! - `EcdsaKeyPair::from_pkcs8` and `from_private_key_and_public_key` take an
+//!   RNG, as in `ring` 0.17 (not `aws-lc-rs`).
+//! - `open_in_place_separate_tag` takes `ring`'s `Tag` and ciphertext range,
+//!   not `aws-lc-rs`'s tag slice.
+//! - `LessSafeKey` is not `Clone`: a clone would carry its own copy of the
+//!   usage limits.
+//! - `Nonce` has no `AsRef<[u8; 12]>`: it holds 1 to 128 bytes.
+//! - Scatter seals take `extra_in` only for GCM and (X)ChaCha20-Poly1305.
+//!   Other modes return `Err` if it is not empty.
+//!
+//! ## Behaviour
+//!
+//! - Ed25519 and Ed448 nonces are hedged per
+//!   draft-irtf-cfrg-det-sigs-with-noise-05 §3; ECDSA per §4, on top of
+//!   RFC 6979. If the RNG fails, the deterministic nonce is used.
+//! - RSA PKCS#1 v1.5 decryption uses implicit rejection (as OpenSSL ≥ 3.2):
+//!   bad padding returns a pseudo-random message, byte-identical to OpenSSL's,
+//!   not `Err`. Prefer OAEP.
+//! - ML-DSA and SLH-DSA are pure with an empty context (as `aws-lc-rs`): no
+//!   HashML-DSA, HashSLH-DSA or external `μ`.
+//! - `pbkdf2::derive` past `(2^32 - 1) * HashLen` bytes, and OpenSSH's
+//!   `seal_in_place` on a packet shorter than its length field, zero their
+//!   output (and tag) where `ring` panics. The matching `verify` and
+//!   `open_in_place` return `Err`.
+//!
+//! ## Stricter checks
+//!
+//! - Ed25519 and Ed448 verification rejects non-canonical keys and
+//!   small-order `A` and `R` (`ring` accepts them).
+//! - RSA keys run one trial private operation at import.
+//! - RSA private keys: two-prime, 2048 to 8192 bits, primes a multiple of 512
+//!   bits, `65537 <= e < 2^33`. Verification: 1024 to 8192 bits,
+//!   `3 <= e < 2^33`. (`ring`'s rules, extended to 8192 bits.)
+//! - `DecapsulationKey::new` runs FIPS 203's hash check and the modulus check
+//!   on the embedded `ek` (`aws-lc-rs` checks only the length).
+//!   `encapsulation_key()` works on restored keys.
+//! - EC public keys are uncompressed SEC 1 only, as in `ring`. Exception:
+//!   `agreement::ParsedPublicKey` reads every form. Export can be compressed.
+//! - secp256k1 ECDSA accepts high `s` (FIPS 186-5, SEC 1). Low `s` is a
+//!   Bitcoin protocol rule, not checked here.
+//!
+//! ## Left out
+//!
+//! - `untrusted` types in any signature.
+//! - AWS-LC and FIPS introspection (`awslc_version`, `fips_version`, NIDs).
+//!   `try_fips_mode`, `try_fips_cpu_jitter_entropy` and `try_fips_self_test`
+//!   always fail; [`init`] does nothing.
+//!
+//! # Key material and randomness
+//!
+//! - Every private key imports and exports the key material its standard
+//!   defines: ML-KEM `d || z`, hybrid KEM and `EdDSA` seeds, ML-DSA `ξ`,
+//!   SLH-DSA seeds, raw X25519, X448 and EC scalars. `generate()` is the same
+//!   path with a random seed.
+//! - Per-operation randomness (ML-KEM's `m`, ML-DSA's `rnd`, ECDSA's nonce) is
+//!   never an input: reusing one leaks the shared secret or the key.
+//! - `SecureRandom` is sealed for the same reason.
+//! - secp256r1, secp384r1 and secp521r1 are P-256, P-384 and P-521; there is no
+//!   separate API.
 //!
 //! # Legacy algorithms
 //!
-//! For reading and writing what older protocols require (OpenPGP's RFC 4880
-//! and LibrePGP keys and messages, X.509, TLS 1.2 suites), never for new
-//! designs. Each carries a `# Security` warning that says how weak it is.
+//! Only for reading and writing what older protocols require (OpenPGP RFC 4880
+//! and LibrePGP, X.509, TLS 1.2). Each has a `# Security` section.
 //!
-//! As in `ring`, a `_FOR_LEGACY_USE_ONLY` suffix marks an algorithm that is
-//! broken, or withdrawn or disallowed by NIST: MD5, SHA-1, DES, 3DES, and
-//! the 64-bit block ciphers, whose blocks wear out after about 32 GiB under one
-//! key (Sweet32, CVE-2016-2183). Weak but unbroken ones, RIPEMD-160,
-//! Camellia and Twofish, carry no suffix, nor does Brainpool. DSA and
-//! ElGamal have no algorithm statics to carry one.
-//!
+//! - `_FOR_LEGACY_USE_ONLY` suffix (as in `ring`): broken, or withdrawn or
+//!   disallowed by NIST.
+//! - No suffix: weak but unbroken (RIPEMD-160, Camellia, Twofish), or no
+//!   algorithm static to carry one (DSA, ElGamal).
 //!
 //! | Algorithm | Where | Status |
 //! |---|---|---|
 //! | MD5 | [`digest::MD5_FOR_LEGACY_USE_ONLY`], [`hmac::HMAC_MD5_FOR_LEGACY_USE_ONLY`] | Collisions broken |
+//! | SHA-1 | [`digest::SHA1_FOR_LEGACY_USE_ONLY`], ... | Collisions broken |
 //! | RIPEMD-160 | [`digest::RIPEMD160`], [`hmac::HMAC_RIPEMD160`] | 80-bit collision resistance |
-//! | DSA | [`signature::DsaKeyPair`], [`signature::DsaPublicKey`] | Withdrawn by FIPS 186-5 |
-//! | ElGamal | [`elgamal`] | Deprecated by RFC 9580 |
-//! | Camellia, Twofish | [`cipher::CAMELLIA_128`], [`cipher::TWOFISH_256`], ... | Sound, but little analysed and slow here |
-//! | DES, 3DES | [`cipher::DES_EDE3_FOR_LEGACY_USE_ONLY`], [`cipher::DES_FOR_LEGACY_USE_ONLY`], [`cmac::DES_EDE3_FOR_LEGACY_USE_ONLY`], ... | DES broken; 3DES withdrawn by SP 800-131A Rev. 2; 64-bit blocks (Sweet32) |
-//! | CAST5, IDEA, Blowfish | [`cipher::CAST5_128_FOR_LEGACY_USE_ONLY`], [`cipher::IDEA_128_FOR_LEGACY_USE_ONLY`], [`cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY`] | 64-bit blocks (Sweet32); slow here |
+//! | DSA | [`signature::DsaKeyPair`], [`signature::DsaPublicKey`] | Withdrawn (FIPS 186-5) |
+//! | ElGamal | [`elgamal`] | Deprecated (RFC 9580) |
+//! | Camellia, Twofish | [`cipher::CAMELLIA_128`], [`cipher::TWOFISH_256`], ... | Sound; little analysed, slow here |
+//! | DES | [`cipher::DES_FOR_LEGACY_USE_ONLY`] | Broken (56-bit key) |
+//! | 3DES | [`cipher::DES_EDE3_FOR_LEGACY_USE_ONLY`], [`cmac::DES_EDE3_FOR_LEGACY_USE_ONLY`] | Withdrawn (SP 800-131A Rev. 2); Sweet32 |
+//! | CAST5, IDEA, Blowfish | [`cipher::CAST5_128_FOR_LEGACY_USE_ONLY`], [`cipher::IDEA_128_FOR_LEGACY_USE_ONLY`], [`cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY`] | Sweet32; slow here |
 //!
-//! Brainpool (RFC 5639, [`signature::ECDSA_BRAINPOOLP256R1_SHA256_ASN1`],
-//! [`agreement::ECDH_BRAINPOOLP256R1`], ...) is not legacy: use it where a
-//! protocol or regulation (BSI TR-02102) asks for it.
+//! Sweet32 (CVE-2016-2183): 64-bit blocks collide after about 32 GiB under one
+//! key.
 //!
-//! # Hashes in each MAC and KDF
+//! Brainpool (RFC 5639) is not legacy. Use it where a protocol or regulation
+//! (BSI TR-02102) requires it.
+//!
+//! # Hashes per MAC and KDF
 //!
 //! | Hash | [`hmac`] | [`hkdf`] | [`pbkdf2`] | [`kdf`] |
 //! |---|:---:|:---:|:---:|:---:|
 //! | SHA-1 (legacy) | ✓ | ✓ | ✓ | |
-//! | SHA-224 | ✓ | ✓ | ✓ | ✓ |
-//! | SHA-256, SHA-384, SHA-512 | ✓ | ✓ | ✓ | ✓ |
+//! | SHA-224, SHA-256, SHA-384, SHA-512 | ✓ | ✓ | ✓ | ✓ |
 //! | SHA-512/224, SHA-512/256 | ✓ | ✓ | ✓ | ✓ |
 //! | SHA3-224, SHA3-256, SHA3-384, SHA3-512 | ✓ | ✓ | ✓ | ✓ |
 //! | SM3 | ✓ | ✓ | | |
 //!
-//! # Differences from `ring` and `aws-lc-rs`
-//!
-//! Signatures that differ:
-//!
-//! - `EcdsaKeyPair::from_pkcs8` and `from_private_key_and_public_key` take an
-//!   RNG, as in `ring` 0.17. `aws-lc-rs`'s don't.
-//! - `open_in_place_separate_tag` takes `ring`'s `Tag` and ciphertext range
-//!   rather than `aws-lc-rs`'s tag slice.
-//! - `LessSafeKey` isn't `Clone`, since a clone would carry its own copy of the
-//!   usage limits.
-//! - `Nonce` has no `AsRef<[u8; 12]>`, because it holds 1 to 128 bytes.
-//! - Only GCM and (X)ChaCha20-Poly1305 take `extra_in` in scatter seals. Other
-//!   modes return `Err` if it isn't empty.
-//!
-//! Signing and encryption:
-//!
-//! - Ed25519 and Ed448 hedge their nonces per
-//!   draft-irtf-cfrg-det-sigs-with-noise-05 §3, and ECDSA per §4 on top of
-//!   RFC 6979. They fall back to the deterministic nonce if the RNG fails.
-//! - RSA PKCS#1 v1.5 decryption uses implicit rejection, as OpenSSL ≥ 3.2 does.
-//!   Bad padding yields a pseudo-random message, byte-identical to OpenSSL's,
-//!   instead of `Err`. Prefer OAEP.
-//! - ML-DSA and SLH-DSA are pure with an empty context, as in `aws-lc-rs`:
-//!   no HashML-DSA, HashSLH-DSA or external `μ`.
-//!
-//! Stricter or different checks:
-//!
-//! - Ed25519 and Ed448 verification rejects non-canonical keys and small-order
-//!   `A` and `R`, which `ring` accepts.
-//! - RSA keys go through one trial private operation at import, so a key `ring`
-//!   would accept but never sign with fails early. `ring`'s rules are extended
-//!   to 8192 bits: private keys are two-prime, 2048 to 8192 bits, with primes a
-//!   multiple of 512 bits and `65537 <= e < 2^33`. Verification takes 1024 to
-//!   8192 bits and `3 <= e < 2^33`.
-//! - `DecapsulationKey::new` runs FIPS 203's hash check, and its modulus check
-//!   on the `ek` inside, where `aws-lc-rs` checks only the length.
-//!   `encapsulation_key()` works on restored keys.
-//! - EC public keys are uncompressed SEC 1 only, as in `ring`, except that
-//!   `agreement::ParsedPublicKey` reads every form. Export can be compressed.
-//! - secp256k1 ECDSA accepts high `s`, as FIPS 186-5 and SEC 1 define it. Low
-//!   `s` is Bitcoin's protocol rule.
-//! - `pbkdf2::derive` and OpenSSH's `seal_in_place` zero their output (and tag)
-//!   where `ring` panics: past `(2^32 - 1) * HashLen` bytes, or on a packet
-//!   shorter than its length field. The matching `verify` and `open_in_place`
-//!   return `Err`.
-//!
-//! # Left out on purpose
-//!
-//! - `untrusted` types in any signature.
-//! - AWS-LC and FIPS introspection (`awslc_version`, `fips_version`, NIDs),
-//!   which glomar could only answer falsely. `try_fips_mode`,
-//!   `try_fips_cpu_jitter_entropy` and `try_fips_self_test` always fail and
-//!   `init` does nothing.
-//!
-//! # Seeds go in, randomness doesn't
-//!
-//! Every private key can be built from and exported as the key material its
-//! standard defines: ML-KEM's `d || z`, hybrid KEM and `EdDSA` seeds, ML-DSA's
-//! `ξ`, SLH-DSA's seeds, raw X25519, X448 and EC scalars. `generate()` is the
-//! same path with a random seed.
-//!
-//! Per-operation randomness (ML-KEM's encapsulation `m`, ML-DSA's `rnd`,
-//! ECDSA's nonce) is never an input, since reusing one leaks the shared secret
-//! or the key. `SecureRandom` stays sealed for the same reason, so callers can't
-//! supply their own "randomness". secp256r1, secp384r1 and secp521r1 are P-256,
-//! P-384 and P-521 and have no separate API.
-//!
 //! # Feature flags
 //!
-//! - `std` (default): a per-thread [`rand::Drbg`], seeded from one process-wide
-//!   root, behind `SystemRandom`. Turn it off for `no_std`. Nothing allocates
-//!   either way.
-//! - `wasm-js`: Web Crypto randomness on `wasm32-unknown-unknown`.
+//! | Feature | Default | Effect |
+//! |---|:---:|---|
+//! | `std` | ✓ | Per-thread [`rand::Drbg`] behind `SystemRandom`, seeded from one process-wide root. Implies `alloc`. |
+//! | `alloc` | | [`zeroize::Zeroize`] for `Vec`, `String`, `Box<[T]>`. |
+//! | `wasm-js` | | Web Crypto randomness on `wasm32-unknown-unknown`. |
 //!
-//! Two `--cfg` options stay out of Cargo's reach, so no dependency can set them
-//! for you: `glomar_rng` (see [`rand`]) and `glomar_static_dispatch` (see
-//! [`cpu`]).
+//! Nothing allocates, with or without `std` and `alloc`.
 //!
-//! # The name
+//! Two options are `--cfg` flags, so no dependency can turn them on. Set them
+//! in the application's `.cargo/config.toml`:
 //!
-//! After the *Hughes Glomar Explorer*, the ship the CIA built to raise a Soviet
-//! submarine in secret (Project Azorian), and the "neither confirm nor deny"
-//! Glomar response that came out of it.
+//! ```toml
+//! [build]
+//! rustflags = ['--cfg', 'glomar_rng="os"']
+//! ```
+//!
+//! | Flag | Effect |
+//! |---|---|
+//! | `glomar_rng = "os"` or `"drbg"` | Randomness source; see [`rand`]. |
+//! | `glomar_static_dispatch` | No runtime CPU detection; see [`cpu`]. |
+//!
+//! # Platforms
+//!
+//! Every Rust target builds, `no_std` included. MSRV is Rust 1.95.
+//!
+//! | Target | Constant time | Wiping secrets |
+//! |---|---|---|
+//! | x86-64, `AArch64` | Checked on machine code | `asm!` wipes stack and registers |
+//! | 32-bit x86 | Same code, unchecked | `asm!` wipes stack and registers |
+//! | Arm, RISC-V, `LoongArch`, s390x, `Arm64EC` | `asm!` barriers, software paths | `asm!` barrier; stack via a zeroed local |
+//! | Others (Wasm, PowerPC, MIPS, SPARC, ...) | Best effort: volatile reads | Volatile writes; stack via a zeroed local |
+//!
+//! <div class="warning">
+//!
+//! WebAssembly gives no constant-time guarantee against an attacker on the
+//! same machine: V8, `SpiderMonkey` and Wasmtime recompile the module beyond the
+//! reach of any Rust-side barrier.
+//!
+//! </div>
+//!
+//! - x86 and `AArch64` pick CPU instructions at run time: AES-NI, VAES,
+//!   PCLMULQDQ, SHA-NI, GFNI, AVX2, AVX-512; Armv8 crypto extensions.
+//!   [`cpu`] reports which path each primitive uses.
+//! - x86 without SSE2 (`x86_64-unknown-uefi`, `x86_64-unknown-none`, i586)
+//!   uses software paths only and never touches vector registers.
+//! - s2n-bignum assembly (P-256/384/521, X25519, Ed25519) runs on x86-64 with
+//!   BMI2 and ADX, and on `AArch64`, on Unix other than Apple's. Elsewhere,
+//!   fiat-crypto's portable code is used. [`cpu`] has the exact split.
 //!
 //! [`ring`]: https://docs.rs/ring
 //! [`aws-lc-rs`]: https://docs.rs/aws-lc-rs
@@ -201,7 +237,6 @@
 //! [`glomar-rustls`]: https://docs.rs/glomar-rustls
 //! [`glomar-ssh`]: https://docs.rs/glomar-ssh
 //! [`glomar-pgp`]: https://docs.rs/glomar-pgp
-
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
