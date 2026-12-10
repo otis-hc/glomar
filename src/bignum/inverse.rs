@@ -9,6 +9,7 @@
 
 use super::{Choice, Modulus, add_masked, equal, mask, one, reduce_top, split};
 use crate::platform::array::copy;
+use crate::platform::ct;
 use crate::platform::zeroize::Zeroize;
 
 const STEPS: usize = 31;
@@ -144,8 +145,10 @@ fn combine(
     }
     let top = split(carry.cast_unsigned()).0;
     let mut next = top;
+    // The barrier keeps the shift scalar: LLVM vectorises it with masked
+    // loads and stores otherwise.
     for o in rhs.iter_mut().rev() {
-        let limb = *o;
+        let limb = ct::opaque(*o);
         *o = limb >> STEPS | next << (64 - STEPS);
         next = limb;
     }

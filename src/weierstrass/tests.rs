@@ -184,6 +184,33 @@ fn comb_table<C: Curve>() {
     }
 }
 
+/// The assembly's addition is wrong for equal addends: `vartime_asm_add`
+/// doubles them instead, and cancels opposite ones.
+fn asm_add_exceptions<C: Curve, O: JacobianOps<C>>(ops: O) {
+    let (p, _) = C::mul_base(&random_scalar::<C>());
+    let words = |y: &C::Fe| [&p.x, y, &C::Fe::ONE].map(O::to_words);
+    let sum = point::vartime_asm_add(ops, Some(words(&p.y)), &words(&p.y)).unwrap();
+    let [x, y, z] = sum.map(|w| O::from_words(&w));
+    let (double, _) = Point::from_affine(&p).double().to_affine();
+    let zz = z.square();
+    assert!(x.vartime_eq(&double.x.mul(&zz)));
+    assert!(y.vartime_eq(&double.y.mul(&zz).mul(&z)));
+    assert!(point::vartime_asm_add(ops, Some(words(&p.y)), &words(&p.y.negate())).is_none());
+}
+
+#[test]
+fn asm_addition_exceptions() {
+    if let Some(ops) = P256::asm_ops() {
+        asm_add_exceptions(ops);
+    }
+    if let Some(ops) = P384::asm_ops() {
+        asm_add_exceptions(ops);
+    }
+    if let Some(ops) = P521::asm_ops() {
+        asm_add_exceptions(ops);
+    }
+}
+
 #[test]
 fn comb_tables_match_their_definition() {
     comb_table::<P256>();

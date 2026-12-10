@@ -48,6 +48,24 @@ compatible.
   suites as a key exchange × cipher matrix; `glomar` documents platforms;
   `glomar-ssh` and `glomar-pgp` document their feature flags.
   `glomar-pgp`'s docs now list BZip2, which was already supported.
+- ECDSA is faster on every Weierstrass curve, most on P-256, P-384 and P-521:
+  - Verification on s2n-bignum runs `[u1]G + [u2]Q` as one variable-time
+    Straus loop on its proven Jacobian addition and doubling, `G` from the
+    comb's static entries, instead of a constant-time `[u2]Q` and a
+    separate fiat `[u1]G`. Equal addends, where s2n-bignum's addition is
+    not proven, are caught by their zero `Z` and doubled instead.
+  - Every inversion `montgomery!` fields and scalars had by Fermat now runs
+    the constant-time binary GCD DSA and RSA already use
+    (`bignum::Modulus::invert`): ECDSA's `k^-1` and `s^-1` on every curve,
+    and the field inversions of secp256k1, Brainpool and SM2.
+
+  Cycles on an i7-8750H (sign / verify): P-256 93k → 78k / 174k → 112k,
+  P-384 234k → 177k / 558k → 368k, P-521 529k → 310k / 903k → 613k.
+  secp256k1 and brainpoolP384r1 sign 20% and 28% faster, key generation
+  11% and 18%, verification and ECDH 5–7%.
+- `bignum`: `equal` and the binary GCD's shift go through an optimiser
+  barrier; LLVM vectorised them with masked loads and blends (not on
+  Intel's DOIT list) once the curves' inversions shared them.
 
 ## [0.5.0] - 2026-12-08
 

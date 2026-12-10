@@ -221,9 +221,10 @@ s2n-bignum where `cpu::curves` reports it. Its constant time is a theorem (see
 [Memory safety and panics](#memory-safety-and-panics)). On the NIST curves
 the point still goes in blinded, as `(λ²x : λ³y : λ)`, with the scalar as
 `λ`: the bytes differ between scalars, and a repeated scalar repeats them.
-`[k]G` (key generation, signing) takes the blinded comb on fiat's arithmetic
-instead, which is faster. ECDSA verification takes the same functions for
-`[u2]Q`, unblinded, on public inputs. X25519 takes only the scalar and `u`,
+`[k]G` (key generation, signing) takes the blinded comb instead, which is
+faster, on s2n-bignum's point addition and doubling where linked. ECDSA
+verification runs `[u1]G + [u2]Q` as one variable-time loop on the same
+addition and doubling, on public inputs. X25519 takes only the scalar and `u`,
 so its ladder has no blind; fiat's ladder scales by the clamped scalar,
 which is deterministic anyway. X25519 with the base point and Ed25519's
 `[s]B` (signing, key generation) take only the scalar too, as

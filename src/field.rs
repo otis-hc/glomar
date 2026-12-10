@@ -171,17 +171,37 @@ pub(crate) fn sub_borrow<const W: usize>(x: &[u64; W], m: &[u64; W]) -> ([u64; W
     (out, u8::from(borrow == 1))
 }
 
-/// `m - 2`, the exponent of Fermat inversion, for an odd prime `m > 2`.
-pub(crate) const fn minus_two<const W: usize>(m: &[u64; W]) -> [u64; W] {
-    let mut out = *m;
-    let mut subtrahend = 2;
-    let mut words: &mut [u64] = &mut out;
-    while let [word, rest @ ..] = words {
-        let (d, borrow) = word.overflowing_sub(subtrahend);
-        *word = d;
-        subtrahend = if borrow { 1 } else { 0 };
+/// The bit length of `m`.
+pub(crate) const fn bit_length<const W: usize>(m: &[u64; W]) -> usize {
+    let mut bits = 0usize;
+    let mut words: &[u64] = m;
+    while let [rest @ .., top] = words {
+        if bits > 0 {
+            bits = bits.wrapping_add(64);
+        } else {
+            let mut word = *top;
+            while word != 0 {
+                word >>= 1;
+                bits = bits.wrapping_add(1);
+            }
+        }
         words = rest;
     }
+    bits
+}
+
+/// `x^-1 mod m` for `x < m`, or zero for zero, by binary GCD
+/// ([`Modulus::invert`](crate::bignum::Modulus::invert)). Constant time in
+/// `x`; `m` is a public odd prime of `bits` bits.
+pub(crate) fn invert_mod<const W: usize>(x: &[u64; W], m: &[u64; W], bits: usize) -> [u64; W] {
+    let modulus = crate::bignum::Modulus::new(m, bits);
+    let (mut inverse, invertible) = modulus.invert(x);
+    let keep = u64::from(invertible.bit()).wrapping_neg();
+    let mut out = [0; W];
+    for (o, &w) in out.iter_mut().zip(&inverse) {
+        *o = w & keep;
+    }
+    inverse.zeroize();
     out
 }
 
@@ -245,7 +265,7 @@ pub(crate) const fn reversed<const N: usize>(bytes: &[u8; N]) -> [u8; N] {
 /// A [`Field`] (and, with `scalar`, a [`Scalar`]) named `$name` on fiat's
 /// word-by-word Montgomery arithmetic, for `W` words and `$len`-byte
 /// encodings. Expects fiat's functions and types in scope under the short
-/// names `use`d by its callers. Inverts by [`pow`] unless given an
+/// names `use`d by its callers. Inverts by [`invert_mod`] unless given an
 /// `invert = f` for `f(&$name) -> $name`.
 macro_rules! montgomery {
     ($name:ident, $words:literal, $len:literal, invert = $invert:path) => {
@@ -254,9 +274,14 @@ macro_rules! montgomery {
     ($name:ident, $words:literal, $len:literal $(, $scalar:ident)?) => {
         montgomery!(@field $name, $words, $len; $($scalar)?;);
     };
-    (@invert $x:expr) => {
-        $crate::field::pow($x, &$crate::field::minus_two(&Self::MODULUS))
-    };
+    (@invert $x:expr) => {{
+        let mut plain = Plain([0; Self::MODULUS.len()]);
+        from_montgomery(&mut plain, &$x.0);
+        let bits = const { $crate::field::bit_length(&Self::MODULUS) };
+        let inverse = $crate::field::invert_mod(&plain.0, &Self::MODULUS, bits);
+        $crate::platform::zeroize::overwrite(&mut plain.0, [0; Self::MODULUS.len()]);
+        Self::from_words(inverse)
+    }};
     (@invert $x:expr, $invert:path) => {
         $invert($x)
     };

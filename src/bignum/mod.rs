@@ -1,4 +1,5 @@
-//! Constant-time arithmetic modulo odd integers of up to 8192 bits, for RSA.
+//! Constant-time arithmetic modulo odd integers of up to 8192 bits, for RSA,
+//! DSA and the inversions of the curves' fields and scalars.
 //!
 //! Numbers are little-endian 64-bit limbs in fixed arrays of `L` limbs, of
 //! which a [`Modulus`] uses its first `len`; the rest stay zero. Lengths are
@@ -295,9 +296,13 @@ pub(crate) fn at_least_pow2(x: &[u64], bit: usize) -> Choice {
     Choice::from_bit(Choice::is_zero(high).bit() ^ 1)
 }
 
-/// 1 if `x == y`, for equal lengths.
+/// 1 if `x == y`, for equal lengths. The barrier keeps the fold scalar:
+/// LLVM vectorises it with masked loads and blends otherwise.
 pub(crate) fn equal(x: &[u64], y: &[u64]) -> Choice {
-    let diff = x.iter().zip(y).fold(0, |acc, (a, b)| acc | (a ^ b));
+    let diff = x
+        .iter()
+        .zip(y)
+        .fold(0, |acc, (a, b)| acc | ct::opaque(a ^ b));
     Choice::is_zero(diff)
 }
 

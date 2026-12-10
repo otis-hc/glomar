@@ -510,14 +510,65 @@ impl<C: Curve> Point<C> {
         sum
     }
 
-    /// `[a]G + [b]Q` for `Q` on the curve: `[b]Q` by [`Curve::asm_mul`]
-    /// where linked, else [`Self::vartime_straus`]. Variable time: public
-    /// inputs only.
+    /// `[a]G + [b]Q` for `Q` on the curve, by [`Self::vartime_straus`], on
+    /// [`Curve::asm_ops`] where linked. Variable time: public inputs only.
     pub(crate) fn vartime_mul_double_base(a: &C::Scalar, b: &C::Scalar, q: &Affine<C>) -> Self {
-        C::asm_mul().map_or_else(
+        C::asm_ops().map_or_else(
             || Self::vartime_straus(a, b, &Self::from_affine(q)),
-            |asm| Self::vartime_mul_base(a).add(&vartime_mul_jacobian(b, q, asm)),
+            |ops| Self::vartime_asm_straus(a, b, q, ops),
         )
+    }
+
+    /// [`Self::vartime_straus`] on `ops`. Variable time: public inputs only.
+    fn vartime_asm_straus<O: JacobianOps<C>>(
+        a: &C::Scalar,
+        b: &C::Scalar,
+        q: &Affine<C>,
+        ops: O,
+    ) -> Self {
+        let one = O::to_words(&C::Fe::ONE);
+        let words = |p: &Affine<C>| [O::to_words(&p.x), O::to_words(&p.y), one];
+        let q1 = words(q);
+        let q2 = ops.double(&q1);
+        // `[2i + 1]Q + [2]Q` never has equal addends: `n` is a prime above 15.
+        let mut table = [q1; 8];
+        let mut next = q1;
+        for entry in table.iter_mut().skip(1) {
+            next = ops.add(&next, &q2);
+            *entry = next;
+        }
+        let negate =
+            |[px, py, pz]: [O::Words; 3]| [px, O::to_words(&O::from_words(&py).negate()), pz];
+        let negated = table.map(negate);
+        let nb = wnaf::<C>(b);
+        let comb = a.add(&C::COMB.offset).to_be();
+        let spacing = C::N_BITS.div_ceil(TEETH);
+        let mut acc: Option<[O::Words; 3]> = None;
+        let mut doublings = 0u32;
+        for (position, &digit) in (0..NAF_LEN).zip(&nb).rev() {
+            doublings = doublings.wrapping_add(1);
+            let column = u32::try_from(position).unwrap_or(u32::MAX);
+            if digit == 0 && column >= spacing {
+                continue;
+            }
+            acc = acc.map(|sum| (0..doublings).fold(sum, |sum, _| ops.double(&sum)));
+            doublings = 0;
+            let multiples = if digit < 0 { &negated } else { &table };
+            if let Some(multiple) = multiples
+                .get(usize::from(digit.unsigned_abs() >> 1))
+                .filter(|_| digit != 0)
+            {
+                acc = vartime_asm_add::<C, O>(ops, acc, multiple);
+            }
+            if column < spacing {
+                let (index, top) = comb_digit::<C>(&comb, column, spacing);
+                if let Some(entry) = C::COMB.table.get(usize::from(index)) {
+                    let entry = if top == 0 { entry.negate() } else { *entry };
+                    acc = vartime_asm_add::<C, O>(ops, acc, &words(&entry));
+                }
+            }
+        }
+        acc.map_or(Self::IDENTITY, |mut sum| from_words::<C, O>(&mut sum))
     }
 
     /// `[a]G + [b]Q`: `b` by a width-5 NAF, `a` by [`Self::mul_base`]'s
@@ -554,19 +605,6 @@ impl<C: Curve> Point<C> {
             }
         }
         acc.map_or(Self::IDENTITY, Jacobian::to_point)
-    }
-
-    /// `[a]G` by the comb on its static entries. Variable time: public
-    /// inputs only.
-    pub(crate) fn vartime_mul_base(a: &C::Scalar) -> Self {
-        let comb = a.add(&C::COMB.offset).to_be();
-        let spacing = C::N_BITS.div_ceil(TEETH);
-        let sum = (0..spacing)
-            .rev()
-            .fold(None, |acc: Option<Jacobian<C>>, column| {
-                vartime_add_column(acc.map(|sum| sum.double()), &comb, column, spacing)
-            });
-        sum.map_or(Self::IDENTITY, Jacobian::to_point)
     }
 
     /// Whether this is not the identity and has x-coordinate `x`, with no
@@ -614,19 +652,28 @@ pub(crate) fn mul_jacobian<C: Curve>(
     (affine, identity)
 }
 
-/// [`mul_jacobian`] unblinded and without the inversion. Variable time:
-/// public inputs only.
-pub(crate) fn vartime_mul_jacobian<C: Curve>(
-    k: &C::Scalar,
-    point: &Affine<C>,
-    asm: impl JacobianMul<C>,
-) -> Point<C> {
-    let [x, y, z] = asm(k, &[point.x, point.y, C::Fe::ONE]);
-    // `asm`'s identity is any `Z = 0`, perhaps no valid `(t^2 : t^3 : 0)`.
-    if public_is_zero(&z) {
-        return Point::IDENTITY;
+/// `acc + p` on `ops`, `None` being the identity; `p` is not the identity.
+/// `ops` is right unless the addends are equal, when its `Z` is zero, as for
+/// opposite ones. Variable time: public inputs only.
+pub(super) fn vartime_asm_add<C: Curve, O: JacobianOps<C>>(
+    ops: O,
+    acc: Option<[O::Words; 3]>,
+    p: &[O::Words; 3],
+) -> Option<[O::Words; 3]> {
+    let Some(acc) = acc else {
+        return Some(*p);
+    };
+    let sum = ops.add(&acc, p);
+    if !public_is_zero(&O::from_words(&sum[2])) {
+        return Some(sum);
     }
-    Jacobian { x, y, z }.to_point()
+    let jacobian = |[x, y, z]: &[O::Words; 3]| Jacobian::<C> {
+        x: O::from_words(x),
+        y: O::from_words(y),
+        z: O::from_words(z),
+    };
+    let sum = jacobian(&acc).vartime_add(&jacobian(p))?;
+    Some([sum.x, sum.y, sum.z].map(|fe| O::to_words(&fe)))
 }
 
 /// `(X : Y : Z)` with `x = X/Z^2`, `y = Y/Z^3`; the identity is

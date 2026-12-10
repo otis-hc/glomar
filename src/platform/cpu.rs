@@ -525,11 +525,11 @@ families!($
 
     /// Scalar multiplication on P-256, P-384, P-521, X25519 and Ed25519.
     ///
-    /// ECDH, ECDSA signing and key generation on the NIST curves, and every
-    /// field inversion there, X25519 agreement and key generation, and
-    /// Ed25519 signing, key generation and verification: s2n-bignum's
-    /// assembly, whose machine code is proven
-    /// correct, constant time and memory safe (`platform::asm::s2n`).
+    /// ECDH, ECDSA signing, verification and key generation on the NIST
+    /// curves, and every field inversion there, X25519 agreement and key
+    /// generation, and Ed25519 signing, key generation and verification:
+    /// s2n-bignum's assembly, whose machine code is proven correct, constant
+    /// time and memory safe (`platform::asm::s2n`).
     CurveTier curves "P-256, P-384, P-521, X25519, Ed25519" {
         /// MULX and ADCX/ADOX.
         S2nAdx: x64 ["bmi2", "adx"] "s2n-bignum (BMI2 + ADX)" Extension;

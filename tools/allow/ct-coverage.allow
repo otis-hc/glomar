@@ -74,12 +74,12 @@ src/agreement/parsed.rs 7 7 public: peer public-key parsing
 src/dhe.rs 12 12 GAP: DHE key generation; metadata
 src/elgamal.rs 13 13 GAP: ElGamal key import and encryption's random exponent
 src/ffc.rs 3 3 GAP: group multiplication; `bits` (public)
-src/bignum/mod.rs 10 10 GAP: modular inversion and exponentiation outside RSA's audited CRT
+src/bignum/mod.rs 14 10 GAP: modular inversion and exponentiation outside RSA's audited CRT
 src/bignum/division.rs 13 13 GAP: RSA key generation's trial division and gcd
-src/field.rs 11 11 GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
+src/field.rs 7 11 GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
 src/fiat.rs 17 17 GAP: fiat-crypto byte decoding, as private-key import calls it
 src/weierstrass/mod.rs 2 2 GAP: `generate_scalar`, key generation from the RNG; `Affine::negate` is public
-src/weierstrass/point.rs 27 27 public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
+src/weierstrass/point.rs 33 27 public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
 src/weierstrass/ecdsa.rs 6 6 GAP: `sign`'s glue and hash-to-scalar; `verify` (public)
 src/weierstrass/p256.rs 3 3 public: `from_be_unchecked` (constants), `Scalar::vartime_eq` (verification)
 src/weierstrass/p384.rs 3 3 public: as p256.rs
@@ -110,7 +110,7 @@ src/signature/eddsa.rs 84 84 GAP: Ed25519/Ed448 key pairs: import, generation, s
 src/signature/ed25519_expanded.rs 19 19 GAP: Tor's expanded Ed25519 key pairs: import, generation, blinding, signing glue
 src/signature/red25519.rs 23 23 GAP: Red25519 key pairs
 src/signature/dsa.rs 32 32 GAP: DSA key import, generation, signing glue
-src/signature/pqdsa.rs 55 55 GAP: ML-DSA/SLH-DSA key pairs: import, expansion, signing glue
+src/signature/pqdsa.rs 62 55 GAP: ML-DSA/SLH-DSA key pairs: import, expansion, signing glue
 
 src/rsa/mod.rs 35 35 public: public keys, verification, parsing
 src/rsa/padding.rs 24 24 public: PSS and PKCS#1 v1.5 signature encoding of a public hash
