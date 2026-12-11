@@ -3,9 +3,10 @@
 //! vectorises.
 
 use super::poly::{
-    GAMMA_ROWS, INVERSE_LANE_ZETAS, N, NTT_LANE_ZETAS, Poly, Row, SPLAT_ZETAS, barrett_reduce,
+    GAMMA_ROWS, INVERSE_LANE_ZETAS, N, NTT_LANE_ZETAS, Poly, Q, Row, SPLAT_ZETAS, barrett_reduce,
     fqmul, montgomery_reduce,
 };
+use crate::keccak::sponge::RATE_128;
 
 pub(super) fn ntt(f: &mut Poly) {
     ntt_layer::<8>(f, SPLAT_ZETAS[..1].iter());
@@ -124,4 +125,24 @@ pub(super) fn inner_product(a: &[Poly], b: &[Poly]) -> Poly {
         }
     }
     f
+}
+
+pub(super) fn sample_ntt(f: &mut Poly, mut filled: usize, bytes: &[u8; RATE_128]) -> usize {
+    for &[b0, b1, b2, b3, b4, b5] in bytes.as_chunks().0 {
+        if filled >= N {
+            break;
+        }
+        let mut candidates = u64::from_le_bytes([b0, b1, b2, b3, b4, b5, 0, 0]);
+        for _ in 0..4 {
+            let [d0, d1, ..] = (candidates & 0xfff).to_le_bytes();
+            let d = i16::from_le_bytes([d0, d1]);
+            // A rejected value is written too, then overwritten.
+            if let Some(c) = f.get_mut(filled) {
+                *c = d;
+            }
+            filled = filled.wrapping_add(usize::from(d < Q));
+            candidates >>= 12;
+        }
+    }
+    filled
 }

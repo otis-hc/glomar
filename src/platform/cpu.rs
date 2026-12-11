@@ -461,8 +461,8 @@ families!($
 
     /// Keccak-f\[1600\], one state at a time: SHA-3, SHAKE, cSHAKE and KMAC.
     KeccakScalarTier sha3 "SHA-3" {
-        /// ANDN for χ's `!a & b`.
-        KeccakBmi1: x86 ["bmi1"] "BMI1" Extension;
+        /// ANDN for χ's `!a & b`, RORX for ρ's rotations.
+        KeccakBmi2: x86 ["bmi1", "bmi2"] "BMI1 + BMI2" Extension;
         _ => SoftKeccakScalar "portable";
     }
 

@@ -43,7 +43,7 @@ macro_rules! xar {
     };
 }
 
-/// The 24 rounds, laid out as [`super::keccak_rounds`].
+/// The 24 rounds, laid out as the x86 kernels' `keccak_rounds!`.
 #[target_feature(enable = "sha3")]
 fn rounds(a: &mut [uint64x2_t; 25]) {
     for rc in super::ROUND_CONSTANTS {

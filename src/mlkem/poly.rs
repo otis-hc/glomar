@@ -282,24 +282,12 @@ pub(crate) fn to_montgomery(f: &mut Poly) {
 /// in `bytes` below `q`, into `f` from the `filled`th on, in FIPS 203's
 /// order ([`transpose`] for the NTT's). Returns the new count, which passes
 /// `N` once `f` is full. On public data (`ρ`), so variable time.
-pub(crate) fn sample_ntt(f: &mut Poly, mut filled: usize, bytes: &[u8; RATE_128]) -> usize {
-    for &[b0, b1, b2, b3, b4, b5] in bytes.as_chunks().0 {
-        if filled >= N {
-            break;
-        }
-        let mut candidates = u64::from_le_bytes([b0, b1, b2, b3, b4, b5, 0, 0]);
-        for _ in 0..4 {
-            let [d0, d1, ..] = (candidates & 0xfff).to_le_bytes();
-            let d = i16::from_le_bytes([d0, d1]);
-            // A rejected value is written too, then overwritten.
-            if let Some(c) = f.get_mut(filled) {
-                *c = d;
-            }
-            filled = filled.wrapping_add(usize::from(d < Q));
-            candidates >>= 12;
-        }
+pub(crate) fn sample_ntt(f: &mut Poly, filled: usize, bytes: &[u8; RATE_128]) -> usize {
+    match MlKemTier::get() {
+        #[cfg(target_feature = "sse2")]
+        MlKemTier::MlKemAvx2(t) => x86::sample_ntt(t, f, filled, bytes),
+        MlKemTier::SoftMlKem(_) => soft::sample_ntt(f, filled, bytes),
     }
-    filled
 }
 
 /// FIPS 203 Algorithm 8, `SamplePolyCBD_η`, from `64η` bytes, `η` 2 or 3:

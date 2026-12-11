@@ -20,9 +20,7 @@ use crate::platform::simd::arch::{
     _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 use crate::platform::simd::{load_i32x8, load_u8x32, load256, opaque256, store_i32x8};
-use crate::platform::zeroize::overwrite;
 
-type Rows = [__m256i; 32];
 /// Eight coefficients, a register's worth.
 type Row = [i32; 8];
 
@@ -147,48 +145,61 @@ cpu::kernel! { MlDsaAvx2 =>
     }
 }
 
-/// Rows `c`, `c + 4`, ..., `c + 28`, the first three layers' working set.
+/// Rows `c`, `c + 4`, ..., `c + 28` of `f`, the first three layers' working
+/// set.
 #[target_feature(enable = "avx2")]
-fn column(r: &Rows, c: usize) -> [__m256i; 8] {
+fn column(f: &Poly, c: usize) -> [__m256i; 8] {
+    let rows = f.as_chunks::<8>().0;
     core::array::from_fn(|k| {
-        r.get(c.wrapping_add(k << 2))
-            .copied()
-            .unwrap_or_else(|| _mm256_setzero_si256())
+        rows.get(c.wrapping_add(k << 2))
+            .map_or_else(|| _mm256_setzero_si256(), |row| load_i32x8(row))
     })
 }
 
 #[target_feature(enable = "avx2")]
-fn set_column(r: &mut Rows, c: usize, x: &[__m256i; 8]) {
+fn set_column(f: &mut Poly, c: usize, x: &[__m256i; 8]) {
+    let rows = f.as_chunks_mut::<8>().0;
     for (k, &x) in x.iter().enumerate() {
-        if let Some(row) = r.get_mut(c.wrapping_add(k << 2)) {
-            *row = x;
+        if let Some(row) = rows.get_mut(c.wrapping_add(k << 2)) {
+            *row = store_i32x8(x);
         }
     }
 }
 
-/// Three layers at a time on eight registers, to stay out of memory. Then
-/// the rest on each block of eight rows.
+/// The blocks of eight rows of `f`.
+fn blocks_of_8(f: &mut Poly) -> impl Iterator<Item = &mut [[i32; 8]; 8]> {
+    f.as_chunks_mut::<8>().0.as_chunks_mut::<8>().0.iter_mut()
+}
+
+#[target_feature(enable = "avx2")]
+fn load_block(rows: &[[i32; 8]; 8]) -> [__m256i; 8] {
+    rows.each_ref().map(|row| load_i32x8(row))
+}
+
+#[target_feature(enable = "avx2")]
+fn store_block(x: &[__m256i; 8], rows: &mut [[i32; 8]; 8]) {
+    for (row, &x) in rows.iter_mut().zip(x) {
+        *row = store_i32x8(x);
+    }
+}
+
+/// Three layers at a time on eight registers, then the rest on each block
+/// of eight rows, each pass reading and writing `f` itself: a copy of the
+/// whole polynomial would not fit the sixteen registers, and LLVM moves it
+/// with `memcpy`.
 #[target_feature(enable = "avx2")]
 fn ntt_avx2(f: &mut Poly) {
-    let mut r = load(f);
     for c in 0..4 {
-        let mut x = column(&r, c);
+        let mut x = column(f, c);
         ntt_layer::<4>(&mut x, splat(&ZETAS[1..2]));
         ntt_layer::<2>(&mut x, splat(&ZETAS[2..4]));
         ntt_layer::<1>(&mut x, splat(&ZETAS[4..8]));
-        set_column(&mut r, c, &x);
+        set_column(f, c, &x);
     }
     let z8 = ZETAS[8..16].as_chunks::<2>().0.iter();
     let z16 = ZETAS[16..32].as_chunks::<4>().0.iter();
-    for (((block, zetas), z8), z16) in r
-        .as_chunks_mut::<8>()
-        .0
-        .iter_mut()
-        .zip(&NTT_ZETAS)
-        .zip(z8)
-        .zip(z16)
-    {
-        let mut x = *block;
+    for (((block, zetas), z8), z16) in blocks_of_8(f).zip(&NTT_ZETAS).zip(z8).zip(z16) {
+        let mut x = load_block(block);
         ntt_layer::<2>(&mut x, splat(z8));
         ntt_layer::<1>(&mut x, splat(z16));
         transpose8(&mut x);
@@ -196,26 +207,17 @@ fn ntt_avx2(f: &mut Poly) {
         ntt_layer::<2>(&mut x, lanes(&zetas[1..3]));
         ntt_layer::<1>(&mut x, lanes(&zetas[3..]));
         transpose8(&mut x);
-        *block = x;
+        store_block(&x, block);
     }
-    store(&r, f);
-    overwrite(&mut r, [_mm256_setzero_si256(); 32]);
 }
 
+/// [`ntt_avx2`]'s passes in reverse, the scaling in the last.
 #[target_feature(enable = "avx2")]
 fn inverse_ntt_avx2(f: &mut Poly) {
-    let mut r = load(f);
     let z8 = ZETAS[8..16].as_chunks::<2>().0.iter().rev();
     let z16 = ZETAS[16..32].as_chunks::<4>().0.iter().rev();
-    for (((block, zetas), z8), z16) in r
-        .as_chunks_mut::<8>()
-        .0
-        .iter_mut()
-        .zip(&INVERSE_ZETAS)
-        .zip(z8)
-        .zip(z16)
-    {
-        let mut x = *block;
+    for (((block, zetas), z8), z16) in blocks_of_8(f).zip(&INVERSE_ZETAS).zip(z8).zip(z16) {
+        let mut x = load_block(block);
         transpose8(&mut x);
         inverse_ntt_layer::<1>(&mut x, lanes(&zetas[..4]));
         inverse_ntt_layer::<2>(&mut x, lanes(&zetas[4..6]));
@@ -223,22 +225,21 @@ fn inverse_ntt_avx2(f: &mut Poly) {
         transpose8(&mut x);
         inverse_ntt_layer::<1>(&mut x, splat(z16).rev());
         inverse_ntt_layer::<2>(&mut x, splat(z8).rev());
-        *block = x;
+        store_block(&x, block);
     }
+    // 2^64 / 256 mod q.
+    let f_scale = _mm256_set1_epi32(41978);
+    let f_scale_qinv = times_qinv(f_scale);
     for c in 0..4 {
-        let mut x = column(&r, c);
+        let mut x = column(f, c);
         inverse_ntt_layer::<1>(&mut x, splat(&ZETAS[4..8]).rev());
         inverse_ntt_layer::<2>(&mut x, splat(&ZETAS[2..4]).rev());
         inverse_ntt_layer::<4>(&mut x, splat(&ZETAS[1..2]));
-        set_column(&mut r, c, &x);
+        for row in &mut x {
+            *row = caddq(fqmul(*row, f_scale, f_scale_qinv));
+        }
+        set_column(f, c, &x);
     }
-    let f_scale = _mm256_set1_epi32(41978);
-    let f_scale_qinv = times_qinv(f_scale);
-    for row in &mut r {
-        *row = caddq(fqmul(*row, f_scale, f_scale_qinv));
-    }
-    store(&r, f);
-    overwrite(&mut r, [_mm256_setzero_si256(); 32]);
 }
 
 /// Sums the 64-bit products of the even and of the odd lanes separately,
@@ -555,20 +556,4 @@ fn load_row(f: &Poly, i: usize) -> __m256i {
         .0
         .get(i)
         .map_or_else(|| _mm256_setzero_si256(), |row| load_i32x8(row))
-}
-
-#[target_feature(enable = "avx2")]
-fn load(f: &Poly) -> Rows {
-    let mut r = [_mm256_setzero_si256(); 32];
-    for (r, row) in r.iter_mut().zip(f.as_chunks::<8>().0) {
-        *r = load_i32x8(row);
-    }
-    r
-}
-
-#[target_feature(enable = "avx2")]
-fn store(r: &Rows, f: &mut Poly) {
-    for (row, &r) in f.as_chunks_mut::<8>().0.iter_mut().zip(r) {
-        *row = store_i32x8(r);
-    }
 }

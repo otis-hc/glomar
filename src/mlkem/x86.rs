@@ -5,15 +5,19 @@
 use super::poly::{
     GAMMA_ROWS, INVERSE_LANE_ZETAS, N, NTT_LANE_ZETAS, Poly, Q, QINV, Row, SPLAT_ZETAS,
 };
+use crate::keccak::sponge::RATE_128;
+use crate::platform::array::copy;
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
-    __m256i, _mm256_add_epi16, _mm256_add_epi32, _mm256_madd_epi16, _mm256_mulhi_epi16,
-    _mm256_mullo_epi16, _mm256_packs_epi32, _mm256_permute2x128_si256, _mm256_set1_epi16,
-    _mm256_setzero_si256, _mm256_slli_epi32, _mm256_srai_epi16, _mm256_srai_epi32,
-    _mm256_sub_epi16, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    __m256i, _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_blend_epi16,
+    _mm256_cmpgt_epi16, _mm256_madd_epi16, _mm256_movemask_epi8, _mm256_mulhi_epi16,
+    _mm256_mullo_epi16, _mm256_packs_epi16, _mm256_packs_epi32, _mm256_permute2x128_si256,
+    _mm256_permute4x64_epi64, _mm256_set1_epi16, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_slli_epi32, _mm256_srai_epi16, _mm256_srai_epi32, _mm256_srli_epi16, _mm256_sub_epi16,
+    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
-use crate::platform::simd::{load_i16x16, opaque256, store_i16x16};
+use crate::platform::simd::{load_i16x16, load_u8x32, load256, opaque256, store_i16x16};
 use crate::platform::zeroize::overwrite;
 
 type Rows = [__m256i; 16];
@@ -39,6 +43,12 @@ cpu::kernel! { MlKemAvx2 =>
 cpu::kernel! { MlKemAvx2 =>
     pub(super) fn inner_product(a: &[Poly], b: &[Poly]) -> Poly {
         inner_product_avx2(a, b)
+    }
+}
+
+cpu::kernel! { MlKemAvx2 =>
+    pub(super) fn sample_ntt(f: &mut Poly, filled: usize, bytes: &[u8; RATE_128]) -> usize {
+        sample_ntt_avx2(f, filled, bytes)
     }
 }
 
@@ -128,6 +138,83 @@ fn inner_product_avx2(a: &[Poly], b: &[Poly]) -> Poly {
     }
     f
 }
+
+/// [`super::soft::sample_ntt`], sixteen candidates from each 24 bytes:
+/// VPSHUFB spreads each 128-bit lane's twelve bytes over eight 16-bit
+/// words, and a second VPSHUFB, from [`COMPRESS`] by the lane's acceptance
+/// mask, packs the accepted ones to its front. On public data (`ρ`).
+#[target_feature(enable = "avx2")]
+fn sample_ntt_avx2(f: &mut Poly, mut filled: usize, bytes: &[u8; RATE_128]) -> usize {
+    let spread = load_u8x32(&SPREAD);
+    let low12 = _mm256_set1_epi16(0xfff);
+    let q = _mm256_set1_epi16(Q);
+    for group in bytes.as_chunks::<24>().0 {
+        if filled >= N {
+            break;
+        }
+        let mut padded = [0; 32];
+        copy(&mut padded, group);
+        // Bytes 0-15 in the low lane, 8-23 in the high one.
+        let v = _mm256_permute4x64_epi64::<0x94>(load_u8x32(&padded));
+        let pairs = _mm256_shuffle_epi8(v, spread);
+        let d = _mm256_blend_epi16::<0xaa>(
+            _mm256_and_si256(pairs, low12),
+            _mm256_srli_epi16::<4>(pairs),
+        );
+        let accepted = _mm256_cmpgt_epi16(q, d);
+        let mask = _mm256_movemask_epi8(_mm256_packs_epi16(accepted, accepted));
+        let [low, _, high, _] = mask.to_le_bytes();
+        let compress = |m: u8| COMPRESS.get(usize::from(m)).copied().unwrap_or_default();
+        let packed = store_i16x16(_mm256_shuffle_epi8(
+            d,
+            load256(&[compress(low), compress(high)]),
+        ));
+        for (words, m) in packed.as_chunks::<8>().0.iter().zip([low, high]) {
+            let count = usize::try_from(m.count_ones()).unwrap_or(0);
+            // All eight while they fit: the rejected ones are overwritten.
+            match f.get_mut(filled..).and_then(<[i16]>::first_chunk_mut) {
+                Some(out) => *out = *words,
+                None => copy(
+                    f.get_mut(filled..).unwrap_or_default(),
+                    words.get(..count).unwrap_or_default(),
+                ),
+            }
+            filled = filled.wrapping_add(count);
+        }
+    }
+    filled
+}
+
+/// Each pair of 12-bit candidates' three bytes into two 16-bit words, of
+/// which the low 12 bits of the first and the high 12 of the second hold
+/// them; the high lane's bytes start four in.
+static SPREAD: [u8; 32] = [
+    0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 13,
+    14, 14, 15,
+];
+
+/// For each 8-bit mask, the VPSHUFB control that moves the 16-bit words
+/// whose bits are set, in order, to the front.
+static COMPRESS: [[u8; 16]; 256] = {
+    let mut table = [[0x80; 16]; 256];
+    let (mut mask, mut rows) = (0u32, table.as_mut_slice());
+    while let [row, rest @ ..] = rows {
+        let (mut word, mut out) = (0u8, row.as_mut_slice());
+        while word < 8 {
+            if mask >> word & 1 == 1
+                && let [low, high, tail @ ..] = out
+            {
+                *low = word.wrapping_mul(2);
+                *high = word.wrapping_mul(2).wrapping_add(1);
+                out = tail;
+            }
+            word = word.wrapping_add(1);
+        }
+        mask = mask.wrapping_add(1);
+        rows = rest;
+    }
+    table
+};
 
 /// Cooley-Tukey butterflies between rows `D` apart, a zeta row per block.
 #[target_feature(enable = "avx2")]

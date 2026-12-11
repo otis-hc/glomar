@@ -66,6 +66,25 @@ compatible.
 - `bignum`: `equal` and the binary GCD's shift go through an optimiser
   barrier; LLVM vectorised them with masked loads and blends (not on
   Intel's DOIT list) once the curves' inversions shared them.
+- Keccak on one state (SHA-3, SHAKE, cSHAKE, KMAC, `TurboSHAKE`, and the
+  single hashes inside ML-KEM, ML-DSA and SLH-DSA) is faster. Each pair of
+  rounds goes from one copy of the state to the other and back, a row at a
+  time, and takes the next round's θ parities from χ's output, which LLVM
+  keeps in registers rather than spilling. The x86 tier now needs BMI2 as
+  well as BMI1, for RORX: `cpu` reports SHA-3 as "BMI1 + BMI2", and a CPU
+  with BMI1 alone runs the portable code. Keccak-f\[1600\] on an
+  i7-8750H: 1455 → 1195 cycles (BMI1 + BMI2), 1760 → 1605 (portable).
+  SHA3-256 of 16 KiB is 17% faster, of 64 bytes 12%.
+- ML-KEM: `SampleNTT` runs on AVX2, sixteen candidates per 24 bytes, the
+  accepted ones packed by a shuffle looked up from their mask (public:
+  `ρ`). Key generation is 7–10% faster, and parsing an encapsulation key
+  then encapsulating 4–9%.
+- ML-DSA: the AVX2 NTT and its inverse read and write the polynomial in
+  place, instead of through a 1 KiB copy that LLVM moved and wiped with
+  `memcpy`. Signing samples `ExpandMask`'s polynomials four nonces at a
+  time across attempts, so ML-DSA-65's fifth no longer takes a 4-way Keccak
+  group of its own. Verification is 3–9% faster, signing 2–5% (ML-DSA-65
+  10%).
 
 ## [0.5.0] - 2026-12-08
 

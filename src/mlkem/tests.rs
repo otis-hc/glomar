@@ -332,5 +332,12 @@ fn avx2_matches_portable() {
             soft::inner_product(&a, &b),
             x86::inner_product(token, &a, &b)
         );
+        // Past `N`, the counts differ by where each stops; only `< N` matters.
+        let block = core::array::from_fn(|_| rand::random());
+        let start = rand::random_range(0..N);
+        let (mut a, mut b) = (f, f);
+        let filled = soft::sample_ntt(&mut a, start, &block).min(N);
+        assert_eq!(filled, x86::sample_ntt(token, &mut b, start, &block).min(N));
+        assert_eq!(a[..filled], b[..filled]);
     }
 }

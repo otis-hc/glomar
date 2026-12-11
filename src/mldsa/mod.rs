@@ -289,6 +289,49 @@ fn expand_mask(p: &Params, rho2: &[u8], kappa: u16, y: &mut [Poly]) {
     }
 }
 
+/// `ExpandMask` over successive signing attempts. Their nonces run on, `L`
+/// an attempt (`κ`), so the masks are sampled four nonces at a time across
+/// attempts: a group's spares wait for the next. Wiped on drop (best effort).
+struct Masks {
+    group: [Poly; WAYS],
+    /// Unused polynomials, at the end of `group`.
+    spare: usize,
+    next_nonce: u16,
+}
+
+impl Masks {
+    const fn new() -> Self {
+        Self {
+            group: [[0; N]; WAYS],
+            spare: 0,
+            next_nonce: 0,
+        }
+    }
+
+    /// The next `y.len()` masks into `y`.
+    fn fill(&mut self, p: &Params, rho2: &[u8], y: &mut [Poly]) {
+        for y in y {
+            if self.spare == 0 {
+                expand_mask(p, rho2, self.next_nonce, &mut self.group);
+                self.next_nonce = self
+                    .next_nonce
+                    .wrapping_add(u16::try_from(WAYS).unwrap_or(0));
+                self.spare = WAYS;
+            }
+            if let Some(mask) = self.group.get(WAYS.wrapping_sub(self.spare)) {
+                *y = *mask;
+            }
+            self.spare = self.spare.wrapping_sub(1);
+        }
+    }
+}
+
+impl Drop for Masks {
+    fn drop(&mut self) {
+        overwrite(&mut self.group, [[0; N]; WAYS]);
+    }
+}
+
 /// `t = NTT^-1(Â ∘ NTT(s1)) + s2` (Algorithm 6, step 5).
 fn compute_t<const K: usize, const L: usize>(
     a: &[[Poly; L]; K],
@@ -382,10 +425,9 @@ fn sign<const K: usize, const L: usize>(
     let (mut r1, mut high_sum, mut low) = ([0; N], [0; N], [0; N]);
     let mut h = [[false; N]; K];
     let mut signed = false;
-    let mut kappa = 0u16;
+    let mut masks = Masks::new();
     for _ in 0..MAX_ATTEMPTS {
-        expand_mask(p, &rho2, kappa, &mut y);
-        kappa = kappa.wrapping_add(u16::try_from(L).unwrap_or(0));
+        masks.fill(p, &rho2, &mut y);
 
         y_hat = y;
         y_hat.iter_mut().for_each(poly::ntt);
