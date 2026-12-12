@@ -12,7 +12,7 @@
 //!   `AArch64` Linux and Android with the kernel's `AT_HWCAP`. Elsewhere
 //!   (e.g. macOS, whose targets enable every feature used here) only target
 //!   features count.
-//! - `--cfg glomar_static_dispatch` turns runtime detection off: only what
+//! - `--cfg glomar_static_dispatch` disables runtime tier selection: only what
 //!   the target enables is used.
 //! - `--cfg glomar_audit` builds (`tools/ct-audit`) take the tier at the
 //!   audit level instead, 0 for the best, so each tier runs under Valgrind.

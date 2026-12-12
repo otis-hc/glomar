@@ -91,7 +91,7 @@ struct Stream {
     /// (CBC, ECB) up to `pos`.
     buffer: Block,
     pos: usize,
-    generated: usize,
+    output_offset: usize,
 }
 
 impl Stream {
@@ -114,7 +114,7 @@ impl Stream {
             chain,
             buffer: [0; BLOCK_LEN],
             pos,
-            generated: 0,
+            output_offset: 0,
         })
     }
 
@@ -135,7 +135,7 @@ impl Stream {
         input: &[u8],
         output: &'a mut [u8],
     ) -> Result<BufferUpdate<'a>, Unspecified> {
-        let next_total = self.generated.checked_add(input.len()).ok_or(Unspecified)?;
+        let next_total = self.output_offset.wrapping_add(input.len());
         let to_boundary = next_total.wrapping_neg() & (BLOCK_LEN - 1);
         let min = input.len().checked_add(to_boundary).ok_or(Unspecified)?;
         self.update_within(input, output, min)
@@ -159,7 +159,7 @@ impl Stream {
                 copy(out, input);
                 self.update_keystream(out)?;
             }
-            self.generated = self.generated.checked_add(out_len).ok_or(Unspecified)?;
+            self.output_offset = self.output_offset.wrapping_add(out_len) & (BLOCK_LEN - 1);
             Ok(BufferUpdate::new(output, out_len))
         })
     }
@@ -730,4 +730,16 @@ impl fmt::Debug for StreamingDecryptingKey {
             .field("mode", &self.mode())
             .finish_non_exhaustive()
     }
+}
+
+#[test]
+fn streaming_output_offset_wraps_at_block_boundary() {
+    let key = UnboundCipherKey::new(&super::AES_128, &rand::random::<[u8; 16]>()).unwrap();
+    let mut key = StreamingEncryptingKey::ctr(key).unwrap();
+    let input: [u8; BLOCK_LEN] = rand::random();
+    let mut out = [0; 2 * BLOCK_LEN];
+    key.update(&input[..BLOCK_LEN - 1], &mut out).unwrap();
+    key.less_safe_update(&input[BLOCK_LEN - 1..], &mut out[..1])
+        .unwrap();
+    assert_eq!(key.stream.output_offset, 0);
 }

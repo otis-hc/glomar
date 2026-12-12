@@ -31,12 +31,13 @@
 //!    on x86, `AT_HWCAP` on `AArch64` Linux and Android. Elsewhere (macOS,
 //!    Windows, the BSDs) only target features count; Apple's `AArch64` targets
 //!    enable all of the above.
-//! 3. `--cfg glomar_static_dispatch` turns runtime detection off entirely.
+//! 3. `--cfg glomar_static_dispatch` selects algorithm backends at compile time.
 //!    Use it when the build targets exactly the machine it runs on.
 //!
 //! On `AArch64` (Linux, Android, Apple platforms), every operation on secrets
 //! runs with `PSTATE.DIT` set where the CPU has `FEAT_DIT`, and restores the
-//! caller's value afterwards.
+//! caller's value afterwards. DIT support is still detected at runtime with
+//! `glomar_static_dispatch`.
 //!
 //! # Example
 //!

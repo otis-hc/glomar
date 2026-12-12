@@ -105,9 +105,12 @@ mod imp {
         /// test already runs.
         #[test]
         fn scrubbed_runs_under_dit() {
-            assert!(!read(), "DIT is off before the call");
-            assert_eq!(crate::with_scrubbed_stack(read), super::supported());
-            assert!(!read(), "and restored after it");
+            if !super::supported() {
+                return;
+            }
+            let initial = read();
+            assert!(crate::with_scrubbed_stack(read));
+            assert_eq!(read(), initial);
         }
 
         fn read() -> bool {

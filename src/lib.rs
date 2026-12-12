@@ -201,11 +201,12 @@
 //! | Flag | Effect |
 //! |---|---|
 //! | `glomar_rng = "os"` or `"drbg"` | Randomness source; see [`rand`]. |
-//! | `glomar_static_dispatch` | No runtime CPU detection; see [`cpu`]. |
+//! | `glomar_static_dispatch` | Select algorithm backends at compile time. See [`cpu`] for the DIT exception. |
 //!
 //! # Platforms
 //!
-//! Every Rust target builds, `no_std` included. MSRV is Rust 1.95.
+//! Rust 1.95 or later, including `no_std`. Targets need 32-bit or 64-bit
+//! atomic compare-and-exchange and a [randomness backend](rand).
 //!
 //! | Target | Constant time | Wiping secrets |
 //! |---|---|---|
@@ -250,6 +251,11 @@
         reason = "tests report failure by panicking"
     )
 )]
+
+#[cfg(not(any(target_has_atomic = "32", target_has_atomic = "64")))]
+compile_error!(
+    "glomar requires 32-bit or 64-bit atomic compare-and-exchange for AEAD usage counters"
+);
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

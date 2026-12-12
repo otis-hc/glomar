@@ -105,6 +105,14 @@ compatible.
 
 ### Fixed
 
+- Streaming ciphers track output alignment within a block. On 32-bit
+  targets, reaching 4 GiB of output could return an error after advancing
+  the stream and writing the output.
+- The AArch64 DIT test skips CPUs without DIT and checks that the caller's
+  original setting is restored.
+- Documented runtime DIT detection under `glomar_static_dispatch` and the
+  atomic compare-and-exchange requirement for AEAD usage counters. Targets
+  without 32-bit or 64-bit compare-and-exchange get a build diagnostic.
 - `platform::ct::declassify` is a compiler barrier in every build, as it
   was only in audit builds: elsewhere it compiled to nothing, so LLVM could
   turn the masks behind a declassified value (a padding verdict, an
