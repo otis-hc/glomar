@@ -9,6 +9,8 @@
 //! multiplication algorithms", 1996): product scanning, one column at a
 //! time, which lets squaring compute each cross product once.
 
+#[cfg(target_pointer_width = "64")]
+mod band;
 pub(crate) mod division;
 mod inverse;
 
@@ -223,11 +225,14 @@ impl<const L: usize> Modulus<L> {
     /// it in memory, rewritten unchanged until `digit`, which deterministic
     /// memory encryption shows on the bus (TEE.fail).
     fn select(&self, table: &[[u64; L]; 16], digit: u64) -> [u64; L] {
+        let mut keep = [0; 16];
+        for (k, i) in keep.iter_mut().zip(0u64..) {
+            *k = mask(u64::from(Choice::is_zero(i ^ digit).bit()));
+        }
         let mut out = [0; L];
         for (j, o) in self.cut_mut(&mut out).iter_mut().enumerate() {
-            *o = (0u64..).zip(table).fold(0, |acc, (i, entry)| {
-                let keep = mask(u64::from(Choice::is_zero(i ^ digit).bit()));
-                acc | (entry.get(j).copied().unwrap_or(0) & keep)
+            *o = table.iter().zip(&keep).fold(0, |acc, (entry, &k)| {
+                acc | (entry.get(j).copied().unwrap_or(0) & k)
             });
         }
         out
@@ -386,8 +391,32 @@ fn reversed<'a>(x: &[u64], out: &'a mut [u64]) -> &'a [u64] {
     out.get(..x.len()).unwrap_or_default()
 }
 
-/// `a * b / R mod m` into `out` (as long as `m`), for `a, b < m`.
+/// `a * b / R mod m` into `out` (as long as `m`, zero), for `a, b < m`.
 fn mont_mul<const L: usize>(out: &mut [u64], a: &[u64], b: &[u64], m: (&[u64], &[u64]), n0: u64) {
+    #[cfg(target_pointer_width = "64")]
+    if band::supports(m.0.len()) {
+        return band::mont_mul(out, a, b, m.0, n0);
+    }
+    columns_mul::<L>(out, a, b, m, n0);
+}
+
+/// `a^2 / R mod m`, as [`mont_mul`].
+fn mont_sqr<const L: usize>(out: &mut [u64], a: &[u64], m: (&[u64], &[u64]), n0: u64) {
+    #[cfg(target_pointer_width = "64")]
+    if band::supports(m.0.len()) {
+        return band::mont_sqr(out, a, m.0, n0);
+    }
+    columns_sqr::<L>(out, a, m, n0);
+}
+
+/// [`mont_mul`] for any length, product scanning over whole columns.
+fn columns_mul<const L: usize>(
+    out: &mut [u64],
+    a: &[u64],
+    b: &[u64],
+    m: (&[u64], &[u64]),
+    n0: u64,
+) {
     let mut scratch = [0; L];
     let b_rev = reversed(b, scratch.get_mut(..b.len()).unwrap_or_default());
     mont_reduce(out, m, n0, |i, range, acc| {
@@ -395,9 +424,9 @@ fn mont_mul<const L: usize>(out: &mut [u64], a: &[u64], b: &[u64], m: (&[u64], &
     });
 }
 
-/// `a^2 / R mod m` into `out` (as long as `m`), for `a < m`: each cross
-/// product `a_j * a_k`, `j < k`, once and doubled.
-fn mont_sqr<const L: usize>(out: &mut [u64], a: &[u64], m: (&[u64], &[u64]), n0: u64) {
+/// [`mont_sqr`] for any length, as [`columns_mul`]: each cross product
+/// `a_j * a_k`, `j < k`, once and doubled.
+fn columns_sqr<const L: usize>(out: &mut [u64], a: &[u64], m: (&[u64], &[u64]), n0: u64) {
     let mut scratch = [0; L];
     let a_rev = reversed(a, scratch.get_mut(..a.len()).unwrap_or_default());
     mont_reduce(

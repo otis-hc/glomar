@@ -86,6 +86,48 @@ fn arithmetic_matches_long_division() {
     }
 }
 
+/// The band kernels against the column ones at every length they take,
+/// on random operands and `m - 1`, for moduli with their top bit clear too.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn bands_match_columns() {
+    for len in (16..=MAX_LIMBS).step_by(8) {
+        let mut m: Vec<u64> = (0..len).map(|_| rand::random()).collect();
+        m[0] |= 1;
+        m[len - 1] >>= rand::random_range(0..63);
+        m[len - 1] |= 1;
+        let mut m_rev = m.clone();
+        m_rev.reverse();
+        let n0 = neg_inv(m[0]);
+        let below_m = || reduce(&(0..len).map(|_| rand::random()).collect::<Vec<u64>>(), &m);
+        let mut top = m.clone();
+        top[0] -= 1;
+        for (a, b) in [(below_m(), below_m()), (top.clone(), top.clone())] {
+            let run = |f: &dyn Fn(&mut [u64])| {
+                let mut out = std::vec![0; len];
+                f(&mut out);
+                out
+            };
+            assert_eq!(
+                run(&|out| band::mont_mul(out, &a, &b, &m, n0)),
+                run(&|out| columns_mul::<MAX_LIMBS>(out, &a, &b, (&m, &m_rev), n0)),
+                "mul, {len} limbs"
+            );
+            let square = run(&|out| columns_sqr::<MAX_LIMBS>(out, &a, (&m, &m_rev), n0));
+            assert_eq!(
+                run(&|out| band::mont_sqr(out, &a, &m, n0)),
+                square,
+                "sqr, {len} limbs"
+            );
+            assert_eq!(
+                run(&|out| band::bands(out, &a, &a, &m, n0, true)),
+                square,
+                "portable sqr, {len} limbs"
+            );
+        }
+    }
+}
+
 #[test]
 fn at_least_pow2_matches_bit_length() {
     for _ in 0..64 {

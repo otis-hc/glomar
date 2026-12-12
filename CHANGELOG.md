@@ -85,6 +85,18 @@ compatible.
   time across attempts, so ML-DSA-65's fifth no longer takes a 4-way Keccak
   group of its own. Verification is 3–9% faster, signing 2–5% (ML-DSA-65
   10%).
+- RSA, DSA and finite-field DH: Montgomery multiplication modulo numbers of
+  `16k` or `16k + 8` limbs (every RSA, DSA and FFDHE size from 1024 bits)
+  runs a new kernel, `bignum::band`, on 64-bit targets. It does operand
+  scanning over bands of 16 limbs and product scanning within a band. The
+  triangles at each band's ends are unrolled, and squaring takes the cross
+  products once where both factors come from the same limbs. x86-64 adds
+  a BMI2 tier for MULX: `cpu` lists it as "RSA, DSA, DH". Sixteen-entry
+  window lookups build their masks once per lookup rather than once per
+  limb. Cycles on an i7-8750H (sign / verify): RSA-2048 3525k → 2401k /
+  75k → 62k, RSA-3072 10.0M → 7.6M / 163k → 133k, RSA-4096 21.8M → 16.4M /
+  272k → 232k. x86-64 code grows by about 53 KiB. 32-bit targets keep the
+  column kernel, where the unrolled kernel would add 255 KiB.
 - Key calls that take a hash or a block or two wipe 8 KiB of stack, not
   the 33 KiB other key calls now need: HMAC, KMAC, BLAKE2, SipHash, CMAC,
   AES key-wrap and QUIC header-protection keys, HKDF extract, the TLS PRF,

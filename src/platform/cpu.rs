@@ -266,6 +266,9 @@ macro_rules! arch {
     (arm => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
         $cb! { $($pre)* (target_arch = "aarch64") $($post)* }
     };
+    (x86_64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
+        $cb! { $($pre)* (all(target_arch = "x86_64", target_feature = "sse2")) $($post)* }
+    };
     // x86-64 and little-endian `AArch64` with 64-bit pointers on Unix other
     // than Apple's (ELF: Mach-O lacks the table relocations): s2n-bignum's
     // (System V and AAPCS64, whose stack below the stack pointer holds
@@ -470,6 +473,17 @@ families!($
         ThreefishBmi2: x86 ["bmi2"] "BMI2" Extension;
         // Portable rounds.
         _ => SoftThreefish "portable";
+    }
+
+    /// Montgomery multiplication modulo RSA, DSA and finite-field DH
+    /// numbers of `16k` or `16k + 8` limbs (`bignum::band`), on 64-bit
+    /// targets.
+    BignumTier bignum "RSA, DSA, DH" {
+        /// The portable bands with BMI2's MULX, which leaves the flags to
+        /// the additions and writes any registers.
+        BignumBmi2: x86_64 ["bmi2"] "BMI2" Extension;
+        // Portable bands.
+        _ => SoftBignum "portable";
     }
 
     /// `BLAKE2b`, `BLAKE2s`, and Argon2's compression `G`.

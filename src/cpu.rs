@@ -18,6 +18,7 @@
 //! | `BLAKE2b`, `BLAKE2s`, Argon2 | AVX2, SSSE3, SSE2 | | Software |
 //! | Twofish | AVX2 (4 blocks), SSSE3 (2) | Advanced SIMD (2) | Software |
 //! | Threefish-1024 | BMI2 (RORX) | | Software |
+//! | RSA, DSA, DH (Montgomery multiplication) | BMI2 (MULX; x86-64) | | Software |
 //! | Keccak-f\[1600\] | BMI1 + BMI2 (ANDN, RORX) | | Software |
 //! | Keccak-f\[1600\], 4 or 8 lanes | AVX-512 (8), AVX2 (4) | `FEAT_SHA3` (2 lanes: EOR3, RAX1, XAR, BCAX) | Software |
 //! | P-256, P-384, P-521 `[k]P`, `[k]G`, `[a]G + [b]Q` and inversion; X25519; Ed25519 | s2n-bignum (BMI2 + ADX; x86-64 Unix, not Apple) | s2n-bignum (Unix, not Apple; P-521 `[k]G` and `[a]G + [b]Q` on fiat-crypto) | fiat-crypto |
