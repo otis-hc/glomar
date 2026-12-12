@@ -188,3 +188,15 @@ fn tiers_agree() {
         }
     }
 }
+
+/// RFC 9106's first recommendation needs 2 GiB, one byte more than a slice
+/// can span on 32-bit targets.
+#[test]
+fn block_count_fits_a_slice() {
+    let expected = if cfg!(target_pointer_width = "64") {
+        1 << 21
+    } else {
+        usize::MAX
+    };
+    assert_eq!(Params::FIRST_RECOMMENDED.block_count(), expected);
+}

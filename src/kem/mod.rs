@@ -368,14 +368,16 @@ where
 }
 
 impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
-    /// Restores a key serialized with [`Self::key_bytes`]: ML-KEM's `dk`,
-    /// which also holds the encapsulation key, or a hybrid's seed.
+    /// Restores a key serialized with [`Self::key_bytes`]: ML-KEM's `dk` or
+    /// NTRU Prime's secret key, each of which also holds the encapsulation
+    /// key, or any other algorithm's seed.
     ///
     /// # Errors
     ///
-    /// [`KeyRejected`] if `bytes` has the wrong length, or fails FIPS 203
-    /// §7.3's hash check or §7.2's modulus check on its `ek` (`aws-lc-rs`
-    /// checks the length only).
+    /// [`KeyRejected`] if `bytes` has the wrong length, ML-KEM's fails FIPS
+    /// 203 §7.3's hash check or §7.2's modulus check on its `ek`
+    /// (`aws-lc-rs` checks the length only), or NTRU Prime's public key is
+    /// not canonical or does not match its cached hash.
     pub fn new(alg: &'static Algorithm<Id>, bytes: &[u8]) -> Result<Self, KeyRejected> {
         key_scrubbed(alg.scheme, || {
             Self::build(alg, |key| {
@@ -473,8 +475,8 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
         self.algorithm
     }
 
-    /// The key as [`Self::new`] takes it: ML-KEM's `dk` (FIPS 203), or a
-    /// hybrid's seed.
+    /// The key as [`Self::new`] takes it: ML-KEM's `dk` (FIPS 203),
+    /// NTRU Prime's secret key, or any other algorithm's seed.
     ///
     /// # Errors
     ///
@@ -489,8 +491,8 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] for an ML-KEM key restored from its `dk` with
-    /// [`Self::new`], which does not contain the seed.
+    /// [`Unspecified`] for an ML-KEM or NTRU Prime key restored with
+    /// [`Self::new`]: its serialized form does not contain the seed.
     pub fn seed_bytes(&self) -> Result<DecapsulationKeySeedBytes<'static>, Unspecified> {
         let seed = self.key.seed().ok_or(Unspecified)?;
         scrubbed::<{ stack::SMALL_KEY }, _>(|| {

@@ -194,7 +194,8 @@ impl XofContext {
         }
     }
 
-    /// The algorithm in use.
+    /// The strength this was started with: [`SHAKE128`] or [`SHAKE256`],
+    /// also for cSHAKE and `TurboSHAKE`, which it does not tell apart.
     #[must_use]
     pub const fn algorithm(&self) -> &'static XofAlgorithm {
         self.algorithm
@@ -273,7 +274,8 @@ impl XofReader {
         }
     }
 
-    /// The algorithm in use.
+    /// The strength of the computation: [`SHAKE128`] or [`SHAKE256`], also
+    /// for cSHAKE, `TurboSHAKE` and KMACXOF, which it does not tell apart.
     #[must_use]
     pub const fn algorithm(&self) -> &'static XofAlgorithm {
         self.algorithm

@@ -110,6 +110,14 @@ compatible.
   the stream and writing the output.
 - The AArch64 DIT test skips CPUs without DIT and checks that the caller's
   original setting is restored.
+- `argon2::Params::block_count` returns `usize::MAX` when the memory's
+  bytes, not only its block count, exceed what a slice can hold: on 32-bit
+  targets `FIRST_RECOMMENDED`'s 2 GiB returned a count no slice can have.
+- `kem::DecapsulationKey` docs: NTRU Prime keys serialize as the secret key,
+  like ML-KEM's `dk`, so `seed_bytes` fails for them after `new` too.
+- `digest::XofContext::algorithm` and `XofReader::algorithm` document that
+  they report the SHAKE strength, the same for cSHAKE, `TurboSHAKE` and
+  KMACXOF.
 - Documented runtime DIT detection under `glomar_static_dispatch` and the
   atomic compare-and-exchange requirement for AEAD usage counters. Targets
   without 32-bit or 64-bit compare-and-exchange get a build diagnostic.
