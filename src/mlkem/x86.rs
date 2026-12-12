@@ -170,7 +170,7 @@ fn sample_ntt_avx2(f: &mut Poly, mut filled: usize, bytes: &[u8; RATE_128]) -> u
             load256(&[compress(low), compress(high)]),
         ));
         for (words, m) in packed.as_chunks::<8>().0.iter().zip([low, high]) {
-            let count = usize::try_from(m.count_ones()).unwrap_or(0);
+            let count = usize::from(ACCEPTED.get(usize::from(m)).copied().unwrap_or(0));
             // All eight while they fit: the rejected ones are overwritten.
             match f.get_mut(filled..).and_then(<[i16]>::first_chunk_mut) {
                 Some(out) => *out = *words,
@@ -210,6 +210,19 @@ static COMPRESS: [[u8; 16]; 256] = {
             }
             word = word.wrapping_add(1);
         }
+        mask = mask.wrapping_add(1);
+        rows = rest;
+    }
+    table
+};
+
+/// Each 8-bit mask's number of set bits: `count_ones` compiles to POPCNT,
+/// which is not in Intel's DOIT list.
+static ACCEPTED: [u8; 256] = {
+    let mut table = [0; 256];
+    let (mut mask, mut rows) = (0u32, table.as_mut_slice());
+    while let [row, rest @ ..] = rows {
+        [*row, ..] = mask.count_ones().to_le_bytes();
         mask = mask.wrapping_add(1);
         rows = rest;
     }

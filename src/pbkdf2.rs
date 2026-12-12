@@ -76,7 +76,6 @@ pub fn derive(
     out: &mut [u8],
 ) {
     scrubbed::<{ stack::KEY }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         out.fill(0);
         if !algorithm.fits(out.len()) {
             return;
@@ -106,7 +105,6 @@ pub fn verify(
     previously_derived: &[u8],
 ) -> Result<(), Unspecified> {
     scrubbed::<{ stack::KEY }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         if previously_derived.is_empty() || !algorithm.fits(previously_derived.len()) {
             return Err(Unspecified);
         }

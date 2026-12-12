@@ -162,8 +162,7 @@ impl<Cipher: BlockCipher> KeyEncryptionKey<Cipher> {
     ///
     /// [`Unspecified`] if `key` is not `cipher.key_len()` bytes.
     pub fn new(cipher: &'static Cipher, key: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if key.len() != cipher.key_len() {
                 return Err(Unspecified);
             }
@@ -198,7 +197,6 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let len = plaintext.len().checked_add(SEMIBLOCK).ok_or(Unspecified)?;
             let output = output.get_mut(..len).ok_or(Unspecified)?;
             let (a, r) = output
@@ -217,7 +215,6 @@ impl KeyWrap for KeyEncryptionKey<AesBlockCipher> {
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let (a, c) = ciphertext
                 .split_first_chunk::<SEMIBLOCK>()
                 .ok_or(Unspecified)?;
@@ -241,7 +238,6 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let len = u32::try_from(plaintext.len()).map_err(|_| Unspecified)?;
             let padded = plaintext
                 .len()
@@ -272,7 +268,6 @@ impl KeyWrapPadded for KeyEncryptionKey<AesBlockCipher> {
         output: &'output mut [u8],
     ) -> Result<&'output mut [u8], Unspecified> {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let (a, c) = ciphertext
                 .split_first_chunk::<SEMIBLOCK>()
                 .ok_or(Unspecified)?;

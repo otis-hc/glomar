@@ -98,6 +98,22 @@ mod imp {
     fn supported() -> bool {
         cpu_dispatch::Cpu::<{ cpu_dispatch::features!("dit") }>::get().is_some()
     }
+
+    #[cfg(test)]
+    mod tests {
+        /// Through `with_scrubbed_stack`, whose `scrubbed` the residue
+        /// test already runs.
+        #[test]
+        fn scrubbed_runs_under_dit() {
+            assert!(!read(), "DIT is off before the call");
+            assert_eq!(crate::with_scrubbed_stack(read), super::supported());
+            assert!(!read(), "and restored after it");
+        }
+
+        fn read() -> bool {
+            crate::platform::asm::dit::read()
+        }
+    }
 }
 
 #[cfg(not(all(

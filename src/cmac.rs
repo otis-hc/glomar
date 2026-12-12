@@ -147,7 +147,7 @@ impl Key {
     /// [`DES_EDE3_FOR_LEGACY_USE_ONLY`], with probability about `2^-50`, if
     /// it draws a key [`Key::new`] refuses.
     pub fn generate(algorithm: Algorithm) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut bytes = [0; 32];
             let key = bytes.get_mut(..algorithm.key_len).ok_or(Unspecified)?;
             rand::fill(key)?;
@@ -165,8 +165,7 @@ impl Key {
     /// for [`DES_EDE3_FOR_LEGACY_USE_ONLY`], if a `Ki` is weak or semi-weak or
     /// two are equal, as in [`crate::cipher`].
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if key_value.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
@@ -250,7 +249,6 @@ impl Context {
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub fn update(&mut self, data: &[u8]) -> Result<(), Unspecified> {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             self.state.update(data);
         });
         Ok(())
@@ -262,10 +260,7 @@ impl Context {
     ///
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub fn sign(self) -> Result<Tag, Unspecified> {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            Ok(self.state.finish())
-        })
+        scrubbed::<{ stack::SMALL_OP }, _>(|| Ok(self.state.finish()))
     }
 
     /// Finishes and checks `tag` in constant time.
@@ -274,10 +269,7 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            check(self.state, tag)
-        })
+        scrubbed::<{ stack::SMALL_OP }, _>(|| check(self.state, tag))
     }
 }
 
@@ -296,7 +288,6 @@ impl fmt::Debug for Context {
 /// Never fails; the `Result` matches `aws-lc-rs`.
 pub fn sign(key: &Key, data: &[u8]) -> Result<Tag, Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut state = State::new(&key.inner);
         state.update(data);
         Ok(state.finish())
@@ -326,7 +317,6 @@ pub fn sign_to_buffer<'out>(
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut state = State::new(&key.inner);
         state.update(data);
         check(state, tag)

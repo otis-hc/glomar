@@ -79,26 +79,30 @@ S2N_DIRS = {x86: "x86_64", aarch64: "aarch64"}
 # (mnemonic, operands) each ISA's `allowed` must reject, then accept.
 KNOWN = {
     x86: (
-        [(m, "") for m in ("div", "idiv", "divsd", "divps", "vdivpd", "sqrtsd", "vsqrtps",
-                           "bsf", "bsr", "cpuid")],
-        [(m, "") for m in ("add", "adc", "mul", "imul", "mulx", "pxor", "vpshufb", "aesenc",
-                           "pclmulqdq", "cmovne", "setne", "mov")],
+        [*("div rcx", "idiv rcx", "divsd xmm0,xmm1", "divps xmm0,xmm1", "vdivpd xmm0,xmm1,xmm2",
+           "sqrtsd xmm0,xmm1", "vsqrtps xmm0,xmm1", "bsf rax,rcx", "bsr rax,rcx", "cpuid"),
+         "rep stos QWORD PTR es:[rdi],rax", "stos BYTE PTR es:[rdi],al",
+         "rep movs QWORD PTR es:[rdi],QWORD PTR ds:[rsi]"],
+        [*("add rax,rcx", "adc rax,rcx", "mul rcx", "imul rax,rcx", "mulx rax,rcx,rdx",
+           "pxor xmm0,xmm1", "vpshufb xmm0,xmm1,xmm2", "aesenc xmm0,xmm1",
+           "pclmulqdq xmm0,xmm1,0x0", "cmovne rax,rcx", "setne al", "mov rax,rcx"),
+         "rep stos BYTE PTR es:[rdi],al", "movs QWORD PTR es:[rdi],QWORD PTR ds:[rsi]"],
     ),
     aarch64: (
-        [("udiv", "x0, x1, x2"), ("sdiv", "w0, w1, w2"), ("fdiv", "d0, d1, d2"),
-         ("fsqrt", "d0, d1"), ("ldr", "x0, 1234 <x>")],
-        [("add", "x0, x1, x2"), ("eor", "v0.16b, v1.16b, v2.16b"), ("mul", "x0, x1, x2"),
-         ("umulh", "x0, x1, x2"), ("csel", "x0, x1, x2, ne"), ("ldr", "x0, [x1]"),
-         ("aese", "v0.16b, v1.16b")],
+        ["udiv x0, x1, x2", "sdiv w0, w1, w2", "fdiv d0, d1, d2", "fsqrt d0, d1", "ldr x0, 1234 <x>"],
+        ["add x0, x1, x2", "eor v0.16b, v1.16b, v2.16b", "mul x0, x1, x2", "umulh x0, x1, x2",
+         "csel x0, x1, x2, ne", "ldr x0, [x1]", "aese v0.16b, v1.16b"],
     ),
 }
 
 
 def self_test():
-    wrong = [f"{arch.__name__}: {m} {ops} {'allowed' if verdict else 'rejected'}"
+    """Whole objdump lines, so prefixes go through `split` too. REVIEWED and
+    SCOPED are not consulted: `allowed` alone must reject the first list."""
+    wrong = [f"{arch.__name__}: {text} {'allowed' if verdict else 'rejected'}"
              for arch, (rejected, accepted) in KNOWN.items()
              for verdict, cases in ((True, rejected), (False, accepted))
-             for m, ops in cases if arch.allowed(m, ops) == verdict]
+             for text in cases if arch.allowed(*arch.split(text)) == verdict]
     for line in wrong:
         print(f"asm-audit: self-test: {line}")
     return 1 if wrong else 0

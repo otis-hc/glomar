@@ -148,7 +148,6 @@ impl Stream {
         min: usize,
     ) -> Result<BufferUpdate<'a>, Unspecified> {
         scrubbed::<{ stack::AES_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let out_len = self.output_len(input.len())?;
             if output.len() < min || output.len() < out_len {
                 return Err(Unspecified);
@@ -308,7 +307,6 @@ impl Stream {
     /// decryption; nothing for the stream modes.
     fn finish<'a>(&mut self, output: &'a mut [u8]) -> Result<BufferUpdate<'a>, Unspecified> {
         scrubbed::<{ stack::AES_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             if output.len() < BLOCK_LEN {
                 return Err(Unspecified);
             }

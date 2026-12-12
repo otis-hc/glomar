@@ -360,7 +360,9 @@ impl Ed448KeyPair {
     ///
     /// Never, in this implementation.
     pub fn seed_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| Curve448SeedBin::from_writer(|w| w.bytes(&*self.seed)))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
+            Curve448SeedBin::from_writer(|w| w.bytes(&*self.seed))
+        })
     }
 }
 
@@ -376,7 +378,9 @@ impl crate::encoding::sealed::Sealed for Ed25519Seed<'_> {}
 
 impl AsBigEndian<Curve25519SeedBin<'static>> for Ed25519Seed<'_> {
     fn as_be_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| Curve25519SeedBin::from_writer(|w| w.bytes(&*self.bytes)))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
+            Curve25519SeedBin::from_writer(|w| w.bytes(&*self.bytes))
+        })
     }
 }
 

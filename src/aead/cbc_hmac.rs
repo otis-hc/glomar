@@ -171,7 +171,6 @@ impl Key {
         let padding = pkcs7::padding(in_out.as_mut().len(), BLOCK_LEN);
         in_out.extend(padding.as_ref());
         let mut tag = scrubbed::<{ stack::COMPOSED_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let data = in_out.as_mut();
             cbc_encrypt(&self.cipher, *iv, data).map(|()| self.tag(aad, iv, data, al))
         })?;
@@ -205,7 +204,6 @@ impl Key {
             return Err(Unspecified);
         }
         let len = scrubbed::<{ stack::COMPOSED_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let mut expected = self.tag(aad.as_ref(), &iv, ciphertext, al);
             let authentic = ct::bytes_equal(expected.get(..tag_len).unwrap_or_default(), tag);
             expected.zeroize();

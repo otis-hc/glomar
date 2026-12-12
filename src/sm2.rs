@@ -135,7 +135,7 @@ impl PrivateDecryptingKey {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate() -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let mut d = Zeroizing([0; 32]);
             // `n - 1`, which SM2 does not allow, comes up with probability
@@ -153,7 +153,7 @@ impl PrivateDecryptingKey {
     /// [`KeyRejected`] for malformed input, another curve, a private key
     /// not in `[1, n - 2]`, or a mismatched public key.
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let parsed = pkcs8::parse_ec_der(pkcs8, Sm2::OID, 32)?;
             let key = Self::from_private_key(parsed.private_key())?;
             let public_key = parsed.public_key();
@@ -198,7 +198,7 @@ impl PrivateDecryptingKey {
     ///
     /// Never fails in practice.
     pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             pkcs8::ec_document(Sm2::OID, &*self.private_key, self.public_key.as_ref())
         })
     }

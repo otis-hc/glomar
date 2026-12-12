@@ -23,7 +23,7 @@ pub struct SealingKey<N: NonceSequence> {
 
 impl<N: NonceSequence> BoundKey<N> for SealingKey<N> {
     fn new(key: UnboundKey, nonce_sequence: N) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self {
             key,
             nonce_sequence,
         })
@@ -113,7 +113,7 @@ pub struct OpeningKey<N: NonceSequence> {
 
 impl<N: NonceSequence> BoundKey<N> for OpeningKey<N> {
     fn new(key: UnboundKey, nonce_sequence: N) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self {
             key,
             nonce_sequence,
         })

@@ -6,9 +6,11 @@
     python3 -I tools/gate declassify ran ALLOW EXECUTED
 
 A site is a call of `declassify` (as `platform::ct::declassify` or
-`Choice::declassify`) in src/, outside platform/ct.rs, audit/ and tests.
-`sites` prints `<file> <fn> <sites>` for each function with one; `check`
-fails unless ALLOW lists exactly those. EXECUTED holds the `file:line`
+`Choice::declassify`) in src/, outside platform/ct.rs, audit/ and tests,
+named by what it declassifies: the argument without `&mut`, or the method's
+receiver, without whitespace. `<sites>` lists a function's names, joined by
+`;` (outside brackets). `sites` prints `<file> <fn> <sites>` for each function with one;
+`check` fails unless ALLOW lists exactly those, in any order. EXECUTED holds the `file:line`
 records of tools/ct-audit's debug run: `ran` fails unless the functions
 whose sites ran are exactly ALLOW's `ct` rows.
 """
@@ -17,9 +19,9 @@ import argparse
 import os
 import re
 import sys
-from collections import Counter
 
 SITE = re.compile(r"\bdeclassify\(")
+DOT = re.compile(r"\s*\.")
 FN = re.compile(r'^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+"[^"]*")\s+)*fn\s+(\w+)')
 
 
@@ -47,16 +49,66 @@ def enclosing(lines, index):
     return "-"
 
 
+def balanced(text, start, step):
+    """The index past the bracket group starting at `start`, walking by
+    `step` (1 from an opening bracket, -1 from a closing one)."""
+    depth, i = 0, start
+    while 0 <= i < len(text):
+        depth += step if text[i] in "([{" else -step if text[i] in ")]}" else 0
+        i += step
+        if depth == 0:
+            break
+    return i
+
+
+def declassified(text, start):
+    """What the call of `declassify(` at `start` declassifies."""
+    if text[start - 1] != ".":
+        argument = text[start + len("declassify"):balanced(text, start + len("declassify"), 1)]
+        return re.sub(r"\s+", "", argument[1:-1].removeprefix("&mut "))
+    # The receiver: a postfix expression, read backwards; a chain may break
+    # lines before its `.`s.
+    end = i = start - 1
+    while i > 0:
+        c = text[i - 1]
+        if c.isspace() and DOT.match(text, i):
+            i -= 1
+        elif c in ")]":
+            i = balanced(text, i - 1, -1) + 1
+        elif text.startswith("::", i - 2):
+            i -= 2
+        elif c.isalnum() or c in "_?.":
+            i -= 1
+        else:
+            break
+    return re.sub(r"\s+", "", text[i:end])
+
+
+def split_names(field):
+    """A `<sites>` field's names: split at each `;` outside brackets."""
+    found, depth, start = [], 0, 0
+    for i, c in enumerate(field):
+        depth += 1 if c in "([{" else -1 if c in ")]}" else 0
+        if c == ";" and depth == 0:
+            found.append(field[start:i])
+            start = i + 1
+    return [*found, field[start:]]
+
+
 def sites():
-    """`<file> <fn>` -> number of sites."""
-    counts = Counter()
+    """`<file> <fn>` -> the names of its sites, sorted."""
+    found = {}
     for path in sources():
         with open(path) as f:
-            lines = f.read().splitlines()
-        for i, line in enumerate(lines):
-            if SITE.search(line) and not line.lstrip().startswith("//"):
-                counts[f"{path} {enclosing(lines, i)}"] += 1
-    return counts
+            text = f.read()
+        lines = text.splitlines()
+        for m in SITE.finditer(text):
+            line = text.count("\n", 0, m.start())
+            if lines[line].lstrip().startswith("//"):
+                continue
+            found.setdefault(f"{path} {enclosing(lines, line)}", []).append(
+                declassified(text, m.start()))
+    return {site: ";".join(sorted(names)) for site, names in found.items()}
 
 
 def ran(executed):
@@ -101,13 +153,13 @@ def main(args):
     ran_parser.add_argument("executed", metavar="EXECUTED")
     args = parser.parse_args(args)
     if args.command == "sites":
-        for site, count in sorted(sites().items()):
-            print(f"{site} {count}")
+        for site, names in sorted(sites().items()):
+            print(f"{site} {names}")
         return 0
     rows = allowed(args.allow)
     if args.command == "check":
-        expected = {" ".join(row[:3]) for row in rows}
-        actual = {f"{site} {count}" for site, count in sites().items()}
+        expected = {" ".join([*row[:2], ";".join(sorted(split_names(row[2])))]) for row in rows}
+        actual = {f"{site} {names}" for site, names in sites().items()}
         failed = differ("in src/", expected, actual, args.allow)
     else:
         expected = {" ".join(row[:2]) for row in rows if row[3] == "ct"}

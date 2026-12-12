@@ -53,7 +53,7 @@ impl Ed25519ExpandedKeyPair {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate() -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let mut seed = [0; 32];
             let secret =
@@ -72,7 +72,7 @@ impl Ed25519ExpandedKeyPair {
     /// [`KeyRejected`] if `expanded_secret` is not 64 bytes, or its scalar is
     /// 0 mod L.
     pub fn from_expanded_secret(expanded_secret: &[u8]) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let bytes = <&[u8; 64]>::try_from(expanded_secret)
                 .map_err(|_| KeyRejected::invalid_encoding())?;
@@ -89,7 +89,7 @@ impl Ed25519ExpandedKeyPair {
     ///
     /// Never, in this implementation.
     pub fn expanded_secret_bytes(&self) -> Result<Ed25519ExpandedSecretBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut bytes = self.secret.to_bytes();
             let out = Ed25519ExpandedSecretBin::from_writer(|w| w.bytes(&bytes));
             bytes.zeroize();
@@ -102,7 +102,7 @@ impl Ed25519ExpandedKeyPair {
     /// input" || prefix)[..32]`.
     #[must_use]
     pub fn blind(&self, param: &[u8; 32]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             Self::new(self.secret.blind(param, &dit))
         })

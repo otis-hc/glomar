@@ -15,6 +15,7 @@ COMMANDS = {
     "declassify": "declassify",
     "panic-coverage": "panic_coverage",
     "panic-scan": "panic_scan",
+    "unsafe": "unsafe_sites",
 }
 
 

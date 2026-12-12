@@ -224,10 +224,7 @@ pub fn chacha20(
     counter: u32,
     in_out: &mut [u8],
 ) -> Result<(), Unspecified> {
-    scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
-        checked_apply(state(key, counter, nonce), in_out)
-    })
+    scrubbed::<{ stack::OP }, _>(|| checked_apply(state(key, counter, nonce), in_out))
 }
 
 /// XORs `in_out` with the `XChaCha20` keystream of `key` and `nonce`, from
@@ -243,10 +240,7 @@ pub fn xchacha20(
     counter: u32,
     in_out: &mut [u8],
 ) -> Result<(), Unspecified> {
-    scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
-        checked_apply(xstate(key, counter, nonce), in_out)
-    })
+    scrubbed::<{ stack::OP }, _>(|| checked_apply(xstate(key, counter, nonce), in_out))
 }
 
 /// `HChaCha20` (draft-irtf-cfrg-xchacha-03 §2.2): derives `XChaCha20`'s
@@ -258,10 +252,7 @@ pub fn xchacha20(
 /// The result is secret: the caller wipes it.
 #[must_use]
 pub fn hchacha20(key: &[u8; KEY_LEN], nonce: &[u8; 16]) -> [u8; KEY_LEN] {
-    scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
-        hchacha(key, nonce)
-    })
+    scrubbed::<{ stack::OP }, _>(|| hchacha(key, nonce))
 }
 
 /// [`chacha20`] from `state`, for callers already in [`scrubbed`].

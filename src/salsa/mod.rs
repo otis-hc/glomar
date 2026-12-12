@@ -103,7 +103,6 @@ fn apply_checked(
     in_out: &mut [u8],
 ) -> Result<(), Unspecified> {
     scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         if !fits(counter, in_out.len()) {
             return Err(Unspecified);
         }
@@ -155,10 +154,7 @@ pub(crate) fn apply_keystream(state: &mut [u32; 16], in_out: &mut [u8]) {
 /// The result is secret: the caller wipes it.
 #[must_use]
 pub fn hsalsa20(key: &[u8; KEY_LEN], input: &[u8; 16]) -> [u8; KEY_LEN] {
-    scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
-        hsalsa(key, input)
-    })
+    scrubbed::<{ stack::OP }, _>(|| hsalsa(key, input))
 }
 
 /// One quarter round on words `a`, `b`, `c` and `d` of `$x`, from the lane

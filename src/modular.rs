@@ -36,7 +36,6 @@ use crate::bignum::Secret;
 use crate::error::Unspecified;
 use crate::ffc::Group;
 use crate::field::words_from_be;
-use crate::platform::dit;
 use crate::platform::stack::{self, scrubbed};
 use core::fmt;
 
@@ -82,7 +81,6 @@ impl Modulus {
     /// longer than [`MAX_BITS`], or `out` is not [`Self::byte_len`] bytes.
     pub fn pow(&self, base: &[u8], exponent: &[u8], out: &mut [u8]) -> Result<(), Unspecified> {
         scrubbed::<{ stack::RSA_OP }, _>(|| {
-            let _dit = dit::enable();
             let bits = exponent.len().checked_mul(8).filter(|&b| b <= MAX_BITS);
             let (Some(bits), Some(out)) = (bits, self.output(out)) else {
                 return Err(Unspecified);
@@ -123,7 +121,6 @@ impl Modulus {
         op: impl Fn(&Group<LIMBS>, &[u64; LIMBS], &[u64; LIMBS]) -> [u64; LIMBS],
     ) -> Result<(), Unspecified> {
         scrubbed::<{ stack::PRIVATE_OP }, _>(|| {
-            let _dit = dit::enable();
             let out = self.output(out).ok_or(Unspecified)?;
             let (a, b) = (self.element(a)?, self.element(b)?);
             let result = Secret(op(&self.0, &a.0, &b.0));

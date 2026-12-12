@@ -160,7 +160,7 @@ getrandom.workspace = true
 
 # Soft-float x86 targets (UEFI, `x86_64-unknown-none`) have no SSE2 and run software only.
 [target.'cfg(any(target_feature = "sse2", target_arch = "aarch64"))'.dependencies]
-cpu-dispatch = { version = "0.1", default-features = false }
+cpu-dispatch = { version = "=0.1.5", default-features = false }
 
 [dev-dependencies]
 rand.workspace = true

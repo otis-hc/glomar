@@ -87,7 +87,7 @@ fn expand_pair(w: &mut [[u32; 80]; 2], pair: [&[u8; 64]; 2]) {
     for (x, (first, second)) in x[4..].iter().zip(groups.by_ref()) {
         [*first, *second] = lanes(*x);
     }
-    for (g, (first, second)) in (4..).zip(groups) {
+    for (g, (first, second)) in (4..20).zip(groups) {
         x = next_group(x, g);
         [*first, *second] = lanes(x[7]);
     }

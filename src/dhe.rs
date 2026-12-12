@@ -162,7 +162,7 @@ impl PrivateKey {
     ///
     /// [`Unspecified`] if `rng` fails.
     pub fn generate(group: &'static Group, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let len = group.exponent_bits.div_ceil(8);
             let top = 0xffu8 >> (len.wrapping_mul(8).wrapping_sub(group.exponent_bits) & 7);
             let mut key = Self {
@@ -192,7 +192,6 @@ impl PrivateKey {
     /// [`KeyRejected`] if `x` is longer than `p` or out of range.
     pub fn from_private_key(group: &'static Group, x: &[u8]) -> Result<Self, KeyRejected> {
         scrubbed::<{ stack::RSA_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             if x.len() > group.len() {
                 return Err(KeyRejected::invalid_encoding());
             }
@@ -229,7 +228,6 @@ impl PrivateKey {
     /// Never fails in practice; the `Result` matches [`crate::agreement`].
     pub fn compute_public_key(&self) -> Result<PublicKey, Unspecified> {
         scrubbed::<{ stack::RSA_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let mut public = PublicKey {
                 group: self.group,
                 bytes: ArrayBuf::zeroed(self.group.len()).ok_or(Unspecified)?,
@@ -247,7 +245,6 @@ impl PrivateKey {
     /// [`Unspecified`] if `peer` is not in `[2, p - 2]`.
     pub fn agree<R>(&self, peer: &[u8], kdf: impl FnOnce(&[u8]) -> R) -> Result<R, Unspecified> {
         scrubbed::<{ stack::RSA_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let mut z = [0; MAX_LEN];
             let result = self
                 .power(

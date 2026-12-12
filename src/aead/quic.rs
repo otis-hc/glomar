@@ -132,8 +132,7 @@ impl HeaderProtectionKey {
     ///
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let inner = Inner::new(algorithm, key_bytes).ok_or(Unspecified)?;
             Ok(Self { algorithm, inner })
         })
@@ -182,7 +181,6 @@ impl HeaderProtectionKey {
 impl From<hkdf::Okm<'_, &'static Algorithm>> for HeaderProtectionKey {
     fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let algorithm = *okm.len();
             let mut bytes = [0; MAX_KEY_LEN];
             let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();

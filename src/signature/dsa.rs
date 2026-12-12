@@ -485,7 +485,6 @@ impl DsaKeyPair {
         format: DsaSignatureFormat,
     ) -> Result<Signature, Unspecified> {
         scrubbed::<{ stack::RSA_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let len = self.public.params.q_len();
             let mut noise = [0; Q_LEN];
             let noise = noise.get_mut(..len).ok_or(Unspecified)?;

@@ -57,7 +57,7 @@ impl Red25519KeyPair {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate() -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let mut wide = [0; 64];
             let secret = crate::rand::fill(&mut wide)
@@ -75,7 +75,7 @@ impl Red25519KeyPair {
     ///
     /// [`KeyRejected`] if `private_key` is not 32 bytes, or is 0 mod L.
     pub fn from_private_key(private_key: &[u8]) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let bytes =
                 <&[u8; 32]>::try_from(private_key).map_err(|_| KeyRejected::invalid_encoding())?;
@@ -93,7 +93,7 @@ impl Red25519KeyPair {
     ///
     /// [`KeyRejected`] if `seed` is not 32 bytes.
     pub fn from_ed25519_seed(seed: &[u8]) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let seed = <&[u8; 32]>::try_from(seed).map_err(|_| KeyRejected::invalid_encoding())?;
             Ok(Self::new(Secret::from_ed25519_seed(seed, &dit)))
@@ -107,7 +107,7 @@ impl Red25519KeyPair {
     ///
     /// Never, in this implementation.
     pub fn private_key_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut bytes = self.secret.to_bytes();
             let out = Curve25519SeedBin::from_writer(|w| w.bytes(&bytes));
             bytes.zeroize();
@@ -123,7 +123,7 @@ impl Red25519KeyPair {
     ///
     /// [`Unspecified`] if the blinded key is 0 mod L.
     pub fn blind(&self, alpha: &[u8; 64]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             self.secret
                 .blind(alpha, &dit)
@@ -140,7 +140,7 @@ impl Red25519KeyPair {
     /// [`Unspecified`] if `public_key` is not a canonical Ed25519 key, has
     /// small order, or blinds to the identity.
     pub fn blind_public_key(public_key: &[u8], alpha: &[u8; 64]) -> Result<PublicKey, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let public_key = <&[u8; 32]>::try_from(public_key).map_err(|_| Unspecified)?;
             red25519::blind_public_key(public_key, alpha, &dit)

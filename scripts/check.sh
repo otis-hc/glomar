@@ -22,24 +22,14 @@ for d in vendor vectors; do
 done
 
 cargo fmt --all --check
-# Every unsafe site is reviewed in tools/allow/unsafe.allow. Any lint level
-# that lets unsafe code compile counts; a module-wide one would hide its
-# blocks, and so would one item-level allow over several, so each file's
-# `unsafe` blocks, fns, impls and attributes must number its allows.
-unsafe_lint='(allow|expect|warn)\([^)]*\bunsafe_code'
-unsafe_token='^\s*([^/\s].*)?\bunsafe\s*(\{|fn\b|impl\b|extern\b|trait\b|\()'
-if rg -U --type rust "#!\[[^\]]*$unsafe_lint" .; then
+# Every unsafe site is reviewed in tools/allow/unsafe.allow, by item. Any
+# lint level that lets unsafe code compile counts; a module-wide one would
+# hide its blocks.
+if rg -U --type rust '#!\[[^\]]*(allow|expect|warn)\([^)]*\bunsafe_code' .; then
     echo "check: unsafe_code relaxed for a whole module" >&2
     exit 1
 fi
-reviewed_unsafe="$(rg -v '^(#|$)' tools/allow/unsafe.allow | awk '{print $1 ":" $2}' | LC_ALL=C sort)"
-for pattern in "$unsafe_lint" "$unsafe_token"; do
-    if ! diff <(rg --count-matches -U --type rust "$pattern" . | sed 's|^\./||' | LC_ALL=C sort) \
-        <(printf '%s\n' "$reviewed_unsafe"); then
-        echo "check: unsafe sites differ from tools/allow/unsafe.allow ($pattern)" >&2
-        exit 1
-    fi
-done
+gate unsafe check tools/allow/unsafe.allow
 gate declassify check tools/allow/declassify.allow
 
 cargo clippy --workspace --all-targets --exclude panic-audit --exclude ct-audit --exclude jitter-dump

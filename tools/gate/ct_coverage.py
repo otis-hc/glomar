@@ -5,12 +5,13 @@
 
 RLIB is glomar as ct-audit's opt-level-0 build compiled it, BINARY that
 ct-audit. A function in RLIB but not in BINARY is never run under Valgrind
-nor seen by asm-audit. ALLOW counts them per source file and architecture
-(`<file> <x86-64> <aarch64> <reason>`; BINARY's ELF header picks the
-column); any other count fails, listing that file's functions, so a new
-function outside the audit is reviewed and one the audit comes to reach is
-struck. Run from the repository root: a function's file is the longest
-module path in its name that is a file under src/.
+nor seen by asm-audit. ALLOW names them under a row per source file,
+`<file> <reason>`, one per indented line below it; `[x86-64] ` or
+`[aarch64] ` before a name limits it to that architecture, which BINARY's
+ELF header picks. Any other set fails, so a new function outside the audit
+is reviewed and one the audit comes to reach is struck. Run from the
+repository root: a function's file is the longest module path in its name
+that is a file under src/.
 
 Names drop generic arguments and crate hashes: `glomar::rsa::keypair::
 KeyPair::blinding`, `glomar::hmac::Key as core::fmt::Debug::fmt`.
@@ -27,8 +28,8 @@ from collections import defaultdict
 
 from elf import closing, demangle, objects, run, strip_generics
 
-# ELF e_machine -> ALLOW's count column, and the architecture.
-COLUMNS = {62: (1, "x86-64"), 183: (2, "aarch64")}
+# ELF e_machine -> the architecture, as ALLOW names it.
+ARCHES = {62: "x86-64", 183: "aarch64"}
 HOST = {"x86_64": 62, "aarch64": 183, "arm64": 183}.get(platform.machine())
 
 
@@ -87,27 +88,54 @@ def main(args):
     if args.allow is None:
         parser.error("ALLOW is required without --list")
     rlib, binary, allow = args.rlib, args.binary, args.allow
-    column, arch = COLUMNS[machine(binary)]
-    by_file = defaultdict(list)
+    arch = ARCHES[machine(binary)]
+    by_file = defaultdict(set)
     for name in uncovered(rlib, binary):
-        by_file[source_file(name)].append(name)
-    reviewed = {}
-    with open(allow) as f:
-        for line in f:
-            if line.strip() and not line.startswith("#"):
-                fields = line.split()
-                reviewed[fields[0]] = int(fields[column])
-    failed = False
+        by_file[source_file(name)].add(name)
+    reviewed, failed = reviewed_names(allow, arch)
     for path in sorted(set(by_file) | set(reviewed)):
-        names = by_file.get(path, [])
-        if len(names) != reviewed.get(path, 0):
-            print(f"ct-coverage: {path}: {len(names)} functions outside ct-audit on {arch}, "
-                  f"{reviewed.get(path, 0)} in {allow}", file=sys.stderr)
-            for name in names:
-                print(f"    {name}", file=sys.stderr)
-            failed = True
+        outside, listed = by_file.get(path, set()), reviewed.get(path)
+        if listed is None:
+            print(f"ct-coverage: {path}: no row in {allow}", file=sys.stderr)
+            listed = set()
+        for name in sorted(outside - listed):
+            print(f"ct-coverage: {path}: {name}: outside ct-audit on {arch}, not in {allow}",
+                  file=sys.stderr)
+        for name in sorted(listed - outside):
+            print(f"ct-coverage: {path}: {name}: in {allow}, but not outside ct-audit on {arch}",
+                  file=sys.stderr)
+        failed |= outside != listed
     if failed:
         return 1
     total = sum(map(len, by_file.values()))
     print(f"ct-coverage: ok ({total} functions outside ct-audit on {arch}, as reviewed)")
     return 0
+
+
+def reviewed_names(allow, arch):
+    """`<file>` -> the names ALLOW lists for `arch`, and whether a name is
+    out of place (before any row, or under the wrong file)."""
+    reviewed, path, failed = {}, None, False
+    with open(allow) as f:
+        for line in f:
+            if not line.strip() or line.startswith("#"):
+                continue
+            if not line[0].isspace():
+                path = line.split()[0]
+                reviewed.setdefault(path, set())
+                continue
+            name = line.strip()
+            if m := re.match(r"\[([\w-]+)\] (.+)", name):
+                if m[1] not in ARCHES.values():
+                    print(f"ct-coverage: {name}: unknown architecture", file=sys.stderr)
+                    failed = True
+                if m[1] != arch:
+                    continue
+                name = m[2]
+            if path is None or source_file(name) != path:
+                print(f"ct-coverage: {name}: listed under {path}, but its file is "
+                      f"{source_file(name)}", file=sys.stderr)
+                failed = True
+            else:
+                reviewed[path].add(name)
+    return reviewed, failed

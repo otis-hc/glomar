@@ -152,8 +152,7 @@ impl Key {
         key_value: &[u8],
         output_len: usize,
     ) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if key_value.is_empty() {
                 return Err(Unspecified);
             }
@@ -208,7 +207,6 @@ impl Context {
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             self.state.update(data);
         });
     }
@@ -216,10 +214,7 @@ impl Context {
     /// Finishes the computation.
     #[must_use]
     pub fn finish(self) -> Output {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            self.state.finish()
-        })
+        scrubbed::<{ stack::SMALL_OP }, _>(|| self.state.finish())
     }
 
     /// Checks `tag` in constant time against the output.

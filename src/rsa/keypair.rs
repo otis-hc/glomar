@@ -462,7 +462,6 @@ impl AsDer<Pkcs8V1Der<'static>> for KeyPair {
     /// [`Self::from_pkcs8`] reads.
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
         scrubbed::<{ stack::RSA_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let mut key = Zeroizing([0; crate::encoding::MAX_PKCS8_LEN]);
             let mut w = Writer::new(&mut key.0);
             w.bytes(&[der::INTEGER, 1, 0]);

@@ -249,7 +249,7 @@ impl PrivateKey {
     }
 
     fn generate_with(alg: &'static Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let mut key = Self::zero(alg);
             let scalar = &mut *key.scalar;
@@ -308,7 +308,7 @@ impl PrivateKey {
         alg: &'static Algorithm,
         key_bytes: &[u8],
     ) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if key_bytes.len() != alg.id.private_key_len() {
                 return Err(KeyRejected::wrong_algorithm());
             }
@@ -345,7 +345,7 @@ impl PrivateKey {
         alg: &'static Algorithm,
         key_bytes: &[u8],
     ) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if !alg.id.is_ecdh() {
                 return Err(KeyRejected::invalid_encoding());
             }
@@ -478,7 +478,7 @@ impl AsDer<EcPrivateKeyRfc5915Der<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] for X25519 and X448.
     fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let public_key = self.ec_public_key()?;
             EcPrivateKeyRfc5915Der::from_writer(|w| {
                 pkcs8::write_ec_private_key(
@@ -516,7 +516,7 @@ impl AsBigEndian<EcPrivateKeyBin<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] for X25519 and X448.
     fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if !self.algorithm.id.is_ecdh() {
                 return Err(Unspecified);
             }
@@ -532,7 +532,7 @@ impl AsBigEndian<Curve25519SeedBin<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] unless the key is for X25519.
     fn as_be_bytes(&self) -> Result<Curve25519SeedBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if self.algorithm.id != Id::X25519 {
                 return Err(Unspecified);
             }
@@ -549,7 +549,7 @@ impl AsBigEndian<Curve448SeedBin<'static>> for PrivateKey {
     ///
     /// [`Unspecified`] unless the key is for X448.
     fn as_be_bytes(&self) -> Result<Curve448SeedBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if self.algorithm.id != Id::X448 {
                 return Err(Unspecified);
             }
@@ -581,7 +581,7 @@ impl EphemeralPrivateKey {
     ///
     /// [`Unspecified`] if `rng` fails.
     pub fn generate(alg: &'static Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| PrivateKey::generate_with(alg, rng).map(Self))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| PrivateKey::generate_with(alg, rng).map(Self))
     }
 
     /// Computes the public key to send to the peer.

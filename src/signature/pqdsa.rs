@@ -455,7 +455,7 @@ impl PqdsaKeyPair {
     /// [`Unspecified`] for an ML-DSA key made from its expanded form, which
     /// has no seed, as in `aws-lc-rs`.
     pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let oid = self.algorithm.0.oid();
             match self.algorithm.0.id {
                 Id::MlDsa(_) => {
@@ -719,7 +719,7 @@ impl AsRawBytes<PqdsaSeedRaw<'static>> for PqdsaPrivateKey<'_> {
     ///
     /// [`Unspecified`] if the key pair was not built from its seed.
     fn as_raw_bytes(&self) -> Result<PqdsaSeedRaw<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let seed = self.0.seed.as_ref().ok_or(Unspecified)?;
             let seed = seed.get(..self.0.algorithm.seed_len()).unwrap_or_default();
             PqdsaSeedRaw::from_writer(|w| w.bytes(seed))

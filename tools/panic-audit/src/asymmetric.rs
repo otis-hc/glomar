@@ -58,7 +58,11 @@ pub(super) fn exercise_agreement() {
 }
 
 fn reusable_agreement(algorithm: &'static agreement::Algorithm, junk: &[u8; 140]) {
-    let opaque = |len| black_box(junk).get(..black_box(len)).unwrap_or_default();
+    let opaque = |len| {
+        black_box(&junk[..])
+            .get(..black_box(len))
+            .unwrap_or_default()
+    };
     let _ = black_box(PrivateKey::from_private_key(algorithm, opaque(32)).is_ok());
     let _ = black_box(PrivateKey::from_private_key_der(algorithm, opaque(121)).is_ok());
     let Ok(key) = PrivateKey::generate(black_box(algorithm)) else {
@@ -634,9 +638,7 @@ fn ed25519_expanded() {
     .flatten()
     {
         debug(&key_pair);
-        if let Ok(bytes) = key_pair.expanded_secret_bytes() {
-            let _ = black_box(bytes.as_ref().len());
-        }
+        encoded(key_pair.expanded_secret_bytes());
         let blinded = key_pair.blind(param);
         let _ = black_box(blinded.sign(opaque_slice(&junk)).as_ref().len());
         let public_key = key_pair.public_key().as_ref();
@@ -896,5 +898,24 @@ pub(super) fn exercise_pqdsa() {
             peer.verify(b"msg", sig.get(..len).unwrap_or_default())
                 .is_ok(),
         );
+        pqdsa_context(&key_pair, verification, black_box(&junk[..]), &mut sig);
     }
+}
+
+fn pqdsa_context(
+    key_pair: &signature::PqdsaKeyPair,
+    verification: &signature::PqdsaVerificationAlgorithm,
+    ctx: &[u8],
+    sig: &mut [u8],
+) {
+    let Ok(len) = key_pair.sign_with_context(b"msg", ctx, black_box(&mut *sig)) else {
+        return;
+    };
+    let public_key = key_pair.public_key().as_ref();
+    let sig = sig.get(..len).unwrap_or_default();
+    let _ = black_box(
+        verification
+            .verify_with_context(public_key, b"msg", ctx, sig)
+            .is_ok(),
+    );
 }

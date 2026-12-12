@@ -48,7 +48,7 @@ impl SealingKey {
     /// A key from its 64 bytes.
     #[must_use]
     pub fn new(key_material: &[u8; KEY_LEN]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self {
             key: Key::new(key_material),
         })
     }
@@ -66,7 +66,6 @@ impl SealingKey {
         tag_out: &mut [u8; TAG_LEN],
     ) {
         scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let nonce = nonce(sequence_number);
             let sealed = plaintext_in_ciphertext_out
                 .split_first_chunk_mut::<PACKET_LENGTH_LEN>()
@@ -94,7 +93,7 @@ impl OpeningKey {
     /// A key from its 64 bytes.
     #[must_use]
     pub fn new(key_material: &[u8; KEY_LEN]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self {
             key: Key::new(key_material),
         })
     }
@@ -108,7 +107,6 @@ impl OpeningKey {
         encrypted_packet_length: [u8; PACKET_LENGTH_LEN],
     ) -> [u8; PACKET_LENGTH_LEN] {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let mut length = encrypted_packet_length;
             xor_into(&mut length, &self.key.length_mask(&nonce(sequence_number)));
             length
@@ -130,7 +128,6 @@ impl OpeningKey {
         tag: &[u8; TAG_LEN],
     ) -> Result<&'a [u8], Unspecified> {
         scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let nonce = nonce(sequence_number);
             let mut expected = self.key.tag(&nonce, ciphertext_in_plaintext_out);
             let authentic = ct::bytes_equal(&expected, tag).declassify();

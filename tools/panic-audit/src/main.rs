@@ -76,6 +76,7 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_pqdsa();
     symmetric::exercise_kdf();
     aead_keys::exercise_tls_records();
+    exercise_zeroize();
     exercise_cpu();
     #[cfg(feature = "probe")]
     probe();
@@ -107,7 +108,9 @@ fn exercise_rand() {
 
 /// Opaque bytes of opaque length, so no length is known at compile time.
 fn opaque_slice(buf: &[u8; 300]) -> &[u8] {
-    black_box(buf).get(..black_box(137)).unwrap_or_default()
+    black_box(&buf[..])
+        .get(..black_box(137))
+        .unwrap_or_default()
 }
 
 /// A digest whose algorithm the optimiser cannot see.
@@ -116,9 +119,12 @@ fn junk_digest(junk: &[u8; 300]) -> digest::Digest {
     digest::digest(algorithm, opaque_slice(junk))
 }
 
-/// Opaque bytes of an opaque length up to 300.
+/// Opaque bytes of opaque length `len` at most: the optimiser sees neither
+/// bound, so a panic only longer inputs reach stays in the proof.
 fn opaque_len(buf: &[u8; 300], len: usize) -> &[u8] {
-    black_box(buf).get(..black_box(len)).unwrap_or_default()
+    black_box(&buf[..])
+        .get(..black_box(len))
+        .unwrap_or_default()
 }
 
 /// A fixed-capacity buffer for the `Extend`-based APIs.
@@ -198,6 +204,7 @@ fn exercise_accessors() {
         aead.nonce_len(),
         aead.tag_len(),
         aead.nonce_lens(),
+        aead.max_aad_len(),
     ));
     debug(aead);
     let _ = black_box(*aead == aead::AES_128_GCM);
@@ -281,5 +288,27 @@ fn exercise_cpu() {
         cpu::ntru_prime(),
         cpu::blake2(),
     ));
-    black_box((cpu::sm3(), cpu::sm4(), cpu::curves()));
+    black_box((cpu::sm3(), cpu::sm4(), cpu::curves(), cpu::twofish()));
+    black_box((cpu::threefish_1024(), cpu::hqc(), cpu::frodo()));
+}
+
+fn exercise_zeroize() {
+    use glomar::zeroize::{Zeroize, Zeroizing, scrub_stack};
+    let mut secret = Zeroizing::new(black_box([0x5au8; 32]));
+    let copy = secret.clone();
+    debug(&copy);
+    let _ = black_box((AsRef::<[u8]>::as_ref(&copy).len(), copy.len()));
+    if let Some(byte) = AsMut::<[u8]>::as_mut(&mut secret).first_mut() {
+        *byte = black_box(1);
+    }
+    if let Some(byte) = secret.get_mut(black_box(31)) {
+        *byte = black_box(2);
+    }
+    secret.zeroize();
+    drop(black_box(Zeroizing::<[u8; 32]>::zeroed()));
+    drop(black_box(Zeroizing::<[u8; 32]>::default()));
+    drop(black_box(Zeroizing::from(black_box([7u64; 4]))));
+    let mut digest = scrub_stack::<{ 8 << 10 }, _>(|| digest::digest(&digest::SHA256, b"msg"));
+    digest.zeroize();
+    let _ = black_box(digest.as_ref().len());
 }

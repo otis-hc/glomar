@@ -43,7 +43,7 @@ impl RandomizedNonceKey {
         if algorithm.nonce_len < super::NONCE_LEN {
             return Err(Unspecified);
         }
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             Ok(Self {
                 key: UnboundKey::new(algorithm, key_bytes)?,
                 nonces: RandomNonces::new(),

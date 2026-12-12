@@ -185,7 +185,7 @@ pub fn sskdf_digest(
     info: &[u8],
     output: &mut [u8],
 ) -> Result<(), Unspecified> {
-    scrubbed::<{ stack::KEY }, _>(|| {
+    scrubbed::<{ stack::SMALL_KEY }, _>(|| {
         check_sskdf(secret, info, output)?;
         let hash = algorithm.id.digest();
         counter_mode(output, hash.output_len(), |counter, out| {

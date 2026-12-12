@@ -1,7 +1,7 @@
 //! Constant-time audit binary, built with `--cfg glomar_audit`.
 //!
-//! Under Valgrind, it runs every kernel and operation of
-//! `glomar::audit` with tainted secrets: memcheck then reports any
+//! Under Valgrind, it runs every kernel and operation of `glomar::audit`
+//! with tainted secrets, once per tier level: memcheck then reports any
 //! branch, memory address or syscall argument computed from them.
 //! `tools/gate asm-audit` inspects the same binary's machine code.
 //!
@@ -28,9 +28,19 @@ fn main() -> ExitCode {
     }
     glomar::audit::poison(&mut secret);
     let mut scratch = vec![0; glomar::audit::SCRATCH_LEN];
-    let mut outputs = glomar::audit::run(&secret, &public, &mut scratch, shard);
-    glomar::audit::unpoison(&mut outputs);
-    black_box(outputs);
+    // The debug build, the longest under Valgrind by far, runs the best
+    // tiers only; the optimised builds run every tier.
+    let levels = if cfg!(debug_assertions) {
+        1
+    } else {
+        glomar::audit::tier_levels()
+    };
+    for level in 0..levels {
+        glomar::audit::use_tier(level);
+        let mut outputs = glomar::audit::run(&secret, &public, &mut scratch, shard);
+        glomar::audit::unpoison(&mut outputs);
+        black_box(outputs);
+    }
 
     #[cfg(feature = "probe")]
     black_box(probe::run(&secret));

@@ -151,6 +151,8 @@ pub(super) fn exercise_cbc_hmac_secretstream_crypto_box() {
             continue;
         };
         debug(&key);
+        debug(key.algorithm());
+        let _ = black_box(*key.algorithm() == cbc_hmac::AES_256_CBC_HMAC_SHA_512);
         let _ = black_box(key.algorithm().tag_len());
         let mut buffer = Buffer {
             bytes: [0x5a; 400],
@@ -219,6 +221,12 @@ pub(super) fn exercise_chacha_poly1305() {
         key,
         black_box(&[0; 24]),
         black_box(u32::MAX),
+        in_out,
+    ));
+    let _ = black_box(salsa::salsa20(
+        key,
+        black_box(&[0; 8]),
+        black_box(u64::MAX),
         in_out,
     ));
     let _ = black_box(salsa::xsalsa20(

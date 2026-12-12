@@ -101,7 +101,6 @@ impl Key {
     /// [`Unspecified`] if `key_value` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             if key_value.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
@@ -162,7 +161,6 @@ impl fmt::Debug for Tag {
 /// key's usage limit is spent.
 pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let tag = key.tag(nonce.into_inner().as_ref(), data)?;
         if key.usage.seal(&LIMITS, data.len(), 0) {
             Ok(Tag(tag))
@@ -179,7 +177,6 @@ pub fn sign(key: &Key, nonce: Nonce, data: &[u8]) -> Result<Tag, Unspecified> {
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, nonce: Nonce, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut expected = key.tag(nonce.into_inner().as_ref(), data)?;
         let ok = ct::bytes_equal(&expected, tag);
         overwrite(&mut expected, [0; TAG_LEN]);

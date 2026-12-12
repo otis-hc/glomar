@@ -57,8 +57,8 @@ impl Choice {
 }
 
 /// Marks a secret-derived value that the algorithm reveals (a signature
-/// byte, a rejection verdict) as public for `tools/ct-audit`'s Valgrind run.
-/// `&mut`, so LLVM reloads `value` afterwards.
+/// byte, a rejection verdict) as public for `tools/ct-audit`'s Valgrind run,
+/// behind [`asm::clobber`]: `&mut`, so LLVM reloads `value` afterwards.
 #[cfg(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[cfg_attr(debug_assertions, track_caller)]
 #[inline]
@@ -66,12 +66,17 @@ pub(crate) fn declassify<T: ?Sized>(value: &mut T) {
     #[cfg(all(debug_assertions, feature = "std"))]
     crate::audit::record_declassify(core::panic::Location::caller());
     super::valgrind::unpoison(value);
+    asm::clobber(value);
 }
 
-/// A no-op outside `tools/ct-audit`'s builds.
+/// Outside `tools/ct-audit`'s builds, the barrier alone: what ships is what
+/// the audit saw, and LLVM cannot carry the masks behind `value` past it
+/// into a branch.
 #[cfg(not(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[inline]
-pub(crate) const fn declassify<T: ?Sized>(_: &mut T) {}
+pub(crate) fn declassify<T: ?Sized>(value: &mut T) {
+    asm::clobber(value);
+}
 
 /// 1 if `a == b`. The lengths are public; unequal lengths give 0.
 pub(crate) fn bytes_equal(a: &[u8], b: &[u8]) -> Choice {

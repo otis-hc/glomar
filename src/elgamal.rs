@@ -136,7 +136,6 @@ impl PublicKey {
         c2: &mut [u8],
     ) -> Result<(), Unspecified> {
         scrubbed::<{ stack::RSA_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let len = self.key_size_bytes();
             if self.key_size_bits() < MIN_ENCRYPT_BITS || c1.len() != len || c2.len() != len {
                 return Err(Unspecified);
@@ -263,7 +262,6 @@ impl PrivateKey {
         plaintext: &'p mut [u8],
     ) -> Result<&'p mut [u8], Unspecified> {
         scrubbed::<{ stack::RSA_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let group = &self.public.group;
             let len = group.len();
             if plaintext.len() < len {

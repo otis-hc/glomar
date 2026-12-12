@@ -14,6 +14,8 @@
 //!   features count.
 //! - `--cfg glomar_static_dispatch` turns runtime detection off: only what
 //!   the target enables is used.
+//! - `--cfg glomar_audit` builds (`tools/ct-audit`) take the tier at the
+//!   audit level instead, 0 for the best, so each tier runs under Valgrind.
 //!
 //! [`kernel!`] enters a tier's target features through cpu-dispatch, whose
 //! Kani proofs cover detection, so this module has no `unsafe`.
@@ -107,7 +109,7 @@ macro_rules! families {
                 }
 
                 /// The best tier the target enables.
-                #[cfg(glomar_static_dispatch)]
+                #[cfg(all(glomar_static_dispatch, not(glomar_audit)))]
                 pub(crate) const fn get() -> Self {
                     $(
                         if let Some(token) = $tier::target() {
@@ -124,6 +126,26 @@ macro_rules! families {
                     }
                 }
 
+                /// The tier at [`audit_level`] among [`Self::tiers`], or
+                /// software past them: so `tools/ct-audit` runs each one.
+                #[cfg(glomar_audit)]
+                pub(crate) fn get() -> Self {
+                    Self::tiers().nth(audit_level()).unwrap_or(Self::$soft($soft))
+                }
+
+                /// Every tier this build and CPU can run, best first, then
+                /// software.
+                #[cfg(glomar_audit)]
+                fn tiers() -> impl Iterator<Item = Self> {
+                    // `match`, not `map(Self::$tier)`: no constructor
+                    // function for each tier that has no token here.
+                    #[cfg(not(glomar_static_dispatch))]
+                    let tiers = [$(match $tier::get() { Some(t) => Some(Self::$tier(t)), None => None }),+];
+                    #[cfg(glomar_static_dispatch)]
+                    let tiers = [$(match $tier::target() { Some(t) => Some(Self::$tier(t)), None => None }),+];
+                    tiers.into_iter().flatten().chain([Self::$soft($soft)])
+                }
+
                 /// Every tier this build and CPU can run, for tests.
                 #[cfg(test)]
                 #[allow(dead_code, reason = "ML-KEM and ML-DSA test their one tier directly")]
@@ -135,6 +157,13 @@ macro_rules! families {
                 }
             }
         )+
+
+        /// The most tiers any family runs on this build and CPU: audit
+        /// levels 0 up to it run them all.
+        #[cfg(glomar_audit)]
+        pub(crate) fn audit_levels() -> usize {
+            [$($family::tiers().count()),+].into_iter().max().unwrap_or(1)
+        }
 
         /// The public report, re-exported by `crate::cpu`.
         #[allow(
@@ -277,9 +306,9 @@ macro_rules! detected {
         detected! { @ [$($cfg)* $($new)*,] [$($archs)*] $($rest)* }
     };
     (@ [$($cfg:tt)*] [] { $($runtime:tt)* } { $($const:tt)* }) => {
-        #[cfg(all(any($($cfg)*), not(glomar_static_dispatch)))]
+        #[cfg(all(any($($cfg)*), not(glomar_static_dispatch), not(glomar_audit)))]
         $($runtime)*
-        #[cfg(all(not(any($($cfg)*)), not(glomar_static_dispatch)))]
+        #[cfg(all(not(any($($cfg)*)), not(glomar_static_dispatch), not(glomar_audit)))]
         $($const)*
     };
     ([$($arch:ident)+] $($rest:tt)*) => {
@@ -538,6 +567,23 @@ families!($
         _ => FiatCurve "fiat-crypto";
     }
 );
+
+/// Which of each family's [tiers](AesTier::tiers) `get` picks in audit
+/// builds: 0 for the best, as elsewhere.
+#[cfg(glomar_audit)]
+static AUDIT_LEVEL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(glomar_audit)]
+fn audit_level() -> usize {
+    AUDIT_LEVEL.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Makes every family's `get` pick its tier at `level`, or software past
+/// its last.
+#[cfg(glomar_audit)]
+pub(crate) fn set_audit_level(level: usize) {
+    AUDIT_LEVEL.store(level, core::sync::atomic::Ordering::Relaxed);
+}
 
 /// The widest x86 vector registers any tier may have written, for
 /// [`crate::platform::asm::clear_vector_registers`] to clear.

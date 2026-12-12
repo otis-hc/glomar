@@ -225,7 +225,6 @@ impl<'a> Argon2<'a> {
         memory: &mut [Block],
     ) -> Result<(), Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             out.fill(0);
             let mut at = 0usize;
             self.hash(salt, password, out.len(), memory, |piece| {
@@ -249,7 +248,6 @@ impl<'a> Argon2<'a> {
         memory: &mut [Block],
     ) -> Result<(), Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let (mut at, mut differs) = (0usize, 0u8);
             let expected = previously_derived;
             self.hash(salt, password, expected.len(), memory, |piece| {

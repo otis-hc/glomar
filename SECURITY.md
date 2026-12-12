@@ -46,8 +46,9 @@ For any public input the library has no undefined behaviour, never panics and
 never reads out of bounds.
 
 `unsafe` is denied crate-wide. It's allowed per item, with a reason, only in
-`src/platform`, and `scripts/check.sh` fails unless each site is listed in
-`tools/allow/unsafe.allow`:
+`src/platform`, and `scripts/check.sh` fails unless each site is listed, by
+the function or macro it's in, in `tools/allow/unsafe.allow` (`tools/gate
+unsafe`; `global_asm!`, which needs no `unsafe`, counts as a site too):
 
 | Use | Location | Checked by |
 |---|---|---|
@@ -66,7 +67,7 @@ features are listed once (`src/platform/cpu.rs`) and `kernel!` enables
 exactly those; a wider tier's token enters a narrower tier's kernel only if
 its features cover it, checked at compile time. cpu-dispatch's own Kani
 proofs cover its detection, for any CPUID, XCR0 or `AT_HWCAP` values, and its
-moves.
+moves. glomar pins it to the exact version its gates ran on (`=0.1.5`).
 
 Not proven: the inline asm, the static path (a feature
 the target enables is trusted, as rustc trusts it), and CPUs whose cores
@@ -193,7 +194,9 @@ variable-latency instructions.
 
 The choice of implementation depends only on CPUID, never on data.
 
-Every public operation on secrets sets `PSTATE.DIT` on AArch64. Asymmetric
+Every public operation on secrets sets `PSTATE.DIT` on AArch64: the stack
+scrub every one runs in sets it too, so an operation can't miss it without
+also missing the scrub, which the residue test would catch. Asymmetric
 primitives (scalar multiplication, signing, key generation, decapsulation, the
 RSA private operation) take the DIT guard as a parameter, so a path that skips
 it doesn't compile.
@@ -338,8 +341,9 @@ implicit-rejection secret on a mask from it, and rounds with shifts. `A` is
 public; its rows come from AES (AES-NI or the bitsliced fallback) or SHAKE128.
 
 Values the algorithm makes public mid-operation are declassified inside the
-library with `platform::ct::declassify`, a Valgrind request in audit builds and
-a no-op otherwise:
+library with `platform::ct::declassify`: a compiler barrier in every build, so
+LLVM can't turn the masks behind the value into a branch, and also a Valgrind
+request in audit builds, so what ships is what the audit saw:
 
 | Value | Why it's safe |
 |---|---|
@@ -352,8 +356,8 @@ a no-op otherwise:
 | Streaming CBC and ECB decryption's unpadded length, once the padding is valid | The caller gets it as the plaintext's length |
 | Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g`, a batch of HQC key generation's fixed-weight candidates that fell short | Independent of the draw that's kept |
 
-Every call site is listed, per function, in `tools/allow/declassify.allow`, and
-`scripts/ct.sh` fails if they change. Those `tools/ct-audit` runs are marked:
+Every call site is listed, per function and by the expression it declassifies,
+in `tools/allow/declassify.allow`, and `scripts/ct.sh` fails if they change. Those `tools/ct-audit` runs are marked:
 its debug build records the sites it reaches, and that set must match.
 
 #### Machine-code verification
@@ -385,8 +389,8 @@ on an ADX target) does run s2n-bignum's code under Valgrind, but
 address trace the same for every input, so a clean run would cover them all.
 
 Functions `tools/ct-audit` never links are checked by neither tool. `tools/gate
-ct-coverage` counts them per file, in the debug build of each architecture,
-against `tools/allow/ct-coverage.allow`, where each file is tagged: public
+ct-coverage` lists them by name, in the debug build of each architecture,
+against `tools/allow/ct-coverage.allow`, under each file's tag: public
 (public values only), glue (moves secrets in and out of audited kernels) or GAP
 (computes on secrets outside the audit: key import and generation glue, some
 KDFs, HPKE, and others listed there). A new function outside the audit fails
@@ -397,7 +401,8 @@ entry point to use only data-independent-timing instructions: Intel's DOIT
 table on x86-64, Arm's `PSTATE.DIT` list (2026-09, SVE included) on AArch64.
 Anything else must be a reviewed exception, which every run prints:
 
-- x86-64: VEX forms of listed moves, `movbe`, `bzhi` for constant masks on
+- x86-64: VEX forms of listed moves, SSE2's scalar `movsd` (Table 1's MOVSD
+  is the string move; VMOVSD is listed), `movbe`, `bzhi` for constant masks on
   BMI2; on AVX-512 targets, the byte permutes, dword compares, 16-bit moves
   and field extracts whose listed counterparts it names.
 - AArch64: `MOVI`, `ADR` and other instructions with no data operand; `FMOV`
@@ -409,7 +414,10 @@ Anything else must be a reviewed exception, which every run prints:
   `getauxval` is the one call out of the binary besides `memcpy`, `memmove`
   and `memset`; outlined atomics are callable only from the AEAD counters.
 
-No x86 gathers, which aren't listed and leak through Gather Data Sampling.
+String instructions pass only at the widths Table 1 lists: `rep movs` and
+`rep stos` of bytes, words and dwords, and `movs` alone, but not `rep movsq`,
+`rep stosq` or `stos` alone. No x86 gathers, which aren't listed and leak
+through Gather Data Sampling.
 Field, scalar, point and ladder kernels must be straight-line.
 
 It follows every call and jump, conditional ones included. An indirect one must
@@ -418,8 +426,10 @@ own jump tables (read from the binary), or the check fails. The audit build
 aborts on panic, so it has no landing pads, and panic-audit rules out panic
 paths.
 
-Valgrind memcheck then runs every operation with tainted secrets. No branch or
-address may depend on them. Each operation runs on several public lengths
+Valgrind memcheck then runs every operation with tainted secrets, once per
+tier level: at level `n`, each family runs its `n`-th tier the CPU has, or the
+portable code past its last, so every tier runs (the debug build runs the best
+tiers only). No branch or address may depend on them. Each operation runs on several public lengths
 around block boundaries (0, 1, 15, 16, 17 bytes and a long one), and every
 AEAD also opens a forged tag.
 
@@ -439,10 +449,10 @@ These checks have limits:
 
 - They cover x86-64 and AArch64 Linux, with the toolchain they ran on, so
   rerun them after every toolchain upgrade.
-- Valgrind runs only the implementations the host CPU has (and Valgrind
-  supports). The others (VAES, VPCLMULQDQ, AVX-512 and SHA-NI on the current
-  machine) are linked into the runtime-dispatch builds, so asm-audit checks
-  their instructions; their results are tested on EC2 hardware that has them.
+- Valgrind runs every tier the host CPU has and Valgrind supports. The
+  others (VAES, VPCLMULQDQ, GFNI, AVX-512 and SHA-NI on the current machine)
+  are linked into the runtime-dispatch builds, so asm-audit checks their
+  instructions; their results are tested on EC2 hardware that has them.
   Valgrind never runs AVX-512 or SVE code.
 - Intel's DOIT guarantees hold, on CPUs that enumerate DOITM
   (`IA32_ARCH_CAPABILITIES[12]`, Ice Lake and later), only while the OS sets
@@ -758,24 +768,28 @@ Oracle crates are dev- and fuzz-only and never ship.
 
 **Give the post-quantum algorithms enough stack.** Keys, matrices and signatures
 live on the stack, with no allocator, and each call wipes a fixed depth below
-itself (see [Zeroization](#zeroization)). The stack a call needs, which covers
-its peak on x86-64 and AArch64:
+itself, and a signal frame below that (see [Zeroization](#zeroization)). The
+stack a call needs below its caller is that depth plus the signal frame, 4 KiB
+where the OS doesn't say (UEFI, bare metal); the depths:
 
 | Operation | Stack |
 |---|---|
 | `with_scrubbed_stack` | 384 KiB |
 | ML-DSA signing | 320 KiB |
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
-| RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 140 KiB |
+| RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 162 KiB |
 | FrodoKEM key generation, loading, encapsulation and decapsulation | 152 KiB |
 | HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
 | Other KEMs' key generation and loading | 96 KiB |
-| NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 64 KiB |
+| NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 70 KiB |
 | RSA private-key operations, DSA parameters, signing and verification | 52 KiB |
 | ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation | 48 KiB |
 
 Rust's spawned threads get 2 MiB by default. Size embedded and green-thread
-stacks accordingly.
+stacks accordingly. Below a guard page, too small a stack faults; without
+one (UEFI, which guarantees 128 KiB in boot services, `x86_64-unknown-none`,
+embedded targets), the wipe overwrites whatever lies below the stack, even
+where the operation itself would fit.
 
 ## Best effort
 
@@ -810,7 +824,9 @@ stack probe does. Each depth covers its calls' peak with a quarter and 1 KiB to
 spare, the peak being the highest of four builds: fat LTO, no LTO with 16
 codegen units (Cargo's default release profile, so most dependents' build),
 opt-level `s`, and the portable tier, on x86-64 with every hardware tier,
-AVX-512 included. The test in `src/platform/stack/tests.rs`
+AVX-512 included. Opt-levels 1, 2 and `z`, and 32-bit x86, keep that
+margin too. The
+test in `src/platform/stack/tests.rs`
 fails if any call site goes without a case, if a call reaches deeper than its
 wipe allows with that margin, whatever its bytes hold, or if a known secret
 (key, round keys, GCM's `H` and `E(J0)`, HMAC's padded-key states, plaintext)
@@ -818,16 +834,17 @@ is left anywhere in the stack under the caller or in the vector registers.
 
 | Operations | Wipe |
 |---|---|
-| A context's key setup and update, Poly1305 key setup, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128, AEGIS-128L and AEGIS-256 on hardware AES | 4 KiB |
+| A context's key setup and update, Poly1305 key setup, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128 | 4 KiB |
 | Random bytes from a DRBG already instantiated | 6 KiB |
-| AES-GCM, CCM, OCB, SIV and EAX on AES-NI with PCLMULQDQ (x86 without VAES), whose 128-bit kernels keep smaller frames; AEGIS-128X2 and AEGIS-256X2 on hardware AES, AEGIS-128L and AEGIS-256 on the bitsliced tier | 5 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX on AES-NI with PCLMULQDQ (x86 without VAES), whose 128-bit kernels keep smaller frames; AEGIS-128X2 and AEGIS-256X2 on hardware AES; AEGIS-128L and AEGIS-256 | 6 KiB |
 | AES-GCM, CCM, OCB, SIV and EAX on other tiers, Camellia-GCM, AEGIS-128X4 and AEGIS-256X4, AEGIS-128X2 and AEGIS-256X2 on the bitsliced tier, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
-| Poly1305, HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, secretstream, Elligator 2 | 8 KiB |
+| HMAC, KMAC, BLAKE2, SipHash, CMAC, AES key-wrap and QUIC header-protection keys; HKDF extract and the TLS PRF; Ed25519 expanded and Red25519 keys; key export; calls that only move a key built by a deeper wiped call (TLS record, randomized-nonce and OpenSSH keys, `BoundKey`, key generation wrappers) | 8 KiB |
+| Poly1305, HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, secretstream, Elligator 2 | 9 KiB |
 | ChaCha20-Poly1305, (X)Salsa20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
-| AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key per message, and AES-CBC-HMAC-SHA2 | 12 KiB |
-| Key setup, loading, export and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AES `cipher` keys, every `crypto_box` call (each agrees a key) | 26 KiB |
+| AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key per message, and AES-CBC-HMAC-SHA2 | 14 KiB |
 | Classical private-key operations | 32 KiB |
-| Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 36 KiB |
+| Other key setup, loading and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AEAD and AES `cipher` keys, every `crypto_box` call (each agrees a key) | 33 KiB |
+| Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 43 KiB |
 
 A short message pays most for this, as a wipe costs the same whatever the
 length.

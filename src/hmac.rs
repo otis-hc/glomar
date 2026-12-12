@@ -151,7 +151,7 @@ impl Key {
     /// than its output weaken the MAC (§3).
     #[must_use]
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self::unscrubbed(algorithm, key_value))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self::unscrubbed(algorithm, key_value))
     }
 
     /// [`Self::new`], for callers already in [`scrubbed`].
@@ -189,7 +189,7 @@ impl Key {
     ///
     /// [`Unspecified`] if `rng` fails.
     pub fn generate(algorithm: Algorithm, rng: &dyn SecureRandom) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut bytes = [0; digest::MAX_OUTPUT_LEN];
             let bytes = bytes
                 .get_mut(..algorithm.0.output_len())
@@ -337,7 +337,6 @@ pub fn sign_to_buffer<'out>(
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut expected = self::tag(key, data);
         let ok = ct::bytes_equal(expected.as_ref(), tag);
         expected.zeroize();

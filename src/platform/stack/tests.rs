@@ -84,6 +84,8 @@ pub(super) mod probe {
         pub(super) sp: usize,
         pub(super) depth: usize,
         pub(super) peak: usize,
+        /// The [`scrubbed`](super::super::scrubbed) this one ran under.
+        pub(super) outer: Option<&'static Location<'static>>,
     }
 
     struct Active {
@@ -169,11 +171,13 @@ pub(super) mod probe {
                 .deepest
                 .min(deepest(active.low, level.top, &level.wiped));
             let (site, peak) = (level.site, sp - deepest);
+            let outer = active.levels.last().map(|outer| outer.site);
             active.wipes.push(Wipe {
                 site,
                 sp,
                 depth,
                 peak,
+                outer,
             });
             if let Some(outer) = active.levels.last_mut() {
                 outer.wiped.push((sp - extent, sp));
@@ -223,7 +227,8 @@ fn vector_registers() -> Vec<u8> {
     unsafe { out.assume_init() }.to_vec()
 }
 
-#[cfg(target_arch = "x86_64")]
+/// On 32-bit x86, ZMM0-7 or YMM0-7.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(never)]
 fn vector_registers() -> Vec<u8> {
     macro_rules! store {
@@ -241,6 +246,7 @@ fn vector_registers() -> Vec<u8> {
     }
     let mut out = core::mem::MaybeUninit::<[u8; 64 * 32]>::uninit();
     let p = out.as_mut_ptr().cast::<u8>();
+    #[cfg(target_arch = "x86_64")]
     let len = if std::arch::is_x86_feature_detected!("avx512f") {
         store!(p, "vmovdqu64", "zmm", 64; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
             16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31);
@@ -248,6 +254,14 @@ fn vector_registers() -> Vec<u8> {
     } else {
         store!(p, "vmovdqu", "ymm", 32; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
         32 * 16
+    };
+    #[cfg(target_arch = "x86")]
+    let len = if std::arch::is_x86_feature_detected!("avx512f") {
+        store!(p, "vmovdqu64", "zmm", 64; 0 1 2 3 4 5 6 7);
+        64 * 8
+    } else {
+        store!(p, "vmovdqu", "ymm", 32; 0 1 2 3 4 5 6 7);
+        32 * 8
     };
     #[allow(unsafe_code, reason = "reads what the stores wrote")]
     // SAFETY: the first `len` bytes were written.
@@ -260,8 +274,8 @@ pub(super) struct Scan {
     /// The wipes of the last [`Self::left_behind`], and the top of its dump.
     wipes: Vec<probe::Wipe>,
     top: usize,
-    /// Each call site's depth and peak, by case.
-    sites: BTreeMap<String, Vec<(usize, usize, String)>>,
+    /// Each call site's depth, peak and enclosing site, by case.
+    sites: BTreeMap<String, Vec<(usize, usize, String, String)>>,
 }
 
 impl Scan {
@@ -304,8 +318,11 @@ impl Scan {
                     "{case}: {site} peaks at {peak} B, under a {depth} B wipe"
                 ));
             }
+            let outer = wipe
+                .outer
+                .map_or_else(String::new, |o| format!(" in {}:{}", o.file(), o.line()));
             let entry = self.sites.entry(site).or_default();
-            entry.push((wipe.depth, wipe.peak, case.to_string()));
+            entry.push((wipe.depth, wipe.peak, outer, case.to_string()));
         }
 
         let mut needles = HashMap::new();
@@ -382,8 +399,8 @@ impl Scan {
                 .sites
                 .iter()
                 .flat_map(|(site, wipes)| {
-                    wipes.iter().map(move |(depth, peak, case)| {
-                        format!("{site} depth {depth} peak {peak} {case}")
+                    wipes.iter().map(move |(depth, peak, outer, case)| {
+                        format!("{site} depth {depth} peak {peak}{outer} {case}")
                     })
                 })
                 .collect();

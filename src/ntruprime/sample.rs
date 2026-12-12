@@ -8,6 +8,7 @@ use super::{P_MAX, Params, Poly, SEEDS_LEN, hash};
 use crate::aes::EncryptOnly;
 use crate::block::Counter;
 use crate::platform::cpu::NtruPrimeTier;
+use crate::platform::ct;
 
 /// The source of `randombytes`: SHAKE256 of a seed, or the NIST DRBG of
 /// the known-answer tests. Called with the reference's lengths, which
@@ -74,7 +75,11 @@ fn minmax(list: &mut [u32], i: usize, j: usize) {
     let both = low ^ high;
     let mut flip = high.wrapping_sub(low);
     flip ^= both & (flip ^ high ^ 0x8000_0000);
-    let flip = 0u32.wrapping_sub(flip >> 31) & both;
+    // Through a barrier, which keeps the `i & p` loops scalar: on AVX
+    // targets LLVM vectorises them with masked loads and stores
+    // (VPMASKMOVD), which are not in Intel's DOIT list.
+    let [f0, f1, f2, f3, ..] = ct::opaque(u64::from(flip >> 31)).to_le_bytes();
+    let flip = 0u32.wrapping_sub(u32::from_le_bytes([f0, f1, f2, f3])) & both;
     if let Some(slot) = list.get_mut(i) {
         *slot = low ^ flip;
     }

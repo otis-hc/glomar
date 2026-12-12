@@ -13,12 +13,13 @@
 //! codegen units (Cargo's default, so most dependents' build), opt-level
 //! `s`, and the portable tier, on x86-64 with every hardware tier, AVX-512
 //! included (the residue test in `tests.rs` fails without that margin).
+//! Opt-levels 1, 2 and `z` and 32-bit x86 keep the margin too.
 //! SECURITY.md lists the depths. On x86 and `AArch64` the wipe also covers a
 //! signal frame below that ([`signal_frame`]).
 
 /// One step of a context (key setup, update), Poly1305 key setup,
 /// `SipHash`, a Threefish block, key wrapping, QUIC header protection,
-/// Ascon-AEAD128; AEGIS-128L and AEGIS-256 on hardware AES.
+/// Ascon-AEAD128.
 pub(crate) const SMALL_OP: usize = 4 << 10;
 /// Random bytes from a [`Drbg`](crate::rand::Drbg) already instantiated.
 pub(crate) const RANDOM: usize = 6 << 10;
@@ -27,33 +28,40 @@ pub(crate) const RANDOM: usize = 6 << 10;
 pub(crate) const AES_OP: usize = 7 << 10;
 /// AES-GCM, CCM, OCB, SIV and EAX on AES-NI and PCLMULQDQ, whose 128-bit
 /// kernels keep smaller frames than VAES's; AEGIS-128X2 and AEGIS-256X2 on
-/// hardware AES, AEGIS-128L and AEGIS-256 on the bitsliced tier.
-pub(crate) const AES_NI_OP: usize = 5 << 10;
+/// hardware AES; AEGIS-128L and AEGIS-256.
+pub(crate) const AES_NI_OP: usize = 6 << 10;
 /// Other symmetric operations: Poly1305, HMAC, KMAC, BLAKE2, `ChaCha20`,
 /// `XSalsa20`, XTS, the other `cipher` ciphers; and Elligator 2.
-pub(crate) const OP: usize = 8 << 10;
+pub(crate) const OP: usize = 9 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
 /// AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key
 /// per message, and AES-CBC-HMAC-SHA2.
-pub(crate) const COMPOSED_OP: usize = 12 << 10;
-/// Key loading, generation, export and derivation (PBKDF2, Argon2, KBKDF,
-/// SSKDF), symmetric and classical; DRBG instantiation; AES `cipher` keys.
-pub(crate) const KEY: usize = 26 << 10;
+pub(crate) const COMPOSED_OP: usize = 14 << 10;
+/// Keys that take a hash or a block or two: HMAC, KMAC, BLAKE2, `SipHash`,
+/// CMAC, key-wrap and QUIC header-protection keys, HKDF extract, the TLS
+/// PRF; Ed25519 expanded and Red25519 keys; key export; and calls that only
+/// move a key a deeper scrubbed call built (TLS record, randomized-nonce
+/// and OpenSSH keys, `BoundKey`, key generation wrappers).
+pub(crate) const SMALL_KEY: usize = 8 << 10;
+/// Other key loading, generation and derivation (PBKDF2, Argon2, KBKDF,
+/// SSKDF), symmetric and classical; DRBG instantiation; AEAD and AES
+/// `cipher` keys.
+pub(crate) const KEY: usize = 33 << 10;
 /// Classical private-key operations.
 pub(crate) const PRIVATE_OP: usize = 32 << 10;
 /// Other `cipher` keys: Blowfish's 4 KiB of S-boxes make every key that
 /// large, and its schedule moves one a few times.
-pub(crate) const CIPHER_KEY: usize = 36 << 10;
+pub(crate) const CIPHER_KEY: usize = 43 << 10;
 /// RSA key loading and generation.
-pub(crate) const RSA_KEY: usize = 140 << 10;
+pub(crate) const RSA_KEY: usize = 162 << 10;
 /// RSA private-key operations.
 pub(crate) const RSA_OP: usize = 52 << 10;
 /// ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation.
 pub(crate) const ML_KEM_OP: usize = 48 << 10;
 /// NTRU Prime encapsulation and decapsulation, HPKE setup, and SLH-DSA
 /// signing.
-pub(crate) const PQ_OP: usize = 64 << 10;
+pub(crate) const PQ_OP: usize = 70 << 10;
 /// HQC key generation, loading, encapsulation and decapsulation.
 pub(crate) const HQC: usize = 128 << 10;
 /// `FrodoKEM` key generation, loading, encapsulation and decapsulation.
@@ -72,7 +80,7 @@ pub(crate) const ALL: usize = 384 << 10;
     test,
     not(debug_assertions),
     target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 )))]
 mod probe {
     pub(super) const fn enter(_top: usize) {}
@@ -94,7 +102,7 @@ macro_rules! stack_pointer {
     test,
     not(debug_assertions),
     target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod tests;
 
@@ -102,7 +110,7 @@ mod tests;
     test,
     not(debug_assertions),
     target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
 ))]
 use tests::probe;
 
@@ -125,7 +133,8 @@ fn run<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// `f()`, then the `DEPTH` bytes of stack below this call wiped. `f`'s result
+/// `f()` under [`dit::enable`](super::dit::enable), then the `DEPTH` bytes
+/// of stack below this call wiped. `f`'s result
 /// goes straight to the caller's slot: returned from here, not held in a
 /// local, as a local would be one more copy above the wipe.
 #[cfg_attr(test, track_caller)]
@@ -139,6 +148,7 @@ pub(crate) fn scrubbed<const DEPTH: usize, R>(f: impl FnOnce() -> R) -> R {
     let top = stack_pointer!();
     probe::enter(top);
     let _scrub = Scrub::<DEPTH> { top };
+    let _dit = super::dit::enable();
     run(f)
 }
 

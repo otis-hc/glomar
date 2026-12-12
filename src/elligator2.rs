@@ -103,7 +103,7 @@ impl KeyPair {
     /// [`Unspecified`] if the random number generator fails, or 128 tries in
     /// a row have none (probability 2^-128).
     pub fn generate() -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let mut raw = [0; 34];
             let mut found = Err(Unspecified);

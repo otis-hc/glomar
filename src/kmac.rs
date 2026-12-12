@@ -133,8 +133,7 @@ impl Key {
     /// weaken the MAC (§8.4.1).
     #[must_use]
     pub fn new(algorithm: &'static Algorithm, key_value: &[u8], customization: &[u8]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let state = if algorithm.wide {
                 State::Kmac256 {
                     sponge: keyed(key_value, customization),
@@ -157,7 +156,7 @@ impl Key {
         customization: &[u8],
         rng: &dyn SecureRandom,
     ) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut bytes = [0; 64];
             let bytes = bytes.get_mut(..algorithm.key_len).ok_or(Unspecified)?;
             let key = rng
@@ -203,7 +202,6 @@ impl Context {
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
         scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             self.state.update(data);
         });
     }
@@ -257,10 +255,7 @@ impl Context {
     /// reader reports SHAKE128 or SHAKE256, the strength, as its algorithm.
     #[must_use]
     pub fn finish_xof(self) -> XofReader {
-        scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            self.state.finish(0)
-        })
+        scrubbed::<{ stack::OP }, _>(|| self.state.finish(0))
     }
 
     /// A context that has absorbed `data`, for callers already scrubbed.

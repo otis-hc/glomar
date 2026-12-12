@@ -5,8 +5,10 @@
 //!
 //! The optimiser barriers are empty `asm!` blocks where Rust has stable
 //! inline asm. Elsewhere (e.g. WebAssembly, PowerPC, MIPS, SPARC) they fall
-//! back to what the `zeroize` crate relies on: volatile reads, and wipes made of volatile writes,
-//! which Rust guarantees are not removed (SECURITY.md).
+//! back to what the `zeroize` crate relies on: volatile reads, and wipes
+//! made of volatile writes, which Rust guarantees are not removed
+//! (SECURITY.md); [`clobber`] to `black_box` and a compiler fence, which
+//! are best effort.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -97,6 +99,19 @@ mod barrier {
         u64::from(high) << 32 | u64::from(low)
     }
 
+    /// As far as the optimiser knows, reads and rewrites `value`, so it is
+    /// reloaded afterwards and nothing known about it before carries over.
+    #[inline]
+    pub(crate) fn clobber<T: ?Sized>(value: &mut T) {
+        let ptr = core::ptr::from_mut(value).cast::<u8>();
+        #[allow(unsafe_code, reason = "an empty asm block")]
+        // SAFETY: reads one register; claims to touch memory but touches
+        // no stack or flags.
+        unsafe {
+            core::arch::asm!("/* {0} */", in(reg) ptr, options(nostack, preserves_flags));
+        }
+    }
+
     /// Sets every element of `slice` to `value`, then keeps the stores: the
     /// asm may read memory through `slice`'s pointer, so they are not dead
     /// (`BoringSSL`'s `OPENSSL_cleanse`).
@@ -134,6 +149,14 @@ mod barrier {
         }
     }
 
+    /// [`black_box`](core::hint::black_box) on `value`'s address, then a
+    /// compiler fence: the best effort without asm.
+    #[inline]
+    pub(crate) fn clobber<T: ?Sized>(value: &mut T) {
+        core::hint::black_box(value);
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Sets every element of `slice` to `value`, a volatile write each, as
     /// the `zeroize` crate wipes.
     #[inline]
@@ -150,4 +173,4 @@ mod barrier {
     }
 }
 
-pub(crate) use barrier::{fill, value};
+pub(crate) use barrier::{clobber, fill, value};

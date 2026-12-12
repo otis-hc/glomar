@@ -4,7 +4,8 @@
 //! Each `kernel_*` must compile to straight-line code; each `op_*` is a whole
 //! operation on secrets. `tools/gate asm-audit` finds them by name in the
 //! linked binary, so they stay `#[inline(never)]`. [`run`] calls all of them,
-//! so Valgrind also checks them with tainted secrets.
+//! so Valgrind also checks them with tainted secrets, on each tier in turn
+//! ([`use_tier`]).
 
 mod ec;
 mod pq;
@@ -42,6 +43,20 @@ use symmetric::{
     op_hashes, op_key_wrap, op_kmac_cshake, op_kwp, op_mac_kdf, op_threefish, op_tls_cbc, op_umac,
     plane_bytes, planes,
 };
+
+/// How many tier levels there are: [`run`] after [`use_tier`] with each
+/// level below this runs every tier of every family that this build and CPU
+/// have.
+#[must_use]
+pub fn tier_levels() -> usize {
+    crate::platform::cpu::audit_levels()
+}
+
+/// Makes each family run its tier at `level`, best first (0, the default),
+/// or software past its last.
+pub fn use_tier(level: usize) {
+    crate::platform::cpu::set_audit_level(level);
+}
 
 /// The bytes of [`run`]'s scratch buffer: SLH-DSA's largest signature here,
 /// too large for the stack.

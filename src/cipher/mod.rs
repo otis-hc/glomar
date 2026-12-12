@@ -463,7 +463,6 @@ impl UnboundCipherKey {
     /// when the key is bound to a mode instead.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
         let new = || {
-            let _dit = crate::platform::dit::enable();
             if key_bytes.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
@@ -543,7 +542,6 @@ impl hkdf::KeyType for &'static Algorithm {
 impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundCipherKey {
     fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
         scrubbed::<{ stack::CIPHER_KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let algorithm = *okm.len();
             let mut bytes = [0; AES_256_XTS.key_len];
             let key_bytes = bytes.get_mut(..algorithm.key_len).unwrap_or_default();
@@ -610,7 +608,6 @@ impl Bound {
         context: EncryptionContext,
     ) -> Result<DecryptionContext, Unspecified> {
         self.scrubbed(|| {
-            let _dit = crate::platform::dit::enable();
             let iv = self.iv(&context)?;
             self.run(Direction::Encrypt, iv, in_out)?;
             Ok(context.into())
@@ -623,7 +620,6 @@ impl Bound {
         context: DecryptionContext,
     ) -> Result<&'a mut [u8], Unspecified> {
         self.scrubbed(|| {
-            let _dit = crate::platform::dit::enable();
             let context = context.into();
             let iv = self.iv(&context)?;
             self.run(Direction::Decrypt, iv, in_out)?;

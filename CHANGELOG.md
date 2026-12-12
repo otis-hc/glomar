@@ -85,6 +85,73 @@ compatible.
   time across attempts, so ML-DSA-65's fifth no longer takes a 4-way Keccak
   group of its own. Verification is 3–9% faster, signing 2–5% (ML-DSA-65
   10%).
+- Key calls that take a hash or a block or two wipe 8 KiB of stack, not
+  the 33 KiB other key calls now need: HMAC, KMAC, BLAKE2, SipHash, CMAC,
+  AES key-wrap and QUIC header-protection keys, HKDF extract, the TLS PRF,
+  Ed25519 expanded and Red25519 keys, key export, and calls that only move
+  a key a deeper wiped call built (TLS record, randomized-nonce and OpenSSH
+  keys, `BoundKey`, key generation wrappers). None of them peaks above
+  5 KiB in any build the residue test runs. With a 2 KiB signal frame,
+  `rep stosb` on an i7-8750H zeroes their 10 KiB in about 220 TSC cycles,
+  where the 28 KiB they wiped before took 560 and the 35 KiB of other key
+  calls takes 840 (past the 32 KiB L1).
+- The residue test's peaks file (`GLOMAR_STACK_PEAKS`) names the wiped call
+  each wipe ran inside, so wipes nested in another show.
+- `cpu-dispatch` is pinned to exactly 0.1.5 (was `0.1`, locked at 0.1.3),
+  so dependents resolve to the version the gates checked, and soft-float
+  targets (`x86_64-unknown-none`, `*-uefi`) no longer get tokens for SSE
+  kernels that could trap. A build whose other crates need a later 0.1
+  release fails to resolve until glomar raises the pin.
+
+### Fixed
+
+- `platform::ct::declassify` is a compiler barrier in every build, as it
+  was only in audit builds: elsewhere it compiled to nothing, so LLVM could
+  turn the masks behind a declassified value (a padding verdict, an
+  unpadded length) back into branches in code the gates never saw.
+- `PSTATE.DIT` is set by the stack scrub every operation on secrets runs
+  in, rather than by hand at each call: SipHash, Threefish blocks and other
+  scrubbed calls ran without it on AArch64. 67 hand-placed guards go.
+- Gates:
+  - `scripts/ct.sh`'s Valgrind runs check every tier, not only the best
+    each family detects: ct-audit's optimised builds run every operation
+    once per tier level (`audit::use_tier`). The SSSE3 tiers of ChaCha20,
+    BLAKE2 and Twofish, SM4 on AES-NI, AES-NI without AVX, and the
+    portable Poly1305 and BLAKE2 had never run under Valgrind.
+  - The `unsafe`, `declassify` and `ct-coverage` allowlists name their
+    sites (by item, by what is declassified, by function) instead of
+    counting them per file, so swapping a reviewed site for a new one no
+    longer passes. `tools/gate unsafe` replaces `check.sh`'s counts and
+    counts `global_asm!`, which needs no `unsafe`, as a site; it found the
+    old count of `asm/x86.rs` one too high, and three `declassify` lines
+    holding two calls each. The AArch64 `ct-coverage` counts of four files
+    were stale since 2026-12-10.
+  - asm-audit accepts string instructions only at the widths Intel's DOIT
+    table lists (no `rep movsq`, `rep stosq` or bare `stos`), and SSE2's
+    scalar `movsd` as a reviewed exception: the table's MOVSD is the string
+    move. Its self-test runs whole disassembly lines, prefixes included.
+  - panic-audit's opaque inputs no longer bound their length to 300 bytes,
+    which let LLVM drop panics only longer inputs reach in generic and
+    inlined code.
+  - The residue test runs on 32-bit x86 too.
+  - panic-audit calls every public function again: its coverage check
+    failed on 24 it never called (`zeroize`, `hazmat::salsa::salsa20`, the
+    PQ context API, four `cpu` reports, `aead::Algorithm::max_aad_len`).
+- Two panic paths LLVM kept in some builds: `FrodoKEM` encapsulation's seed
+  split (16 codegen units) and SHA-1 AVX2's schedule counter under
+  `overflow-checks`.
+- Two instructions outside Intel's DOIT list on AVX2 targets: POPCNT in
+  ML-KEM's AVX2 `SampleNTT` (on public `ρ`; now a 256-entry table), and
+  masked loads and stores (VPMASKMOVD) in NTRU Prime's portable sort,
+  which the per-tier Valgrind runs now link (now kept scalar).
+- AEGIS-128L and AEGIS-256 wipe 6 KiB on every tier, not 4: at opt-level
+  `z`, AEGIS-256 on hardware AES left too little margin below 4 KiB.
+- At opt-level 1, some calls used up to 98% of their stack wipe, short of
+  the margin SECURITY.md promises (a quarter of the peak plus 1 KiB). Those
+  depths grow: AES-NI AEADs and AEGIS-X2 5 → 6 KiB, other symmetric
+  operations 8 → 9, XAES-256-GCM and AES-CBC-HMAC 12 → 14, key calls
+  26 → 33, other `cipher` keys 36 → 43, NTRU Prime, HPKE setup and SLH-DSA
+  signing 64 → 70, RSA, DSA, ElGamal and DHE keys 140 → 162.
 
 ## [0.5.0] - 2026-12-08
 

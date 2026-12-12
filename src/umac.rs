@@ -156,7 +156,6 @@ impl Key {
     /// [`Unspecified`] if `key_value` is not 16 bytes.
     pub fn new(algorithm: &'static Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             if key_value.len() != KEY_LEN {
                 return Err(Unspecified);
             }
@@ -484,10 +483,7 @@ impl fmt::Debug for Tag {
 ///
 /// [`Unspecified`] if `nonce` is empty or longer than 16 bytes.
 pub fn sign(key: &Key, nonce: &[u8], msg: &[u8]) -> Result<Tag, Unspecified> {
-    scrubbed::<{ stack::AES_OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
-        key.tag(nonce, msg)
-    })
+    scrubbed::<{ stack::AES_OP }, _>(|| key.tag(nonce, msg))
 }
 
 /// Checks `tag` against the UMAC of `msg`, in constant time.
@@ -498,7 +494,6 @@ pub fn sign(key: &Key, nonce: &[u8], msg: &[u8]) -> Result<Tag, Unspecified> {
 /// empty or longer than 16 bytes.
 pub fn verify(key: &Key, nonce: &[u8], msg: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::AES_OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut expected = key.tag(nonce, msg)?;
         let ok = ct::bytes_equal(expected.as_ref(), tag);
         overwrite(&mut expected.bytes, [0; MAX_LEN]);

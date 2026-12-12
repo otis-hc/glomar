@@ -53,7 +53,7 @@ impl TlsRecordSealingKey {
         protocol: TlsProtocolId,
         key_bytes: &[u8],
     ) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             Ok(Self {
                 key: record_key(algorithm, key_bytes)?,
                 protocol,
@@ -200,7 +200,7 @@ impl TlsRecordOpeningKey {
         protocol: TlsProtocolId,
         key_bytes: &[u8],
     ) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             Ok(Self {
                 key: record_key(algorithm, key_bytes)?,
                 protocol,

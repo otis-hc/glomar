@@ -377,7 +377,7 @@ impl Params {
             .unwrap_or_default();
         self.xof(&[pkh.get(..self.sec()).unwrap_or_default(), mu, salt])
             .squeeze(seeds);
-        let (seed_se, k) = seeds.split_at(self.seed_se_len());
+        let (seed_se, k) = seeds.split_at(self.seed_se_len().min(seeds.len()));
         let ciphertext = self.c1_len().wrapping_add(self.c2_len());
         if let Some((c, ct_salt)) = ct.split_at_mut_checked(ciphertext) {
             let (seed_a, b) = pk.split_at(SEED_A_LEN.min(pk.len()));
@@ -424,7 +424,7 @@ impl Params {
             .unwrap_or_default();
         self.xof(&[pkh.get(..self.sec()).unwrap_or_default(), mu, salt])
             .squeeze(seeds);
-        let (seed_se, k) = seeds.split_at_mut(self.seed_se_len());
+        let (seed_se, k) = seeds.split_at_mut(self.seed_se_len().min(seeds.len()));
         let mut sink = Sink::Compare {
             expected: c,
             diff: 0,

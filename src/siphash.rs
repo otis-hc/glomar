@@ -43,7 +43,7 @@ impl Key {
     ///
     /// [`Unspecified`] if `key_value` is not [`KEY_LEN`] bytes.
     pub fn new(key_value: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let (halves, []) = key_value.as_chunks::<8>() else {
                 return Err(Unspecified);
             };

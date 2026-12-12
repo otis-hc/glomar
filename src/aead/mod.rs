@@ -269,19 +269,12 @@ impl Id {
             | Self::Sm4Ccm
             | Self::Aegis128X4
             | Self::Aegis256X4 => scrubbed::<{ stack::AES_OP }, _>(f),
-            Self::Aegis128L | Self::Aegis256 | Self::Aegis128X2 | Self::Aegis256X2 => {
+            Self::Aegis128L | Self::Aegis256 => scrubbed::<{ stack::AES_NI_OP }, _>(f),
+            Self::Aegis128X2 | Self::Aegis256X2 => {
                 use crate::platform::cpu::AesTier;
                 // The bitsliced tier's frames are deeper.
                 let hardware = !matches!(AesTier::get(), AesTier::SoftAes(_));
-                if matches!(self, Self::Aegis128L | Self::Aegis256) {
-                    stack::scrubbed_either::<{ stack::AES_NI_OP }, { stack::SMALL_OP }, _>(
-                        hardware, f,
-                    )
-                } else {
-                    stack::scrubbed_either::<{ stack::AES_OP }, { stack::AES_NI_OP }, _>(
-                        hardware, f,
-                    )
-                }
+                stack::scrubbed_either::<{ stack::AES_OP }, { stack::AES_NI_OP }, _>(hardware, f)
             }
             Self::AsconAead128 | Self::AsconAead128NonceMasking => {
                 scrubbed::<{ stack::SMALL_OP }, _>(f)
@@ -795,7 +788,6 @@ impl UnboundKey {
     /// [`Unspecified`] if `key_bytes` is not `algorithm.key_len()` bytes.
     pub fn new(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             if key_bytes.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
@@ -848,7 +840,6 @@ impl UnboundKey {
         extra: &mut [u8],
     ) -> Result<Tag, Unspecified> {
         self.algorithm.id.scrubbed(|| {
-            let _dit = crate::platform::dit::enable();
             let total = in_out.len().checked_add(extra.len()).ok_or(Unspecified)?;
             self.check(nonce, aad, total)?;
             if !(extra.is_empty() || self.algorithm.id.splits())
@@ -959,7 +950,6 @@ impl UnboundKey {
         tag: &Tag,
     ) -> Choice {
         self.algorithm.id.scrubbed(|| {
-            let _dit = crate::platform::dit::enable();
             let tag = tag.as_ref();
             let limits = &self.algorithm.limits;
             if self.check(nonce, aad, in_out.len()).is_err()
@@ -1042,7 +1032,6 @@ impl hkdf::KeyType for &'static Algorithm {
 impl From<hkdf::Okm<'_, &'static Algorithm>> for UnboundKey {
     fn from(okm: hkdf::Okm<'_, &'static Algorithm>) -> Self {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let algorithm = *okm.len();
             let mut bytes = [0; MAX_KEY_LEN];
             let key = bytes.get_mut(..algorithm.key_len).unwrap_or_default();

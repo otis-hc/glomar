@@ -124,16 +124,12 @@ impl Context {
     /// Starts a computation with `key`, which it consumes.
     #[must_use]
     pub fn with_key(key: Key) -> Self {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            Self(key.start())
-        })
+        scrubbed::<{ stack::SMALL_OP }, _>(|| Self(key.start()))
     }
 
     /// Appends `data` to the message.
     pub fn update(&mut self, data: &[u8]) {
         scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             self.0.update(data);
         });
     }
@@ -141,10 +137,7 @@ impl Context {
     /// Finishes and returns the tag.
     #[must_use]
     pub fn sign(self) -> Tag {
-        scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            Tag(self.0.finish())
-        })
+        scrubbed::<{ stack::OP }, _>(|| Tag(self.0.finish()))
     }
 
     /// Finishes and checks `tag` in constant time.
@@ -153,10 +146,7 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
-        scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            check(self.0, tag)
-        })
+        scrubbed::<{ stack::OP }, _>(|| check(self.0, tag))
     }
 }
 
@@ -170,7 +160,6 @@ impl fmt::Debug for Context {
 #[must_use]
 pub fn sign(key: Key, data: &[u8]) -> Tag {
     scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut mac = key.start();
         mac.update(data);
         Tag(mac.finish())
@@ -184,7 +173,6 @@ pub fn sign(key: Key, data: &[u8]) -> Tag {
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     scrubbed::<{ stack::OP }, _>(|| {
-        let _dit = crate::platform::dit::enable();
         let mut mac = key.start();
         mac.update(data);
         check(mac, tag)

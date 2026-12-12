@@ -96,7 +96,7 @@ impl Salt {
     /// `HashLen` zero bytes.
     #[must_use]
     pub fn new(algorithm: Algorithm, value: &[u8]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self(hmac::Key::unscrubbed(algorithm.0, value)))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self(hmac::Key::unscrubbed(algorithm.0, value)))
     }
 
     /// RFC 5869's default salt, `HashLen` zero bytes: the same as an empty
@@ -111,8 +111,7 @@ impl Salt {
     /// RFC 5869 §2.2: `PRK = HMAC-Hash(salt, secret)`.
     #[must_use]
     pub fn extract(&self, secret: &[u8]) -> Prk {
-        scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut prk = hmac::tag(&self.0, secret);
             let key = hmac::Key::unscrubbed(self.0.algorithm(), prk.as_ref());
             prk.zeroize();
@@ -143,7 +142,7 @@ impl Prk {
     /// that are already uniformly random, such as a TLS 1.3 secret.
     #[must_use]
     pub fn new_less_safe(algorithm: Algorithm, value: &[u8]) -> Self {
-        scrubbed::<{ stack::KEY }, _>(|| Self(hmac::Key::unscrubbed(algorithm.0, value)))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| Self(hmac::Key::unscrubbed(algorithm.0, value)))
     }
 
     /// RFC 5869 §2.3 with `info` the concatenation of the slices, deriving

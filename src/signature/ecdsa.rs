@@ -289,7 +289,7 @@ impl EcdsaKeyPair {
         pkcs8: &[u8],
         rng: &dyn SecureRandom,
     ) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let parsed = pkcs8::parse_ec(pkcs8, alg.curve.oid(), alg.curve.len())?;
             Self::from_private_key_and_public_key(
                 alg,
@@ -307,7 +307,7 @@ impl EcdsaKeyPair {
     ///
     /// [`Unspecified`] if the random number generator fails.
     pub fn generate(alg: &'static EcdsaSigningAlgorithm) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let dit = crate::platform::dit::enable();
             let rng = SystemRandom::new();
             let mut d = Zeroizing([0; MAX_LEN]);
@@ -344,7 +344,7 @@ impl EcdsaKeyPair {
         alg: &'static EcdsaSigningAlgorithm,
         private_key: &[u8],
     ) -> Result<Self, KeyRejected> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let parsed = pkcs8::parse_ec_der(private_key, alg.curve.oid(), alg.curve.len())?;
             let public_key = Some(parsed.public_key()).filter(|key| !key.is_empty());
             Self::from_keys(alg, parsed.private_key(), public_key)
@@ -432,7 +432,7 @@ impl EcdsaKeyPair {
     ///
     /// Never fails in practice; the `Result` matches `aws-lc-rs`.
     pub fn to_pkcs8v1(&self) -> Result<pkcs8::Document, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             pkcs8::ec_document(
                 self.algorithm.curve.oid(),
                 self.private_key_bytes(),
@@ -573,7 +573,7 @@ impl crate::encoding::sealed::Sealed for EcdsaPrivateKey<'_> {}
 
 impl AsBigEndian<EcPrivateKeyBin<'static>> for EcdsaPrivateKey<'_> {
     fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             EcPrivateKeyBin::from_writer(|w| {
                 w.bytes(self.0.private_key_bytes());
             })
@@ -583,7 +583,7 @@ impl AsBigEndian<EcPrivateKeyBin<'static>> for EcdsaPrivateKey<'_> {
 
 impl AsDer<EcPrivateKeyRfc5915Der<'static>> for EcdsaPrivateKey<'_> {
     fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let key = self.0;
             EcPrivateKeyRfc5915Der::from_writer(|w| {
                 pkcs8::write_ec_private_key(

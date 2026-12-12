@@ -1,29 +1,58 @@
-# Every `allow`, `expect` or `warn` of `unsafe_code` in the workspace,
-# counted per file and checked by scripts/check.sh. `unsafe_code` is denied
-# workspace-wide, so these are all of its unsafe blocks, `unsafe extern`
-# declarations and inline asm. A changed count fails until the site is
-# reviewed here.
-#   <file> <sites> <what they are; what checks them>
+# Every `unsafe` site in the workspace, per item: the innermost `fn` around
+# it, `NAME!` for a macro (one site there stands for every expansion), `-` at
+# module level. Checked by `tools/gate unsafe` in scripts/check.sh, which also
+# requires one `allow`, `expect` or `warn` of `unsafe_code` per site.
+# `unsafe_code` is denied workspace-wide, so these are all of its unsafe
+# blocks, `unsafe extern` declarations and inline asm. Any change fails until
+# the site is reviewed here.
+#   <file> <item> <sites> <what they are; what checks them>
 
 # Dispatch, entering SIMD code and moving vectors are cpu-dispatch's, which
 # proves them with Kani.
-src/platform/zeroize.rs 3 overwrite: one volatile store through `&mut T`; `[MaybeUninit<T>]` and a `None` viewed as bytes to zero; checked by tests/zeroize.rs
+src/platform/zeroize.rs overwrite 1 one volatile store through `&mut T`; checked by tests/zeroize.rs
+src/platform/zeroize.rs zeroize 2 `[MaybeUninit<T>]` and a `None` viewed as bytes to zero; checked by tests/zeroize.rs
 
 # Inline asm: no memory access but the stack wipe's; checked by asm-audit and
 # the residue test (src/platform/stack/tests.rs).
-src/platform/asm/mod.rs 6 the stack pointer; empty barrier asm; volatile reads and writes where there is no asm
-src/platform/asm/x86.rs 15 vector barriers (128, 256 and 512-bit); vector and mask register clears, entered by detected width (SSE too where the target lacks it); the stack wipe; RDTSC
-src/platform/asm/aarch64.rs 7 vector and SVE predicate register clear; the stack wipe; PSTATE.DIT read and write; CNTVCT_EL0; the SM3 and SM4 instructions, whose intrinsics are unstable
+src/platform/asm/mod.rs stack_pointer! 1 reads the stack pointer
+src/platform/asm/mod.rs value 3 empty barrier asm, 64-bit and two-register; a volatile read where there is no asm
+src/platform/asm/mod.rs clobber 1 empty barrier asm that may touch the pointee (`declassify`)
+src/platform/asm/mod.rs fill 2 empty barrier asm after a fill; volatile writes where there is no asm
+src/platform/asm/x86.rs opaque128 1 128-bit vector barrier
+src/platform/asm/x86.rs opaque256 1 256-bit vector barrier
+src/platform/asm/x86.rs opaque512 1 512-bit vector barrier
+src/platform/asm/x86.rs clear_vector_registers 3 enters the clear for the detected register width (AVX-512F and VL, AVX-512F, AVX)
+src/platform/asm/x86.rs zmm_vl 1 clears ZMM0-31 and the mask registers
+src/platform/asm/x86.rs zmm 1 clears ZMM0-15 and the mask registers (AVX-512F without VL)
+src/platform/asm/x86.rs ymm 1 clears YMM0-15
+src/platform/asm/x86.rs xmm 2 clears XMM0-15, XMM0-7 on 32-bit x86, where the target has no AVX
+src/platform/asm/x86.rs wipe_stack 2 the stack wipe, x86-64 and 32-bit
+src/platform/asm/x86.rs counter 1 RDTSC
+src/platform/asm/aarch64.rs clear_vector_registers 1 vector and SVE predicate register clear
+src/platform/asm/aarch64.rs wipe_stack 1 the stack wipe
+src/platform/asm/aarch64.rs read 1 reads PSTATE.DIT
+src/platform/asm/aarch64.rs write 1 writes PSTATE.DIT
+src/platform/asm/aarch64.rs counter 1 CNTVCT_EL0
+src/platform/asm/aarch64.rs ops! 2 the SM3 and SM4 instructions, whose intrinsics are unstable
 
 # Machine code proven memory safe and constant time (HOL Light): bound as is.
-src/platform/asm/s2n.rs 1 s2n-bignum's P-256/P-384/P-521, X25519 and Ed25519 scalar multiplications and NIST inversions and point operations, the bytes and tables of their `_SUBROUTINE_SAFE` theorems (tools/s2n-asm.py); asm-audit checks the binary holds them
+src/platform/asm/s2n.rs proven! 1 s2n-bignum's P-256/P-384/P-521, X25519 and Ed25519 scalar multiplications and NIST inversions and point operations, one naked function per vendored file, the bytes and tables of their `_SUBROUTINE_SAFE` theorems (tools/s2n-asm.py); asm-audit checks that every `s2n::<file>::proven` in the binary holds them
 
 # Calls out of the binary.
-src/platform/auxv.rs 1 declares getauxval (Linux, Android)
-src/platform/dit.rs 2 declares and calls sysctlbyname for FEAT_DIT (Apple)
+src/platform/auxv.rs - 1 declares getauxval (Linux, Android)
+src/platform/dit.rs supported 2 declares and calls sysctlbyname for FEAT_DIT (Apple)
 
 # Audit and test builds only.
-src/platform/valgrind.rs 2 Valgrind client requests (`--cfg glomar_audit`)
-src/platform/stack/tests.rs 7 reads and paints dead stack, reads the vector registers
-tests/zeroize.rs 6 a global allocator forwarding to `System` that reads each block before freeing it
-tools/panic-audit/src/main.rs 4 the undefined sentinel symbol the panic handler calls, so a reachable panic fails the link; the bare C entry points
+src/platform/valgrind.rs request 2 Valgrind client requests (`--cfg glomar_audit`), arm64 and amd64
+src/platform/stack/tests.rs paint 1 paints dead stack
+src/platform/stack/tests.rs read 1 reads dead stack
+src/platform/stack/tests.rs copy_out 1 copies a secret a byte at a time, so the test leaves no vector copy where the scan looks
+src/platform/stack/tests.rs store! 2 stores the vector registers, x86-64 and AArch64
+src/platform/stack/tests.rs vector_registers 2 reads the vector registers' stored bytes, x86-64 and AArch64
+tests/zeroize.rs - 1 a global allocator forwarding to `System`
+tests/zeroize.rs alloc 2 its signature; forwards the caller's contract
+tests/zeroize.rs dealloc 3 its signature; reads each block before freeing it; forwards the caller's contract
+tools/panic-audit/src/main.rs - 1 declares the undefined sentinel symbol
+tools/panic-audit/src/main.rs on_panic 1 calls the sentinel, so a reachable panic fails the link
+tools/panic-audit/src/main.rs rust_eh_personality 1 exported unmangled for the linker
+tools/panic-audit/src/main.rs main 1 the bare C entry point

@@ -60,7 +60,7 @@ impl Secret {
     /// [`Unspecified`] if `secret` is empty or longer than
     /// [`MAX_SECRET_LEN`].
     pub fn new(algorithm: &'static Algorithm, secret: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| {
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let mut new = Self::empty(algorithm, secret.len())?;
             copy(new.bytes.as_mut(), secret);
             Ok(new)
@@ -109,7 +109,6 @@ impl Secret {
     /// `P_hash(secret, label || seed)` (RFC 5246 §5).
     fn prf(&self, label_and_seed: [&[u8]; 3], len: usize) -> Result<Self, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let _dit = crate::platform::dit::enable();
             let mut out = Self::empty(self.algorithm, len)?;
             let key = hmac::Key::unscrubbed(*self.algorithm.0, self.as_ref());
             let sign = |parts: &[&[u8]]| {

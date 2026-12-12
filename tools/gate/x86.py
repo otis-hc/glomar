@@ -14,7 +14,7 @@ DOIT = re.compile(
         adc|adcx|add|adox|and|andn|bswap|bt|btc|btr|bts|cmov[a-z]+|cmp|cqo|dec
       | imul|inc|lea|mov|movabs|movsx|movsxd|movzx|mul|mulx|neg|not|or|rol|ror
       | rorx|sar|sbb|set[a-z]+|shl|shld|shlx|shr|shrd|shrx|sub|test|xor
-      | movaps|movups|movss|movsd|xorps | v?mov(d|q|dqa|dqu)
+      | movaps|movups|movss|xorps | v?mov(d|q|dqa|dqu)
       | v?pack(ss|us)(wb|dw) | v?(pand|pandn|por|pxor|pmovmskb|palignr|ptest)
       | v?p(add|sub)[bwdq] | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
       | v?ps(ll|rl|ra)[wdq] | v?ps(ll|rl)dq | v?pcmp(eq|gt)[bwdq]
@@ -94,6 +94,7 @@ REVIEWED = {
     "vmovlps": "VEX form of MOVLPS, a 64-bit move as MOVQ (Table 1)",
     "vmovlpd": "VEX form of MOVLPD, a 64-bit move as MOVQ (Table 1)",
     "vmovss": "VEX form of MOVSS (Table 1)",
+    "movsd": "SSE2 scalar double move (F2 0F 10/11), as VMOVSD (Table 1); Table 1's MOVSD is the string move (A5)",
     "cpuid": "CPU feature detection; its inputs are constant leaf numbers",
     "xgetbv": "reads XCR0 for feature detection; no secret operands",
     # AVX-512 targets (x86-64-v4, sapphirerapids, znver5).
@@ -133,10 +134,17 @@ SCOPED = {
     ),
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
-# String instructions under `rep` (REP_MOVSB etc. in Table 1).
-STRING = {"movs", "stos"}
+# String instructions by operand width, as Table 1 lists them (MOVSB,
+# REP_STOSD, ...): no REP_MOVSQ, REP_STOSQ or bare STOS. `split` keeps
+# `rep` in their mnemonic.
+STRING = {
+    "movs": {"BYTE", "WORD", "DWORD", "QWORD"},
+    "rep movs": {"BYTE", "WORD", "DWORD"},
+    "rep stos": {"BYTE", "WORD", "DWORD"},
+}
+REP = {"rep", "repz", "repe", "repnz", "repne"}
 # Older binutils (2.42) also print the encoding as a pseudo-prefix.
-PREFIXES = {"rep", "repz", "repe", "repnz", "repne", "lock", "bnd", "notrack", "data16", "cs", "ds",
+PREFIXES = {*REP, "lock", "bnd", "notrack", "data16", "cs", "ds",
             "{evex}", "{vex}", "{vex3}"}
 TARGET = re.compile(r"^([0-9a-f]+) <(.+)>$")
 # objdump's annotation of a RIP-relative operand: `# 47380 <symbol>`.
@@ -182,6 +190,7 @@ TWO_WRITES = {"xchg", "xadd", "mulx"}
 
 def writes(mnemonic, operands):
     """The general-purpose registers, by full name, an instruction writes."""
+    mnemonic = mnemonic.removeprefix("rep ")
     destination, _, source = operands.partition(",")
     written = set(IMPLICIT.get(mnemonic, ()))
     if mnemonic == "imul" and not source:
@@ -304,6 +313,7 @@ def code_pointers(function, functions, slots, table):
         return out
 
     def transfer(state, mnemonic, operands, text):
+        mnemonic = mnemonic.removeprefix("rep ")
         state = dict(state)
         destination, _, source = operands.partition(",")
         written, read = location(destination), location(source)
@@ -454,18 +464,23 @@ def objdump():
 
 def split(text):
     """(mnemonic, operands) of one disassembled instruction, or None."""
-    tokens = text.split(None, 1)
+    tokens, rep = text.split(None, 1), False
     while len(tokens) == 2 and tokens[0] in PREFIXES:
+        rep |= tokens[0] in REP
         tokens = tokens[1].split(None, 1)
     if not tokens:
         return None
+    mnemonic = tokens[0]
+    if rep and mnemonic in {"movs", "stos", "lods", "cmps", "scas", "ins", "outs"}:
+        mnemonic = "rep " + mnemonic
     # Only objdump's trailing comment goes: Rust names contain `#`
     # (`{closure#0}`), and cutting there unresolves the call.
-    return tokens[0], COMMENT.sub("", tokens[1]).strip() if len(tokens) == 2 else ""
+    return mnemonic, COMMENT.sub("", tokens[1]).strip() if len(tokens) == 2 else ""
 
 
 def allowed(mnemonic, operands):
-    return bool(DOIT.match(mnemonic)) or mnemonic in CONTROL or mnemonic in STRING \
+    return bool(DOIT.match(mnemonic)) or mnemonic in CONTROL \
+        or operands.split(" ", 1)[0] in STRING.get(mnemonic, ()) \
         or is_noop_xchg(mnemonic, operands)
 
 

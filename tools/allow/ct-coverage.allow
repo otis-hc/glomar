@@ -1,144 +1,1986 @@
 # Functions glomar compiles that tools/ct-audit never links, so neither
-# Valgrind nor asm-audit sees them: counted per source file in the
-# opt-level-0 build of each architecture and checked by scripts/ct.sh
-# (`tools/gate ct-coverage`). A changed count fails until reviewed here.
-# Reaching one from src/audit/ lowers the count; strike it then.
-#   <file> <x86-64> <aarch64> <tag>: <what they are>
+# Valgrind nor asm-audit sees them: named per source file, as the
+# opt-level-0 build of each architecture finds them, and checked by
+# scripts/ct.sh (`tools/gate ct-coverage`). Any other set fails until
+# reviewed here; strike a function once src/audit/ reaches it.
+#   <file> <tag>: <what they are>
+#       [<architecture>] <function>, the architecture only if it's the one
+#       that compiles it
 # public: only public values (parsing, verification, metadata, `Debug`).
 # glue:   moves secrets into and out of kernels ct-audit does run; the glue's
 #         own handling (lengths, copies, wipes) is unaudited.
 # GAP:    computes on secrets outside the audit. Each is a known hole.
 
-src/lib.rs 4 4 public: FIPS-mode queries, `init`
-src/error.rs 12 12 public: error types
-src/io.rs 3 3 public: DER integer helpers
-src/iv.rs 5 5 public: IV containers
-src/der.rs 14 14 glue: DER reader and writer; private keys pass through as bytes of public length
-src/encoding.rs 69 69 glue: key-byte containers, their `Drop` wipes
-src/pkcs8.rs 33 33 glue: PKCS#8 and RFC 5915 parsing and writing; structure and lengths are public
-src/cpu.rs 6 6 public: backend reporting
-src/platform/cpu.rs 61 61 public: tier names and reports; `Never`'s impls (uninhabited, never run)
-src/platform/array.rs 8 8 glue: fixed buffers
-src/platform/buffer.rs 1 1 glue: block buffering
-src/platform/ct.rs 2 2 public: `is_zero_public`
-src/platform/hex.rs 2 2 public: `Debug` as hex
-src/platform/stack.rs 4 4 glue: stack scrubbing around a call
-src/platform/zeroize.rs 6 6 glue: wipes, `Zeroizing`
-src/platform/asm/mod.rs 1 1 glue: the wipe barrier
-src/rand.rs 2 2 public: `fill_public` (nonces, headers) and `Debug`
-src/rand/drbg.rs 1 1 public: `Debug`
-src/rand/jitter.rs 1 1 public: raw samples for tools/jitter-dump
-src/audit/mod.rs 2 2 public: tools/jitter-dump's entry points
+src/lib.rs public: FIPS-mode queries, `init`
+    glomar::init
+    glomar::try_fips_cpu_jitter_entropy
+    glomar::try_fips_mode
+    glomar::try_fips_self_test
+src/error.rs public: error types
+    glomar::error::KeyRejected as core::cmp::PartialEq::eq
+    glomar::error::KeyRejected as core::convert::From::from
+    glomar::error::KeyRejected as core::fmt::Display::fmt
+    glomar::error::KeyRejected::check_len
+    glomar::error::KeyRejected::description_
+    glomar::error::KeyRejected::inconsistent_components
+    glomar::error::KeyRejected::private_modulus_len_not_multiple_of_512_bits
+    glomar::error::KeyRejected::too_large
+    glomar::error::KeyRejected::too_small
+    glomar::error::KeyRejected::version_not_supported
+    glomar::error::Unspecified as core::convert::From::from
+    glomar::error::Unspecified as core::fmt::Display::fmt
+src/io.rs public: DER integer helpers
+    glomar::io::Positive::big_endian_without_leading_zero
+    glomar::io::Positive::first_byte
+    glomar::io::Positive::new_non_empty_without_leading_zeros
+src/iv.rs public: IV containers
+    glomar::iv::FixedLength
+    glomar::iv::FixedLength as core::convert::TryFrom::try_from
+    glomar::iv::FixedLength as core::convert::TryFrom::try_from::{closure#0}
+    glomar::iv::FixedLength as core::ops::function::FnOnce::call_once
+    glomar::iv::FixedLength::new
+src/der.rs glue: DER reader and writer; private keys pass through as bytes of public length
+    glomar::der::Reader::peek
+    glomar::der::Reader::read_unsigned
+    glomar::der::Writer::bytes
+    glomar::der::Writer::collect
+    glomar::der::Writer::collect::{closure#0}
+    glomar::der::Writer::finish
+    glomar::der::Writer::header
+    glomar::der::Writer::new
+    glomar::der::Writer::spki
+    glomar::der::Writer::unsigned
+    glomar::der::Writer::unsigned::{closure#0}
+    glomar::der::Writer::unsigned::{closure#1}
+    glomar::der::tlv_len
+    glomar::der::unsigned_len
+src/encoding.rs glue: key-byte containers, their `Drop` wipes
+    glomar::encoding::Curve25519SeedBin as core::convert::AsRef::as_ref
+    glomar::encoding::Curve25519SeedBin as core::fmt::Debug::fmt
+    glomar::encoding::Curve25519SeedBin as core::ops::deref::Deref::deref
+    glomar::encoding::Curve25519SeedBin as core::ops::drop::Drop::drop
+    glomar::encoding::Curve25519SeedBin::from_writer
+    glomar::encoding::Curve448SeedBin as core::convert::AsRef::as_ref
+    glomar::encoding::Curve448SeedBin as core::fmt::Debug::fmt
+    glomar::encoding::Curve448SeedBin as core::ops::deref::Deref::deref
+    glomar::encoding::Curve448SeedBin as core::ops::drop::Drop::drop
+    glomar::encoding::Curve448SeedBin::from_writer
+    glomar::encoding::DecapsulationKeyBytes as core::convert::AsRef::as_ref
+    glomar::encoding::DecapsulationKeyBytes as core::fmt::Debug::fmt
+    glomar::encoding::DecapsulationKeyBytes as core::ops::deref::Deref::deref
+    glomar::encoding::DecapsulationKeyBytes as core::ops::drop::Drop::drop
+    glomar::encoding::DecapsulationKeySeedBytes as core::convert::AsRef::as_ref
+    glomar::encoding::DecapsulationKeySeedBytes as core::fmt::Debug::fmt
+    glomar::encoding::DecapsulationKeySeedBytes as core::ops::deref::Deref::deref
+    glomar::encoding::DecapsulationKeySeedBytes as core::ops::drop::Drop::drop
+    glomar::encoding::DecapsulationKeySeedBytes::from_writer
+    glomar::encoding::EcPrivateKeyBin as core::convert::AsRef::as_ref
+    glomar::encoding::EcPrivateKeyBin as core::fmt::Debug::fmt
+    glomar::encoding::EcPrivateKeyBin as core::ops::deref::Deref::deref
+    glomar::encoding::EcPrivateKeyBin as core::ops::drop::Drop::drop
+    glomar::encoding::EcPrivateKeyBin::from_writer
+    glomar::encoding::EcPrivateKeyRfc5915Der as core::convert::AsRef::as_ref
+    glomar::encoding::EcPrivateKeyRfc5915Der as core::fmt::Debug::fmt
+    glomar::encoding::EcPrivateKeyRfc5915Der as core::ops::deref::Deref::deref
+    glomar::encoding::EcPrivateKeyRfc5915Der as core::ops::drop::Drop::drop
+    glomar::encoding::EcPrivateKeyRfc5915Der::from_writer
+    glomar::encoding::EcPublicKeyCompressedBin as core::convert::AsRef::as_ref
+    glomar::encoding::EcPublicKeyCompressedBin as core::fmt::Debug::fmt
+    glomar::encoding::EcPublicKeyCompressedBin as core::ops::deref::Deref::deref
+    glomar::encoding::EcPublicKeyCompressedBin::from_writer
+    glomar::encoding::EcPublicKeyUncompressedBin as core::convert::AsRef::as_ref
+    glomar::encoding::EcPublicKeyUncompressedBin as core::fmt::Debug::fmt
+    glomar::encoding::EcPublicKeyUncompressedBin as core::ops::deref::Deref::deref
+    glomar::encoding::EcPublicKeyUncompressedBin::from_writer
+    glomar::encoding::Ed25519ExpandedSecretBin as core::convert::AsRef::as_ref
+    glomar::encoding::Ed25519ExpandedSecretBin as core::fmt::Debug::fmt
+    glomar::encoding::Ed25519ExpandedSecretBin as core::ops::deref::Deref::deref
+    glomar::encoding::Ed25519ExpandedSecretBin as core::ops::drop::Drop::drop
+    glomar::encoding::Ed25519ExpandedSecretBin::from_writer
+    glomar::encoding::EncapsulationKeyBytes as core::convert::AsRef::as_ref
+    glomar::encoding::EncapsulationKeyBytes as core::fmt::Debug::fmt
+    glomar::encoding::EncapsulationKeyBytes as core::ops::deref::Deref::deref
+    glomar::encoding::Pkcs8V1Der as core::convert::AsRef::as_ref
+    glomar::encoding::Pkcs8V1Der as core::fmt::Debug::fmt
+    glomar::encoding::Pkcs8V1Der as core::ops::deref::Deref::deref
+    glomar::encoding::Pkcs8V1Der as core::ops::drop::Drop::drop
+    glomar::encoding::Pkcs8V1Der::from_writer
+    glomar::encoding::Pkcs8V2Der as core::convert::AsRef::as_ref
+    glomar::encoding::Pkcs8V2Der as core::fmt::Debug::fmt
+    glomar::encoding::Pkcs8V2Der as core::ops::deref::Deref::deref
+    glomar::encoding::Pkcs8V2Der as core::ops::drop::Drop::drop
+    glomar::encoding::Pkcs8V2Der::from_writer
+    glomar::encoding::PqdsaPrivateKeyRaw as core::convert::AsRef::as_ref
+    glomar::encoding::PqdsaPrivateKeyRaw as core::fmt::Debug::fmt
+    glomar::encoding::PqdsaPrivateKeyRaw as core::ops::deref::Deref::deref
+    glomar::encoding::PqdsaPrivateKeyRaw as core::ops::drop::Drop::drop
+    glomar::encoding::PqdsaPrivateKeyRaw::from_writer
+    glomar::encoding::PqdsaSeedRaw as core::convert::AsRef::as_ref
+    glomar::encoding::PqdsaSeedRaw as core::fmt::Debug::fmt
+    glomar::encoding::PqdsaSeedRaw as core::ops::deref::Deref::deref
+    glomar::encoding::PqdsaSeedRaw as core::ops::drop::Drop::drop
+    glomar::encoding::PqdsaSeedRaw::from_writer
+    glomar::encoding::PublicKeyX509Der as core::convert::AsRef::as_ref
+    glomar::encoding::PublicKeyX509Der as core::fmt::Debug::fmt
+    glomar::encoding::PublicKeyX509Der as core::ops::deref::Deref::deref
+    glomar::encoding::PublicKeyX509Der::from_writer
+src/pkcs8.rs glue: PKCS#8 and RFC 5915 parsing and writing; structure and lengths are public
+    glomar::pkcs8::Document as core::convert::AsRef::as_ref
+    glomar::pkcs8::Document as core::fmt::Debug::fmt
+    glomar::pkcs8::Document::from_writer
+    glomar::pkcs8::Document::from_writer::{closure#0}
+    glomar::pkcs8::EcParsed::private_key
+    glomar::pkcs8::EcParsed::public_key
+    glomar::pkcs8::EdParsed::new
+    glomar::pkcs8::EdParsed::new::{closure#0}
+    glomar::pkcs8::EdParsed::public_key
+    glomar::pkcs8::EdParsed::seed
+    glomar::pkcs8::EdTemplate::document
+    glomar::pkcs8::EdTemplate::document::{closure#0}
+    glomar::pkcs8::EdTemplate::parse
+    glomar::pkcs8::EdTemplate::parse::{closure#0}
+    glomar::pkcs8::EdTemplate::parse::{closure#1}
+    glomar::pkcs8::EdTemplate::write
+    glomar::pkcs8::ec_document
+    glomar::pkcs8::ec_document::{closure#0}
+    glomar::pkcs8::ec_private_key_len
+    glomar::pkcs8::parse_ec
+    glomar::pkcs8::parse_ec_der
+    glomar::pkcs8::parse_ec_private_key
+    glomar::pkcs8::parse_ec_private_key::{closure#0}
+    glomar::pkcs8::parse_ec_private_key::{closure#1}
+    glomar::pkcs8::parse_ec_private_key::{closure#2}
+    glomar::pkcs8::parse_ec_private_key::{closure#3}
+    glomar::pkcs8::parse_ec_private_key::{closure#4}
+    glomar::pkcs8::pq_document
+    glomar::pkcs8::pq_document::{closure#0}
+    glomar::pkcs8::unwrap_ec
+    glomar::pkcs8::unwrap_pq
+    glomar::pkcs8::unwrap_v1
+    glomar::pkcs8::write_ec_private_key
+src/cpu.rs public: backend reporting
+    glomar::cpu::Accel as core::cmp::PartialEq::eq
+    glomar::cpu::Backend as core::fmt::Display::fmt
+    glomar::cpu::Backend::accel
+    glomar::cpu::Backend::name
+    glomar::cpu::Backend::new
+    glomar::cpu::has_aes_gcm_hardware
+src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited, never run); the audit's tier-level count, which the debug build doesn't take
+    glomar::platform::cpu::AesTier::backend
+    glomar::platform::cpu::Blake2Tier::backend
+    glomar::platform::cpu::ChaChaTier::backend
+    glomar::platform::cpu::ClmulTier::backend
+    glomar::platform::cpu::CurveTier::backend
+    glomar::platform::cpu::FrodoTier::backend
+    glomar::platform::cpu::HqcTier::backend
+    glomar::platform::cpu::KeccakScalarTier::backend
+    glomar::platform::cpu::KeccakTier::backend
+    glomar::platform::cpu::MlDsaTier::backend
+    glomar::platform::cpu::MlKemTier::backend
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::ed25519_base
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::ed25519_double_base
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p256_montinv
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p256_montjadd
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p256_montjdouble
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p256_montjscalarmul
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p384_montinv
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p384_montjadd
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p384_montjdouble
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p384_montjscalarmul
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p521_inv
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::p521_jscalarmul
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::x25519
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::Proven::x25519_base
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::ProvenX64::p521_jadd
+    glomar::platform::cpu::Never as glomar::platform::asm::s2n::ProvenX64::p521_jdouble
+    glomar::platform::cpu::Never as glomar::weierstrass::JacobianOps::add
+    glomar::platform::cpu::Never as glomar::weierstrass::JacobianOps::double
+    glomar::platform::cpu::Never as glomar::weierstrass::JacobianOps::from_words
+    glomar::platform::cpu::Never as glomar::weierstrass::JacobianOps::to_words
+    glomar::platform::cpu::NtruPrimeTier::backend
+    glomar::platform::cpu::Poly1305Tier::backend
+    glomar::platform::cpu::Sha1Tier::backend
+    glomar::platform::cpu::Sha256Tier::backend
+    glomar::platform::cpu::Sha512Tier::backend
+    glomar::platform::cpu::Sm3Tier::backend
+    glomar::platform::cpu::Sm4Tier::backend
+    glomar::platform::cpu::ThreefishTier::backend
+    glomar::platform::cpu::TwofishTier::backend
+    glomar::platform::cpu::audit_levels
+    glomar::platform::cpu::report::aes
+    glomar::platform::cpu::report::backends
+    glomar::platform::cpu::report::blake2
+    glomar::platform::cpu::report::chacha20
+    glomar::platform::cpu::report::curves
+    glomar::platform::cpu::report::frodo
+    glomar::platform::cpu::report::ghash
+    glomar::platform::cpu::report::hqc
+    glomar::platform::cpu::report::keccak_parallel
+    glomar::platform::cpu::report::ml_dsa
+    glomar::platform::cpu::report::ml_kem
+    glomar::platform::cpu::report::ntru_prime
+    glomar::platform::cpu::report::poly1305
+    glomar::platform::cpu::report::sha1
+    glomar::platform::cpu::report::sha256
+    glomar::platform::cpu::report::sha3
+    glomar::platform::cpu::report::sha512
+    glomar::platform::cpu::report::sm3
+    glomar::platform::cpu::report::sm4
+    glomar::platform::cpu::report::threefish_1024
+    glomar::platform::cpu::report::twofish
+src/platform/array.rs glue: fixed buffers
+    glomar::platform::array::ArrayBuf as core::convert::AsMut::as_mut
+    glomar::platform::array::ArrayBuf as core::convert::AsRef::as_ref
+    glomar::platform::array::ArrayBuf as glomar::platform::zeroize::Zeroize::zeroize
+    glomar::platform::array::ArrayBuf::from_array
+    glomar::platform::array::ArrayBuf::from_fn
+    glomar::platform::array::ArrayBuf::from_fn::{closure#0}
+    glomar::platform::array::ArrayBuf::from_slice
+    glomar::platform::array::ArrayBuf::zeroed
+src/platform/buffer.rs glue: block buffering
+    glomar::platform::buffer::BlockBuffer::update_runs
+src/platform/ct.rs public: `is_zero_public`
+    glomar::platform::ct::is_zero_public
+    glomar::platform::ct::is_zero_public::{closure#0}
+src/platform/hex.rs public: `Debug` as hex
+    glomar::platform::hex::Hex as core::fmt::Debug::fmt
+    glomar::platform::hex::Hex as core::fmt::Debug::fmt::{closure#0}
+src/platform/stack.rs glue: stack scrubbing around a call
+    glomar::platform::stack::Scrub as core::ops::drop::Drop::drop
+    glomar::platform::stack::run
+    glomar::platform::stack::scrubbed
+    glomar::platform::stack::wipe
+src/platform/zeroize.rs glue: wipes, `Zeroizing`
+    glomar::platform::zeroize::Zeroizing as core::convert::AsMut::as_mut
+    glomar::platform::zeroize::Zeroizing as core::convert::AsRef::as_ref
+    glomar::platform::zeroize::Zeroizing as core::ops::deref::Deref::deref
+    glomar::platform::zeroize::Zeroizing as core::ops::deref::DerefMut::deref_mut
+    glomar::platform::zeroize::Zeroizing as core::ops::drop::Drop::drop
+    glomar::platform::zeroize::overwrite
+src/platform/asm/mod.rs glue: the wipe barrier
+    glomar::platform::asm::barrier::fill
+src/rand.rs public: `fill_public` (nonces, headers) and `Debug`
+    glomar::rand::SystemRandom as core::fmt::Debug::fmt
+    glomar::rand::fill_public
+src/rand/drbg.rs public: `Debug`
+    glomar::rand::drbg::Drbg as core::fmt::Debug::fmt
+src/rand/jitter.rs public: raw samples for tools/jitter-dump
+    glomar::rand::jitter::samples
+src/audit/mod.rs public: tools/jitter-dump's entry points; `tier_levels`, which the debug build doesn't take
+    glomar::audit::jitter_entropy
+    glomar::audit::jitter_samples
+    glomar::audit::tier_levels
 
-src/aead/mod.rs 24 24 glue: `LessSafeKey`/`UnboundKey` over the audited seal and open; metadata
-src/aead/limits.rs 2 2 public: usage counters
-src/aead/nonce_sequence.rs 20 20 public: nonce counters
-src/aead/quic.rs 19 19 glue: QUIC header protection over audited AES and ChaCha20
-src/aead/randomized.rs 5 5 glue: random nonce, then the audited seal
-src/aead/tls.rs 14 14 glue: TLS record keys over the audited AEADs
-src/aead/chacha20_poly1305_openssh.rs 21 21 GAP: OpenSSH chacha20-poly1305: packet length decryption and masking, tag check
-src/aead/cbc_hmac.rs 4 4 public: `Debug`, equality, `algorithm`
-src/aead/secretstream.rs 4 4 glue: `SealingStream::new`'s random header, then the audited `with_header`; `Debug`
-src/modes/aegis/mod.rs 2 2 public: the AEGIS-X draft's per-lane context constant
-src/modes/xaes_gcm.rs 1 1 glue: `Aead::seal`, which the dispatch never calls
-src/cipher/mod.rs 37 37 glue: cipher key wrappers, XTS setup, over audited modes
-src/cipher/streaming.rs 21 21 glue: streaming contexts over audited modes
-src/cmac.rs 21 21 glue: CMAC context API over the audited kernel
-src/gmac.rs 8 8 glue: `verify`'s verdict; metadata
-src/hmac.rs 16 16 glue: HMAC key generation, `sign_to_buffer`, `verify`
-src/hkdf.rs 18 18 glue: HKDF API over audited HMAC
-src/kmac.rs 23 23 glue: KMAC context API over the audited kernel
-src/umac.rs 7 7 public: metadata, `Debug`
-src/key_wrap.rs 14 14 glue: AES-KW trait impls over the audited wrap
-src/modes/kw.rs 2 2 glue: semiblock splitting
-src/constant_time.rs 1 1 GAP: `verify_slices_are_equal` (the comparison all MAC verifies share)
-src/blake2.rs 15 15 GAP: keyed MAC contexts and `verify`; metadata
-src/blake2/engine.rs 2 2 GAP: BLAKE2s rounds (only BLAKE2b is audited)
-src/argon2.rs 17 17 GAP: `hash`/`verify` and H' on the password (only Argon2i's core is audited)
-src/pbkdf2.rs 7 7 GAP: PBKDF2 derive and verify
-src/kdf.rs 27 27 GAP: SSKDF and KBKDF
-src/tls_prf.rs 11 11 GAP: TLS 1.2 PRF
-src/tls_cbc.rs 15 15 GAP: TLS CBC record sealing (MAC-then-encrypt); opening is audited
-src/hazmat.rs 38 38 GAP: hazmat SipHash and Poly1305 contexts, Elligator2 key pairs; `modular` metadata
-src/digest/mod.rs 9 9 public: metadata, `Debug`, `import_less_safe`
-src/digest/ascon.rs 3 3 public: `Debug`
-src/digest/checked.rs 6 6 public: SHA-1 collision detection, on signed data
-src/digest/xof.rs 8 8 GAP: TurboSHAKE contexts; metadata
-src/sha1/dc.rs 13 13 public: SHA-1 collision detection, on signed data
-src/sha1/avx2.rs 6 0 public: collision detection's AVX2 tier, as sha1/dc.rs
-src/keccak/sponge.rs 1 1 glue: sponge setup
-src/keccak/x86.rs 1 0 GAP: 4-way AVX-512VL Keccak, never linked in the baseline build
+src/aead/mod.rs glue: `LessSafeKey`/`UnboundKey` over the audited seal and open; metadata
+    glomar::aead::Algorithm as core::cmp::PartialEq::eq
+    glomar::aead::Algorithm as core::cmp::PartialEq::ne
+    glomar::aead::Algorithm as core::fmt::Debug::fmt
+    glomar::aead::Algorithm::nonce_lens
+    glomar::aead::Algorithm::tag_len
+    glomar::aead::LessSafeKey as core::fmt::Debug::fmt
+    glomar::aead::LessSafeKey::algorithm
+    glomar::aead::LessSafeKey::open_in_place
+    glomar::aead::LessSafeKey::seal_in_place_separate_tag
+    glomar::aead::Nonce as core::convert::From::from
+    glomar::aead::Nonce as core::convert::From::from::{closure#0}
+    glomar::aead::Nonce as core::fmt::Debug::fmt
+    glomar::aead::Tag as core::convert::From::from
+    glomar::aead::Tag as core::fmt::Debug::fmt
+    glomar::aead::UnboundKey as core::convert::From::from
+    glomar::aead::UnboundKey as core::convert::From::from::{closure#0}
+    glomar::aead::UnboundKey as core::fmt::Debug::fmt
+    glomar::aead::UnboundKey::algorithm
+    glomar::aead::UnboundKey::open_in_place
+    glomar::aead::UnboundKey::open_within
+    glomar::aead::UnboundKey::scatter_fits
+    glomar::aead::UnboundKey::seal_out_of_place_scatter
+    glomar::aead::UnboundKey::seal_out_of_place_scatter::{closure#0}
+    glomar::aead::UnboundKey::seal_scatter
+src/aead/limits.rs public: usage counters
+    glomar::aead::limits::RandomNonces::new
+    glomar::aead::limits::RandomNonces::take
+src/aead/nonce_sequence.rs public: nonce counters
+    glomar::aead::nonce_sequence::Counter32 as glomar::aead::NonceSequence::advance
+    glomar::aead::nonce_sequence::Counter32::counter
+    glomar::aead::nonce_sequence::Counter32::generated
+    glomar::aead::nonce_sequence::Counter32::identifier
+    glomar::aead::nonce_sequence::Counter32::limit
+    glomar::aead::nonce_sequence::Counter32Builder as core::default::Default::default
+    glomar::aead::nonce_sequence::Counter32Builder::build
+    glomar::aead::nonce_sequence::Counter32Builder::counter
+    glomar::aead::nonce_sequence::Counter32Builder::limit
+    glomar::aead::nonce_sequence::Counter32Builder::new
+    glomar::aead::nonce_sequence::Counter64 as glomar::aead::NonceSequence::advance
+    glomar::aead::nonce_sequence::Counter64::counter
+    glomar::aead::nonce_sequence::Counter64::generated
+    glomar::aead::nonce_sequence::Counter64::identifier
+    glomar::aead::nonce_sequence::Counter64::limit
+    glomar::aead::nonce_sequence::Counter64Builder as core::default::Default::default
+    glomar::aead::nonce_sequence::Counter64Builder::build
+    glomar::aead::nonce_sequence::Counter64Builder::counter
+    glomar::aead::nonce_sequence::Counter64Builder::limit
+    glomar::aead::nonce_sequence::Counter64Builder::new
+src/aead/quic.rs glue: QUIC header protection over audited AES and ChaCha20
+    glomar::aead::quic::Algorithm as core::fmt::Debug::fmt
+    glomar::aead::quic::Algorithm::key_len
+    glomar::aead::quic::Algorithm::sample_len
+    glomar::aead::quic::ChaChaKey as core::ops::drop::Drop::drop
+    glomar::aead::quic::HeaderProtectionKey as core::convert::From::from
+    glomar::aead::quic::HeaderProtectionKey as core::convert::From::from::{closure#0}
+    glomar::aead::quic::HeaderProtectionKey as core::fmt::Debug::fmt
+    glomar::aead::quic::HeaderProtectionKey::algorithm
+    glomar::aead::quic::HeaderProtectionKey::mask
+    glomar::aead::quic::HeaderProtectionKey::mask::{closure#0}
+    glomar::aead::quic::HeaderProtectionKey::mask::{closure#1}
+    glomar::aead::quic::HeaderProtectionKey::new
+    glomar::aead::quic::HeaderProtectionKey::new::{closure#0}
+    glomar::aead::quic::HeaderProtectionKey::new_mask
+    glomar::aead::quic::HeaderProtectionKey::new_mask::{closure#0}
+    glomar::aead::quic::Inner::Aes
+    glomar::aead::quic::Inner::Aes as core::ops::function::FnOnce::call_once
+    glomar::aead::quic::Inner::new
+    glomar::aead::quic::Inner::new::{closure#0}
+src/aead/randomized.rs glue: random nonce, then the audited seal
+    glomar::aead::randomized::RandomizedNonceKey as core::fmt::Debug::fmt
+    glomar::aead::randomized::RandomizedNonceKey::algorithm
+    glomar::aead::randomized::RandomizedNonceKey::new
+    glomar::aead::randomized::RandomizedNonceKey::new::{closure#0}
+    glomar::aead::randomized::RandomizedNonceKey::nonce
+src/aead/tls.rs glue: TLS record keys over the audited AEADs
+    glomar::aead::tls::TlsProtocolId as core::fmt::Debug::fmt
+    glomar::aead::tls::TlsRecordOpeningKey as core::fmt::Debug::fmt
+    glomar::aead::tls::TlsRecordOpeningKey::algorithm
+    glomar::aead::tls::TlsRecordOpeningKey::new
+    glomar::aead::tls::TlsRecordOpeningKey::new::{closure#0}
+    glomar::aead::tls::TlsRecordOpeningKey::tls_protocol_id
+    glomar::aead::tls::TlsRecordSealingKey as core::fmt::Debug::fmt
+    glomar::aead::tls::TlsRecordSealingKey::advance
+    glomar::aead::tls::TlsRecordSealingKey::advance::{closure#0}
+    glomar::aead::tls::TlsRecordSealingKey::algorithm
+    glomar::aead::tls::TlsRecordSealingKey::new
+    glomar::aead::tls::TlsRecordSealingKey::new::{closure#0}
+    glomar::aead::tls::TlsRecordSealingKey::tls_protocol_id
+    glomar::aead::tls::record_key
+src/aead/chacha20_poly1305_openssh.rs GAP: OpenSSH chacha20-poly1305: packet length decryption and masking, tag check
+    glomar::aead::chacha20_poly1305_openssh::Key as core::ops::drop::Drop::drop
+    glomar::aead::chacha20_poly1305_openssh::Key::crypt
+    glomar::aead::chacha20_poly1305_openssh::Key::length_mask
+    glomar::aead::chacha20_poly1305_openssh::Key::new
+    glomar::aead::chacha20_poly1305_openssh::Key::tag
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey as core::fmt::Debug::fmt
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::decrypt_packet_length
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::decrypt_packet_length::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::new
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::new::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::open_in_place
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::open_in_place::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::OpeningKey::open_in_place::{closure#0}::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::SealingKey as core::fmt::Debug::fmt
+    glomar::aead::chacha20_poly1305_openssh::SealingKey::new
+    glomar::aead::chacha20_poly1305_openssh::SealingKey::new::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::SealingKey::seal_in_place
+    glomar::aead::chacha20_poly1305_openssh::SealingKey::seal_in_place::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::SealingKey::seal_in_place::{closure#0}::{closure#0}
+    glomar::aead::chacha20_poly1305_openssh::first_bytes
+    glomar::aead::chacha20_poly1305_openssh::nonce
+src/aead/cbc_hmac.rs public: `Debug`, equality, `algorithm`
+    glomar::aead::cbc_hmac::Algorithm as core::cmp::PartialEq::eq
+    glomar::aead::cbc_hmac::Algorithm as core::fmt::Debug::fmt
+    glomar::aead::cbc_hmac::Key as core::fmt::Debug::fmt
+    glomar::aead::cbc_hmac::Key::algorithm
+src/aead/secretstream.rs glue: `SealingStream::new`'s random header, then the audited `with_header`; `Debug`
+    glomar::aead::secretstream::OpeningStream as core::fmt::Debug::fmt
+    glomar::aead::secretstream::SealingStream as core::fmt::Debug::fmt
+    glomar::aead::secretstream::SealingStream::new
+    glomar::aead::secretstream::SealingStream::new::{closure#0}
+src/modes/aegis/mod.rs public: the AEGIS-X draft's per-lane context constant
+    glomar::modes::aegis::context
+    glomar::modes::aegis::context::{closure#0}
+src/modes/xaes_gcm.rs glue: `Aead::seal`, which the dispatch never calls
+    glomar::modes::xaes_gcm::Key as glomar::modes::Aead::seal
+src/cipher/mod.rs glue: cipher key wrappers, XTS setup, over audited modes
+    glomar::cipher::Algorithm as core::fmt::Debug::fmt
+    glomar::cipher::Algorithm::id
+    glomar::cipher::AlgorithmId as core::fmt::Debug::fmt
+    glomar::cipher::Bound::new_context
+    glomar::cipher::DecryptingKey as core::fmt::Debug::fmt
+    glomar::cipher::DecryptingKey::algorithm
+    glomar::cipher::DecryptingKey::mode
+    glomar::cipher::DecryptingKey::xts
+    glomar::cipher::DecryptingKey::xts::{closure#0}
+    glomar::cipher::DecryptionContext as core::fmt::Debug::fmt
+    glomar::cipher::EncryptingKey as core::fmt::Debug::fmt
+    glomar::cipher::EncryptingKey::algorithm
+    glomar::cipher::EncryptingKey::encrypt
+    glomar::cipher::EncryptingKey::mode
+    glomar::cipher::EncryptingKey::xts
+    glomar::cipher::EncryptingKey::xts::{closure#0}
+    glomar::cipher::EncryptionContext as core::fmt::Debug::fmt
+    glomar::cipher::OperatingMode as core::fmt::Debug::fmt
+    glomar::cipher::PaddedBlockDecryptingKey as core::fmt::Debug::fmt
+    glomar::cipher::PaddedBlockDecryptingKey::algorithm
+    glomar::cipher::PaddedBlockDecryptingKey::cbc_iso10126
+    glomar::cipher::PaddedBlockDecryptingKey::cbc_iso10126::{closure#0}
+    glomar::cipher::PaddedBlockDecryptingKey::ecb_pkcs7
+    glomar::cipher::PaddedBlockDecryptingKey::ecb_pkcs7::{closure#0}
+    glomar::cipher::PaddedBlockDecryptingKey::mode
+    glomar::cipher::PaddedBlockEncryptingKey as core::fmt::Debug::fmt
+    glomar::cipher::PaddedBlockEncryptingKey::algorithm
+    glomar::cipher::PaddedBlockEncryptingKey::cbc_pkcs7
+    glomar::cipher::PaddedBlockEncryptingKey::cbc_pkcs7::{closure#0}
+    glomar::cipher::PaddedBlockEncryptingKey::ecb_pkcs7
+    glomar::cipher::PaddedBlockEncryptingKey::ecb_pkcs7::{closure#0}
+    glomar::cipher::PaddedBlockEncryptingKey::mode
+    glomar::cipher::UnboundCipherKey as core::convert::From::from
+    glomar::cipher::UnboundCipherKey as core::convert::From::from::{closure#0}
+    glomar::cipher::UnboundCipherKey as core::fmt::Debug::fmt
+    glomar::cipher::UnboundCipherKey::algorithm
+    glomar::cipher::iv_context
+src/cipher/streaming.rs glue: streaming contexts over audited modes
+    glomar::cipher::streaming::BufferUpdate as core::fmt::Debug::fmt
+    glomar::cipher::streaming::BufferUpdate::remainder
+    glomar::cipher::streaming::BufferUpdate::remainder_mut
+    glomar::cipher::streaming::Stream::less_safe_update
+    glomar::cipher::streaming::StreamingDecryptingKey as core::fmt::Debug::fmt
+    glomar::cipher::streaming::StreamingDecryptingKey::algorithm
+    glomar::cipher::streaming::StreamingDecryptingKey::ecb_pkcs7
+    glomar::cipher::streaming::StreamingDecryptingKey::less_safe_update
+    glomar::cipher::streaming::StreamingDecryptingKey::mode
+    glomar::cipher::streaming::StreamingEncryptingKey as core::fmt::Debug::fmt
+    glomar::cipher::streaming::StreamingEncryptingKey::algorithm
+    glomar::cipher::streaming::StreamingEncryptingKey::cbc_pkcs7
+    glomar::cipher::streaming::StreamingEncryptingKey::cfb1
+    glomar::cipher::streaming::StreamingEncryptingKey::cfb128
+    glomar::cipher::streaming::StreamingEncryptingKey::cfb8
+    glomar::cipher::streaming::StreamingEncryptingKey::ctr
+    glomar::cipher::streaming::StreamingEncryptingKey::ecb_pkcs7
+    glomar::cipher::streaming::StreamingEncryptingKey::less_safe_update
+    glomar::cipher::streaming::StreamingEncryptingKey::mode
+    glomar::cipher::streaming::StreamingEncryptingKey::ofb
+    glomar::cipher::streaming::StreamingEncryptingKey::with_random_context
+src/cmac.rs glue: CMAC context API over the audited kernel
+    glomar::cmac::Algorithm as core::fmt::Debug::fmt
+    glomar::cmac::Algorithm::key_len
+    glomar::cmac::Algorithm::tag_len
+    glomar::cmac::Context as core::fmt::Debug::fmt
+    glomar::cmac::Context::sign
+    glomar::cmac::Context::sign::{closure#0}
+    glomar::cmac::Context::update
+    glomar::cmac::Context::update::{closure#0}
+    glomar::cmac::Context::verify
+    glomar::cmac::Context::verify::{closure#0}
+    glomar::cmac::Context::with_key
+    glomar::cmac::Context::with_key::{closure#0}
+    glomar::cmac::Key as core::fmt::Debug::fmt
+    glomar::cmac::Key::algorithm
+    glomar::cmac::Key::generate
+    glomar::cmac::Key::generate::{closure#0}
+    glomar::cmac::Tag as core::fmt::Debug::fmt
+    glomar::cmac::check
+    glomar::cmac::sign_to_buffer
+    glomar::cmac::verify
+    glomar::cmac::verify::{closure#0}
+src/gmac.rs glue: `verify`'s verdict; metadata
+    glomar::gmac::Algorithm as core::fmt::Debug::fmt
+    glomar::gmac::Algorithm::key_len
+    glomar::gmac::Algorithm::tag_len
+    glomar::gmac::Key as core::fmt::Debug::fmt
+    glomar::gmac::Key::algorithm
+    glomar::gmac::Tag as core::fmt::Debug::fmt
+    glomar::gmac::verify
+    glomar::gmac::verify::{closure#0}
+src/hmac.rs glue: HMAC key generation, `sign_to_buffer`, `verify`
+    glomar::hmac::Algorithm as core::fmt::Debug::fmt
+    glomar::hmac::Algorithm as glomar::hkdf::KeyType::len
+    glomar::hmac::Algorithm::tag_len
+    glomar::hmac::Context as core::fmt::Debug::fmt
+    glomar::hmac::Key as core::convert::From::from
+    glomar::hmac::Key as core::convert::From::from::{closure#0}
+    glomar::hmac::Key as core::fmt::Debug::fmt
+    glomar::hmac::Key::generate
+    glomar::hmac::Key::generate::{closure#0}
+    glomar::hmac::Key::generate::{closure#0}::{closure#0}
+    glomar::hmac::Tag as core::fmt::Debug::fmt
+    glomar::hmac::sign_to_buffer
+    glomar::hmac::sign_to_buffer::{closure#0}
+    glomar::hmac::sign_to_buffer::{closure#0}::{closure#0}
+    glomar::hmac::verify
+    glomar::hmac::verify::{closure#0}
+src/hkdf.rs glue: HKDF API over audited HMAC
+    glomar::hkdf::Algorithm as glomar::hkdf::KeyType::len
+    glomar::hkdf::Algorithm::hmac_algorithm
+    glomar::hkdf::Okm::fill
+    glomar::hkdf::Okm::fill::{closure#0}
+    glomar::hkdf::Okm::fill_exact
+    glomar::hkdf::Okm::fill_exact::{closure#0}
+    glomar::hkdf::Okm::fill_exact::{closure#1}
+    glomar::hkdf::Okm::into_key
+    glomar::hkdf::Okm::len
+    glomar::hkdf::Prk as core::convert::From::from
+    glomar::hkdf::Prk as core::convert::From::from::{closure#0}
+    glomar::hkdf::Prk::expand
+    glomar::hkdf::Prk::new_less_safe
+    glomar::hkdf::Prk::new_less_safe::{closure#0}
+    glomar::hkdf::Salt as core::convert::From::from
+    glomar::hkdf::Salt as core::convert::From::from::{closure#0}
+    glomar::hkdf::Salt::algorithm
+    glomar::hkdf::Salt::none
+src/kmac.rs glue: KMAC context API over the audited kernel
+    glomar::kmac::Algorithm as core::cmp::PartialEq::eq
+    glomar::kmac::Algorithm as core::fmt::Debug::fmt
+    glomar::kmac::Algorithm::key_len
+    glomar::kmac::Context as core::fmt::Debug::fmt
+    glomar::kmac::Context::finish_xof
+    glomar::kmac::Context::finish_xof::{closure#0}
+    glomar::kmac::Context::sign
+    glomar::kmac::Context::sign::{closure#0}
+    glomar::kmac::Context::update
+    glomar::kmac::Context::update::{closure#0}
+    glomar::kmac::Context::verify
+    glomar::kmac::Context::verify::{closure#0}
+    glomar::kmac::Context::verify_unscrubbed
+    glomar::kmac::Context::verify_unscrubbed::{closure#0}
+    glomar::kmac::Context::with_key
+    glomar::kmac::Context::with_key::{closure#0}
+    glomar::kmac::Key as core::fmt::Debug::fmt
+    glomar::kmac::Key::algorithm
+    glomar::kmac::Key::generate
+    glomar::kmac::Key::generate::{closure#0}
+    glomar::kmac::Key::generate::{closure#0}::{closure#0}
+    glomar::kmac::verify
+    glomar::kmac::verify::{closure#0}
+src/umac.rs public: metadata, `Debug`
+    glomar::umac::Algorithm as core::cmp::PartialEq::eq
+    glomar::umac::Algorithm as core::fmt::Debug::fmt
+    glomar::umac::Algorithm::key_len
+    glomar::umac::Algorithm::tag_len
+    glomar::umac::Key as core::fmt::Debug::fmt
+    glomar::umac::Key::algorithm
+    glomar::umac::Tag as core::fmt::Debug::fmt
+src/key_wrap.rs glue: AES-KW trait impls over the audited wrap
+    glomar::key_wrap::AesBlockCipher as core::fmt::Debug::fmt
+    glomar::key_wrap::AesBlockCipher as glomar::key_wrap::BlockCipher::id
+    glomar::key_wrap::AesBlockCipher as glomar::key_wrap::BlockCipher::key_len
+    glomar::key_wrap::BlockCipherId as core::fmt::Debug::fmt
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrap::unwrap
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrap::unwrap::{closure#0}
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrap::wrap
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrap::wrap::{closure#0}
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrapPadded::unwrap_with_padding
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrapPadded::unwrap_with_padding::{closure#0}
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrapPadded::wrap_with_padding
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrapPadded::wrap_with_padding::{closure#0}
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrapPadded::wrap_with_padding::{closure#0}::{closure#0}
+    glomar::key_wrap::KeyEncryptionKey as glomar::key_wrap::KeyWrapPadded::wrap_with_padding::{closure#0}::{closure#1}
+src/modes/kw.rs glue: semiblock splitting
+    glomar::modes::kw::semiblocks
+    glomar::modes::kw::semiblocks::{closure#0}
+src/constant_time.rs GAP: `verify_slices_are_equal` (the comparison all MAC verifies share)
+    glomar::constant_time::verify_slices_are_equal
+src/blake2.rs GAP: keyed MAC contexts and `verify`; metadata
+    glomar::blake2::Algorithm as core::cmp::PartialEq::eq
+    glomar::blake2::Algorithm as core::fmt::Debug::fmt
+    glomar::blake2::Algorithm::max_len
+    glomar::blake2::Context as core::fmt::Debug::fmt
+    glomar::blake2::Context::algorithm
+    glomar::blake2::Context::verify
+    glomar::blake2::Context::verify::{closure#0}
+    glomar::blake2::Context::verify_unscrubbed
+    glomar::blake2::Context::with_key
+    glomar::blake2::Context::with_key::{closure#0}
+    glomar::blake2::Key as core::fmt::Debug::fmt
+    glomar::blake2::Key::algorithm
+    glomar::blake2::Output as core::fmt::Debug::fmt
+    glomar::blake2::verify
+    glomar::blake2::verify::{closure#0}
+src/blake2/engine.rs GAP: BLAKE2s rounds (only BLAKE2b is audited)
+    glomar::blake2::engine::Blake2s::round
+    glomar::blake2::engine::Blake2s::round::{closure#0}
+src/argon2.rs GAP: `hash`/`verify` and H' on the password (only Argon2i's core is audited)
+    glomar::argon2::Algorithm as core::cmp::PartialEq::eq
+    glomar::argon2::Algorithm as core::fmt::Debug::fmt
+    glomar::argon2::Argon2 as core::fmt::Debug::fmt
+    glomar::argon2::Argon2::hash
+    glomar::argon2::Argon2::hash::{closure#0}
+    glomar::argon2::Argon2::verify
+    glomar::argon2::Argon2::verify::{closure#0}
+    glomar::argon2::Argon2::verify::{closure#0}::{closure#0}
+    glomar::argon2::Argon2::verify::{closure#0}::{closure#0}::{closure#0}
+    glomar::argon2::Argon2::with_associated_data
+    glomar::argon2::Block as core::default::Default::default
+    glomar::argon2::Block as core::fmt::Debug::fmt
+    glomar::argon2::Params as core::fmt::Debug::fmt
+    glomar::argon2::Params::block_count
+    glomar::argon2::Params::block_count::{closure#0}
+    glomar::argon2::h_prime
+    glomar::argon2::h_prime::{closure#0}
+src/pbkdf2.rs GAP: PBKDF2 derive and verify
+    glomar::pbkdf2::Algorithm::fits
+    glomar::pbkdf2::Algorithm::hash_len
+    glomar::pbkdf2::derive
+    glomar::pbkdf2::derive::{closure#0}
+    glomar::pbkdf2::derive_block
+    glomar::pbkdf2::verify
+    glomar::pbkdf2::verify::{closure#0}
+src/kdf.rs GAP: SSKDF and KBKDF
+    glomar::kdf::KbkdfCtrHmacAlgorithm as core::fmt::Debug::fmt
+    glomar::kdf::KbkdfCtrHmacAlgorithm::id
+    glomar::kdf::KbkdfCtrHmacAlgorithmId as core::fmt::Debug::fmt
+    glomar::kdf::KbkdfCtrHmacAlgorithmId::digest
+    glomar::kdf::SskdfDigestAlgorithm as core::fmt::Debug::fmt
+    glomar::kdf::SskdfDigestAlgorithm::id
+    glomar::kdf::SskdfDigestAlgorithmId as core::fmt::Debug::fmt
+    glomar::kdf::SskdfDigestAlgorithmId::digest
+    glomar::kdf::SskdfHmacAlgorithm as core::fmt::Debug::fmt
+    glomar::kdf::SskdfHmacAlgorithm::id
+    glomar::kdf::SskdfHmacAlgorithmId as core::fmt::Debug::fmt
+    glomar::kdf::SskdfHmacAlgorithmId::digest
+    glomar::kdf::check_sskdf
+    glomar::kdf::check_sskdf::{closure#0}
+    glomar::kdf::counter_mode
+    glomar::kdf::get_kbkdf_ctr_hmac_algorithm
+    glomar::kdf::get_sskdf_digest_algorithm
+    glomar::kdf::get_sskdf_hmac_algorithm
+    glomar::kdf::kbkdf_ctr_hmac
+    glomar::kdf::kbkdf_ctr_hmac::{closure#0}
+    glomar::kdf::kbkdf_ctr_hmac::{closure#0}::{closure#0}
+    glomar::kdf::sskdf_digest
+    glomar::kdf::sskdf_digest::{closure#0}
+    glomar::kdf::sskdf_digest::{closure#0}::{closure#0}
+    glomar::kdf::sskdf_hmac
+    glomar::kdf::sskdf_hmac::{closure#0}
+    glomar::kdf::sskdf_hmac::{closure#0}::{closure#0}
+src/tls_prf.rs GAP: TLS 1.2 PRF
+    glomar::tls_prf::Algorithm as core::fmt::Debug::fmt
+    glomar::tls_prf::Secret as core::convert::AsRef::as_ref
+    glomar::tls_prf::Secret as core::fmt::Debug::fmt
+    glomar::tls_prf::Secret::derive
+    glomar::tls_prf::Secret::derive_with_seed_concatination
+    glomar::tls_prf::Secret::empty
+    glomar::tls_prf::Secret::new
+    glomar::tls_prf::Secret::new::{closure#0}
+    glomar::tls_prf::Secret::prf
+    glomar::tls_prf::Secret::prf::{closure#0}
+    glomar::tls_prf::Secret::prf::{closure#0}::{closure#0}
+src/tls_cbc.rs GAP: TLS CBC record sealing (MAC-then-encrypt); opening is audited
+    glomar::tls_cbc::Algorithm as core::fmt::Debug::fmt
+    glomar::tls_cbc::Mac as core::fmt::Debug::fmt
+    glomar::tls_cbc::Mac::hmac
+    glomar::tls_cbc::OpeningKey as core::fmt::Debug::fmt
+    glomar::tls_cbc::OpeningKey::algorithm
+    glomar::tls_cbc::SealingKey as core::fmt::Debug::fmt
+    glomar::tls_cbc::SealingKey::algorithm
+    glomar::tls_cbc::SealingKey::new
+    glomar::tls_cbc::SealingKey::new::{closure#0}
+    glomar::tls_cbc::SealingKey::seal
+    glomar::tls_cbc::SealingKey::seal::{closure#0}
+    glomar::tls_cbc::SealingKey::seal::{closure#1}
+    glomar::tls_cbc::SealingKey::seal::{closure#1}::{closure#0}
+    glomar::tls_cbc::SealingKey::seal::{closure#1}::{closure#1}
+    glomar::tls_cbc::SealingKey::sealed_len
+src/hazmat.rs GAP: hazmat SipHash and Poly1305 contexts, Elligator2 key pairs; `modular` metadata
+    glomar::hazmat::elligator2::KeyPair::generate
+    glomar::hazmat::elligator2::KeyPair::generate::{closure#0}
+    glomar::hazmat::elligator2::inverse
+    glomar::hazmat::elligator2::inverse::{closure#0}
+    glomar::hazmat::elligator2::map
+    glomar::hazmat::elligator2::map::{closure#0}
+    glomar::hazmat::modular::Modulus as core::fmt::Debug::fmt
+    glomar::hazmat::modular::Modulus::bits
+    glomar::hazmat::poly1305::Context as core::fmt::Debug::fmt
+    glomar::hazmat::poly1305::Context::sign
+    glomar::hazmat::poly1305::Context::sign::{closure#0}
+    glomar::hazmat::poly1305::Context::update
+    glomar::hazmat::poly1305::Context::update::{closure#0}
+    glomar::hazmat::poly1305::Context::verify
+    glomar::hazmat::poly1305::Context::verify::{closure#0}
+    glomar::hazmat::poly1305::Context::with_key
+    glomar::hazmat::poly1305::Context::with_key::{closure#0}
+    glomar::hazmat::poly1305::Key as core::fmt::Debug::fmt
+    glomar::hazmat::poly1305::Tag as core::fmt::Debug::fmt
+    glomar::hazmat::poly1305::check
+    glomar::hazmat::poly1305::verify
+    glomar::hazmat::poly1305::verify::{closure#0}
+    glomar::hazmat::siphash::Key as core::fmt::Debug::fmt
+    glomar::hazmat::siphash::Key as core::ops::drop::Drop::drop
+    glomar::hazmat::siphash::Key::new
+    glomar::hazmat::siphash::Key::new::{closure#0}
+    glomar::hazmat::siphash::Tag as core::convert::AsRef::as_ref
+    glomar::hazmat::siphash::Tag as core::fmt::Debug::fmt
+    glomar::hazmat::siphash::sign
+    glomar::hazmat::siphash::sign::{closure#0}
+    glomar::hazmat::siphash::sip_round
+    glomar::hazmat::siphash::siphash24
+    glomar::hazmat::siphash::siphash24::{closure#0}
+    glomar::hazmat::siphash::verify
+    glomar::hazmat::siphash::verify::{closure#0}
+    glomar::hazmat::threefish::Threefish1024 as core::fmt::Debug::fmt
+    glomar::hazmat::threefish::Threefish256 as core::fmt::Debug::fmt
+    glomar::hazmat::threefish::Threefish512 as core::fmt::Debug::fmt
+src/digest/mod.rs public: metadata, `Debug`, `import_less_safe`
+    glomar::digest::Algorithm as core::cmp::PartialEq::eq
+    glomar::digest::Algorithm as core::cmp::PartialEq::ne
+    glomar::digest::Algorithm as core::fmt::Debug::fmt
+    glomar::digest::Algorithm::chaining_len
+    glomar::digest::Context as core::fmt::Debug::fmt
+    glomar::digest::Digest as core::fmt::Debug::fmt
+    glomar::digest::Digest as core::fmt::Debug::fmt::{closure#0}
+    glomar::digest::Digest::import_less_safe
+    glomar::digest::Id as core::cmp::PartialEq::eq
+src/digest/ascon.rs public: `Debug`
+    glomar::digest::ascon::AsconXofContext as core::fmt::Debug::fmt
+    glomar::digest::ascon::AsconXofReader as core::fmt::Debug::fmt
+    glomar::digest::ascon::Name as core::fmt::Debug::fmt
+src/digest/checked.rs public: SHA-1 collision detection, on signed data
+    glomar::digest::checked::Sha1CheckedContext as core::default::Default::default
+    glomar::digest::checked::Sha1CheckedContext as core::fmt::Debug::fmt
+    glomar::digest::checked::Sha1CheckedContext::finish
+    glomar::digest::checked::Sha1CheckedContext::new
+    glomar::digest::checked::Sha1CheckedContext::update
+    glomar::digest::checked::sha1_checked
+src/digest/xof.rs GAP: TurboSHAKE contexts; metadata
+    glomar::digest::xof::Rate as core::cmp::PartialEq::eq
+    glomar::digest::xof::XofAlgorithm as core::cmp::PartialEq::eq
+    glomar::digest::xof::XofAlgorithm as core::fmt::Debug::fmt
+    glomar::digest::xof::XofContext as core::fmt::Debug::fmt
+    glomar::digest::xof::XofContext::algorithm
+    glomar::digest::xof::XofContext::new_turboshake
+    glomar::digest::xof::XofReader as core::fmt::Debug::fmt
+    glomar::digest::xof::XofReader::algorithm
+src/sha1/dc.rs public: SHA-1 collision detection, on signed data
+    glomar::sha1::dc::Sha1Dc::finish
+    glomar::sha1::dc::Sha1Dc::new
+    glomar::sha1::dc::Sha1Dc::update
+    glomar::sha1::dc::Sha1Dc::update::{closure#0}
+    glomar::sha1::dc::avx2
+    glomar::sha1::dc::compress_blocks
+    glomar::sha1::dc::compress_blocks::{closure#0}
+    glomar::sha1::dc::detect
+    glomar::sha1::dc::detect::{closure#0}
+    glomar::sha1::dc::expand
+    glomar::sha1::dc::recompress
+    glomar::sha1::dc::ubc::ubc_check
+    glomar::sha1::dc::ubc::unavoidable
+src/sha1/avx2.rs public: collision detection's AVX2 tier, as sha1/dc.rs
+    [x86-64] glomar::sha1::avx2::expand_pair
+    [x86-64] glomar::sha1::avx2::expand_pair::{closure#0}
+    [x86-64] glomar::sha1::avx2::sha1dc
+    [x86-64] glomar::sha1::avx2::sha1dc::kernel
+    [x86-64] glomar::sha1::avx2::sha1dc::kernel::__kernel
+    [x86-64] glomar::sha1::avx2::sha1dc_avx2
+src/keccak/sponge.rs glue: sponge setup
+    glomar::keccak::sponge::Sponge::new
+src/keccak/x86.rs GAP: 4-way AVX-512VL Keccak, never linked in the baseline build
+    [x86-64] glomar::keccak::x86::permute4_vl
 
-src/agreement/mod.rs 45 45 GAP: ECDH and X25519/X448 API: key generation, DER import, key encoding, and the instances of `agree` other callers' types make
-src/agreement/parsed.rs 7 7 public: peer public-key parsing
-src/dhe.rs 12 12 GAP: DHE key generation; metadata
-src/elgamal.rs 13 13 GAP: ElGamal key import and encryption's random exponent
-src/ffc.rs 3 3 GAP: group multiplication; `bits` (public)
-src/bignum/mod.rs 14 10 GAP: modular inversion and exponentiation outside RSA's audited CRT
-src/bignum/division.rs 13 13 GAP: RSA key generation's trial division and gcd
-src/field.rs 7 11 GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
-src/fiat.rs 17 17 GAP: fiat-crypto byte decoding, as private-key import calls it
-src/weierstrass/mod.rs 2 2 GAP: `generate_scalar`, key generation from the RNG; `Affine::negate` is public
-src/weierstrass/point.rs 33 27 public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
-src/weierstrass/ecdsa.rs 6 6 GAP: `sign`'s glue and hash-to-scalar; `verify` (public)
-src/weierstrass/p256.rs 3 3 public: `from_be_unchecked` (constants), `Scalar::vartime_eq` (verification)
-src/weierstrass/p384.rs 3 3 public: as p256.rs
-src/weierstrass/p521.rs 2 5 public: as p256.rs, but no `Fe::from_be_unchecked`; dead on aarch64: `asm_ops`, x86-64 only
-src/weierstrass/s2n.rs 0 4 dead on aarch64: P-521's `Ops`, x86-64 only
-src/platform/asm/s2n.rs 0 2 dead on aarch64: `X64Only`, uninhabited there
-src/weierstrass/secp256k1.rs 3 3 public: as p256.rs
-src/weierstrass/brainpool.rs 9 9 public: as p256.rs, three curves
-src/weierstrass/sm2.rs 3 3 public: as p256.rs
-src/weierstrass/sm2/dsa.rs 8 8 GAP: private-key check; `verify` and Z_A (public)
-src/weierstrass/sm2/pke.rs 2 2 GAP: SM2 encryption and decryption glue
-src/sm2.rs 22 22 GAP: SM2 PKE API: key import, generation, decryption
-src/curve25519/ed25519.rs 3 3 GAP: `ExpandedSecret::from_bytes`'s zero check; `scalar` (Red25519's); `verify` (public)
-src/curve25519/ed25519/blind.rs 1 1 public: Tor's blinded public key, variable time
-src/curve25519/edwards.rs 2 2 public: verification's decoding and small-order check
-src/curve25519/field.rs 5 5 GAP: `abs`, `legendre`, `pow_p58` as Elligator2 uses them on secrets
-src/curve25519/scalar.rs 1 1 public: canonical decoding for verification
-src/curve25519/elligator2.rs 6 6 GAP: Elligator2 map and inverse on secret keys
-src/curve25519/red25519.rs 10 10 GAP: Red25519 blinding and signing
-src/curve448/ed448.rs 3 3 GAP: `ExpandedSecret::sign`; `verify` (public)
-src/curve448/edwards.rs 16 16 public: variable-time verification, decoding
-src/curve448/field.rs 3 3 public: canonical decoding, `vartime_eq`
-src/curve448/scalar.rs 7 7 GAP: scalar inversion, negation, decoding
-src/signature/mod.rs 24 24 public: public keys, signatures, verification
-src/signature/ecdsa.rs 59 59 GAP: ECDSA key pairs: import, generation, signing glue
-src/signature/ecdsa/sm2_algorithms.rs 1 1 public: SM2 digest of public inputs
-src/signature/eddsa.rs 84 84 GAP: Ed25519/Ed448 key pairs: import, generation, signing glue
-src/signature/ed25519_expanded.rs 19 19 GAP: Tor's expanded Ed25519 key pairs: import, generation, blinding, signing glue
-src/signature/red25519.rs 23 23 GAP: Red25519 key pairs
-src/signature/dsa.rs 32 32 GAP: DSA key import, generation, signing glue
-src/signature/pqdsa.rs 62 55 GAP: ML-DSA/SLH-DSA key pairs: import, expansion, signing glue
+src/agreement/mod.rs GAP: ECDH and X25519/X448 API: key generation, DER import, key encoding, and the instances of `agree` other callers' types make
+    glomar::agreement::Algorithm as core::fmt::Debug::fmt
+    glomar::agreement::Algorithm::public_key_len
+    glomar::agreement::EphemeralPrivateKey
+    glomar::agreement::EphemeralPrivateKey as core::fmt::Debug::fmt
+    glomar::agreement::EphemeralPrivateKey as core::ops::function::FnOnce::call_once
+    glomar::agreement::EphemeralPrivateKey::algorithm
+    glomar::agreement::EphemeralPrivateKey::compute_public_key
+    glomar::agreement::EphemeralPrivateKey::generate
+    glomar::agreement::EphemeralPrivateKey::generate::{closure#0}
+    glomar::agreement::Id::is_ecdh
+    glomar::agreement::PrivateKey as core::fmt::Debug::fmt
+    glomar::agreement::PrivateKey as glomar::encoding::AsBigEndian::as_be_bytes
+    glomar::agreement::PrivateKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}
+    glomar::agreement::PrivateKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}::{closure#0}
+    glomar::agreement::PrivateKey as glomar::encoding::AsDer::as_der
+    glomar::agreement::PrivateKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::agreement::PrivateKey as glomar::encoding::AsDer::as_der::{closure#0}::{closure#0}
+    glomar::agreement::PrivateKey::agree_by
+    glomar::agreement::PrivateKey::agree_by::{closure#0}
+    glomar::agreement::PrivateKey::agree_by::{closure#0}::{closure#0}
+    glomar::agreement::PrivateKey::agree_with
+    glomar::agreement::PrivateKey::agree_with::{closure#0}
+    glomar::agreement::PrivateKey::agree_with::{closure#1}
+    glomar::agreement::PrivateKey::agree_with::{closure#1}::{closure#0}
+    glomar::agreement::PrivateKey::agree_with::{closure#1}::{closure#1}
+    glomar::agreement::PrivateKey::algorithm
+    glomar::agreement::PrivateKey::bytes
+    glomar::agreement::PrivateKey::ec_public_key
+    glomar::agreement::PrivateKey::from_private_key_der
+    glomar::agreement::PrivateKey::from_private_key_der::{closure#0}
+    glomar::agreement::PrivateKey::generate
+    glomar::agreement::PrivateKey::generate_with
+    glomar::agreement::PrivateKey::generate_with::{closure#0}
+    glomar::agreement::PrivateKey::x25519
+    glomar::agreement::PublicKey as core::fmt::Debug::fmt
+    glomar::agreement::PublicKey as glomar::encoding::AsBigEndian::as_be_bytes
+    glomar::agreement::PublicKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}
+    glomar::agreement::PublicKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#1}
+    glomar::agreement::PublicKey as glomar::encoding::AsDer::as_der
+    glomar::agreement::PublicKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::agreement::PublicKey::algorithm
+    glomar::agreement::PublicKey::ec_coordinates
+    glomar::agreement::agree
+    glomar::agreement::x_agree
+    glomar::agreement::x_agree::{closure#0}
+src/agreement/parsed.rs public: peer public-key parsing
+    glomar::agreement::parsed::ParsedPublicKey as core::convert::AsRef::as_ref
+    glomar::agreement::parsed::ParsedPublicKey as core::convert::Into::into
+    glomar::agreement::parsed::ParsedPublicKey as core::convert::TryFrom::try_from
+    glomar::agreement::parsed::ParsedPublicKey as core::convert::TryInto::try_into
+    glomar::agreement::parsed::ParsedPublicKey as core::fmt::Debug::fmt
+    glomar::agreement::parsed::ParsedPublicKey::format
+    glomar::agreement::parsed::ParsedPublicKeyFormat as core::fmt::Debug::fmt
+src/dhe.rs GAP: DHE key generation; metadata
+    glomar::dhe::Group as core::cmp::PartialEq::eq
+    glomar::dhe::Group as core::fmt::Debug::fmt
+    glomar::dhe::Group::generator
+    glomar::dhe::Group::is_empty
+    glomar::dhe::Group::prime
+    glomar::dhe::PrivateKey as core::fmt::Debug::fmt
+    glomar::dhe::PrivateKey::generate
+    glomar::dhe::PrivateKey::generate::{closure#0}
+    glomar::dhe::PrivateKey::generate::{closure#0}::{closure#0}
+    glomar::dhe::PrivateKey::group
+    glomar::dhe::PublicKey as core::fmt::Debug::fmt
+    glomar::dhe::PublicKey::group
+src/elgamal.rs GAP: ElGamal key import and encryption's random exponent
+    glomar::elgamal::PrivateKey as core::fmt::Debug::fmt
+    glomar::elgamal::PrivateKey::from_components
+    glomar::elgamal::PrivateKey::from_components::{closure#0}
+    glomar::elgamal::PrivateKey::public_key
+    glomar::elgamal::PublicKey as core::fmt::Debug::fmt
+    glomar::elgamal::PublicKey::components
+    glomar::elgamal::PublicKey::encrypt
+    glomar::elgamal::PublicKey::encrypt::{closure#0}
+    glomar::elgamal::PublicKey::key_size_bits
+    glomar::elgamal::PublicKey::key_size_bytes
+    glomar::elgamal::PublicKey::max_plaintext_size
+    glomar::elgamal::PublicKey::random_exponent
+    glomar::elgamal::is_exponent
+src/ffc.rs GAP: group multiplication; `bits` (public)
+    glomar::ffc::Group::bits
+    glomar::ffc::Group::multi_pow
+    glomar::ffc::Group::multi_pow::{closure#0}
+src/bignum/mod.rs GAP: modular inversion and exponentiation outside RSA's audited CRT
+    glomar::bignum::Modulus as core::clone::Clone::clone
+    glomar::bignum::Modulus::cut
+    glomar::bignum::Modulus::cut_mut
+    glomar::bignum::Modulus::invert
+    glomar::bignum::Modulus::invert::{closure#0}
+    glomar::bignum::Modulus::multi_pow
+    glomar::bignum::Modulus::new
+    glomar::bignum::Modulus::pow_vartime
+    glomar::bignum::Secret
+    glomar::bignum::Secret as core::ops::drop::Drop::drop
+    glomar::bignum::Secret as core::ops::function::FnOnce::call_once
+    glomar::bignum::at_least_pow2
+    glomar::bignum::at_least_pow2::{closure#0}
+    glomar::bignum::one
+src/bignum/division.rs GAP: RSA key generation's trial division and gcd
+    glomar::bignum::division::SmallDivisor::div_rem
+    glomar::bignum::division::SmallDivisor::rem
+    glomar::bignum::division::SmallDivisor::rem::{closure#0}
+    glomar::bignum::division::SmallDivisor::step
+    glomar::bignum::division::abs_diff
+    glomar::bignum::division::add
+    glomar::bignum::division::gcd
+    glomar::bignum::division::low_bit
+    glomar::bignum::division::select
+    glomar::bignum::division::shr1_masked
+    glomar::bignum::division::shr_secret
+    glomar::bignum::division::shr_secret::{closure#0}
+    glomar::bignum::division::trailing_zeros
+src/field.rs GAP: generic `pow` (fixed public exponents) on secret bases; wNAF (public)
+    glomar::field::hex::nibble
+    glomar::field::invert_mod
+    glomar::field::reversed
+    glomar::field::wnaf
+    glomar::field::wnaf::{closure#0}
+    glomar::field::wnaf::{closure#1}
+    glomar::field::words_from_be
+src/fiat.rs GAP: fiat-crypto byte decoding, as private-key import calls it
+    glomar::fiat::brainpool_p256r1::fiat_brainpool_p256r1_from_bytes
+    glomar::fiat::brainpool_p256r1_scalar::fiat_brainpool_p256r1_scalar_from_bytes
+    glomar::fiat::brainpool_p384r1::fiat_brainpool_p384r1_from_bytes
+    glomar::fiat::brainpool_p384r1_scalar::fiat_brainpool_p384r1_scalar_from_bytes
+    glomar::fiat::brainpool_p512r1::fiat_brainpool_p512r1_from_bytes
+    glomar::fiat::brainpool_p512r1_scalar::fiat_brainpool_p512r1_scalar_from_bytes
+    glomar::fiat::curve448_scalar::fiat_curve448_scalar_nonzero
+    glomar::fiat::curve448_scalar::fiat_curve448_scalar_opp
+    glomar::fiat::p256::fiat_p256_from_bytes
+    glomar::fiat::p256_scalar::fiat_p256_scalar_from_bytes
+    glomar::fiat::p384::fiat_p384_from_bytes
+    glomar::fiat::p384_scalar::fiat_p384_scalar_from_bytes
+    glomar::fiat::p521_scalar::fiat_p521_scalar_from_bytes
+    glomar::fiat::secp256k1::fiat_secp256k1_montgomery_from_bytes
+    glomar::fiat::secp256k1_scalar::fiat_secp256k1_montgomery_scalar_from_bytes
+    glomar::fiat::sm2::fiat_sm2_from_bytes
+    glomar::fiat::sm2_scalar::fiat_sm2_scalar_from_bytes
+src/weierstrass/mod.rs GAP: `generate_scalar`, key generation from the RNG; `Affine::negate` is public
+    glomar::weierstrass::Affine::negate
+    glomar::weierstrass::generate_scalar
+src/weierstrass/point.rs public: variable-time verification arithmetic; dead: the comb on `Never` (curves without s2n-bignum)
+    glomar::weierstrass::point::Jacobian::vartime_add
+    glomar::weierstrass::point::Jacobian::vartime_add::{closure#0}
+    glomar::weierstrass::point::Jacobian::vartime_add::{closure#1}
+    glomar::weierstrass::point::Jacobian::vartime_add_affine
+    glomar::weierstrass::point::Jacobian::vartime_add_affine::{closure#0}
+    glomar::weierstrass::point::Point::asm_mul_base
+    glomar::weierstrass::point::Point::asm_mul_base::{closure#0}
+    glomar::weierstrass::point::Point::vartime_asm_straus
+    glomar::weierstrass::point::Point::vartime_asm_straus::{closure#0}
+    glomar::weierstrass::point::Point::vartime_asm_straus::{closure#1}
+    glomar::weierstrass::point::Point::vartime_asm_straus::{closure#2}
+    glomar::weierstrass::point::Point::vartime_asm_straus::{closure#2}::{closure#0}
+    glomar::weierstrass::point::Point::vartime_asm_straus::{closure#3}
+    glomar::weierstrass::point::Point::vartime_asm_straus::{closure#4}
+    glomar::weierstrass::point::Point::vartime_has_x
+    glomar::weierstrass::point::Point::vartime_mul_double_base
+    glomar::weierstrass::point::Point::vartime_mul_double_base::{closure#0}
+    glomar::weierstrass::point::Point::vartime_mul_double_base::{closure#1}
+    glomar::weierstrass::point::Point::vartime_straus
+    glomar::weierstrass::point::Point::vartime_straus::{closure#0}
+    glomar::weierstrass::point::Point::vartime_straus::{closure#1}
+    glomar::weierstrass::point::Point::vartime_straus::{closure#2}
+    glomar::weierstrass::point::from_words
+    glomar::weierstrass::point::odd_multiples
+    glomar::weierstrass::point::public_is_zero
+    glomar::weierstrass::point::vartime_add_column
+    glomar::weierstrass::point::vartime_add_column::{closure#0}
+    glomar::weierstrass::point::vartime_add_column::{closure#1}
+    glomar::weierstrass::point::vartime_asm_add
+    glomar::weierstrass::point::vartime_asm_add::{closure#0}
+    glomar::weierstrass::point::vartime_asm_add::{closure#1}
+    glomar::weierstrass::point::wnaf
+    glomar::weierstrass::point::wnaf::{closure#0}
+src/weierstrass/ecdsa.rs GAP: `sign`'s glue and hash-to-scalar; `verify` (public)
+    glomar::weierstrass::ecdsa::hash_to_scalar
+    glomar::weierstrass::ecdsa::sign
+    glomar::weierstrass::ecdsa::verify
+    glomar::weierstrass::ecdsa::verify::{closure#0}
+    glomar::weierstrass::ecdsa::verify::{closure#0}::{closure#0}
+    glomar::weierstrass::ecdsa::verify::{closure#1}
+src/weierstrass/p256.rs public: `from_be_unchecked` (constants), `Scalar::vartime_eq` (verification)
+    glomar::weierstrass::p256::fe::Fe::from_be_unchecked
+    glomar::weierstrass::p256::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::p256::scalar::Scalar::from_be_unchecked
+src/weierstrass/p384.rs public: as p256.rs
+    glomar::weierstrass::p384::fe::Fe::from_be_unchecked
+    glomar::weierstrass::p384::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::p384::scalar::Scalar::from_be_unchecked
+src/weierstrass/p521.rs public: as p256.rs, but no `Fe::from_be_unchecked`; dead on aarch64: `asm_ops`, x86-64 only
+    [aarch64] glomar::weierstrass::p521::P521 as glomar::weierstrass::Curve::asm_ops::{closure#0}
+    [aarch64] glomar::weierstrass::p521::P521 as glomar::weierstrass::Curve::asm_ops::{closure#0}::{closure#0}
+    [aarch64] glomar::weierstrass::p521::P521 as glomar::weierstrass::Curve::asm_ops::{closure#0}::{closure#1}
+    glomar::weierstrass::p521::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::p521::scalar::Scalar::from_be_unchecked
+src/weierstrass/s2n.rs dead on aarch64: P-521's `Ops`, x86-64 only
+    [aarch64] glomar::weierstrass::s2n::Ops as glomar::weierstrass::JacobianOps::add
+    [aarch64] glomar::weierstrass::s2n::Ops as glomar::weierstrass::JacobianOps::double
+    [aarch64] glomar::weierstrass::s2n::Ops as glomar::weierstrass::JacobianOps::from_words
+    [aarch64] glomar::weierstrass::s2n::Ops as glomar::weierstrass::JacobianOps::to_words
+src/platform/asm/s2n.rs dead on aarch64: `X64Only`, uninhabited there
+    [aarch64] glomar::platform::asm::s2n::X64Only::p521_jadd
+    [aarch64] glomar::platform::asm::s2n::X64Only::p521_jdouble
+src/weierstrass/secp256k1.rs public: as p256.rs
+    glomar::weierstrass::secp256k1::fe::Fe::from_be_unchecked
+    glomar::weierstrass::secp256k1::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::secp256k1::scalar::Scalar::from_be_unchecked
+src/weierstrass/brainpool.rs public: as p256.rs, three curves
+    glomar::weierstrass::brainpool::p256r1::fe::Fe::from_be_unchecked
+    glomar::weierstrass::brainpool::p256r1::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::brainpool::p256r1::scalar::Scalar::from_be_unchecked
+    glomar::weierstrass::brainpool::p384r1::fe::Fe::from_be_unchecked
+    glomar::weierstrass::brainpool::p384r1::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::brainpool::p384r1::scalar::Scalar::from_be_unchecked
+    glomar::weierstrass::brainpool::p512r1::fe::Fe::from_be_unchecked
+    glomar::weierstrass::brainpool::p512r1::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::brainpool::p512r1::scalar::Scalar::from_be_unchecked
+src/weierstrass/sm2.rs public: as p256.rs
+    glomar::weierstrass::sm2::fe::Fe::from_be_unchecked
+    glomar::weierstrass::sm2::scalar::Scalar as glomar::field::Field::vartime_eq
+    glomar::weierstrass::sm2::scalar::Scalar::from_be_unchecked
+src/weierstrass/sm2/dsa.rs GAP: private-key check; `verify` and Z_A (public)
+    glomar::weierstrass::sm2::dsa::message_digest
+    glomar::weierstrass::sm2::dsa::usable
+    glomar::weierstrass::sm2::dsa::verify
+    glomar::weierstrass::sm2::dsa::verify::{closure#0}
+    glomar::weierstrass::sm2::dsa::verify::{closure#0}::{closure#0}
+    glomar::weierstrass::sm2::dsa::za
+    glomar::weierstrass::sm2::dsa::za::{closure#0}
+    glomar::weierstrass::sm2::dsa::za::{closure#1}
+src/weierstrass/sm2/pke.rs GAP: SM2 encryption and decryption glue
+    glomar::weierstrass::sm2::pke::decrypt
+    glomar::weierstrass::sm2::pke::encrypt
+src/sm2.rs GAP: SM2 PKE API: key import, generation, decryption
+    glomar::sm2::PrivateDecryptingKey as core::fmt::Debug::fmt
+    glomar::sm2::PrivateDecryptingKey::decrypt
+    glomar::sm2::PrivateDecryptingKey::decrypt::{closure#0}
+    glomar::sm2::PrivateDecryptingKey::from_pkcs8
+    glomar::sm2::PrivateDecryptingKey::from_pkcs8::{closure#0}
+    glomar::sm2::PrivateDecryptingKey::from_private_key
+    glomar::sm2::PrivateDecryptingKey::from_private_key::{closure#0}
+    glomar::sm2::PrivateDecryptingKey::from_private_key::{closure#0}::{closure#0}
+    glomar::sm2::PrivateDecryptingKey::generate
+    glomar::sm2::PrivateDecryptingKey::generate::{closure#0}
+    glomar::sm2::PrivateDecryptingKey::generate::{closure#0}::{closure#0}
+    glomar::sm2::PrivateDecryptingKey::public_key
+    glomar::sm2::PrivateDecryptingKey::to_pkcs8v1
+    glomar::sm2::PrivateDecryptingKey::to_pkcs8v1::{closure#0}
+    glomar::sm2::PublicEncryptingKey as core::convert::AsRef::as_ref
+    glomar::sm2::PublicEncryptingKey as core::fmt::Debug::fmt
+    glomar::sm2::PublicEncryptingKey::encrypt
+    glomar::sm2::PublicEncryptingKey::encrypt::{closure#0}
+    glomar::sm2::PublicEncryptingKey::from_der
+    glomar::sm2::PublicEncryptingKey::from_point
+    glomar::sm2::PublicEncryptingKey::from_sec1
+    glomar::sm2::ciphertext_len
+src/curve25519/ed25519.rs GAP: `ExpandedSecret::from_bytes`'s zero check; `scalar` (Red25519's); `verify` (public)
+    glomar::curve25519::ed25519::ExpandedSecret::from_bytes
+    glomar::curve25519::ed25519::ExpandedSecret::scalar
+    glomar::curve25519::ed25519::verify
+src/curve25519/ed25519/blind.rs public: Tor's blinded public key, variable time
+    glomar::curve25519::ed25519::blind::blind_public_key
+src/curve25519/edwards.rs public: verification's decoding and small-order check
+    glomar::curve25519::edwards::Point::has_small_order
+    glomar::curve25519::edwards::decode_affine
+src/curve25519/field.rs GAP: `abs`, `legendre`, `pow_p58` as Elligator2 uses them on secrets
+    glomar::curve25519::field::Fe::abs
+    glomar::curve25519::field::Fe::ct_eq
+    glomar::curve25519::field::Fe::legendre
+    glomar::curve25519::field::Fe::pow_p58
+    glomar::curve25519::field::Fe::vartime_eq
+src/curve25519/scalar.rs public: canonical decoding for verification
+    glomar::curve25519::scalar::Scalar::from_canonical_bytes
+src/curve25519/elligator2.rs GAP: Elligator2 map and inverse on secret keys
+    glomar::curve25519::elligator2::hidden_public_key
+    glomar::curve25519::elligator2::hidden_public_key::{closure#0}
+    glomar::curve25519::elligator2::inverse
+    glomar::curve25519::elligator2::inverse_sqrt
+    glomar::curve25519::elligator2::map
+    glomar::curve25519::elligator2::map_fe
+src/curve25519/red25519.rs GAP: Red25519 blinding and signing
+    glomar::curve25519::red25519::Secret as core::ops::drop::Drop::drop
+    glomar::curve25519::red25519::Secret::blind
+    glomar::curve25519::red25519::Secret::from_bytes
+    glomar::curve25519::red25519::Secret::from_ed25519_seed
+    glomar::curve25519::red25519::Secret::from_wide
+    glomar::curve25519::red25519::Secret::nonzero
+    glomar::curve25519::red25519::Secret::public_key
+    glomar::curve25519::red25519::Secret::sign
+    glomar::curve25519::red25519::Secret::to_bytes
+    glomar::curve25519::red25519::blind_public_key
+src/curve448/ed448.rs GAP: `ExpandedSecret::sign`; `verify` (public)
+    glomar::curve448::ed448::ExpandedSecret::sign
+    glomar::curve448::ed448::verify
+    glomar::curve448::ed448::verify::{closure#0}
+src/curve448/edwards.rs public: variable-time verification, decoding
+    glomar::curve448::edwards::Affine::negate
+    glomar::curve448::edwards::Cached::negate
+    glomar::curve448::edwards::Point::add_affine
+    glomar::curve448::edwards::Point::decode
+    glomar::curve448::edwards::Point::from_affine
+    glomar::curve448::edwards::Point::has_small_order
+    glomar::curve448::edwards::Point::negate
+    glomar::curve448::edwards::Point::vartime_mul_double_base
+    glomar::curve448::edwards::Point::vartime_mul_double_base::{closure#0}
+    glomar::curve448::edwards::Point::vartime_mul_double_base::{closure#1}
+    glomar::curve448::edwards::Point::vartime_mul_double_base::{closure#2}
+    glomar::curve448::edwards::Point::vartime_mul_double_base::{closure#3}
+    glomar::curve448::edwards::Point::vartime_mul_double_base::{closure#4}
+    glomar::curve448::edwards::naf_bit
+    glomar::curve448::edwards::naf_bit::{closure#0}
+    glomar::curve448::edwards::odd_multiples
+src/curve448/field.rs public: canonical decoding, `vartime_eq`
+    glomar::curve448::field::Fe as glomar::field::Field::square
+    glomar::curve448::field::Fe as glomar::field::Field::vartime_eq
+    glomar::curve448::field::Fe::from_canonical_le
+src/curve448/scalar.rs GAP: scalar inversion, negation, decoding
+    glomar::curve448::scalar::from_canonical_le
+    glomar::curve448::scalar::inner::Scalar as glomar::field::Field::from_be
+    glomar::curve448::scalar::inner::Scalar as glomar::field::Field::invert
+    glomar::curve448::scalar::inner::Scalar as glomar::field::Field::is_zero
+    glomar::curve448::scalar::inner::Scalar as glomar::field::Field::negate
+    glomar::curve448::scalar::inner::Scalar as glomar::field::Scalar::reduce_be
+    glomar::curve448::scalar::inner::Scalar as glomar::platform::ct::Select::select
+src/signature/mod.rs public: public keys, signatures, verification
+    glomar::signature::ParsedPublicKey as core::convert::AsRef::as_ref
+    glomar::signature::ParsedPublicKey as core::fmt::Debug::fmt
+    glomar::signature::ParsedPublicKey as glomar::encoding::AsDer::as_der
+    glomar::signature::ParsedPublicKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::ParsedPublicKey::algorithm
+    glomar::signature::ParsedPublicKey::raw_key
+    glomar::signature::ParsedPublicKey::raw_key::{closure#0}
+    glomar::signature::ParsedPublicKey::verify_digest_sig
+    glomar::signature::ParsedPublicKey::verify_sig
+    glomar::signature::PublicKey as core::cmp::PartialEq::eq
+    glomar::signature::PublicKey as core::convert::AsRef::as_ref
+    glomar::signature::PublicKey as core::fmt::Debug::fmt
+    glomar::signature::PublicKey as glomar::encoding::AsBigEndian::as_be_bytes
+    glomar::signature::PublicKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}
+    glomar::signature::PublicKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#1}
+    glomar::signature::PublicKey as glomar::encoding::AsDer::as_der
+    glomar::signature::PublicKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::PublicKey::ec_coordinates
+    glomar::signature::PublicKey::new
+    glomar::signature::Signature
+    glomar::signature::Signature as core::convert::AsRef::as_ref
+    glomar::signature::Signature as core::fmt::Debug::fmt
+    glomar::signature::Signature as core::ops::function::FnOnce::call_once
+    glomar::signature::ok_or_unspecified
+src/signature/ecdsa.rs GAP: ECDSA key pairs: import, generation, signing glue
+    glomar::signature::ecdsa::CurveId::len
+    glomar::signature::ecdsa::CurveId::oid
+    glomar::signature::ecdsa::EcdsaKeyPair as core::fmt::Debug::fmt
+    glomar::signature::ecdsa::EcdsaKeyPair as glomar::signature::KeyPair::public_key
+    glomar::signature::ecdsa::EcdsaKeyPair::algorithm
+    glomar::signature::ecdsa::EcdsaKeyPair::from_keys
+    glomar::signature::ecdsa::EcdsaKeyPair::from_keys::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_keys::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_keys::{closure#0}::{closure#1}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_keys::{closure#0}::{closure#1}::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_keys::{closure#0}::{closure#2}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_pkcs8
+    glomar::signature::ecdsa::EcdsaKeyPair::from_pkcs8::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_private_key
+    glomar::signature::ecdsa::EcdsaKeyPair::from_private_key_and_public_key
+    glomar::signature::ecdsa::EcdsaKeyPair::from_private_key_der
+    glomar::signature::ecdsa::EcdsaKeyPair::from_private_key_der::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::from_private_key_der::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::generate
+    glomar::signature::ecdsa::EcdsaKeyPair::generate::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::generate::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::generate_pkcs8
+    glomar::signature::ecdsa::EcdsaKeyPair::generate_pkcs8::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::generate_pkcs8::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::private_key
+    glomar::signature::ecdsa::EcdsaKeyPair::private_key_bytes
+    glomar::signature::ecdsa::EcdsaKeyPair::sign
+    glomar::signature::ecdsa::EcdsaKeyPair::sign_digest
+    glomar::signature::ecdsa::EcdsaKeyPair::sign_hash
+    glomar::signature::ecdsa::EcdsaKeyPair::sign_hash::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::sign_hash::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaKeyPair::to_pkcs8v1
+    glomar::signature::ecdsa::EcdsaKeyPair::to_pkcs8v1::{closure#0}
+    glomar::signature::ecdsa::EcdsaPrivateKey as core::fmt::Debug::fmt
+    glomar::signature::ecdsa::EcdsaPrivateKey as glomar::encoding::AsBigEndian::as_be_bytes
+    glomar::signature::ecdsa::EcdsaPrivateKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}
+    glomar::signature::ecdsa::EcdsaPrivateKey as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaPrivateKey as glomar::encoding::AsDer::as_der
+    glomar::signature::ecdsa::EcdsaPrivateKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::ecdsa::EcdsaPrivateKey as glomar::encoding::AsDer::as_der::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::EcdsaSigningAlgorithm as core::cmp::PartialEq::eq
+    glomar::signature::ecdsa::EcdsaSigningAlgorithm as core::fmt::Debug::fmt
+    glomar::signature::ecdsa::EcdsaSigningAlgorithm as core::ops::deref::Deref::deref
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as core::any::Any::type_id
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as core::cmp::PartialEq::eq
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as core::fmt::Debug::fmt
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::VerificationAlgorithm::verify_digest_sig
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::VerificationAlgorithm::verify_sig
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::parse
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::spki_algorithm
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::verify
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::verify::{closure#0}
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::verify_digest
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm::verify_on
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm::verify_on::{closure#0}
+    glomar::signature::ecdsa::EcdsaVerificationAlgorithm::verify_on::{closure#0}::{closure#0}
+    glomar::signature::ecdsa::generate
+    glomar::signature::ecdsa::parse_asn1
+    glomar::signature::ecdsa::public_from
+src/signature/ecdsa/sm2_algorithms.rs public: SM2 digest of public inputs
+    glomar::signature::ecdsa::sm2_algorithms::sm2_digest
+src/signature/eddsa.rs GAP: Ed25519/Ed448 key pairs: import, generation, signing glue
+    glomar::signature::eddsa::Curve as core::fmt::Debug::fmt
+    glomar::signature::eddsa::Ed25519KeyPair as core::fmt::Debug::fmt
+    glomar::signature::eddsa::Ed25519KeyPair as glomar::encoding::AsDer::as_der
+    glomar::signature::eddsa::Ed25519KeyPair as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair as glomar::encoding::AsDer::as_der::{closure#0}::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair as glomar::signature::KeyPair::public_key
+    glomar::signature::eddsa::Ed25519KeyPair::from_parsed
+    glomar::signature::eddsa::Ed25519KeyPair::from_parsed::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::from_parsed::{closure#1}
+    glomar::signature::eddsa::Ed25519KeyPair::from_pkcs8
+    glomar::signature::eddsa::Ed25519KeyPair::from_pkcs8::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::from_pkcs8_maybe_unchecked
+    glomar::signature::eddsa::Ed25519KeyPair::from_pkcs8_maybe_unchecked::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::from_seed
+    glomar::signature::eddsa::Ed25519KeyPair::from_seed_and_public_key
+    glomar::signature::eddsa::Ed25519KeyPair::from_seed_and_public_key::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::from_seed_unchecked
+    glomar::signature::eddsa::Ed25519KeyPair::from_seed_unchecked::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::from_seed_unchecked::{closure#0}::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::generate
+    glomar::signature::eddsa::Ed25519KeyPair::generate::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::generate_pkcs8
+    glomar::signature::eddsa::Ed25519KeyPair::generate_pkcs8::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::generate_pkcs8v1
+    glomar::signature::eddsa::Ed25519KeyPair::generate_pkcs8v1::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::generate_with
+    glomar::signature::eddsa::Ed25519KeyPair::generate_with::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::seed
+    glomar::signature::eddsa::Ed25519KeyPair::sign
+    glomar::signature::eddsa::Ed25519KeyPair::sign::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::to_pkcs8
+    glomar::signature::eddsa::Ed25519KeyPair::to_pkcs8::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::to_pkcs8v1
+    glomar::signature::eddsa::Ed25519KeyPair::to_pkcs8v1::{closure#0}
+    glomar::signature::eddsa::Ed25519KeyPair::try_sign
+    glomar::signature::eddsa::Ed25519Seed as core::fmt::Debug::fmt
+    glomar::signature::eddsa::Ed25519Seed as glomar::encoding::AsBigEndian::as_be_bytes
+    glomar::signature::eddsa::Ed25519Seed as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}
+    glomar::signature::eddsa::Ed25519Seed as glomar::encoding::AsBigEndian::as_be_bytes::{closure#0}::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair as core::fmt::Debug::fmt
+    glomar::signature::eddsa::Ed448KeyPair as glomar::encoding::AsDer::as_der
+    glomar::signature::eddsa::Ed448KeyPair as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair as glomar::encoding::AsDer::as_der::{closure#0}::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair as glomar::signature::KeyPair::public_key
+    glomar::signature::eddsa::Ed448KeyPair::from_parsed
+    glomar::signature::eddsa::Ed448KeyPair::from_parsed::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::from_parsed::{closure#1}
+    glomar::signature::eddsa::Ed448KeyPair::from_pkcs8
+    glomar::signature::eddsa::Ed448KeyPair::from_pkcs8::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::from_pkcs8_maybe_unchecked
+    glomar::signature::eddsa::Ed448KeyPair::from_pkcs8_maybe_unchecked::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::from_seed
+    glomar::signature::eddsa::Ed448KeyPair::from_seed_and_public_key
+    glomar::signature::eddsa::Ed448KeyPair::from_seed_and_public_key::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::from_seed_unchecked
+    glomar::signature::eddsa::Ed448KeyPair::from_seed_unchecked::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::from_seed_unchecked::{closure#0}::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::generate
+    glomar::signature::eddsa::Ed448KeyPair::generate::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::generate_pkcs8
+    glomar::signature::eddsa::Ed448KeyPair::generate_pkcs8::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::generate_pkcs8v1
+    glomar::signature::eddsa::Ed448KeyPair::generate_pkcs8v1::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::generate_with
+    glomar::signature::eddsa::Ed448KeyPair::generate_with::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::seed_bytes
+    glomar::signature::eddsa::Ed448KeyPair::seed_bytes::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::seed_bytes::{closure#0}::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::sign
+    glomar::signature::eddsa::Ed448KeyPair::sign::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::to_pkcs8
+    glomar::signature::eddsa::Ed448KeyPair::to_pkcs8::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::to_pkcs8v1
+    glomar::signature::eddsa::Ed448KeyPair::to_pkcs8v1::{closure#0}
+    glomar::signature::eddsa::Ed448KeyPair::try_sign
+    glomar::signature::eddsa::EdDSAParameters as core::any::Any::type_id
+    glomar::signature::eddsa::EdDSAParameters as core::fmt::Debug::fmt
+    glomar::signature::eddsa::EdDSAParameters as glomar::signature::VerificationAlgorithm::verify_digest_sig
+    glomar::signature::eddsa::EdDSAParameters as glomar::signature::VerificationAlgorithm::verify_sig
+    glomar::signature::eddsa::EdDSAParameters as glomar::signature::sealed::Sealed::parse
+    glomar::signature::eddsa::EdDSAParameters as glomar::signature::sealed::Sealed::spki_algorithm
+    glomar::signature::eddsa::EdDSAParameters as glomar::signature::sealed::Sealed::verify
+    glomar::signature::eddsa::EdDSAParameters as glomar::signature::sealed::Sealed::verify_digest
+    glomar::signature::eddsa::EdDSAParameters::key_len
+src/signature/ed25519_expanded.rs GAP: Tor's expanded Ed25519 key pairs: import, generation, blinding, signing glue
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair as core::fmt::Debug::fmt
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair as glomar::signature::KeyPair::public_key
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::blind
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::blind::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::blind_public_key
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::blind_public_key::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::blind_public_key::{closure#1}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::expanded_secret_bytes
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::expanded_secret_bytes::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::expanded_secret_bytes::{closure#0}::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::from_expanded_secret
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::from_expanded_secret::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::from_expanded_secret::{closure#0}::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::generate
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::generate::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::generate::{closure#0}::{closure#0}
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::new
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::sign
+    glomar::signature::ed25519_expanded::Ed25519ExpandedKeyPair::sign::{closure#0}
+src/signature/red25519.rs GAP: Red25519 key pairs
+    glomar::signature::red25519::Red25519KeyPair as core::fmt::Debug::fmt
+    glomar::signature::red25519::Red25519KeyPair as glomar::signature::KeyPair::public_key
+    glomar::signature::red25519::Red25519KeyPair::blind
+    glomar::signature::red25519::Red25519KeyPair::blind::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::blind_public_key
+    glomar::signature::red25519::Red25519KeyPair::blind_public_key::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::blind_public_key::{closure#0}::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::blind_public_key::{closure#0}::{closure#1}
+    glomar::signature::red25519::Red25519KeyPair::from_ed25519_seed
+    glomar::signature::red25519::Red25519KeyPair::from_ed25519_seed::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::from_ed25519_seed::{closure#0}::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::from_private_key
+    glomar::signature::red25519::Red25519KeyPair::from_private_key::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::from_private_key::{closure#0}::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::generate
+    glomar::signature::red25519::Red25519KeyPair::generate::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::generate::{closure#0}::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::new
+    glomar::signature::red25519::Red25519KeyPair::private_key_bytes
+    glomar::signature::red25519::Red25519KeyPair::private_key_bytes::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::private_key_bytes::{closure#0}::{closure#0}
+    glomar::signature::red25519::Red25519KeyPair::sign
+    glomar::signature::red25519::Red25519KeyPair::sign::{closure#0}
+src/signature/dsa.rs GAP: DSA key import, generation, signing glue
+    glomar::signature::dsa::DsaKeyPair as core::fmt::Debug::fmt
+    glomar::signature::dsa::DsaKeyPair::from_private_key
+    glomar::signature::dsa::DsaKeyPair::from_private_key::{closure#0}
+    glomar::signature::dsa::DsaKeyPair::from_private_key::{closure#0}::{closure#0}
+    glomar::signature::dsa::DsaKeyPair::generate
+    glomar::signature::dsa::DsaKeyPair::generate::{closure#0}
+    glomar::signature::dsa::DsaKeyPair::generate::{closure#0}::{closure#0}
+    glomar::signature::dsa::DsaKeyPair::private_key
+    glomar::signature::dsa::DsaKeyPair::public_key
+    glomar::signature::dsa::DsaKeyPair::sign
+    glomar::signature::dsa::DsaKeyPair::sign_digest
+    glomar::signature::dsa::DsaKeyPair::sign_digest::{closure#0}
+    glomar::signature::dsa::DsaParameters as core::fmt::Debug::fmt
+    glomar::signature::dsa::DsaParameters::components
+    glomar::signature::dsa::DsaParameters::p_bits
+    glomar::signature::dsa::DsaParameters::scalar
+    glomar::signature::dsa::DsaPublicKey as core::fmt::Debug::fmt
+    glomar::signature::dsa::DsaPublicKey::from_components
+    glomar::signature::dsa::DsaPublicKey::from_der
+    glomar::signature::dsa::DsaPublicKey::from_der::{closure#0}
+    glomar::signature::dsa::DsaPublicKey::new
+    glomar::signature::dsa::DsaPublicKey::new::{closure#0}
+    glomar::signature::dsa::DsaPublicKey::parameters
+    glomar::signature::dsa::DsaPublicKey::verify
+    glomar::signature::dsa::DsaPublicKey::verify_digest
+    glomar::signature::dsa::DsaPublicKey::verify_digest::{closure#0}
+    glomar::signature::dsa::DsaPublicKey::verify_digest::{closure#0}::{closure#0}
+    glomar::signature::dsa::DsaPublicKey::verify_digest::{closure#0}::{closure#0}::{closure#0}
+    glomar::signature::dsa::DsaPublicKey::verify_rs
+    glomar::signature::dsa::DsaPublicKey::y
+    glomar::signature::dsa::encode
+    glomar::signature::dsa::encode::{closure#0}
+src/signature/pqdsa.rs GAP: ML-DSA/SLH-DSA key pairs: import, expansion, signing glue
+    glomar::signature::pqdsa::Id as core::fmt::Debug::fmt
+    glomar::signature::pqdsa::PqdsaKeyPair as core::fmt::Debug::fmt
+    glomar::signature::pqdsa::PqdsaKeyPair as glomar::signature::KeyPair::public_key
+    glomar::signature::pqdsa::PqdsaKeyPair::algorithm
+    glomar::signature::pqdsa::PqdsaKeyPair::empty
+    glomar::signature::pqdsa::PqdsaKeyPair::expand
+    glomar::signature::pqdsa::PqdsaKeyPair::expand::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::from_ml_dsa_private_key
+    glomar::signature::pqdsa::PqdsaKeyPair::from_pkcs8
+    glomar::signature::pqdsa::PqdsaKeyPair::from_pkcs8::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::from_raw_private_key
+    glomar::signature::pqdsa::PqdsaKeyPair::from_raw_private_key::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::from_raw_private_key::{closure#0}::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::from_raw_private_key::{closure#0}::{closure#1}
+    glomar::signature::pqdsa::PqdsaKeyPair::from_seed
+    glomar::signature::pqdsa::PqdsaKeyPair::from_seed::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::generate
+    glomar::signature::pqdsa::PqdsaKeyPair::generate::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::generate::{closure#0}::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::private_key
+    glomar::signature::pqdsa::PqdsaKeyPair::secret
+    glomar::signature::pqdsa::PqdsaKeyPair::sign
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_hedged
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_hedged::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_with
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_with::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_with::{closure#0}::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_with_context
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_with_context::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::sign_with_context::{closure#1}
+    glomar::signature::pqdsa::PqdsaKeyPair::to_pkcs8v1
+    glomar::signature::pqdsa::PqdsaKeyPair::to_pkcs8v1::{closure#0}
+    glomar::signature::pqdsa::PqdsaKeyPair::to_pkcs8v1::{closure#0}::{closure#0}
+    glomar::signature::pqdsa::PqdsaPrivateKey as core::fmt::Debug::fmt
+    glomar::signature::pqdsa::PqdsaPrivateKey as glomar::encoding::AsDer::as_der
+    glomar::signature::pqdsa::PqdsaPrivateKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::pqdsa::PqdsaPrivateKey as glomar::encoding::AsDer::as_der::{closure#0}::{closure#0}
+    glomar::signature::pqdsa::PqdsaPrivateKey as glomar::encoding::AsRawBytes::as_raw_bytes
+    glomar::signature::pqdsa::PqdsaPrivateKey as glomar::encoding::AsRawBytes::as_raw_bytes::{closure#0}
+    glomar::signature::pqdsa::PqdsaPrivateKey as glomar::encoding::AsRawBytes::as_raw_bytes::{closure#0}::{closure#0}
+    glomar::signature::pqdsa::PqdsaPublicKey as core::convert::AsRef::as_ref
+    glomar::signature::pqdsa::PqdsaPublicKey as core::fmt::Debug::fmt
+    glomar::signature::pqdsa::PqdsaPublicKey as glomar::encoding::AsDer::as_der
+    glomar::signature::pqdsa::PqdsaPublicKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::signature::pqdsa::PqdsaPublicKey::bytes_mut
+    glomar::signature::pqdsa::PqdsaSigningAlgorithm as core::fmt::Debug::fmt
+    glomar::signature::pqdsa::PqdsaSigningAlgorithm::private_key_len
+    glomar::signature::pqdsa::PqdsaSigningAlgorithm::public_key_len
+    glomar::signature::pqdsa::PqdsaSigningAlgorithm::seed_len
+    glomar::signature::pqdsa::PqdsaSigningAlgorithm::signature_len
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm as core::fmt::Debug::fmt
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::parse
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::spki_algorithm
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm as glomar::signature::sealed::Sealed::verify
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm::oid
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm::public_key_len
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm::verify_ctx
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm::verify_ctx::{closure#0}
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm::verify_ctx::{closure#1}
+    glomar::signature::pqdsa::PqdsaVerificationAlgorithm::verify_with_context
+    glomar::signature::pqdsa::context_prefix
+    glomar::signature::pqdsa::context_prefix::{closure#0}
 
-src/rsa/mod.rs 35 35 public: public keys, verification, parsing
-src/rsa/padding.rs 24 24 public: PSS and PKCS#1 v1.5 signature encoding of a public hash
-src/rsa/eme.rs 4 4 GAP: OAEP and PKCS#1 v1.5 encryption padding of the plaintext
-src/rsa/crt.rs 5 5 GAP: CRT components check on import
-src/rsa/keypair.rs 39 39 GAP: blinding, `decrypt_raw`, `rejection_key`, signing, import
-src/rsa/encryption.rs 54 54 GAP: PKCS#1 v1.5 and OAEP decryption glue
-src/rsa/keygen.rs 22 22 GAP: prime generation, Miller-Rabin, d
+src/rsa/mod.rs public: public keys, verification, parsing
+    glomar::rsa::PublicKey as core::clone::Clone::clone
+    glomar::rsa::PublicKey as core::convert::AsRef::as_ref
+    glomar::rsa::PublicKey as core::fmt::Debug::fmt
+    glomar::rsa::PublicKey as glomar::encoding::AsDer::as_der
+    glomar::rsa::PublicKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::rsa::PublicKey::components
+    glomar::rsa::PublicKey::exponent
+    glomar::rsa::PublicKey::from_der
+    glomar::rsa::PublicKey::from_spki
+    glomar::rsa::PublicKey::modulus
+    glomar::rsa::PublicKey::modulus_len
+    glomar::rsa::PublicKey::new
+    glomar::rsa::RsaParameters as core::fmt::Debug::fmt
+    glomar::rsa::RsaParameters as glomar::signature::sealed::Sealed::parse
+    glomar::rsa::RsaParameters as glomar::signature::sealed::Sealed::spki_algorithm
+    glomar::rsa::RsaParameters as glomar::signature::sealed::Sealed::verify
+    glomar::rsa::RsaParameters as glomar::signature::sealed::Sealed::verify_digest
+    glomar::rsa::RsaParameters as glomar::signature::sealed::Sealed::verify_digest::{closure#0}
+    glomar::rsa::RsaParameters::hash
+    glomar::rsa::RsaParameters::max_modulus_len
+    glomar::rsa::RsaParameters::min_modulus_len
+    glomar::rsa::RsaParameters::public_modulus_len
+    glomar::rsa::RsaParameters::public_modulus_len::{closure#0}
+    glomar::rsa::RsaParameters::verify_components
+    glomar::rsa::RsaParameters::with_pss_salt_length
+    glomar::rsa::bit_len
+    glomar::rsa::byte_len
+    glomar::rsa::encode_public_key
+    glomar::rsa::parse_exponent
+    glomar::rsa::parse_exponent::{closure#0}
+    glomar::rsa::parse_exponent::{closure#1}
+    glomar::rsa::parse_modulus
+    glomar::rsa::parse_public_key
+    glomar::rsa::rsavp1
+    glomar::rsa::rsavp1::{closure#0}
+src/rsa/padding.rs public: PSS and PKCS#1 v1.5 signature encoding of a public hash
+    glomar::rsa::padding::Pss::new
+    glomar::rsa::padding::Pss::strip
+    glomar::rsa::padding::Pss::strip_mut
+    glomar::rsa::padding::Pss::strip_mut::{closure#0}
+    glomar::rsa::padding::RsaPssSaltLength as core::cmp::PartialEq::eq
+    glomar::rsa::padding::RsaPssSaltLength as core::cmp::PartialEq::ne
+    glomar::rsa::padding::RsaPssSaltLength as core::fmt::Debug::fmt
+    glomar::rsa::padding::RsaSignatureEncoding as core::fmt::Debug::fmt
+    glomar::rsa::padding::RsaSignatureEncoding as glomar::rsa::padding::RsaEncoding::encoding
+    glomar::rsa::padding::RsaSignatureEncoding::digest
+    glomar::rsa::padding::RsaSignatureEncoding::encode
+    glomar::rsa::padding::RsaSignatureEncoding::pss_encode
+    glomar::rsa::padding::RsaSignatureEncoding::pss_encode::{closure#0}
+    glomar::rsa::padding::RsaSignatureEncoding::pss_verify
+    glomar::rsa::padding::RsaSignatureEncoding::pss_verify::{closure#0}
+    glomar::rsa::padding::RsaSignatureEncoding::pss_verify::{closure#1}
+    glomar::rsa::padding::RsaSignatureEncoding::salt
+    glomar::rsa::padding::RsaSignatureEncoding::verify
+    glomar::rsa::padding::RsaSignatureEncoding::verify::{closure#0}
+    glomar::rsa::padding::RsaSignatureEncoding::with_pss_salt_length
+    glomar::rsa::padding::pkcs1
+    glomar::rsa::padding::pkcs1::{closure#0}
+    glomar::rsa::padding::pkcs1::{closure#1}
+    glomar::rsa::padding::pss_hash
+src/rsa/eme.rs GAP: OAEP and PKCS#1 v1.5 encryption padding of the plaintext
+    glomar::rsa::eme::oaep_encode
+    glomar::rsa::eme::oaep_encode::{closure#0}
+    glomar::rsa::eme::pkcs1_encode
+    glomar::rsa::eme::pkcs1_encode::{closure#0}
+src/rsa/crt.rs GAP: CRT components check on import
+    glomar::rsa::crt::Crt::check
+    glomar::rsa::crt::Crt::check::{closure#0}
+    glomar::rsa::crt::Crt::check::{closure#0}::{closure#0}
+    glomar::rsa::crt::Crt::components
+    glomar::rsa::crt::Crt::prime_bits
+src/rsa/keypair.rs GAP: blinding, `decrypt_raw`, `rejection_key`, signing, import
+    glomar::rsa::keypair::KeyPair as core::fmt::Debug::fmt
+    glomar::rsa::keypair::KeyPair as glomar::encoding::AsDer::as_der
+    glomar::rsa::keypair::KeyPair as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::rsa::keypair::KeyPair as glomar::encoding::AsDer::as_der::{closure#0}::{closure#0}
+    glomar::rsa::keypair::KeyPair as glomar::signature::KeyPair::public_key
+    glomar::rsa::keypair::KeyPair::blinding
+    glomar::rsa::keypair::KeyPair::decrypt_raw
+    glomar::rsa::keypair::KeyPair::from_components
+    glomar::rsa::keypair::KeyPair::from_components::{closure#0}
+    glomar::rsa::keypair::KeyPair::from_der
+    glomar::rsa::keypair::KeyPair::from_der::{closure#0}
+    glomar::rsa::keypair::KeyPair::from_der::{closure#0}::{closure#0}
+    glomar::rsa::keypair::KeyPair::from_parts
+    glomar::rsa::keypair::KeyPair::from_pkcs8
+    glomar::rsa::keypair::KeyPair::from_pkcs8::{closure#0}
+    glomar::rsa::keypair::KeyPair::from_primes
+    glomar::rsa::keypair::KeyPair::from_primes::{closure#0}
+    glomar::rsa::keypair::KeyPair::from_primes::{closure#0}::{closure#0}
+    glomar::rsa::keypair::KeyPair::generate
+    glomar::rsa::keypair::KeyPair::generate::{closure#0}
+    glomar::rsa::keypair::KeyPair::parse_components
+    glomar::rsa::keypair::KeyPair::parse_components::{closure#0}
+    glomar::rsa::keypair::KeyPair::private
+    glomar::rsa::keypair::KeyPair::public
+    glomar::rsa::keypair::KeyPair::public_modulus_len
+    glomar::rsa::keypair::KeyPair::rejection_key
+    glomar::rsa::keypair::KeyPair::rejection_key::{closure#0}
+    glomar::rsa::keypair::KeyPair::sign
+    glomar::rsa::keypair::KeyPair::sign_digest
+    glomar::rsa::keypair::KeyPair::sign_hash
+    glomar::rsa::keypair::KeyPair::sign_hash::{closure#0}
+    glomar::rsa::keypair::KeyPair::sign_into
+    glomar::rsa::keypair::KeyPair::without_trial
+    glomar::rsa::keypair::ciphertext_in_range
+    glomar::rsa::keypair::integer
+    glomar::rsa::keypair::padded
+    glomar::rsa::keypair::padded::{closure#0}
+    glomar::rsa::keypair::parse_d
+    glomar::rsa::keypair::prime
+src/rsa/encryption.rs GAP: PKCS#1 v1.5 and OAEP decryption glue
+    glomar::rsa::encryption::EncryptionAlgorithmId as core::fmt::Debug::fmt
+    glomar::rsa::encryption::OaepAlgorithm as core::fmt::Debug::fmt
+    glomar::rsa::encryption::OaepAlgorithm::id
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::decrypt
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::decrypt::{closure#0}
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::decrypt::{closure#0}::{closure#0}
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::key_size_bits
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::key_size_bytes
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::min_output_size
+    glomar::rsa::encryption::OaepPrivateDecryptingKey::new
+    glomar::rsa::encryption::OaepPublicEncryptingKey::ciphertext_size
+    glomar::rsa::encryption::OaepPublicEncryptingKey::encrypt
+    glomar::rsa::encryption::OaepPublicEncryptingKey::key_size_bits
+    glomar::rsa::encryption::OaepPublicEncryptingKey::key_size_bytes
+    glomar::rsa::encryption::OaepPublicEncryptingKey::max_plaintext_size
+    glomar::rsa::encryption::OaepPublicEncryptingKey::new
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::decrypt
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::decrypt::{closure#0}
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::decrypt::{closure#0}::{closure#0}
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::decrypt_session_key
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::decrypt_session_key::{closure#0}
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::key_size_bits
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::key_size_bytes
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::min_output_size
+    glomar::rsa::encryption::Pkcs1PrivateDecryptingKey::new
+    glomar::rsa::encryption::Pkcs1PublicEncryptingKey::ciphertext_size
+    glomar::rsa::encryption::Pkcs1PublicEncryptingKey::encrypt
+    glomar::rsa::encryption::Pkcs1PublicEncryptingKey::key_size_bits
+    glomar::rsa::encryption::Pkcs1PublicEncryptingKey::key_size_bytes
+    glomar::rsa::encryption::Pkcs1PublicEncryptingKey::max_plaintext_size
+    glomar::rsa::encryption::Pkcs1PublicEncryptingKey::new
+    glomar::rsa::encryption::PrivateDecryptingKey
+    glomar::rsa::encryption::PrivateDecryptingKey as core::fmt::Debug::fmt
+    glomar::rsa::encryption::PrivateDecryptingKey as core::ops::function::FnOnce::call_once
+    glomar::rsa::encryption::PrivateDecryptingKey as glomar::encoding::AsDer::as_der
+    glomar::rsa::encryption::PrivateDecryptingKey as glomar::encoding::AsDer::as_der::{closure#0}
+    glomar::rsa::encryption::PrivateDecryptingKey::decrypt
+    glomar::rsa::encryption::PrivateDecryptingKey::decrypt::{closure#0}
+    glomar::rsa::encryption::PrivateDecryptingKey::from_key_pair
+    glomar::rsa::encryption::PrivateDecryptingKey::from_pkcs8
+    glomar::rsa::encryption::PrivateDecryptingKey::from_pkcs8::{closure#0}
+    glomar::rsa::encryption::PrivateDecryptingKey::generate
+    glomar::rsa::encryption::PrivateDecryptingKey::generate::{closure#0}
+    glomar::rsa::encryption::PrivateDecryptingKey::key_size_bits
+    glomar::rsa::encryption::PrivateDecryptingKey::key_size_bytes
+    glomar::rsa::encryption::PrivateDecryptingKey::public_key
+    glomar::rsa::encryption::PublicEncryptingKey
+    glomar::rsa::encryption::PublicEncryptingKey as core::fmt::Debug::fmt
+    glomar::rsa::encryption::PublicEncryptingKey as core::ops::function::FnOnce::call_once
+    glomar::rsa::encryption::PublicEncryptingKey as glomar::encoding::AsDer::as_der
+    glomar::rsa::encryption::PublicEncryptingKey::encrypt
+    glomar::rsa::encryption::PublicEncryptingKey::from_der
+    glomar::rsa::encryption::PublicEncryptingKey::key_size_bits
+    glomar::rsa::encryption::PublicEncryptingKey::key_size_bytes
+src/rsa/keygen.rs GAP: prime generation, Miller-Rabin, d
+    glomar::rsa::keygen::KeySize::is_empty
+    glomar::rsa::keygen::KeySize::len
+    glomar::rsa::keygen::assemble
+    glomar::rsa::keygen::assemble::{closure#0}
+    glomar::rsa::keygen::assemble::{closure#1}
+    glomar::rsa::keygen::from_primes
+    glomar::rsa::keygen::generate
+    glomar::rsa::keygen::inverse_of_e
+    glomar::rsa::keygen::inverse_of_e::{closure#0}
+    glomar::rsa::keygen::lcm
+    glomar::rsa::keygen::miller_rabin
+    glomar::rsa::keygen::miller_rabin::{closure#0}
+    glomar::rsa::keygen::minus_one
+    glomar::rsa::keygen::obviously_composite
+    glomar::rsa::keygen::obviously_composite::{closure#0}
+    glomar::rsa::keygen::pow_mod_e
+    glomar::rsa::keygen::prime
+    glomar::rsa::keygen::random_base
+    glomar::rsa::keygen::rounds
+    glomar::rsa::keygen::sqrt2_bound
+    glomar::rsa::keygen::sqrt2_bound::{closure#0}
+    glomar::rsa::keygen::sqrt2_bound::{closure#1}
 
-src/kem/mod.rs 32 32 glue: KEM API over the audited ML-KEM, NTRU Prime, HQC and FrodoKEM
-src/kem/scheme.rs 65 65 glue: dispatch over KEM schemes
-src/kem/ml_kem.rs 17 17 glue: ML-KEM trait impls
-src/kem/ntru_prime.rs 19 19 glue: NTRU Prime trait impls
-src/kem/hqc.rs 16 16 glue: HQC trait impls
-src/kem/frodo.rs 21 21 glue: FrodoKEM trait impls
-src/frodo/mod.rs 4 4 glue: the KEM API's instance of the audited `keygen`; `hash_pk` (public)
-src/frodo/matrix.rs 3 3 public: `A`'s expansion from its public seed, in the KEM API's instance
-src/kem/ml_kem_ecdh.rs 29 29 GAP: hybrid ML-KEM + ECDH: ECDH half, random scalar, combiner
-src/kem/x_wing.rs 14 14 GAP: X-Wing combiner and glue
-src/mlkem/mod.rs 8 8 GAP: `check_dk` (hash check of the decapsulation key); encapsulation-key checks (public)
-src/mlkem/poly.rs 2 2 public: encapsulation-key range check
-src/ntruprime/mod.rs 9 9 GAP: generic key generation and encapsulation entry points; public-key check
-src/ntruprime/sample.rs 1 1 GAP: random sampling
-src/hqc/mod.rs 4 4 public: encapsulation-key check, wipes
-src/mldsa/mod.rs 4 4 public: verification
-src/mldsa/encode.rs 5 5 public: signature and key unpacking for verification
-src/mldsa/poly.rs 4 4 public: verification arithmetic
-src/slhdsa/mod.rs 28 28 public: verification
-src/hpke/mod.rs 57 57 GAP: HPKE contexts, keys, export
-src/hpke/kem.rs 6 6 GAP: DHKEM
-src/hpke/key_schedule.rs 10 10 GAP: HPKE key schedule
+src/kem/mod.rs glue: KEM API over the audited ML-KEM, NTRU Prime, HQC and FrodoKEM
+    glomar::kem::Algorithm::ct_len
+    glomar::kem::Algorithm::ek_len
+    glomar::kem::Algorithm::seed_len
+    glomar::kem::Ciphertext as core::convert::AsRef::as_ref
+    glomar::kem::Ciphertext as core::convert::From::from
+    glomar::kem::Ciphertext as core::fmt::Debug::fmt
+    glomar::kem::DecapsulationKey::build
+    glomar::kem::DecapsulationKey::decapsulate
+    glomar::kem::DecapsulationKey::decapsulate::{closure#0}
+    glomar::kem::DecapsulationKey::decapsulate::{closure#0}::{closure#0}
+    glomar::kem::DecapsulationKey::expand
+    glomar::kem::DecapsulationKey::expand::{closure#0}
+    glomar::kem::DecapsulationKey::fill
+    glomar::kem::DecapsulationKey::from_seed
+    glomar::kem::DecapsulationKey::from_seed::{closure#0}
+    glomar::kem::DecapsulationKey::generate
+    glomar::kem::DecapsulationKey::generate::{closure#0}
+    glomar::kem::DecapsulationKey::generate::{closure#0}::{closure#0}
+    glomar::kem::DecapsulationKey::generate::{closure#0}::{closure#0}::{closure#0}
+    glomar::kem::DecapsulationKey::seed_bytes
+    glomar::kem::DecapsulationKey::seed_bytes::{closure#0}
+    glomar::kem::DecapsulationKey::seed_bytes::{closure#0}::{closure#0}
+    glomar::kem::DecapsulationKey::write_encapsulation_key
+    glomar::kem::SharedSecret as core::convert::AsRef::as_ref
+    glomar::kem::SharedSecret as core::fmt::Debug::fmt
+    glomar::kem::SharedSecret::new
+    glomar::kem::encapsulate_to
+    glomar::kem::encapsulate_to::{closure#0}
+    glomar::kem::encapsulate_to::{closure#0}::{closure#0}
+    glomar::kem::encapsulate_to::{closure#0}::{closure#1}
+    glomar::kem::key_scrubbed
+    glomar::kem::op_scrubbed
+src/kem/scheme.rs glue: dispatch over KEM schemes
+    glomar::kem::scheme::AnyDecapsulationKey as core::convert::From::from
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#0}
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#1}
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#2}
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#3}
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#4}
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#5}
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::scheme::AnyDecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public::{closure#0}
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public::{closure#1}
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public::{closure#2}
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public::{closure#3}
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public::{closure#4}
+    glomar::kem::scheme::AnyDecapsulationKey::encode_public::{closure#5}
+    glomar::kem::scheme::AnyEncapsulationKey as core::convert::From::from
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#0}
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#1}
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#2}
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#3}
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#4}
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#5}
+    glomar::kem::scheme::AnyEncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key::{closure#0}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key::{closure#1}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key::{closure#2}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key::{closure#3}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key::{closure#4}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::decapsulation_key::{closure#5}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key::{closure#0}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key::{closure#1}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key::{closure#2}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key::{closure#3}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key::{closure#4}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::empty_key::{closure#5}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key::{closure#0}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key::{closure#1}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key::{closure#2}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key::{closure#3}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key::{closure#4}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::encapsulation_key::{closure#5}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen::{closure#0}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen::{closure#1}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen::{closure#2}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen::{closure#3}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen::{closure#4}
+    glomar::kem::scheme::Scheme as glomar::kem::scheme::Kem::keygen::{closure#5}
+    glomar::kem::scheme::Scheme::encapsulate_to
+    glomar::kem::scheme::Scheme::encapsulate_to::{closure#0}
+    glomar::kem::scheme::Scheme::encapsulate_to::{closure#1}
+    glomar::kem::scheme::Scheme::encapsulate_to::{closure#2}
+    glomar::kem::scheme::Scheme::encapsulate_to::{closure#3}
+    glomar::kem::scheme::Scheme::encapsulate_to::{closure#4}
+    glomar::kem::scheme::Scheme::encapsulate_to::{closure#5}
+    glomar::kem::scheme::Scheme::lengths
+    glomar::kem::scheme::Scheme::secret_len
+    glomar::kem::scheme::apart
+src/kem/ml_kem.rs glue: ML-KEM trait impls
+    glomar::kem::ml_kem::DecapsulationKey as core::convert::Into::into
+    glomar::kem::ml_kem::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::ml_kem::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::ml_kem::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key::{closure#0}
+    glomar::kem::ml_kem::DecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::ml_kem::DecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::ml_kem::DecapsulationKey::dk
+    glomar::kem::ml_kem::EncapsulationKey as core::convert::Into::into
+    glomar::kem::ml_kem::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::ml_kem::EncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::ml_kem::EncapsulationKey::new
+    glomar::kem::ml_kem::MlKem as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::ml_kem::MlKem as glomar::kem::scheme::Kem::decapsulation_key::{closure#0}
+    glomar::kem::ml_kem::MlKem as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::ml_kem::MlKem as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::ml_kem::MlKem as glomar::kem::scheme::Kem::keygen
+    glomar::kem::ml_kem::MlKem::lengths
+src/kem/ntru_prime.rs glue: NTRU Prime trait impls
+    glomar::kem::ntru_prime::DecapsulationKey as core::convert::Into::into
+    glomar::kem::ntru_prime::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::ntru_prime::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::ntru_prime::DecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::ntru_prime::DecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::ntru_prime::DecapsulationKey::sk
+    glomar::kem::ntru_prime::EncapsulationKey as core::convert::Into::into
+    glomar::kem::ntru_prime::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::ntru_prime::EncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::ntru_prime::EncapsulationKey::new
+    glomar::kem::ntru_prime::EncapsulationKey::pk
+    glomar::kem::ntru_prime::NtruPrime as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::ntru_prime::NtruPrime as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::ntru_prime::NtruPrime as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::ntru_prime::NtruPrime as glomar::kem::scheme::Kem::keygen
+    glomar::kem::ntru_prime::NtruPrime as glomar::kem::scheme::Kem::keygen::{closure#0}
+    glomar::kem::ntru_prime::NtruPrime::lengths
+    glomar::kem::ntru_prime::Shake as glomar::ntruprime::sample::Randomness::fill
+    glomar::kem::ntru_prime::Shake::new
+src/kem/hqc.rs glue: HQC trait impls
+    glomar::kem::hqc::DecapsulationKey as core::convert::Into::into
+    glomar::kem::hqc::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::hqc::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::hqc::DecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::hqc::DecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::hqc::EncapsulationKey as core::clone::Clone::clone
+    glomar::kem::hqc::EncapsulationKey as core::convert::Into::into
+    glomar::kem::hqc::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::hqc::EncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::hqc::EncapsulationKey::ek
+    glomar::kem::hqc::Hqc as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::hqc::Hqc as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::hqc::Hqc as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::hqc::Hqc as glomar::kem::scheme::Kem::keygen
+    glomar::kem::hqc::Hqc as glomar::kem::scheme::Kem::keygen::{closure#0}
+    glomar::kem::hqc::Hqc::lengths
+src/kem/frodo.rs glue: FrodoKEM trait impls
+    glomar::kem::frodo::DecapsulationKey as core::convert::Into::into
+    glomar::kem::frodo::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::frodo::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate::{closure#0}
+    glomar::kem::frodo::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::frodo::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key::{closure#0}
+    glomar::kem::frodo::DecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::frodo::DecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::frodo::EncapsulationKey as core::convert::Into::into
+    glomar::kem::frodo::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::frodo::EncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::frodo::EncapsulationKey::pk
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::keygen
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::keygen::{closure#0}
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::keygen::{closure#1}
+    glomar::kem::frodo::Frodo as glomar::kem::scheme::Kem::keygen::{closure#1}::{closure#0}
+    glomar::kem::frodo::Frodo::lengths
+    glomar::kem::frodo::Frodo::secret_len
+    glomar::kem::frodo::with_randomness
+src/frodo/mod.rs glue: the KEM API's instance of the audited `keygen`; `hash_pk` (public)
+    glomar::frodo::Params::hash_pk
+    glomar::frodo::Params::keygen
+    glomar::frodo::Params::keygen::{closure#0}
+    glomar::frodo::Params::keygen::{closure#1}
+src/frodo/matrix.rs public: `A`'s expansion from its public seed, in the KEM API's instance
+    glomar::frodo::matrix::for_each_block
+    glomar::frodo::matrix::for_each_block::{closure#0}
+    glomar::frodo::matrix::for_each_block::{closure#1}
+src/kem/ml_kem_ecdh.rs GAP: hybrid ML-KEM + ECDH: ECDH half, random scalar, combiner
+    glomar::kem::ml_kem_ecdh::DecapsulationKey as core::convert::Into::into
+    glomar::kem::ml_kem_ecdh::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::ml_kem_ecdh::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::ml_kem_ecdh::DecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::ml_kem_ecdh::DecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::ml_kem_ecdh::DecapsulationKey::dk_t
+    glomar::kem::ml_kem_ecdh::DecapsulationKey::ek_t
+    glomar::kem::ml_kem_ecdh::EncapsulationKey as core::convert::Into::into
+    glomar::kem::ml_kem_ecdh::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::ml_kem_ecdh::EncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::ml_kem_ecdh::EncapsulationKey::ek_t
+    glomar::kem::ml_kem_ecdh::MlKemEcdh as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::ml_kem_ecdh::MlKemEcdh as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::ml_kem_ecdh::MlKemEcdh as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::ml_kem_ecdh::MlKemEcdh as glomar::kem::scheme::Kem::keygen
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::combiner
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::ecdh
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::expand
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::expand::{closure#0}
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::group_seed_len
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::label
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::lengths
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::ml_kem
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::point_len
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::public_key
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::random_scalar
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::random_scalar::{closure#0}
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::scalar_len
+    glomar::kem::ml_kem_ecdh::MlKemEcdh::secret_len
+src/kem/x_wing.rs GAP: X-Wing combiner and glue
+    glomar::kem::x_wing::DecapsulationKey as core::convert::Into::into
+    glomar::kem::x_wing::DecapsulationKey as glomar::kem::scheme::Decapsulate::decapsulate
+    glomar::kem::x_wing::DecapsulationKey as glomar::kem::scheme::Decapsulate::encapsulation_key
+    glomar::kem::x_wing::DecapsulationKey as glomar::kem::scheme::Decapsulate::encode
+    glomar::kem::x_wing::DecapsulationKey as glomar::kem::scheme::Decapsulate::seed
+    glomar::kem::x_wing::EncapsulationKey as core::convert::Into::into
+    glomar::kem::x_wing::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate
+    glomar::kem::x_wing::EncapsulationKey as glomar::kem::scheme::Encapsulate::encapsulate::{closure#0}
+    glomar::kem::x_wing::EncapsulationKey as glomar::kem::scheme::Encapsulate::encode
+    glomar::kem::x_wing::XWing as glomar::kem::scheme::Kem::decapsulation_key
+    glomar::kem::x_wing::XWing as glomar::kem::scheme::Kem::empty_key
+    glomar::kem::x_wing::XWing as glomar::kem::scheme::Kem::encapsulation_key
+    glomar::kem::x_wing::XWing as glomar::kem::scheme::Kem::keygen
+    glomar::kem::x_wing::combiner
+src/mlkem/mod.rs GAP: `check_dk` (hash check of the decapsulation key); encapsulation-key checks (public)
+    glomar::mlkem::ParameterSet::check_dk
+    glomar::mlkem::ParameterSet::check_ek
+    glomar::mlkem::ParameterSet::ek_and_hash
+    glomar::mlkem::ParameterSet::ek_len
+    glomar::mlkem::ParameterSet::public_key
+    glomar::mlkem::PublicKey as core::clone::Clone::clone
+    glomar::mlkem::PublicKey as core::clone::Clone::clone_from
+    glomar::mlkem::public_key
+src/mlkem/poly.rs public: encapsulation-key range check
+    glomar::mlkem::poly::is_reduced12
+    glomar::mlkem::poly::is_reduced12::{closure#0}
+src/ntruprime/mod.rs GAP: generic key generation and encapsulation entry points; public-key check
+    glomar::ntruprime::Params::check_pk
+    glomar::ntruprime::Params::check_pk::{closure#0}
+    glomar::ntruprime::Params::encap
+    glomar::ntruprime::Params::keygen
+    glomar::ntruprime::Params::lpr_keygen
+    glomar::ntruprime::Params::short_input
+    glomar::ntruprime::Params::short_random
+    glomar::ntruprime::Params::small_random
+    glomar::ntruprime::Params::streamlined_keygen
+src/ntruprime/sample.rs GAP: random sampling
+    glomar::ntruprime::sample::random_u32
+src/hqc/mod.rs public: encapsulation-key check, wipes
+    glomar::hqc::ParameterSet as core::clone::Clone::clone
+    glomar::hqc::Params::check_ek
+    glomar::hqc::Params::check_ek::{closure#0}
+    glomar::hqc::Secret as glomar::platform::zeroize::Zeroize::zeroize
+src/mldsa/mod.rs public: verification
+    glomar::mldsa::ParameterSet as core::fmt::Debug::fmt
+    glomar::mldsa::ParameterSet::verify
+    glomar::mldsa::verify
+    glomar::mldsa::verify::{closure#0}
+src/mldsa/encode.rs public: signature and key unpacking for verification
+    glomar::mldsa::encode::hint_unpack
+    glomar::mldsa::encode::hint_unpack::{closure#0}
+    glomar::mldsa::encode::hint_unpack::{closure#1}
+    glomar::mldsa::encode::simple_unpack
+    glomar::mldsa::encode::simple_unpack::{closure#0}
+src/mldsa/poly.rs public: verification arithmetic
+    glomar::mldsa::poly::reduce32
+    glomar::mldsa::poly::sub_products
+    glomar::mldsa::poly::use_hint
+    glomar::mldsa::poly::use_hint::{closure#0}
+src/slhdsa/mod.rs public: verification
+    glomar::slhdsa::ParameterSet as core::fmt::Debug::fmt
+    glomar::slhdsa::ParameterSet::pk_len
+    glomar::slhdsa::ParameterSet::verify
+    glomar::slhdsa::block
+    glomar::slhdsa::block::{closure#0}
+    glomar::slhdsa::climb
+    glomar::slhdsa::fors_pk_from_sig
+    glomar::slhdsa::fors_pk_from_sig::{closure#0}
+    glomar::slhdsa::fors_pk_from_sig::{closure#1}
+    glomar::slhdsa::fors_pk_from_sig::{closure#2}
+    glomar::slhdsa::fors_pk_from_sig::{closure#3}
+    glomar::slhdsa::fors_pk_from_sig::{closure#3}::{closure#0}
+    glomar::slhdsa::fors_pk_from_sig::{closure#4}
+    glomar::slhdsa::fors_pk_from_sig::{closure#5}
+    glomar::slhdsa::ht_verify
+    glomar::slhdsa::lanes_of
+    glomar::slhdsa::lanes_of::{closure#0}
+    glomar::slhdsa::lanes_of::{closure#0}::{closure#0}
+    glomar::slhdsa::node
+    glomar::slhdsa::node::{closure#0}
+    glomar::slhdsa::wots_pk_from_sig
+    glomar::slhdsa::wots_pk_from_sig::{closure#0}
+    glomar::slhdsa::wots_pk_from_sig::{closure#1}
+    glomar::slhdsa::wots_pk_from_sig::{closure#1}::{closure#0}
+    glomar::slhdsa::wots_pk_from_sig::{closure#2}
+    glomar::slhdsa::wots_pk_from_sig::{closure#3}
+    glomar::slhdsa::wots_pk_from_sig::{closure#4}
+    glomar::slhdsa::xmss_pk_from_sig
+src/hpke/mod.rs GAP: HPKE contexts, keys, export
+    glomar::hpke::Aead as core::fmt::Debug::fmt
+    glomar::hpke::Aead::algorithm
+    glomar::hpke::Aead::from_id
+    glomar::hpke::Aead::from_id::{closure#0}
+    glomar::hpke::Aead::id
+    glomar::hpke::Bytes as core::convert::AsMut::as_mut
+    glomar::hpke::Bytes as core::convert::AsRef::as_ref
+    glomar::hpke::Bytes::from_slice
+    glomar::hpke::Bytes::from_slice::{closure#0}
+    glomar::hpke::Bytes::zeroed
+    glomar::hpke::Bytes::zeroed::{closure#0}
+    glomar::hpke::Context as core::fmt::Debug::fmt
+    glomar::hpke::Context::advance
+    glomar::hpke::Context::export
+    glomar::hpke::Context::key
+    glomar::hpke::Context::nonce
+    glomar::hpke::EncapsulatedKey as core::convert::AsRef::as_ref
+    glomar::hpke::EncapsulatedKey as core::fmt::Debug::fmt
+    glomar::hpke::Kdf as core::fmt::Debug::fmt
+    glomar::hpke::Kdf::from_id
+    glomar::hpke::Kdf::from_id::{closure#0}
+    glomar::hpke::Kdf::id
+    glomar::hpke::Kdf::stages
+    glomar::hpke::Kem as core::fmt::Debug::fmt
+    glomar::hpke::Kem::decap
+    glomar::hpke::Kem::encap
+    glomar::hpke::Kem::from_id
+    glomar::hpke::Kem::from_id::{closure#0}
+    glomar::hpke::Kem::generate_key_pair
+    glomar::hpke::Kem::id
+    glomar::hpke::Kem::scheme
+    glomar::hpke::PrivateKey as core::convert::AsRef::as_ref
+    glomar::hpke::PrivateKey as core::fmt::Debug::fmt
+    glomar::hpke::Psk as core::fmt::Debug::fmt
+    glomar::hpke::Psk::new
+    glomar::hpke::PublicKey as core::convert::AsRef::as_ref
+    glomar::hpke::PublicKey as core::fmt::Debug::fmt
+    glomar::hpke::RecipientContext as core::fmt::Debug::fmt
+    glomar::hpke::RecipientContext::export
+    glomar::hpke::RecipientContext::export::{closure#0}
+    glomar::hpke::RecipientContext::open_in_place
+    glomar::hpke::SenderContext as core::fmt::Debug::fmt
+    glomar::hpke::SenderContext::export
+    glomar::hpke::SenderContext::export::{closure#0}
+    glomar::hpke::SenderContext::seal_in_place_separate_tag
+    glomar::hpke::Suite as core::fmt::Debug::fmt
+    glomar::hpke::Suite::aead
+    glomar::hpke::Suite::generate_key_pair
+    glomar::hpke::Suite::generate_key_pair::{closure#0}
+    glomar::hpke::Suite::kdf
+    glomar::hpke::Suite::kem
+    glomar::hpke::Suite::new
+    glomar::hpke::Suite::setup_recipient
+    glomar::hpke::Suite::setup_recipient::{closure#0}
+    glomar::hpke::Suite::setup_sender
+    glomar::hpke::Suite::setup_sender::{closure#0}
+    glomar::hpke::Suite::suite_id
+src/hpke/kem.rs GAP: DHKEM
+    glomar::hpke::kem::DhKem::agree
+    glomar::hpke::kem::DhKem::agree::{closure#0}
+    glomar::hpke::kem::DhKem::agree::{closure#1}
+    glomar::hpke::kem::DhKem::decap
+    glomar::hpke::kem::DhKem::encap
+    glomar::hpke::kem::DhKem::generate_key_pair
+src/hpke/key_schedule.rs GAP: HPKE key schedule
+    glomar::hpke::key_schedule::export
+    glomar::hpke::key_schedule::into_prk
+    glomar::hpke::key_schedule::key_schedule
+    glomar::hpke::key_schedule::key_schedule::{closure#0}
+    glomar::hpke::key_schedule::key_schedule::{closure#1}
+    glomar::hpke::key_schedule::labeled_derive
+    glomar::hpke::key_schedule::labeled_expand
+    glomar::hpke::key_schedule::labeled_expand::Len as glomar::hkdf::KeyType::len
+    glomar::hpke::key_schedule::labeled_extract
+    glomar::hpke::key_schedule::length_prefix

@@ -357,11 +357,7 @@ impl OpeningKey {
         };
         self.cipher.decrypt(body, context)?;
 
-        let len = scrubbed::<{ stack::OP }, _>(|| {
-            let _dit = crate::platform::dit::enable();
-            self.check(header, body)
-        })
-        .ok_or(Unspecified)?;
+        let len = scrubbed::<{ stack::OP }, _>(|| self.check(header, body)).ok_or(Unspecified)?;
         body.get_mut(..len).ok_or(Unspecified)
     }
 

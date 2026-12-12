@@ -480,7 +480,9 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     ///
     /// Never, in this implementation.
     pub fn key_bytes(&self) -> Result<DecapsulationKeyBytes<'static>, Unspecified> {
-        scrubbed::<{ stack::KEY }, _>(|| DecapsulationKeyBytes::from_writer(|w| self.key.encode(w)))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
+            DecapsulationKeyBytes::from_writer(|w| self.key.encode(w))
+        })
     }
 
     /// The seed, for [`Self::from_seed`]. Not in `aws-lc-rs`.
@@ -491,7 +493,9 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     /// [`Self::new`], which does not contain the seed.
     pub fn seed_bytes(&self) -> Result<DecapsulationKeySeedBytes<'static>, Unspecified> {
         let seed = self.key.seed().ok_or(Unspecified)?;
-        scrubbed::<{ stack::KEY }, _>(|| DecapsulationKeySeedBytes::from_writer(|w| w.bytes(seed)))
+        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
+            DecapsulationKeySeedBytes::from_writer(|w| w.bytes(seed))
+        })
     }
 
     /// The encapsulation key's bytes into `out`, of the scheme's length,
