@@ -13,12 +13,11 @@ use super::{CK, FK, L_ROTATIONS_ISR, POST_TABLES, PRE_TABLES, expand};
 use crate::block::Block;
 use crate::platform::asm::sm::{sm4e, sm4ekey};
 use crate::platform::cpu;
-use crate::platform::neon::{load_u8, load_u32, store_u8, store_u32};
+use crate::platform::neon::{load_u8, load_u32, store_u8, store_u32, transpose_u32};
 use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, vaeseq_u8, vandq_u8, vdupq_n_u8, vdupq_n_u32, veorq_u8, veorq_u32,
-    vextq_u32, vgetq_lane_u32, vqtbl1q_u8, vreinterpretq_u8_u32, vreinterpretq_u32_u8,
-    vreinterpretq_u32_u64, vreinterpretq_u64_u32, vrev32q_u8, vrev64q_u32, vshrq_n_u8, vshrq_n_u32,
-    vsliq_n_u32, vtrn1q_u32, vtrn1q_u64, vtrn2q_u32, vtrn2q_u64,
+    vextq_u32, vgetq_lane_u32, vqtbl1q_u8, vreinterpretq_u8_u32, vreinterpretq_u32_u8, vrev32q_u8,
+    vrev64q_u32, vshrq_n_u8, vshrq_n_u32, vsliq_n_u32,
 };
 
 cpu::kernel! { ArmSm4 =>
@@ -128,7 +127,7 @@ fn neon_blocks<const K: usize>(round_keys: &[u32; 32], chunks: &mut [[[Block; 4]
     for chunk in chunks {
         let mut x = chunk
             .each_ref()
-            .map(|[b0, b1, b2, b3]| transpose([b0, b1, b2, b3].map(|b| words(b))));
+            .map(|[b0, b1, b2, b3]| transpose_u32([b0, b1, b2, b3].map(|b| words(b))));
         for four in round_keys.as_chunks::<4>().0 {
             for &rk in four {
                 let rk = vdupq_n_u32(rk);
@@ -140,7 +139,7 @@ fn neon_blocks<const K: usize>(round_keys: &[u32; 32], chunks: &mut [[[Block; 4]
         }
         for (blocks, xi) in chunk.iter_mut().zip(x) {
             let [x32, x33, x34, x35] = xi;
-            *blocks = transpose([x35, x34, x33, x32]).map(|v| store_u8(vrev32q_u8(u8s(v))));
+            *blocks = transpose_u32([x35, x34, x33, x32]).map(|v| store_u8(vrev32q_u8(u8s(v))));
         }
     }
 }
@@ -186,25 +185,4 @@ fn tau(word: u32) -> u32 {
 #[target_feature(enable = "neon")]
 fn u8s(v: uint32x4_t) -> uint8x16_t {
     vreinterpretq_u8_u32(v)
-}
-
-/// Word `k` of each of four blocks into register `k`, and back.
-#[target_feature(enable = "neon")]
-fn transpose([a, b, c, d]: [uint32x4_t; 4]) -> [uint32x4_t; 4] {
-    let (ab0, ab1) = (vtrn1q_u32(a, b), vtrn2q_u32(a, b));
-    let (cd0, cd1) = (vtrn1q_u32(c, d), vtrn2q_u32(c, d));
-    let join = |lo: uint32x4_t, hi: uint32x4_t, second: bool| {
-        let (lo, hi) = (vreinterpretq_u64_u32(lo), vreinterpretq_u64_u32(hi));
-        vreinterpretq_u32_u64(if second {
-            vtrn2q_u64(lo, hi)
-        } else {
-            vtrn1q_u64(lo, hi)
-        })
-    };
-    [
-        join(ab0, cd0, false),
-        join(ab1, cd1, false),
-        join(ab0, cd0, true),
-        join(ab1, cd1, true),
-    ]
 }

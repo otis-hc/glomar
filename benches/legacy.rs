@@ -4,7 +4,8 @@
 //! Twofish-256 in CFB128 and 3DES, CAST5, IDEA and Blowfish in CFB64
 //! (OpenPGP's mode), Blowfish's key setup, DSA with RFC 6979 §A.2.2's
 //! 2048-bit key and SHA-256, and ElGamal (glomar only, no `RustCrypto`
-//! crate) with that key, which is an ElGamal key too.
+//! crate) with that key, which is an ElGamal key too. ARIA-256 and SEED in
+//! CTR, glomar only.
 
 #![allow(
     clippy::unwrap_used,
@@ -100,6 +101,21 @@ fn ciphers(c: &mut Criterion) {
             ] {
                 let unbound = UnboundCipherKey::new(algorithm, &key).unwrap();
                 let encrypting = EncryptingKey::cfb128(unbound).unwrap();
+                group.bench_function(BenchmarkId::new(name, size), |b| {
+                    b.iter(|| {
+                        let context = EncryptionContext::Iv128(iv.into());
+                        encrypting.less_safe_encrypt(black_box(&mut buf), context)
+                    });
+                });
+            }
+            // CTR runs blocks in parallel, so it shows the vector tiers.
+            for (name, algorithm) in [
+                ("ARIA-256-CTR/Glomar", &glomar::cipher::ARIA_256),
+                ("SEED-CTR/Glomar", &glomar::cipher::SEED),
+            ] {
+                let unbound =
+                    UnboundCipherKey::new(algorithm, key.get(..algorithm.key_len()).unwrap());
+                let encrypting = EncryptingKey::ctr(unbound.unwrap()).unwrap();
                 group.bench_function(BenchmarkId::new(name, size), |b| {
                     b.iter(|| {
                         let context = EncryptionContext::Iv128(iv.into());

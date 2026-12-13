@@ -12,6 +12,20 @@ compatible.
 
 ### Added
 
+- ARIA (RFC 5794) and SEED (RFC 4269): `cipher::ARIA_128`, `ARIA_192`,
+  `ARIA_256` and `SEED` in every mode but XTS; `aead::ARIA_128_GCM`,
+  `ARIA_256_GCM` (RFC 6209, 8269), `SEED_GCM` and `SEED_CCM` (RFC 5669);
+  `tls_cbc::ARIA_128_CBC_SHA256`, `ARIA_256_CBC_SHA384` and `SEED_CBC_SHA`
+  (RFC 6209, 4162). Their S-boxes are AES's between affine maps, so no
+  tables: ARIA byte-sliced in 64, 32 or 16 blocks, SEED in 16, 8 or 4, on
+  GFNI (AVX-512, AVX2), VAES, AES-NI + AVX2, AES-NI and Armv8 AES + NEON
+  tiers, otherwise bitsliced through the AES circuit. `cpu::aria` and
+  `cpu::seed` report the tier.
+- `glomar-rustls`: the TLS 1.2 ARIA suites (`ECDHE_ECDSA`, `ECDHE_RSA` and
+  `DHE_RSA` with `ARIA_128_GCM_SHA256`, `ARIA_256_GCM_SHA384`,
+  `ARIA_128_CBC_SHA256` and `ARIA_256_CBC_SHA384`, RFC 6209) and
+  `TLS_DHE_RSA_WITH_SEED_CBC_SHA` (RFC 4162), in `ALL_CIPHER_SUITES` after
+  their Camellia counterparts. ARIA-GCM is tested against OpenSSL.
 - `signature::PqdsaKeyPair::sign_with_context` and
   `PqdsaVerificationAlgorithm::verify_with_context`: ML-DSA and SLH-DSA
   under a context string of up to 255 bytes (FIPS 204 Algorithms 2 and 3,
@@ -117,6 +131,10 @@ compatible.
 
 ### Fixed
 
+- Twofish key setup on AVX-512 builds (`x86-64-v4`, Sapphire Rapids, Zen 5):
+  LLVM ran the four `RS` products as vector lanes and reversed the `S`
+  words with VINSERTF32X4 and VPERMPS, which are not in Intel's DOIT list.
+  Both now pass a compiler barrier per word.
 - Streaming ciphers track output alignment within a block. On 32-bit
   targets, reaching 4 GiB of output could return an error after advancing
   the stream and writing the output.

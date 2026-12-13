@@ -18,6 +18,7 @@ mod x86;
 
 use crate::block::{Block, BlockCipher};
 use crate::platform::cpu::TwofishTier;
+use crate::platform::ct::opaque;
 use crate::platform::zeroize::{Zeroize, overwrite};
 #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use vector::Nibbles;
@@ -100,14 +101,16 @@ impl Twofish {
             _ => return None,
         };
         let mut me_mo = groups.map(u64::from_le_bytes);
-        let [r0, r1, r2, r3] = groups.map(rs);
+        // Each word through a barrier: AVX-512 builds otherwise reverse them
+        // with VPERMPS, which is not in Intel's DOIT list.
+        let [r0, r1, r2, r3] = groups.map(|group| opaque(u64::from(rs(group))));
         overwrite(&mut groups, [[0; 8]; 4]);
         let s = match words {
             2 => [r1, r0, 0, 0],
             3 => [r2, r1, r0, 0],
             _ => [r3, r2, r1, r0],
         }
-        .map(|word| u64::from(word) | u64::from(word) << 32);
+        .map(|word| word | word << 32);
         let k = match tier {
             TwofishTier::SoftTwofish(_) => soft::expand(&me_mo, words),
             #[cfg(target_feature = "sse2")]
@@ -203,6 +206,9 @@ fn to_block(words: [u32; 4], key: impl Fn(usize) -> u32) -> Block {
 /// §4.3's `RS` product of eight key bytes, in GF(2)\[x\]/w(x), `w(x) = x^8 +
 /// x^6 + x^3 + x^2 + 1`, as `S_i = sum s_i,j 2^8j`. The bytes multiply as
 /// lanes of a `u64`: LLVM compiled a per-byte sign mask to MOVMSKPD and CMOV.
+/// Each row's product passes a barrier: AVX-512 builds otherwise run the
+/// four rows as lanes, assembled with VINSERTF32X4, which is not in Intel's
+/// DOIT list.
 fn rs(m: [u8; 8]) -> u32 {
     const LSB: u64 = u64::from_le_bytes([1; 8]);
     let mut s = [0u8; 4];
@@ -215,7 +221,10 @@ fn rs(m: [u8; 8]) -> u32 {
             let carry = (a >> 7) & LSB;
             a = ((a << 1) & !LSB) ^ carry.wrapping_mul(0x4d);
         }
-        *s = product.to_le_bytes().iter().fold(0, |acc, byte| acc ^ byte);
+        *s = opaque(product)
+            .to_le_bytes()
+            .iter()
+            .fold(0, |acc, byte| acc ^ byte);
     }
     u32::from_le_bytes(s)
 }

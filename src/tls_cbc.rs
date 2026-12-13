@@ -143,6 +143,12 @@ algorithms! {
     AES_256_CBC_SHA384: AES_256, Sha384;
     /// Camellia-256-CBC with HMAC-SHA-384 (RFC 6367).
     CAMELLIA_256_CBC_SHA384: CAMELLIA_256, Sha384;
+    /// ARIA-128-CBC with HMAC-SHA-256 (RFC 6209).
+    ARIA_128_CBC_SHA256: ARIA_128, Sha256;
+    /// ARIA-256-CBC with HMAC-SHA-384 (RFC 6209).
+    ARIA_256_CBC_SHA384: ARIA_256, Sha384;
+    /// SEED-CBC with HMAC-SHA-1 (RFC 4162).
+    SEED_CBC_SHA: SEED, Sha1;
     /// Triple DES (3TDEA) in CBC with HMAC-SHA-1, as in
     /// `TLS_*_WITH_3DES_EDE_CBC_SHA`: see the module's security note.
     DES_EDE3_CBC_SHA: DES_EDE3_FOR_LEGACY_USE_ONLY, Sha1;

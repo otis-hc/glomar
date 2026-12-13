@@ -271,6 +271,167 @@ fn rfc8998() {
     }
 }
 
+/// The RTP payload of RFC 8269 Appendix A.2 and RFC 5669 Appendix A.
+const SRTP_PAYLOAD: &str = concat!(
+    "f57af5fd4ae19562976ec57a5a7ad55a5af5c5e5c5fdf5c55ad57a4a7272d572",
+    "62e9729566ed66e97ac54a4a5a7ad5e15ae5fdd5fd5ac5d56ae56ad5c572d54a",
+    "e54ac55a956afd6aed5a4ac562957a9516991691d572fd14e97ae962ed7a9f4a",
+    "955af572e162f57a956666e17ae1f54a95f566d54a66e16e4afd6a9f7ae1c5c5",
+    "5ae5d56afde916c5e94a6ec56695e14afde1148416e94ad57ac5146ed59d1cc5",
+);
+
+/// RFC 8269 Appendix A.2: `SRTP_AEAD_ARIA_128_GCM` and `_256_GCM`.
+#[test]
+fn rfc8269_aria_gcm() {
+    for (algorithm, key, sealed) in [
+        (
+            &ARIA_128_GCM,
+            "e91e5e75da65554a48181f3846349562",
+            concat!(
+                "4d8a9a0675550c704b17d8c9ddc81a5cd6f7da34f2fe1b3db7cb3dfb9697102e",
+                "a0f3c1fc2dbc873d44bceeae8e4442974ba21ff6789d3272613fb9631a7cf3f1",
+                "4bacbeb421633a90ffbe58c2fa6bdca534f10d0de0502ce1d531b6336e588782",
+                "78531e5c22bc6c85bbd784d78d9e680aa19031aaf89101d669d7a3965c1f7e16",
+                "229d7463e0535f4e253f5d18187d40b8ae0f564bd970b5e7e2adfb211e89a953",
+                "5abace3f37f5a736f4be984bbffbedc1",
+            ),
+        ),
+        (
+            &ARIA_256_GCM,
+            "0c5ffd37a11edc42c325287fc0604f2e3e8cd5671a00fe3216aa5eb105783b54",
+            concat!(
+                "6f9e4bcbc8c85fc0128fb1e4a0a20cb9932ff74581f54fc013dd054b19f99371",
+                "425b352d97d3f337b90b63d1b082adeeea9d2d7391897d591b985e55fb50cb53",
+                "50cf7d38dc27dda127c078a149c8eb98083d66363a46e3726af217d3a00275ad",
+                "5bf772c7610ea4c23006878f0ee69a8397703169a419303f40b72e4573714d19",
+                "e2697df61e7c7252e5abc6bade876ac4961bfac4d5e867afca351a48aed52822",
+                "e210d6ced2cf430ff841472915e7ef48",
+            ),
+        ),
+    ] {
+        let key = LessSafeKey::new(UnboundKey::new(algorithm, &hex(key)).unwrap());
+        let nonce = || Nonce::try_assume_unique_for_key(&hex("000020e8f5eb00000000315e")).unwrap();
+        let aad = hex("8008315ebf2e6fe020e8f5eb");
+        let mut in_out = hex(SRTP_PAYLOAD);
+        key.seal_in_place_append_tag(nonce(), Aad::from(&aad), &mut in_out)
+            .unwrap();
+        assert_eq!(in_out, hex(sealed), "{algorithm:?}");
+        let opened = key
+            .open_in_place(nonce(), Aad::from(&aad), &mut in_out)
+            .unwrap();
+        assert_eq!(opened, hex(SRTP_PAYLOAD));
+    }
+}
+
+/// RFC 5669 Appendix A: SEED-GCM with its 12-byte tag, the prefix of
+/// [`SEED_GCM`]'s, and SEED-CCM with a 10-byte tag through the mode.
+#[test]
+fn rfc5669_seed() {
+    let nonce = hex("000020e8f5eb00000000315e");
+    let aad = hex("8008315ebf2e6fe020e8f5eb");
+    let key = LessSafeKey::new(
+        UnboundKey::new(&SEED_GCM, &hex("e91e5e75da65554a48181f3846349562")).unwrap(),
+    );
+    let mut in_out = hex(SRTP_PAYLOAD);
+    let tag = key
+        .seal_in_place_separate_tag(
+            Nonce::try_assume_unique_for_key(&nonce).unwrap(),
+            Aad::from(&aad),
+            &mut in_out,
+        )
+        .unwrap();
+    assert_eq!(
+        (in_out, tag.as_ref()[..12].to_vec()),
+        (
+            hex(concat!(
+                "8a5363682c6b1bbf13c0b09cf747a5512543cb2f129b8bd0e92dfadf735cda8f",
+                "88c4bbf90288f5e58d20c4f1bb0d58446ea009103ee57ba99cdeabaaa18d4a9a",
+                "05ddb46e7e5290a5a2284fe50b1f6fe9ad3f1348c354181e85b24f1a552a1193",
+                "cf0e13eed5ab95ae854fb4f5b0edb2d3ee5eb238c8f4bfb136b2eb6cd7876042",
+                "0680ce1879100014f140a15e07e70133ed9cbb6d57b75d574acb0087eefbac99",
+            )),
+            hex("36cd9ae602be3ee2cd8d5d9d"),
+        )
+    );
+
+    let ccm = <ccm::Key<Seed> as Aead>::new(&hex("974bee725d44fc3992267b284c3c6750"), 10).unwrap();
+    let mut in_out = hex(SRTP_PAYLOAD);
+    let tag = ccm.seal(&nonce, &aad, &mut in_out).unwrap();
+    assert_eq!(
+        (in_out.clone(), tag[..10].to_vec()),
+        (
+            hex(concat!(
+                "486843a881df215a8574650ddabf5dbb2650f06f51252bccaeb4012899d6d71e",
+                "30c64dad5ead5d8ba65ffe9d79aaf30dc9e6334490c07e7533d704114a9006ec",
+                "b3b3bff59ecf585485bc0bd286ed434cfd684d19a1ad514ca5f37b71d93288c0",
+                "7cf4d5e9b83db8becc8c692a7279b6a9ac62ba970fc54f46dcc926d434c0b5ad",
+                "8678fbf0e7a03037924dae342ef64fa65b8eaea260fecb477a57e3919c5dab82",
+            )),
+            hex("b0a8274cf6a8bb6cc466"),
+        )
+    );
+    assert_eq!(ccm.open(&nonce, &aad, &mut in_out, &tag[..10]).bit(), 1);
+    assert_eq!(in_out, hex(SRTP_PAYLOAD));
+}
+
+/// `RustCrypto`'s block cipher traits on the test references of ciphers
+/// it has no crate for, so its GCM and CCM serve as their oracles.
+macro_rules! reference_cipher {
+    ($name:ident, $key_size:ident, |$key:ident, $block:ident| $encrypt:expr) => {
+        #[derive(Clone)]
+        struct $name(Vec<u8>);
+
+        impl rc::KeySizeUser for $name {
+            type KeySize = rc::consts::$key_size;
+        }
+
+        impl rc::KeyInit for $name {
+            fn new(key: &rc::Key<Self>) -> Self {
+                Self(key.to_vec())
+            }
+        }
+
+        impl rc::BlockSizeUser for $name {
+            type BlockSize = rc::consts::U16;
+        }
+
+        impl rc::ParBlocksSizeUser for $name {
+            type ParBlocksSize = rc::consts::U1;
+        }
+
+        impl rc::BlockCipherEncrypt for $name {
+            fn encrypt_with_backend(
+                &self,
+                f: impl rc::BlockCipherEncClosure<BlockSize = Self::BlockSize>,
+            ) {
+                f.call(self);
+            }
+        }
+
+        impl rc::BlockCipherEncBackend for $name {
+            fn encrypt_block(&self, mut block: rc::InOut<'_, '_, rc::Block<Self>>) {
+                let ($key, $block): (&[u8], Block) =
+                    (&self.0, block.get_in().as_slice().try_into().unwrap());
+                let out: Block = $encrypt;
+                block.get_out().copy_from_slice(&out);
+            }
+        }
+    };
+}
+
+/// `sm4` re-exports the `cipher` version `aes-gcm` and `ccm` take.
+use ::sm4::cipher as rc;
+
+reference_cipher!(AriaReference128, U16, |key, block| {
+    crate::aria::tests::reference(key, block, false)
+});
+reference_cipher!(AriaReference256, U32, |key, block| {
+    crate::aria::tests::reference(key, block, false)
+});
+reference_cipher!(SeedReference, U16, |key, block| {
+    crate::seed::tests::reference(&key.try_into().unwrap(), block, false)
+});
+
 /// Seals with `RustCrypto`'s implementation.
 fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
     key: &[u8],
@@ -369,7 +530,7 @@ fn secretbox<C: ::salsa20::cipher::KeyIvInit + ::salsa20::cipher::StreamCipher>(
 }
 
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 50] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 54] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
     type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
@@ -397,6 +558,10 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 50] {
         ),
         (&SM4_GCM, 12, rustcrypto::<Gcm<::sm4::Sm4>>),
         (&SM4_CCM, 12, rustcrypto::<Ccm<::sm4::Sm4, U16, U12>>),
+        (&ARIA_128_GCM, 12, rustcrypto::<Gcm<AriaReference128>>),
+        (&ARIA_256_GCM, 12, rustcrypto::<Gcm<AriaReference256>>),
+        (&SEED_GCM, 12, rustcrypto::<Gcm<SeedReference>>),
+        (&SEED_CCM, 12, rustcrypto::<Ccm<SeedReference, U16, U12>>),
         (&AES_128_GCM_SIV, 12, rustcrypto::<GcmSiv<A128>>),
         (&AES_256_GCM_SIV, 12, rustcrypto::<GcmSiv<A256>>),
         (&AES_128_CCM, 12, rustcrypto::<Ccm<A128, U16, U12>>),

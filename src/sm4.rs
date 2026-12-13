@@ -16,6 +16,9 @@ mod soft;
 #[cfg(target_feature = "sse2")]
 mod x86;
 
+#[cfg(test)]
+use crate::block::affine::mul;
+use crate::block::affine::{Matrix, nibble_tables};
 use crate::block::{BLOCK_LEN, Block, BlockCipher};
 use crate::platform::cpu::Sm4Tier;
 use crate::platform::ct::opaque;
@@ -43,10 +46,6 @@ const CK: [u32; 32] = {
     ck
 };
 
-/// Rows of an 8x8 matrix over GF(2): bit `j` of row `i` maps input bit `j`
-/// to output bit `i`.
-type Matrix = [u8; 8];
-
 /// Into AES's field.
 const PRE: Matrix = [0x4c, 0x28, 0x7d, 0xb9, 0x1a, 0x22, 0x50, 0x5d];
 const PRE_C: u8 = 0x3e;
@@ -58,35 +57,6 @@ const POST_INV_C: u8 = 0xd3;
 /// Out of AES's field, after its S-box: `POST_INV` undoing AES's affine map.
 const POST_AES: Matrix = [0x48, 0x0e, 0x4c, 0x47, 0x65, 0x1d, 0xba, 0xd3];
 const POST_AES_C: u8 = 0x6c;
-
-/// `m · x`.
-const fn mul(m: Matrix, x: u8) -> u8 {
-    let mut out = 0;
-    let mut bit = 1u8;
-    let mut rows: &[u8] = &m;
-    while let [row, rest @ ..] = rows {
-        if (*row & x).count_ones() & 1 == 1 {
-            out |= bit;
-        }
-        bit = bit.rotate_left(1);
-        rows = rest;
-    }
-    out
-}
-
-/// `m · x ^ c` for each nibble `x`, low (with `c`) and high: the
-/// byte-lookup (PSHUFB, TBL) tables of the affine map.
-const fn nibble_tables(m: Matrix, c: u8) -> [[u8; 16]; 2] {
-    let (mut low, mut high) = ([0; 16], [0; 16]);
-    let (mut lows, mut highs): (&mut [u8], &mut [u8]) = (&mut low, &mut high);
-    let mut x = 0u8;
-    while let ([l, l_rest @ ..], [h, h_rest @ ..]) = (lows, highs) {
-        *l = mul(m, x) ^ c;
-        *h = mul(m, x.rotate_left(4));
-        (lows, highs, x) = (l_rest, h_rest, x.wrapping_add(1));
-    }
-    [low, high]
-}
 
 #[cfg_attr(
     not(any(target_feature = "sse2", target_arch = "aarch64")),
@@ -143,13 +113,6 @@ const fn compose(first: [u8; 16], then: [u8; 16]) -> [u8; 16] {
     allow(dead_code, reason = "vector tiers only")
 )]
 const L_ROTATIONS_ISR: [[u8; 16]; 4] = rotations(INV_SHIFT_ROWS);
-
-/// `m` as GF2P8AFFINEQB takes it: the row of output bit `i` in byte `7 - i`
-/// of the little-endian qword.
-#[cfg_attr(not(target_feature = "sse2"), allow(dead_code, reason = "x86 only"))]
-const fn gfni_matrix(m: Matrix) -> u64 {
-    u64::from_be_bytes(m)
-}
 
 /// An expanded key: the round keys in encryption and decryption order.
 #[derive(Clone)]

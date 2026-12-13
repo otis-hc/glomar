@@ -452,6 +452,47 @@ families!($
         _ => SoftSm4 "bitsliced";
     }
 
+    /// ARIA: its S-boxes are AES's, its inverse and affine maps of them.
+    AriaTier aria "ARIA" {
+        /// Sixty-four blocks byte-sliced in 512-bit registers, the S-boxes
+        /// as GF2P8AFFINEINVQB, after GF2P8AFFINEQB for the inverse ones.
+        AriaGfni512: x86 ["gfni", "avx512f", "avx512bw"] "GFNI (512-bit)" Hardware;
+        /// Thirty-two blocks byte-sliced in 256-bit registers, through GFNI.
+        AriaGfni256: x86 ["gfni", "avx2"] "GFNI (256-bit)" Hardware;
+        /// Thirty-two blocks byte-sliced in 256-bit registers, VAES's
+        /// AESENCLAST and AESDECLAST.
+        AriaVaesAvx2: x86 ["aes", "avx2", "vaes"] "VAES (256-bit)" Hardware;
+        /// Thirty-two blocks byte-sliced in 256-bit registers, AESENCLAST
+        /// and AESDECLAST on each half.
+        AriaAesNiAvx2: x86 ["aes", "avx2"] "AES-NI + AVX2" Hardware;
+        /// Sixteen blocks byte-sliced in 128-bit registers.
+        AriaAesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
+        /// Sixteen blocks byte-sliced in NEON registers, AESE and AESD
+        /// between TBL lookups.
+        ArmAesAria: arm ["aes"] "NEON + AES" Hardware;
+        // Bitsliced, through AES's S-box circuit.
+        _ => SoftAria "bitsliced";
+    }
+
+    /// SEED: its S-boxes are affine maps of AES's.
+    SeedTier seed "SEED" {
+        /// Sixteen blocks in 512-bit registers, the S-boxes as
+        /// GF2P8AFFINEQB then GF2P8AFFINEINVQB.
+        SeedGfni512: x86 ["gfni", "avx512f", "avx512bw"] "GFNI (512-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, through GFNI.
+        SeedGfni256: x86 ["gfni", "avx2"] "GFNI (256-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, VAES's AESENCLAST.
+        SeedVaesAvx2: x86 ["aes", "avx2", "vaes"] "VAES (256-bit)" Hardware;
+        /// Eight blocks in 256-bit registers, AESENCLAST on each half.
+        SeedAesNiAvx2: x86 ["aes", "avx2"] "AES-NI + AVX2" Hardware;
+        /// Four blocks in 128-bit registers.
+        SeedAesNi: x86 ["aes", "ssse3"] "AES-NI" Hardware;
+        /// Four blocks in NEON registers, AESE between TBL lookups.
+        ArmAesSeed: arm ["aes"] "NEON + AES" Hardware;
+        // Bitsliced, through AES's S-box circuit.
+        _ => SoftSeed "bitsliced";
+    }
+
     /// Twofish: `h`'s 4-bit S-boxes as byte-shuffle lookups.
     TwofishTier twofish "Twofish" {
         /// Four blocks in 256-bit registers.

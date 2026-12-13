@@ -16,7 +16,7 @@ script.
 - Post-quantum key exchange by default: `X25519MLKEM768`,
   `SECP256R1MLKEM768`, `SECP384R1MLKEM1024` (RFC 10024).
 - Post-quantum signatures: ML-DSA, SLH-DSA.
-- Opt-in extras: AEGIS-128L, Ascon, Camellia, Brainpool, secp256k1, FFDHE,
+- Opt-in extras: AEGIS-128L, Ascon, Camellia, ARIA, SEED, Brainpool, secp256k1, FFDHE,
   ShangMi (RFC 8998), TLS 1.2 CBC suites, integrity-only `TLS_SHA256_SHA256`.
 - Same layout as rustls's own `ring` and `aws_lc_rs` providers.
 

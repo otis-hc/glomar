@@ -44,6 +44,9 @@ pub(crate) static CAMELLIA_128_CBC_SHA256: Cbc = Cbc::wide(&tls_cbc::CAMELLIA_12
 pub(crate) static CAMELLIA_256_CBC_SHA256: Cbc = Cbc::wide(&tls_cbc::CAMELLIA_256_CBC_SHA256);
 pub(crate) static AES_256_CBC_SHA384: Cbc = Cbc::wide(&tls_cbc::AES_256_CBC_SHA384);
 pub(crate) static CAMELLIA_256_CBC_SHA384: Cbc = Cbc::wide(&tls_cbc::CAMELLIA_256_CBC_SHA384);
+pub(crate) static ARIA_128_CBC_SHA256: Cbc = Cbc::wide(&tls_cbc::ARIA_128_CBC_SHA256);
+pub(crate) static ARIA_256_CBC_SHA384: Cbc = Cbc::wide(&tls_cbc::ARIA_256_CBC_SHA384);
+pub(crate) static SEED_CBC_SHA: Cbc = Cbc::wide(&tls_cbc::SEED_CBC_SHA);
 
 /// Triple DES's 64-bit blocks collide after about `2^32` (Sweet32): `2^13`
 /// full records is `2^24` blocks, a collision chance near `2^-16`. rustls

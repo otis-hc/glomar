@@ -290,6 +290,7 @@ fn exercise_cpu() {
     ));
     black_box((cpu::sm3(), cpu::sm4(), cpu::curves(), cpu::twofish()));
     black_box((cpu::threefish_1024(), cpu::hqc(), cpu::frodo()));
+    black_box((cpu::aria(), cpu::seed()));
 }
 
 fn exercise_zeroize() {

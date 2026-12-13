@@ -6,6 +6,8 @@
 //! | [`XAES_256_GCM`] | C2SP `XAES-256-GCM` | 32 | 24 | 16 |
 //! | [`CAMELLIA_128_GCM`], [`CAMELLIA_256_GCM`] | SP 800-38D with Camellia (RFC 3713, RFC 6367) | 16, 32 | 12 | 16 |
 //! | [`SM4_GCM`], [`SM4_CCM`] | RFC 8998 §2.2: SP 800-38D and SP 800-38C with SM4 | 16 | 12 | 16 |
+//! | [`ARIA_128_GCM`], [`ARIA_256_GCM`] | SP 800-38D with ARIA (RFC 5794, RFC 6209, RFC 8269) | 16, 32 | 12 | 16 |
+//! | [`SEED_GCM`], [`SEED_CCM`] | SP 800-38D and SP 800-38C with SEED (RFC 4269, RFC 5669) | 16 | 12 | 16 |
 //! | [`AES_128_GCM_SIV`], [`AES_256_GCM_SIV`] | RFC 8452 | 16, 32 | 12 | 16 |
 //! | [`AES_128_CCM`], [`AES_192_CCM`], [`AES_256_CCM`] | SP 800-38C, RFC 5116 | 16, 24, 32 | 12 | 16 |
 //! | [`AES_128_CCM_8`], [`AES_256_CCM_8`] | RFC 6655 | 16, 32 | 12 | 8 |
@@ -102,6 +104,7 @@
 //! ```
 
 use crate::aes::Aes;
+use crate::aria::Aria;
 use crate::ascon;
 use crate::block::{BLOCK_LEN, Block};
 use crate::camellia::Camellia;
@@ -114,6 +117,7 @@ use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
+use crate::seed::Seed;
 use crate::sm4::Sm4;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
@@ -233,6 +237,9 @@ modes! {
     CamelliaGcm => gcm::Key<Camellia>,
     Sm4Gcm => gcm::Key<Sm4>,
     Sm4Ccm => ccm::Key<Sm4>,
+    AriaGcm => gcm::Key<Aria>,
+    SeedGcm => gcm::Key<Seed>,
+    SeedCcm => ccm::Key<Seed>,
     GcmSiv => gcm_siv::Key,
     Ccm => ccm::Key<Aes>,
     Ocb => ocb::Key<Aes>,
@@ -267,6 +274,9 @@ impl Id {
             Self::CamelliaGcm
             | Self::Sm4Gcm
             | Self::Sm4Ccm
+            | Self::AriaGcm
+            | Self::SeedGcm
+            | Self::SeedCcm
             | Self::Aegis128X4
             | Self::Aegis256X4 => scrubbed::<{ stack::AES_OP }, _>(f),
             Self::Aegis128L | Self::Aegis256 => scrubbed::<{ stack::AES_NI_OP }, _>(f),
@@ -290,9 +300,14 @@ impl Id {
     /// The longest plaintext, in bytes, with a `nonce_len`-byte nonce.
     const fn max_input_len(self, nonce_len: usize) -> u64 {
         match self {
-            Self::Gcm | Self::XaesGcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_MAX,
+            Self::Gcm
+            | Self::XaesGcm
+            | Self::CamelliaGcm
+            | Self::Sm4Gcm
+            | Self::AriaGcm
+            | Self::SeedGcm => GCM_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
-            Self::Ccm | Self::Sm4Ccm => ccm_max(nonce_len),
+            Self::Ccm | Self::Sm4Ccm | Self::SeedCcm => ccm_max(nonce_len),
             Self::Ocb => OCB_MAX,
             Self::Siv | Self::Eax | Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => u64::MAX,
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => CHACHA_MAX,
@@ -309,7 +324,12 @@ impl Id {
     /// The longest associated data, in bytes.
     const fn max_aad_len(self) -> u64 {
         match self {
-            Self::Gcm | Self::XaesGcm | Self::CamelliaGcm | Self::Sm4Gcm => GCM_AAD_MAX,
+            Self::Gcm
+            | Self::XaesGcm
+            | Self::CamelliaGcm
+            | Self::Sm4Gcm
+            | Self::AriaGcm
+            | Self::SeedGcm => GCM_AAD_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
             Self::Ocb => OCB_MAX,
             Self::Aegis128L
@@ -322,6 +342,7 @@ impl Id {
             Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => 0,
             Self::Ccm
             | Self::Sm4Ccm
+            | Self::SeedCcm
             | Self::Siv
             | Self::Eax
             | Self::ChaCha20Poly1305
@@ -333,9 +354,14 @@ impl Id {
     const fn limits(self, tag_len: usize) -> Limits {
         match self {
             // Every per-nonce XAES subkey sees at most the key's total.
-            Self::Gcm | Self::XaesGcm | Self::CamelliaGcm | Self::Sm4Gcm => limits::gcm(tag_len),
+            Self::Gcm
+            | Self::XaesGcm
+            | Self::CamelliaGcm
+            | Self::Sm4Gcm
+            | Self::AriaGcm
+            | Self::SeedGcm => limits::gcm(tag_len),
             Self::GcmSiv | Self::Siv => limits::misuse_resistant(tag_len),
-            Self::Ccm | Self::Sm4Ccm => limits::ccm(tag_len),
+            Self::Ccm | Self::Sm4Ccm | Self::SeedCcm => limits::ccm(tag_len),
             Self::Ocb => limits::ocb(tag_len),
             Self::Eax => limits::eax(tag_len),
             // Poly1305's bound; with no length block it charges one too many.
@@ -490,6 +516,20 @@ algorithms! {
     /// tag sizes, as in TLS 1.3's `TLS_SM4_CCM_SM3`. Plaintexts up to
     /// `2^24 - 1` bytes. Not in `ring` or `aws-lc-rs`.
     SM4_CCM: Sm4Ccm, key 16, nonce 12, tag 16;
+    /// ARIA-128 in GCM, as in TLS's `ARIA_128_GCM` suites (RFC 6209) and
+    /// SRTP's `AEAD_ARIA_128_GCM` (RFC 8269). Not in `ring` or `aws-lc-rs`.
+    ARIA_128_GCM: AriaGcm, key 16, nonce 12, tag 16;
+    /// ARIA-256 in GCM, as in TLS's `ARIA_256_GCM` suites (RFC 6209) and
+    /// SRTP's `AEAD_ARIA_256_GCM` (RFC 8269). Not in `ring` or `aws-lc-rs`.
+    ARIA_256_GCM: AriaGcm, key 32, nonce 12, tag 16;
+    /// SEED in GCM (SP 800-38D) with RFC 5116's nonce and tag sizes. RFC
+    /// 5669's SRTP `SEED_128_GCM_96` sends the first 12 bytes of this tag.
+    /// Not in `ring` or `aws-lc-rs`.
+    SEED_GCM: SeedGcm, key 16, nonce 12, tag 16;
+    /// SEED in CCM (SP 800-38C) with RFC 5116's nonce and tag sizes, as RFC
+    /// 5669 defines SEED-CCM. Plaintexts up to `2^24 - 1` bytes. Not in
+    /// `ring` or `aws-lc-rs`.
+    SEED_CCM: SeedCcm, key 16, nonce 12, tag 16;
     /// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
     AES_128_GCM_SIV: GcmSiv, key 16, nonce 12, tag 16;
     /// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.

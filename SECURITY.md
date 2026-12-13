@@ -187,8 +187,9 @@ variable-latency instructions.
 | `AESRound` on AES instructions or bitsliced | AEGIS-128L, AEGIS-256 and their X2 and X4 forms |
 | 64-bit xor, and, not and rotations only (bitsliced S-box) | Ascon-AEAD128, Ascon-Hash256 |
 | AES's field inversion through an isomorphism (GFNI, AES-NI, Arm SM4, or the bitsliced AES circuit) | SM4 |
+| AES's S-box and its inverse between affine maps (GF2P8AFFINEQB and GF2P8AFFINEINVQB, AESENCLAST and AESDECLAST or AESE and AESD between PSHUFB or TBL nibble lookups, or the bitsliced AES circuit) | ARIA, SEED |
 | Additions, rotations and logic only | SM3 |
-| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4), ANDN, RORX, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2, SHA-1, SHA-2 and fused AES kernels |
+| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4, ARIA, SEED), ANDN, RORX, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2, SHA-1, SHA-2, ARIA, SEED and fused AES kernels |
 | Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, SM3 / SM4 instructions, EOR3, RAX1, XAR, BCAX |
 | Vector arithmetic, never branches | Fused kernels' counters and tweaks |
 
@@ -273,8 +274,8 @@ public length, and reveals only whether an imported `x` is in range and
 whether a random one is zero (redrawn). They are in `scripts/ct.sh`'s matrix
 (`op_ffc`, `op_dhe`), as are Camellia, Twofish, Threefish, 3DES, CAST5,
 IDEA, Blowfish, AEGIS, Ascon, MD5, RIPEMD-160, the Brainpool curves, and
-SM2 (`op_sm2`: signing, encryption under a secret `k`, decryption), SM3
-and SM4.
+SM2 (`op_sm2`: signing, encryption under a secret `k`, decryption), SM3,
+SM4, ARIA and SEED.
 
 #### Authentication verdicts
 
@@ -563,6 +564,12 @@ Everything hand-written on top of the proven arithmetic:
   (SM4-GCM, SM4-CCM), OpenSSL's SM2 ciphertext and signature, and
   RustCrypto's `sm2`, `sm3` and `sm4` both ways on random keys, messages and
   identifiers, on every tier the CPU has.
+- **ARIA, SEED:** RFC 5794 Appendix A (and A.1's round keys), RFC 4269
+  Appendix B (and its round keys), RFC 8269's ARIA-GCM and RFC 5669's
+  SEED-GCM and SEED-CCM examples; every tier against table-driven
+  references of the RFCs on random keys and blocks, and GCM and CCM against
+  RustCrypto's `AesGcm` and `Ccm` over those references. ARIA-GCM in TLS
+  against OpenSSL.
 - **Ascon:** ACVP's SP 800-232 sets (whole-byte cases, truncated tags
   included) and the designers' `ascon-c` known answers.
 - **KMAC, cSHAKE:** SP 800-185 samples, Wycheproof, ACVP byte-aligned cases.
@@ -579,6 +586,8 @@ verification vs `ring`, encryption vs `aws-lc-rs`), ML-KEM and ML-DSA (vs
 `aws-lc-rs`, including implicit rejection and key checks), and the legacy
 algorithms (MD5, RIPEMD-160, Camellia, Twofish, DES, 3DES, CAST5, IDEA,
 Blowfish, DSA, brainpoolP256r1 and P384r1, SM2, SM3 and SM4 vs RustCrypto).
+ARIA and SEED have no RustCrypto oracle in the fuzz targets and are fuzzed
+for round trips across their batch widths.
 X448, Ed448, ElGamal, DHE, brainpoolP512r1, UMAC, KMAC, HQC, FrodoKEM, NTRU
 Prime and SLH-DSA have no audited independent implementation and are fuzzed for
 consistency and by their algebra; AEGIS's AES-instruction tier is fuzzed

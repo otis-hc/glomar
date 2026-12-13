@@ -745,6 +745,10 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
     for alg in [
         &aead::CAMELLIA_128_GCM,
         &aead::CAMELLIA_256_GCM,
+        &aead::ARIA_128_GCM,
+        &aead::ARIA_256_GCM,
+        &aead::SEED_GCM,
+        &aead::SEED_CCM,
         &aead::AEGIS_128L,
         &aead::AEGIS_128X2,
         &aead::AEGIS_128X4,
@@ -969,7 +973,8 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
         });
     }
 
-    // The 64-bit ciphers and Twofish, whose key schedules run inside `new`.
+    // The 64-bit ciphers, Twofish, ARIA and SEED, whose key schedules run
+    // inside `new`.
     let cfb64: Constructor = EncryptingKey::cfb64;
     let cfb128: Constructor = EncryptingKey::cfb128;
     for (alg, cfb) in [
@@ -979,6 +984,8 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
         (&cipher::IDEA_128_FOR_LEGACY_USE_ONLY, cfb64),
         (&cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY, cfb64),
         (&cipher::TWOFISH_256, cfb128),
+        (&cipher::ARIA_256, cfb128),
+        (&cipher::SEED, cfb128),
     ] {
         let key = random_bytes(alg.key_len());
         let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];

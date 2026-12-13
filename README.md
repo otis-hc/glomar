@@ -76,7 +76,7 @@ scope.
 
 - **AEAD:** AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, AES-EAX,
   (X)ChaCha20-Poly1305, XAES-256-GCM, AEGIS, Ascon, (X)Salsa20-Poly1305,
-  SM4-GCM/CCM, libsodium secretstream
+  SM4-GCM/CCM, ARIA-GCM, SEED-GCM/CCM, libsodium secretstream
 - **Hashes and MACs:** SHA-2, SHA-3, SHAKE, BLAKE2, Ascon-Hash, SM3, HMAC,
   CMAC, GMAC, KMAC, UMAC
 - **KDFs:** HKDF, PBKDF2, Argon2, SP 800-108, SP 800-56C, TLS 1.2 PRF

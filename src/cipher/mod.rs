@@ -2,7 +2,8 @@
 //!
 //! AES-128/192/256 in CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB (SP
 //! 800-38A), CBC and ECB with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619,
-//! SP 800-38E). [`SM4`] (GB/T 32907-2016), and Camellia (RFC 3713) and
+//! SP 800-38E). [`SM4`] (GB/T 32907-2016), [`ARIA_128`] and its larger keys
+//! (RFC 5794), [`SEED`] (RFC 4269), and Camellia (RFC 3713) and
 //! Twofish for legacy protocols only (see the warnings on [`CAMELLIA_128`]
 //! and [`TWOFISH_256`]), run in the same modes but XTS.
 //!
@@ -37,6 +38,7 @@
 //! ```
 
 use crate::aes::Aes;
+use crate::aria::Aria;
 use crate::block::{BLOCK_LEN, BlockCipher, BlockCipher64, Direction};
 use crate::blowfish::Blowfish;
 use crate::camellia::Camellia;
@@ -51,6 +53,7 @@ use crate::modes::{pkcs7, xts};
 use crate::platform::array::copy;
 use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
+use crate::seed::Seed;
 use crate::sm4::Sm4;
 use crate::twofish::Twofish;
 use core::fmt;
@@ -195,6 +198,14 @@ pub enum AlgorithmId {
     Twofish256,
     /// SM4. Not in `aws-lc-rs`.
     Sm4,
+    /// ARIA-128. Not in `aws-lc-rs`.
+    Aria128,
+    /// ARIA-192. Not in `aws-lc-rs`.
+    Aria192,
+    /// ARIA-256. Not in `aws-lc-rs`.
+    Aria256,
+    /// SEED. Not in `aws-lc-rs`.
+    Seed,
     /// Single DES.
     DesForLegacyUseOnly,
     /// Triple DES with two keys (2TDEA, `DES-EDE`).
@@ -244,6 +255,37 @@ impl Algorithm {
 /// 16-byte key. Not in `ring` or `aws-lc-rs`.
 pub const SM4: Algorithm = Algorithm {
     id: AlgorithmId::Sm4,
+    key_len: 16,
+    block_len: BLOCK_LEN,
+};
+
+/// ARIA-128 (RFC 5794, KS X 1213-1), Korea's national block cipher, as in
+/// TLS 1.2's ARIA suites (RFC 6209). Not in `ring` or `aws-lc-rs`.
+pub const ARIA_128: Algorithm = Algorithm {
+    id: AlgorithmId::Aria128,
+    key_len: 16,
+    block_len: BLOCK_LEN,
+};
+
+/// ARIA-192 (RFC 5794). Not in `ring` or `aws-lc-rs`.
+pub const ARIA_192: Algorithm = Algorithm {
+    id: AlgorithmId::Aria192,
+    key_len: 24,
+    block_len: BLOCK_LEN,
+};
+
+/// ARIA-256 (RFC 5794). Not in `ring` or `aws-lc-rs`.
+pub const ARIA_256: Algorithm = Algorithm {
+    id: AlgorithmId::Aria256,
+    key_len: 32,
+    block_len: BLOCK_LEN,
+};
+
+/// SEED (RFC 4269, ISO/IEC 18033-3), Korea's 1998 block cipher, as in TLS's
+/// `SEED_CBC_SHA` suites (RFC 4162) and S/MIME (RFC 4010). A 16-byte key.
+/// Not in `ring` or `aws-lc-rs`.
+pub const SEED: Algorithm = Algorithm {
+    id: AlgorithmId::Seed,
     key_len: 16,
     block_len: BLOCK_LEN,
 };
@@ -435,6 +477,8 @@ enum Key {
     Camellia(Camellia),
     Twofish(Twofish),
     Sm4(Sm4),
+    Aria(Aria),
+    Seed(Seed),
     Des(Des),
     TripleDes(TripleDes),
     Cast5(Cast5),
@@ -502,6 +546,10 @@ impl UnboundCipherKey {
                 Twofish::new(key_bytes).map(Key::Twofish)
             }
             AlgorithmId::Sm4 => Sm4::new(key_bytes).map(Key::Sm4),
+            AlgorithmId::Aria128 | AlgorithmId::Aria192 | AlgorithmId::Aria256 => {
+                Aria::new(key_bytes).map(Key::Aria)
+            }
+            AlgorithmId::Seed => Seed::new(key_bytes).map(Key::Seed),
             AlgorithmId::DesForLegacyUseOnly => Des::new(key_bytes).map(Key::Des),
             AlgorithmId::DesEdeForLegacyUseOnly | AlgorithmId::DesEde3ForLegacyUseOnly => {
                 TripleDes::new(key_bytes).map(Key::TripleDes)
@@ -639,6 +687,8 @@ impl Bound {
             Key::Camellia(camellia) => run_mode(camellia, mode, direction, fixed(iv)?, in_out),
             Key::Twofish(twofish) => run_mode(twofish, mode, direction, fixed(iv)?, in_out),
             Key::Sm4(sm4) => run_mode(sm4, mode, direction, fixed(iv)?, in_out),
+            Key::Aria(aria) => run_mode(aria, mode, direction, fixed(iv)?, in_out),
+            Key::Seed(seed) => run_mode(seed, mode, direction, fixed(iv)?, in_out),
             Key::Des(des) => run_mode(des, mode, direction, fixed(iv)?, in_out),
             Key::TripleDes(des) => run_mode(des, mode, direction, fixed(iv)?, in_out),
             Key::Cast5(cast5) => run_mode(cast5, mode, direction, fixed(iv)?, in_out),

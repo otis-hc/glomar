@@ -13,9 +13,10 @@
 
 use super::{
     IDENTITY, L_ROTATIONS_ISR, POST_INV, POST_INV_C, POST_TABLES, PRE, PRE_C, PRE_TABLES, expand,
-    gfni_matrix, rotations,
+    rotations,
 };
 use crate::block::Block;
+use crate::block::affine::gfni_matrix;
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m128i, __m256i, __m512i, _mm_aesenclast_si128, _mm_and_si128, _mm_cvtsi32_si128,

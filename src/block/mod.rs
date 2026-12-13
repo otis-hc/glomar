@@ -11,6 +11,7 @@
 //! legacy 64-bit ciphers implement [`BlockCipher64`], which only the SP
 //! 800-38A modes take.
 
+pub(crate) mod affine;
 mod gf128;
 pub(crate) mod sbox;
 

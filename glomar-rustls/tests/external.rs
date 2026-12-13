@@ -1,7 +1,7 @@
 //! Handshakes with OpenSSL's `s_server` and `s_client`, and `GnuTLS`'s
 //! `gnutls-serv` and `gnutls-cli`, both ways, for what rustls's AWS-LC
 //! provider lacks: FFDHE and the `DHE` suites, Brainpool groups and
-//! signatures (OpenSSL), and Camellia-GCM (`GnuTLS`; OpenSSL has none).
+//! signatures (OpenSSL), ARIA-GCM (OpenSSL), and Camellia-GCM (`GnuTLS`; OpenSSL has none).
 //! `openssl` mints every certificate, so our verifier checks an independent
 //! signer, and the peer checks our signatures with keys we didn't encode.
 //!
@@ -70,7 +70,7 @@ fn interoperates_with_openssl() -> Result {
             "ECDHE-RSA-AES128-GCM-SHA256",
         ));
     }
-    cases.extend(openssl_cbc_cases());
+    cases.extend(openssl_ecdhe_cases());
     cases.extend(openssl_dhe_cases());
     for (bits, sigalg) in [
         (256, "ecdsa_brainpoolP256r1tls13_sha256"),
@@ -100,7 +100,7 @@ fn openssl_tls12(
     }
 }
 
-fn openssl_cbc_cases() -> Vec<Case> {
+fn openssl_ecdhe_cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (suite, cipher) in [
         (
@@ -126,6 +126,14 @@ fn openssl_cbc_cases() -> Vec<Case> {
         (
             cs::TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256,
             "ECDHE-RSA-CAMELLIA128-SHA256",
+        ),
+        (
+            cs::TLS_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384,
+            "ECDHE-ARIA256-GCM-SHA384",
+        ),
+        (
+            cs::TLS_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256,
+            "ECDHE-ARIA128-GCM-SHA256",
         ),
     ] {
         cases.push(openssl_tls12(suite, kx::X25519, "X25519", cipher));
@@ -154,6 +162,14 @@ fn openssl_cbc_cases() -> Vec<Case> {
         (
             cs::TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_CBC_SHA256,
             "ECDHE-ECDSA-CAMELLIA128-SHA256",
+        ),
+        (
+            cs::TLS_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384,
+            "ECDHE-ECDSA-ARIA256-GCM-SHA384",
+        ),
+        (
+            cs::TLS_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256,
+            "ECDHE-ECDSA-ARIA128-GCM-SHA256",
         ),
     ] {
         cases.push(Case {
@@ -216,6 +232,14 @@ fn openssl_dhe_cases() -> Vec<Case> {
         (
             cs::TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA,
             "DHE-RSA-CAMELLIA128-SHA",
+        ),
+        (
+            cs::TLS_DHE_RSA_WITH_ARIA_256_GCM_SHA384,
+            "DHE-RSA-ARIA256-GCM-SHA384",
+        ),
+        (
+            cs::TLS_DHE_RSA_WITH_ARIA_128_GCM_SHA256,
+            "DHE-RSA-ARIA128-GCM-SHA256",
         ),
     ] {
         cases.push(openssl_tls12(suite, kx::FFDHE2048, "ffdhe2048", cipher));

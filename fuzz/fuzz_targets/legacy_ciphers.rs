@@ -1,7 +1,9 @@
 //! Differential: Camellia and Twofish, every key size, in CTR and CBC must
 //! agree with RustCrypto's `camellia` and `twofish` (through `ctr` and
 //! `cbc`) on arbitrary keys and messages; each mode, and CFB128 (OpenPGP's),
-//! decrypts what it encrypts.
+//! decrypts what it encrypts. ARIA and SEED have no oracle here, only the
+//! round trips: CBC and CFB encrypt a block at a time but decrypt in the
+//! widest batches, so those tie the tiers' paths together.
 
 #![no_main]
 
@@ -62,31 +64,35 @@ fn theirs<C: BlockCipherEncrypt + BlockSizeUser<BlockSize = U16> + KeyInit>(
 fuzz_target!(|input: (u8, [u8; 32], [u8; 16], Vec<u8>)| {
     let (choice, raw_key, iv, msg) = input;
     let whole = &msg[..msg.len() & !15];
-    let (algorithm, expected) = match choice % 6 {
+    let (algorithm, expected) = match choice % 10 {
         0 => (
             &cipher::CAMELLIA_128,
-            theirs::<camellia::Camellia128>(&raw_key[..16], &iv, &msg, whole),
+            Some(theirs::<camellia::Camellia128>(&raw_key[..16], &iv, &msg, whole)),
         ),
         1 => (
             &cipher::CAMELLIA_192,
-            theirs::<camellia::Camellia192>(&raw_key[..24], &iv, &msg, whole),
+            Some(theirs::<camellia::Camellia192>(&raw_key[..24], &iv, &msg, whole)),
         ),
         2 => (
             &cipher::CAMELLIA_256,
-            theirs::<camellia::Camellia256>(&raw_key, &iv, &msg, whole),
+            Some(theirs::<camellia::Camellia256>(&raw_key, &iv, &msg, whole)),
         ),
         3 => (
             &cipher::TWOFISH_128,
-            theirs::<twofish::Twofish>(&raw_key[..16], &iv, &msg, whole),
+            Some(theirs::<twofish::Twofish>(&raw_key[..16], &iv, &msg, whole)),
         ),
         4 => (
             &cipher::TWOFISH_192,
-            theirs::<twofish::Twofish>(&raw_key[..24], &iv, &msg, whole),
+            Some(theirs::<twofish::Twofish>(&raw_key[..24], &iv, &msg, whole)),
         ),
-        _ => (
+        5 => (
             &cipher::TWOFISH_256,
-            theirs::<twofish::Twofish>(&raw_key, &iv, &msg, whole),
+            Some(theirs::<twofish::Twofish>(&raw_key, &iv, &msg, whole)),
         ),
+        6 => (&cipher::ARIA_128, None),
+        7 => (&cipher::ARIA_192, None),
+        8 => (&cipher::ARIA_256, None),
+        _ => (&cipher::SEED, None),
     };
     let key = &raw_key[..algorithm.key_len()];
     let ctr = (EncryptingKey::ctr as Mode<_>, DecryptingKey::ctr as Mode<_>);
@@ -95,15 +101,11 @@ fuzz_target!(|input: (u8, [u8; 32], [u8; 16], Vec<u8>)| {
         EncryptingKey::cfb128 as Mode<_>,
         DecryptingKey::cfb128 as Mode<_>,
     );
-    assert_eq!(
-        ours(algorithm, key, &iv, ctr, &msg),
-        expected.0,
-        "{algorithm:?} CTR"
-    );
-    assert_eq!(
-        ours(algorithm, key, &iv, cbc, whole),
-        expected.1,
-        "{algorithm:?} CBC"
-    );
+    let ctr = ours(algorithm, key, &iv, ctr, &msg);
+    let cbc = ours(algorithm, key, &iv, cbc, whole);
     ours(algorithm, key, &iv, cfb, &msg);
+    if let Some((their_ctr, their_cbc)) = expected {
+        assert_eq!(ctr, their_ctr, "{algorithm:?} CTR");
+        assert_eq!(cbc, their_cbc, "{algorithm:?} CBC");
+    }
 });

@@ -17,6 +17,8 @@
 //! | SHA-384, SHA-512 | AVX2 + BMI2 | `FEAT_SHA512` | Software |
 //! | `BLAKE2b`, `BLAKE2s`, Argon2 | AVX2, SSSE3, SSE2 | | Software |
 //! | Twofish | AVX2 (4 blocks), SSSE3 (2) | Advanced SIMD (2) | Software |
+//! | ARIA | GFNI AVX-512 (64 blocks), GFNI AVX2 (32), VAES (32), AES-NI + AVX2 (32), AES-NI (16) | AES + NEON (16) | Bitsliced software |
+//! | SEED | GFNI AVX-512 (16 blocks), GFNI AVX2 (8), VAES (8), AES-NI + AVX2 (8), AES-NI (4) | AES + NEON (4) | Bitsliced software |
 //! | Threefish-1024 | BMI2 (RORX) | | Software |
 //! | RSA, DSA, DH (Montgomery multiplication) | BMI2 (MULX; x86-64) | | Software |
 //! | Keccak-f\[1600\] | BMI1 + BMI2 (ANDN, RORX) | | Software |

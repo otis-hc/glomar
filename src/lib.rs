@@ -304,6 +304,7 @@ use hazmat::{chacha, poly1305};
 
 // The primitives behind them.
 mod aes;
+mod aria;
 mod ascon;
 mod bignum;
 mod bits;
@@ -331,6 +332,7 @@ mod ntruprime;
 mod platform;
 mod polyval;
 mod ripemd160;
+mod seed;
 mod sha1;
 mod sha2;
 mod slhdsa;

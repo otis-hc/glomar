@@ -346,6 +346,10 @@ pub(super) fn exercise_cipher() {
         &cipher::CAMELLIA_128,
         &cipher::CAMELLIA_192,
         &cipher::CAMELLIA_256,
+        &cipher::ARIA_128,
+        &cipher::ARIA_192,
+        &cipher::ARIA_256,
+        &cipher::SEED,
         &cipher::TWOFISH_128,
         &cipher::TWOFISH_192,
         &cipher::TWOFISH_256,
@@ -839,6 +843,9 @@ pub(super) fn exercise_umac_tls_cbc() {
         &tls_cbc::CAMELLIA_256_CBC_SHA256,
         &tls_cbc::AES_256_CBC_SHA384,
         &tls_cbc::CAMELLIA_256_CBC_SHA384,
+        &tls_cbc::ARIA_128_CBC_SHA256,
+        &tls_cbc::ARIA_256_CBC_SHA384,
+        &tls_cbc::SEED_CBC_SHA,
         &tls_cbc::DES_EDE3_CBC_SHA,
     ] {
         let algorithm = black_box(algorithm);
