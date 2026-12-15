@@ -1,9 +1,9 @@
-//! Differential: Camellia and Twofish, every key size, in CTR and CBC must
-//! agree with RustCrypto's `camellia` and `twofish` (through `ctr` and
-//! `cbc`) on arbitrary keys and messages; each mode, and CFB128 (OpenPGP's),
-//! decrypts what it encrypts. ARIA and SEED have no oracle here, only the
-//! round trips: CBC and CFB encrypt a block at a time but decrypt in the
-//! widest batches, so those tie the tiers' paths together.
+//! Differential: Camellia, Twofish and ARIA, every key size, in CTR and CBC
+//! must agree with RustCrypto's `camellia`, `twofish` and `aria` (through
+//! `ctr` and `cbc`) on arbitrary keys and messages; each mode, and CFB128
+//! (OpenPGP's), decrypts what it encrypts. SEED has no RustCrypto crate, so
+//! only the round trips: CBC and CFB encrypt a block at a time but decrypt in
+//! the widest batches, so those tie the tiers' paths together.
 
 #![no_main]
 
@@ -89,9 +89,18 @@ fuzz_target!(|input: (u8, [u8; 32], [u8; 16], Vec<u8>)| {
             &cipher::TWOFISH_256,
             Some(theirs::<twofish::Twofish>(&raw_key, &iv, &msg, whole)),
         ),
-        6 => (&cipher::ARIA_128, None),
-        7 => (&cipher::ARIA_192, None),
-        8 => (&cipher::ARIA_256, None),
+        6 => (
+            &cipher::ARIA_128,
+            Some(theirs::<aria::Aria128>(&raw_key[..16], &iv, &msg, whole)),
+        ),
+        7 => (
+            &cipher::ARIA_192,
+            Some(theirs::<aria::Aria192>(&raw_key[..24], &iv, &msg, whole)),
+        ),
+        8 => (
+            &cipher::ARIA_256,
+            Some(theirs::<aria::Aria256>(&raw_key, &iv, &msg, whole)),
+        ),
         _ => (&cipher::SEED, None),
     };
     let key = &raw_key[..algorithm.key_len()];

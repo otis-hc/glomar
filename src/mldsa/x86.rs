@@ -14,12 +14,13 @@ use crate::platform::ct::opaque;
 use crate::platform::simd::arch::{
     __m256i, _mm256_add_epi32, _mm256_add_epi64, _mm256_and_si256, _mm256_andnot_si256,
     _mm256_blend_epi32, _mm256_cmpgt_epi32, _mm256_movemask_epi8, _mm256_mul_epi32,
-    _mm256_mullo_epi32, _mm256_or_si256, _mm256_permute2x128_si256, _mm256_permutevar8x32_epi32,
-    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32,
-    _mm256_srai_epi32, _mm256_srlv_epi32, _mm256_sub_epi32, _mm256_sub_epi64,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_mullo_epi32, _mm256_or_si256, _mm256_permutevar8x32_epi32, _mm256_set1_epi32,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_srai_epi32,
+    _mm256_srlv_epi32, _mm256_sub_epi32, _mm256_sub_epi64,
 };
-use crate::platform::simd::{load_i32x8, load_u8x32, load256, opaque256, store_i32x8};
+use crate::platform::simd::{
+    load_i32x8, load_u8x32, load256, opaque256, store_i32x8, transpose_u32x8,
+};
 
 /// Eight coefficients, a register's worth.
 type Row = [i32; 8];
@@ -202,11 +203,11 @@ fn ntt_avx2(f: &mut Poly) {
         let mut x = load_block(block);
         ntt_layer::<2>(&mut x, splat(z8));
         ntt_layer::<1>(&mut x, splat(z16));
-        transpose8(&mut x);
+        transpose_u32x8(&mut x);
         ntt_layer::<4>(&mut x, lanes(&zetas[..1]));
         ntt_layer::<2>(&mut x, lanes(&zetas[1..3]));
         ntt_layer::<1>(&mut x, lanes(&zetas[3..]));
-        transpose8(&mut x);
+        transpose_u32x8(&mut x);
         store_block(&x, block);
     }
 }
@@ -218,11 +219,11 @@ fn inverse_ntt_avx2(f: &mut Poly) {
     let z16 = ZETAS[16..32].as_chunks::<4>().0.iter().rev();
     for (((block, zetas), z8), z16) in blocks_of_8(f).zip(&INVERSE_ZETAS).zip(z8).zip(z16) {
         let mut x = load_block(block);
-        transpose8(&mut x);
+        transpose_u32x8(&mut x);
         inverse_ntt_layer::<1>(&mut x, lanes(&zetas[..4]));
         inverse_ntt_layer::<2>(&mut x, lanes(&zetas[4..6]));
         inverse_ntt_layer::<4>(&mut x, lanes(&zetas[6..]));
-        transpose8(&mut x);
+        transpose_u32x8(&mut x);
         inverse_ntt_layer::<1>(&mut x, splat(z16).rev());
         inverse_ntt_layer::<2>(&mut x, splat(z8).rev());
         store_block(&x, block);
@@ -468,29 +469,6 @@ fn inverse_ntt_layer<const D: usize>(r: &mut [__m256i], zetas: impl Iterator<Ite
 /// The rows in blocks of `2D`, each split into halves.
 fn blocks<const D: usize>(r: &mut [__m256i]) -> impl Iterator<Item = &mut [[__m256i; D]; 2]> {
     r.as_chunks_mut::<D>().0.as_chunks_mut::<2>().0.iter_mut()
-}
-
-/// Rows interleaved by 32 and 64 bits within the 128-bit lanes, which
-/// VPERM2I128 then swaps into place.
-#[target_feature(enable = "avx2")]
-fn transpose8(r: &mut [__m256i; 8]) {
-    let (lo32, hi32) = (_mm256_unpacklo_epi32, _mm256_unpackhi_epi32);
-    let (lo64, hi64) = (_mm256_unpacklo_epi64, _mm256_unpackhi_epi64);
-    let [r0, r1, r2, r3, r4, r5, r6, r7] = *r;
-    let (a0, a1, a2, a3) = (lo32(r0, r1), hi32(r0, r1), lo32(r2, r3), hi32(r2, r3));
-    let (a4, a5, a6, a7) = (lo32(r4, r5), hi32(r4, r5), lo32(r6, r7), hi32(r6, r7));
-    let (b0, b1, b2, b3) = (lo64(a0, a2), hi64(a0, a2), lo64(a1, a3), hi64(a1, a3));
-    let (b4, b5, b6, b7) = (lo64(a4, a6), hi64(a4, a6), lo64(a5, a7), hi64(a5, a7));
-    *r = [
-        _mm256_permute2x128_si256::<0x20>(b0, b4),
-        _mm256_permute2x128_si256::<0x20>(b1, b5),
-        _mm256_permute2x128_si256::<0x20>(b2, b6),
-        _mm256_permute2x128_si256::<0x20>(b3, b7),
-        _mm256_permute2x128_si256::<0x31>(b0, b4),
-        _mm256_permute2x128_si256::<0x31>(b1, b5),
-        _mm256_permute2x128_si256::<0x31>(b2, b6),
-        _mm256_permute2x128_si256::<0x31>(b3, b7),
-    ];
 }
 
 /// The odd 32-bit lanes copied down, for VPMULDQ. VPSHUFD, not VPSRLQ:

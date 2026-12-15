@@ -223,7 +223,9 @@ impl<const L: usize> Modulus<L> {
     /// `table[digit]`, reading every entry. Each word is gathered across the
     /// entries and stored once: accumulating into `out` entry by entry keeps
     /// it in memory, rewritten unchanged until `digit`, which deterministic
-    /// memory encryption shows on the bus (TEE.fail).
+    /// memory encryption shows on the bus (TEE.fail). The loads are opaque:
+    /// strided across entries, LLVM gathers them otherwise (VPGATHERDQ,
+    /// GDS-exposed, or VPMASKMOVQ on AVX2).
     fn select(&self, table: &[[u64; L]; 16], digit: u64) -> [u64; L] {
         let mut keep = [0; 16];
         for (k, i) in keep.iter_mut().zip(0u64..) {
@@ -232,7 +234,7 @@ impl<const L: usize> Modulus<L> {
         let mut out = [0; L];
         for (j, o) in self.cut_mut(&mut out).iter_mut().enumerate() {
             *o = table.iter().zip(&keep).fold(0, |acc, (entry, &k)| {
-                acc | (entry.get(j).copied().unwrap_or(0) & k)
+                acc | (ct::opaque(entry.get(j).copied().unwrap_or(0)) & k)
             });
         }
         out

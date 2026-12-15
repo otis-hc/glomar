@@ -167,6 +167,7 @@ src/cpu.rs public: backend reporting
     glomar::cpu::has_aes_gcm_hardware
 src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited, never run); the audit's tier-level count, which the debug build doesn't take
     glomar::platform::cpu::AesTier::backend
+    glomar::platform::cpu::AriaTier::backend
     glomar::platform::cpu::Blake2Tier::backend
     glomar::platform::cpu::ChaChaTier::backend
     glomar::platform::cpu::ClmulTier::backend
@@ -199,8 +200,10 @@ src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited
     glomar::platform::cpu::Never as glomar::weierstrass::JacobianOps::to_words
     glomar::platform::cpu::NtruPrimeTier::backend
     glomar::platform::cpu::Poly1305Tier::backend
+    glomar::platform::cpu::SeedTier::backend
     glomar::platform::cpu::Sha1Tier::backend
     glomar::platform::cpu::Sha256Tier::backend
+    glomar::platform::cpu::Sha2LanesTier::backend
     glomar::platform::cpu::Sha512Tier::backend
     glomar::platform::cpu::Sm3Tier::backend
     glomar::platform::cpu::Sm4Tier::backend
@@ -208,6 +211,7 @@ src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited
     glomar::platform::cpu::TwofishTier::backend
     glomar::platform::cpu::audit_levels
     glomar::platform::cpu::report::aes
+    glomar::platform::cpu::report::aria
     glomar::platform::cpu::report::backends
     glomar::platform::cpu::report::blake2
     glomar::platform::cpu::report::chacha20
@@ -220,8 +224,10 @@ src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited
     glomar::platform::cpu::report::ml_kem
     glomar::platform::cpu::report::ntru_prime
     glomar::platform::cpu::report::poly1305
+    glomar::platform::cpu::report::seed
     glomar::platform::cpu::report::sha1
     glomar::platform::cpu::report::sha256
+    glomar::platform::cpu::report::sha2_lanes
     glomar::platform::cpu::report::sha3
     glomar::platform::cpu::report::sha512
     glomar::platform::cpu::report::sm3

@@ -328,11 +328,14 @@ class Audit:
                         queue(f, data[0])
                 elif event == "instruction":
                     mnemonic, operands = data
-                    if mnemonic in arch.REVIEWED:
+                    # Table 1 first: a REVIEWED mnemonic can have listed forms.
+                    if arch.allowed(mnemonic, operands):
+                        pass
+                    elif mnemonic in arch.REVIEWED:
                         self.reviewed[mnemonic] += 1
                     elif mnemonic in arch.SCOPED and f.name.startswith(arch.SCOPED[mnemonic][0]):
                         self.scoped[mnemonic] += 1
-                    elif not arch.allowed(mnemonic, operands):
+                    else:
                         violations.append((path(f.start), f"{mnemonic} {operands}".strip()))
                 elif event == "jump":
                     # Conditional tail calls leave the function too.

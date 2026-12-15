@@ -8,6 +8,7 @@ use crate::keccak::sponge::{RATE_256, SHAKE_SUFFIX, Sponge};
 use crate::platform::array::copy;
 use crate::platform::ct::opaque;
 use crate::platform::zeroize::overwrite;
+use crate::sha2::lanes::{self, LANES};
 use crate::sha2::{SHA256_IV, SHA512_IV, Sha256, Sha512};
 
 /// A hash output; the first `n` bytes are used.
@@ -18,6 +19,8 @@ pub(super) const WAYS: usize = 8;
 
 /// One output per lane of a batch.
 pub(super) type Nodes = [Node; WAYS];
+
+const _: () = assert!(WAYS == LANES);
 
 pub(super) const WOTS_HASH: u32 = 0;
 pub(super) const WOTS_PK: u32 = 1;
@@ -96,14 +99,18 @@ impl Adrs {
     }
 
     /// `ADRS^c` (§11.2): bytes 3, 8 to 15, 19, and 20 to 31.
-    fn compressed(&self) -> [u8; 22] {
-        let full = self.bytes();
-        let mut out = [0; 22];
-        let parts = [&full[3..4], &full[8..16], &full[19..32]];
-        for (o, &b) in out.iter_mut().zip(parts.into_iter().flatten()) {
-            *o = b;
-        }
-        out
+    const fn compressed(&self) -> [u8; 22] {
+        let [layer, _, tree_hi, tree_lo, kind, w5, w6, w7] = self.0;
+        let [.., l] = layer.to_be_bytes();
+        let [t0, t1, t2, t3] = tree_hi.to_be_bytes();
+        let [t4, t5, t6, t7] = tree_lo.to_be_bytes();
+        let [.., k] = kind.to_be_bytes();
+        let [a0, a1, a2, a3] = w5.to_be_bytes();
+        let [b0, b1, b2, b3] = w6.to_be_bytes();
+        let [c0, c1, c2, c3] = w7.to_be_bytes();
+        [
+            l, t0, t1, t2, t3, t4, t5, t6, t7, k, a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3,
+        ]
     }
 }
 
@@ -115,10 +122,13 @@ pub(super) struct Hasher<'a> {
 }
 
 /// The SHA-256 and SHA-512 states after `PK.seed || toByte(0, 64 - n)`
-/// and `PK.seed || toByte(0, 128 - n)`, a block each, shared by every call.
+/// and `PK.seed || toByte(0, 128 - n)`, a block each, shared by every call;
+/// also in every lane of [`lanes`]' layout.
 struct Sha2Prefixes {
     sha256: Sha256,
     sha512: Sha512,
+    lanes256: lanes::State<u32>,
+    lanes512: lanes::State<u64>,
 }
 
 /// A hash call in progress, after `PK.seed` and `ADRS`.
@@ -186,6 +196,68 @@ impl TweakX {
     }
 }
 
+impl Sha2Prefixes {
+    /// `WAYS` calls from the prefix states, SHA-512's if `wide`: the
+    /// compressed `ADRS` and each message fit one block with the padding,
+    /// so each lane is a single compression.
+    fn one_block_x(&self, wide: bool, n: usize, adrs: &[Adrs; WAYS], msgs: [&[u8]; WAYS]) -> Nodes {
+        let mut out = [[0; 32]; WAYS];
+        if wide {
+            let mut blocks = [[0; 128]; WAYS];
+            pad_blocks(&mut blocks, adrs, msgs);
+            let mut state = self.lanes512;
+            lanes::compress512(&mut state, &blocks);
+            for (j, o) in out.iter_mut().enumerate() {
+                for (bytes, lanes) in o.as_chunks_mut::<8>().0.iter_mut().zip(&state) {
+                    *bytes = lanes.get(j).copied().unwrap_or(0).to_be_bytes();
+                }
+            }
+            overwrite(&mut blocks, [[0; 128]; WAYS]);
+            overwrite(&mut state, [[0; LANES]; 8]);
+        } else {
+            let mut blocks = [[0; 64]; WAYS];
+            pad_blocks(&mut blocks, adrs, msgs);
+            let mut state = self.lanes256;
+            lanes::compress256(&mut state, &blocks);
+            for (j, o) in out.iter_mut().enumerate() {
+                for (bytes, lanes) in o.as_chunks_mut::<4>().0.iter_mut().zip(&state) {
+                    *bytes = lanes.get(j).copied().unwrap_or(0).to_be_bytes();
+                }
+            }
+            overwrite(&mut blocks, [[0; 64]; WAYS]);
+            overwrite(&mut state, [[0; LANES]; 8]);
+        }
+        for o in &mut out {
+            o.iter_mut().skip(n).for_each(|b| *b = 0);
+        }
+        out
+    }
+}
+
+/// `compressed ADRS || msg` and FIPS 180-4's padding (§5.1) into one block
+/// per lane, after the one-block prefix. The length field ends the block;
+/// SHA-512's is 128 bits, but its top half is zero here.
+fn pad_blocks<const B: usize>(
+    blocks: &mut [[u8; B]; WAYS],
+    adrs: &[Adrs; WAYS],
+    msgs: [&[u8]; WAYS],
+) {
+    for ((block, a), msg) in blocks.iter_mut().zip(adrs).zip(msgs) {
+        let (head, rest) = block.split_at_mut(22);
+        copy(head, &a.compressed());
+        copy(rest, msg);
+        if let Some(b) = rest.get_mut(msg.len()) {
+            *b = 0x80;
+        }
+        let len = B.wrapping_add(22).wrapping_add(msg.len());
+        let bits = u64::try_from(len).unwrap_or(0).wrapping_mul(8);
+        copy(
+            block.get_mut(B.wrapping_sub(8)..).unwrap_or_default(),
+            &bits.to_be_bytes(),
+        );
+    }
+}
+
 impl<'a> Hasher<'a> {
     pub(super) fn new(n: usize, sha2: bool, pk_seed: &'a [u8]) -> Self {
         let zeros = |block: usize| [0; 128].get(..block.saturating_sub(n)).unwrap_or_default();
@@ -199,7 +271,13 @@ impl<'a> Hasher<'a> {
                 let mut sha512 = Sha512::new(SHA512_IV);
                 sha512.update(pk_seed);
                 sha512.update(zeros(128));
-                Sha2Prefixes { sha256, sha512 }
+                // Both prefixes are whole blocks.
+                Sha2Prefixes {
+                    lanes256: sha256.lanes().unwrap_or_default(),
+                    lanes512: sha512.lanes().unwrap_or_default(),
+                    sha256,
+                    sha512,
+                }
             }),
         }
     }
@@ -248,14 +326,8 @@ impl<'a> Hasher<'a> {
     /// For SHAKE, `PK.seed || ADRS || msg` fits one block, which is padded
     /// and permuted here directly, without a sponge's buffering.
     fn one_block_x(&self, wide: bool, adrs: &[Adrs; WAYS], msgs: [&[u8]; WAYS]) -> Nodes {
-        if self.sha2.is_some() {
-            let mut out = [[0; 32]; WAYS];
-            for ((o, a), msg) in out.iter_mut().zip(adrs).zip(msgs) {
-                let mut t = self.tweak(wide, a);
-                t.update(msg);
-                *o = t.finish(self.n);
-            }
-            return out;
+        if let Some(prefixes) = &self.sha2 {
+            return prefixes.one_block_x(wide && self.n > 16, self.n, adrs, msgs);
         }
         let mut lanes: Lanes<WAYS> = [[0; WAYS]; 25];
         let mut block = [0; RATE_256];

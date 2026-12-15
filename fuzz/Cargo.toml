@@ -43,6 +43,7 @@ sha3 = "0.12"
 shake = "0.1"
 x25519-dalek = "3"
 # Legacy algorithms and Brainpool.
+aria = "0.2"
 blowfish = "0.10"
 bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha256"] }
 bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha384"] }

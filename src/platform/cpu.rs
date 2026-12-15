@@ -418,6 +418,19 @@ families!($
         _ => SoftSha512 "portable";
     }
 
+    /// SHA-256 and SHA-512 eight hashes at a time, of messages of one
+    /// length: SLH-DSA's batched hash calls.
+    Sha2LanesTier sha2_lanes "SHA-2 (eight lanes)" {
+        /// A word of eight SHA-256 or four SHA-512 lanes per 256-bit
+        /// register.
+        Sha2LanesAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// A word of four SHA-256 or two SHA-512 lanes per 128-bit
+        /// register, where the single-hash tier is software.
+        Sha2LanesSse2: x86 ["sse2"] "SSE2" Extension;
+        // A lane at a time, on the single-hash tiers.
+        _ => SoftSha2Lanes "one lane at a time";
+    }
+
     /// SM3.
     Sm3Tier sm3 "SM3" {
         /// The portable rounds with BMI2's RORX and BMI1's ANDN.

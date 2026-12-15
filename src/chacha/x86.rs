@@ -33,7 +33,11 @@ type Block = [u8; 16];
 
 cpu::kernel! { ChaChaAvx512 =>
     pub(super) fn apply_avx512(state: &mut [u32; 16], in_out: &mut [u8]) {
-        apply16(state, in_out);
+        if in_out.len() > size_of::<[[u8; BLOCK_LEN]; 8]>() {
+            apply16(state, in_out);
+        } else {
+            apply8(state, in_out);
+        }
     }
 }
 
@@ -50,6 +54,9 @@ cpu::kernel! { ChaChaSsse3 =>
 }
 
 /// Sixteen blocks at a time while more than eight remain, then narrower.
+/// Out of line: its frame, 2 KiB of spilled zmm, would otherwise sit under
+/// every short input's call too.
+#[inline(never)]
 #[target_feature(enable = "avx512f")]
 fn apply16(state: &mut [u32; 16], in_out: &mut [u8]) {
     let offsets = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);

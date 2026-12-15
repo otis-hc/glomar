@@ -70,3 +70,31 @@ moves! {
         store store512: __m512i => [[u8; 16]; 4];
         store store_u64x8: __m512i => [u64; 8];
 }
+
+/// Transposes eight rows of eight 32-bit lanes: rows interleaved by 32 and
+/// 64 bits within the 128-bit halves, which VPERM2I128 then swaps into
+/// place.
+#[target_feature(enable = "avx2")]
+pub(crate) fn transpose_u32x8(r: &mut [__m256i; 8]) {
+    use arch::{
+        _mm256_permute2x128_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+        _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    };
+    let (lo32, hi32) = (_mm256_unpacklo_epi32, _mm256_unpackhi_epi32);
+    let (lo64, hi64) = (_mm256_unpacklo_epi64, _mm256_unpackhi_epi64);
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = *r;
+    let (a0, a1, a2, a3) = (lo32(r0, r1), hi32(r0, r1), lo32(r2, r3), hi32(r2, r3));
+    let (a4, a5, a6, a7) = (lo32(r4, r5), hi32(r4, r5), lo32(r6, r7), hi32(r6, r7));
+    let (b0, b1, b2, b3) = (lo64(a0, a2), hi64(a0, a2), lo64(a1, a3), hi64(a1, a3));
+    let (b4, b5, b6, b7) = (lo64(a4, a6), hi64(a4, a6), lo64(a5, a7), hi64(a5, a7));
+    *r = [
+        _mm256_permute2x128_si256::<0x20>(b0, b4),
+        _mm256_permute2x128_si256::<0x20>(b1, b5),
+        _mm256_permute2x128_si256::<0x20>(b2, b6),
+        _mm256_permute2x128_si256::<0x20>(b3, b7),
+        _mm256_permute2x128_si256::<0x31>(b0, b4),
+        _mm256_permute2x128_si256::<0x31>(b1, b5),
+        _mm256_permute2x128_si256::<0x31>(b2, b6),
+        _mm256_permute2x128_si256::<0x31>(b3, b7),
+    ];
+}

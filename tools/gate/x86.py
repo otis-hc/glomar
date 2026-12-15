@@ -58,6 +58,10 @@ REVIEWED = {
     "orpd": "bitwise OR in the double domain, as POR (Table 1)",
     "andnps": "bitwise AND-NOT in the float domain, as PANDN (Table 1)",
     "cwde": "sign-extends AX into EAX, as MOVSX (Table 1)",
+    # Only QWORD gets here: the other widths are in Table 1 (STRING).
+    "rep movs": "REP_MOVSQ: REP_MOVSD (Table 1) by qwords, as MOVSQ is MOVSD (both Table 1); "
+                "REP_ latency varies with the count alone (Table 1, note 1). LLVM's inline "
+                "memcpy of 65-128 aligned bytes at opt-level s",
     "vandpd": "bitwise AND in the double domain, as VPAND (Table 1)",
     "movbe": "MOV fused with BSWAP, both in Table 1",
     "bzhi": "LLVM's lowering of a constant mask (count 51) on BMI2 targets",
@@ -135,8 +139,8 @@ SCOPED = {
 }
 CONTROL = {"jmp", "call", "ret", "push", "pop", "leave", "nop", "endbr64", "int3", "ud2"}
 # String instructions by operand width, as Table 1 lists them (MOVSB,
-# REP_STOSD, ...): no REP_MOVSQ, REP_STOSQ or bare STOS. `split` keeps
-# `rep` in their mnemonic.
+# REP_STOSD, ...): no REP_MOVSQ (REVIEWED), REP_STOSQ or bare STOS. `split`
+# keeps `rep` in their mnemonic.
 STRING = {
     "movs": {"BYTE", "WORD", "DWORD", "QWORD"},
     "rep movs": {"BYTE", "WORD", "DWORD"},

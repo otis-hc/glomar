@@ -8,6 +8,8 @@ use super::x86;
 use super::{P_MAX, Params, Poly};
 use crate::platform::cpu::NtruPrimeTier;
 use crate::platform::ct::opaque;
+use crate::platform::zeroize::overwrite;
+use core::cell::Cell;
 
 /// A modulus `0 < m < 2^14`, with `v = floor(2^31 / m)`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -276,10 +278,8 @@ impl Params {
             ),
             #[cfg(target_feature = "sse2")]
             (NtruPrimeTier::NtruPrimeAvx2(t), Field::Three) => x86::divsteps_3(t, self.p, input),
-            (NtruPrimeTier::SoftNtruPrime(_), Field::Q) => {
-                self.divsteps(input, self.recip(3), reduce)
-            }
-            (NtruPrimeTier::SoftNtruPrime(_), Field::Three) => self.divsteps(input, 1, reduce),
+            (NtruPrimeTier::SoftNtruPrime(_), Field::Q) => self.divsteps_q(input, self.recip(3)),
+            (NtruPrimeTier::SoftNtruPrime(_), Field::Three) => self.divsteps_3(input),
         };
         // In F3, `1 / f0 = f0`.
         let scale = i32::from(match field {
@@ -292,91 +292,184 @@ impl Params {
         nonzero_mask(steps.delta)
     }
 
-    /// The `2p - 1` division steps from `f = x^p - x - 1` and `g = input`,
-    /// both reversed, `r = r0` and `v = 0`.
-    ///
-    /// Both steps are the reference's `Rq_recip3`, `g = f0 g - g0 f`. Mod 3
-    /// the reference's `R3_recip` takes `g - (g0 / f0) f` instead, which
-    /// is that times the unit `f0`; `g` and `r` scale together, so the
-    /// inverse, and whether there is one, come out the same.
-    fn divsteps(&self, input: &Poly, r0: i16, reduce: impl Fn(i32) -> i16) -> Divsteps {
-        let len = self.p.wrapping_add(1);
-        let mut polys = [[0; P_MAX + 1]; 4];
-        let [f, g, v, r] = &mut polys;
-        let (Some(f), Some(g), Some(v), Some(r)) = (
-            f.get_mut(..len),
-            g.get_mut(..len),
-            v.get_mut(..len),
-            r.get_mut(..len),
-        ) else {
-            return Divsteps::default();
+    /// `q^-1 mod 2^16`, by Newton's iteration, which doubles the correct
+    /// low bits; `q q = 1 mod 8`.
+    fn qinv(&self) -> i16 {
+        let q = self.q.get();
+        let mut qinv = q;
+        for _ in 0..4 {
+            qinv = qinv.wrapping_mul(2u32.wrapping_sub(q.wrapping_mul(qinv)));
+        }
+        low_i16(qinv.cast_signed())
+    }
+
+    /// The `2p - 1` division steps mod `q` from `f = x^p - x - 1` and
+    /// `g = input`, both reversed, `r = r0` and `v = 0`: the AVX2 kernel's
+    /// steps (`x86::divsteps_q_avx2` explains the Montgomery scaling and
+    /// the live lengths), a coefficient at a time, in loops LLVM vectorises.
+    fn divsteps_q(&self, input: &Poly, r0: i16) -> Divsteps {
+        let p = self.p;
+        let (q, qinv) = (low_i16(self.q.get().cast_signed()), self.qinv());
+        let mut polys = Polys::new(p, input, r0);
+        let mut delta = 1i32;
+        for step in 0..p.wrapping_mul(2).wrapping_sub(1) {
+            let first = |x: &[i16; STEPS_LEN]| self.freeze(i32::from(x[0]));
+            let (f0, g0) = (first(&polys.f), first(&polys.g));
+            let swap = negative_mask(delta.wrapping_neg()) & nonzero_mask(i32::from(g0));
+            delta ^= i32::from(swap) & (delta ^ delta.wrapping_neg());
+            delta = delta.wrapping_add(1);
+            let flip = swap & (f0 ^ g0);
+            let (f0, g0) = (f0 ^ flip, g0 ^ flip);
+            polys.f[0] = f0;
+            let (f0_qinv, g0_qinv) = (f0.wrapping_mul(qinv), g0.wrapping_mul(qinv));
+            polys.step(p, step, swap, |upper, lower| {
+                fqmul(upper, f0, f0_qinv, q).wrapping_sub(fqmul(lower, g0, g0_qinv, q))
+            });
+        }
+        polys.finish(p, delta)
+    }
+
+    /// The division steps mod 3, as [`Self::divsteps_q`], coefficients in
+    /// `{-1, 0, 1}` (`x86::divsteps_3_avx2`). Scaling by `c` in `{-1, 0, 1}`
+    /// is `((x ^ s) - s) & n`, `s` and `n` the masks of `c < 0` and `c != 0`.
+    fn divsteps_3(&self, input: &Poly) -> Divsteps {
+        let p = self.p;
+        let mut polys = Polys::new(p, input, 1);
+        let mut delta = 1i32;
+        for step in 0..p.wrapping_mul(2).wrapping_sub(1) {
+            let (f0, g0) = (polys.f[0], polys.g[0]);
+            let swap = negative_mask(delta.wrapping_neg()) & nonzero_mask(i32::from(g0));
+            delta ^= i32::from(swap) & (delta ^ delta.wrapping_neg());
+            delta = delta.wrapping_add(1);
+            let flip = swap & (f0 ^ g0);
+            let (f0, g0) = (f0 ^ flip, g0 ^ flip);
+            polys.f[0] = f0;
+            let masks = |c: i16| (negative_mask(i32::from(c)), nonzero_mask(i32::from(c)));
+            let (f0, minus_g0) = (masks(f0), masks(g0.wrapping_neg()));
+            let scale =
+                |x: i16, (sign, nonzero): (i16, i16)| ((x ^ sign).wrapping_sub(sign)) & nonzero;
+            polys.step(p, step, swap, |upper, lower| {
+                // In `[-2, 2]`, then mod 3.
+                let x = scale(upper, f0).wrapping_add(scale(lower, minus_g0));
+                let above = i16::from(x > 1).wrapping_neg() & 3;
+                let below = i16::from(x < -1).wrapping_neg() & 3;
+                x.wrapping_sub(above).wrapping_add(below)
+            });
+        }
+        polys.finish(p, delta)
+    }
+}
+
+/// `p + 1` coefficients and a zero past them.
+const STEPS_LEN: usize = P_MAX + 2;
+
+/// The division steps' polynomials: `f` and `g` reversed as in the
+/// reference, `v` and `r` in the opposite order, so that `v x`, like `g / x`,
+/// reads each coefficient from one place above the one it writes.
+struct Polys {
+    f: [i16; STEPS_LEN],
+    g: [i16; STEPS_LEN],
+    /// `v[p - i]` and `r[p - i]` are coefficient `i`.
+    v: [i16; STEPS_LEN],
+    r: [i16; STEPS_LEN],
+}
+
+impl Polys {
+    fn new(p: usize, input: &Poly, r0: i16) -> Self {
+        let mut polys = Self {
+            f: [0; STEPS_LEN],
+            g: [0; STEPS_LEN],
+            v: [0; STEPS_LEN],
+            r: [0; STEPS_LEN],
         };
-        for (i, x) in f.iter_mut().enumerate() {
+        for (i, x) in polys.f.iter_mut().take(p.wrapping_add(1)).enumerate() {
             *x = if i == 0 {
                 1
-            } else if i.wrapping_add(1) >= self.p {
+            } else if i.wrapping_add(1) >= p {
                 -1
             } else {
                 0
             };
         }
-        for (x, &y) in g.iter_mut().take(self.p).rev().zip(input) {
+        for (x, &y) in polys.g.iter_mut().take(p).rev().zip(input) {
             *x = y;
         }
-        if let Some(x) = r.first_mut() {
+        if let Some(x) = polys.r.get_mut(p) {
             *x = r0;
         }
+        polys
+    }
 
-        let mut delta = 1i32;
-        for _ in 1..self.p.wrapping_mul(2) {
-            // v *= x.
-            let mut carry = 0;
-            for x in v.iter_mut() {
-                (*x, carry) = (carry, *x);
-            }
-            let swap = negative_mask(delta.wrapping_neg()) & nonzero_mask(i32::from(first(g)));
-            delta ^= i32::from(swap) & (delta ^ delta.wrapping_neg());
-            delta = delta.wrapping_add(1);
-            for (a, b) in f
-                .iter_mut()
-                .zip(g.iter_mut())
-                .chain(v.iter_mut().zip(r.iter_mut()))
-            {
-                let diff = swap & (*a ^ *b);
-                *a ^= diff;
-                *b ^= diff;
-            }
-
-            let (f0, g0) = (i32::from(first(f)), i32::from(first(g)));
-            for (gi, &fi) in g.iter_mut().zip(f.iter()) {
-                *gi = reduce(
-                    f0.wrapping_mul(i32::from(*gi))
-                        .wrapping_sub(g0.wrapping_mul(i32::from(fi))),
-                );
-            }
-            for (ri, &vi) in r.iter_mut().zip(v.iter()) {
-                *ri = reduce(
-                    f0.wrapping_mul(i32::from(*ri))
-                        .wrapping_sub(g0.wrapping_mul(i32::from(vi))),
-                );
-            }
-            // g /= x.
-            let mut carry = 0;
-            for x in g.iter_mut().rev() {
-                (*x, carry) = (carry, *x);
-            }
+    /// Step `step` after its swap decision and `f[0]`'s update: `f` and
+    /// `g` exchanged where `swap`, `g = combine(g, f) / x`; then `v` and `r`
+    /// exchanged, `v = v x`, `r = combine(r, v)`. Windows are bound by
+    /// `let`-`else`, not `unwrap_or_default`, so that LLVM sees each as an
+    /// offset into its array, and vectorises the loops.
+    fn step(&mut self, p: usize, step: usize, swap: i16, combine: impl Fn(i16, i16) -> i16) {
+        let live = p.wrapping_add(1).min(p.wrapping_mul(2).wrapping_sub(step));
+        let (Some(fs), Some(gs)) = (self.f.get_mut(1..=live), self.g.get_mut(..=live)) else {
+            return;
+        };
+        let gs = Cell::from_mut(gs).as_slice_of_cells();
+        let Some((_, above)) = gs.split_first() else {
+            return;
+        };
+        for ((fi, g_out), g_in) in fs.iter_mut().zip(gs).zip(above) {
+            let diff = swap & (*fi ^ g_in.get());
+            *fi ^= diff;
+            g_out.set(combine(g_in.get() ^ diff, *fi));
         }
 
-        let mut steps = Divsteps {
-            delta,
-            f0: first(f),
-            ..Divsteps::default()
+        let live = step.min(p).wrapping_add(1);
+        let low = p.wrapping_add(1).wrapping_sub(live);
+        let (Some(rs), Some(vs)) = (self.r.get_mut(low..=p), self.v.get_mut(low..)) else {
+            return;
         };
-        for (o, &x) in steps.v.iter_mut().zip(v.iter()) {
+        let vs = Cell::from_mut(vs).as_slice_of_cells();
+        let Some((_, above)) = vs.split_first() else {
+            return;
+        };
+        for ((ri, v_out), v_in) in rs.iter_mut().zip(vs).zip(above) {
+            let diff = swap & (v_in.get() ^ *ri);
+            let moved = v_in.get() ^ diff;
+            v_out.set(moved);
+            *ri = combine(*ri ^ diff, moved);
+        }
+    }
+
+    fn finish(&self, p: usize, delta: i32) -> Divsteps {
+        let mut out = Divsteps {
+            delta,
+            f0: self.f[0],
+            v: [0; P_MAX + 1],
+        };
+        let v = self.v.get(..=p).unwrap_or_default();
+        for (o, &x) in out.v.iter_mut().zip(v.iter().rev()) {
             *o = x;
         }
-        steps
+        out
     }
+}
+
+impl Drop for Polys {
+    fn drop(&mut self) {
+        for x in [&mut self.f, &mut self.g, &mut self.v, &mut self.r] {
+            overwrite(x, [0; STEPS_LEN]);
+        }
+    }
+}
+
+/// `a b 2^-16` mod `q`, in `(-q, q)`, for `|a b| < q 2^15` and
+/// `b_qinv = b q^-1 mod 2^16`: Montgomery's reduction in 16 bits, as the
+/// AVX2 kernels' `fqmul`.
+fn fqmul(a: i16, b: i16, b_qinv: i16, q: i16) -> i16 {
+    mulhi(a, b).wrapping_sub(mulhi(a.wrapping_mul(b_qinv), q))
+}
+
+/// The high half of `a b`.
+fn mulhi(a: i16, b: i16) -> i16 {
+    let [_, _, b2, b3] = i32::from(a).wrapping_mul(i32::from(b)).to_le_bytes();
+    i16::from_le_bytes([b2, b3])
 }
 
 /// The ring a product or inverse is in: `R/3` or `R/q`.
@@ -392,18 +485,4 @@ pub(super) struct Divsteps {
     pub(super) delta: i32,
     pub(super) f0: i16,
     pub(super) v: [i16; P_MAX + 1],
-}
-
-impl Default for Divsteps {
-    fn default() -> Self {
-        Self {
-            delta: 0,
-            f0: 0,
-            v: [0; P_MAX + 1],
-        }
-    }
-}
-
-fn first(x: &[i16]) -> i16 {
-    x.first().copied().unwrap_or(0)
 }

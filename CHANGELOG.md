@@ -107,7 +107,9 @@ compatible.
   products once where both factors come from the same limbs. x86-64 adds
   a BMI2 tier for MULX: `cpu` lists it as "RSA, DSA, DH". Sixteen-entry
   window lookups build their masks once per lookup rather than once per
-  limb. Cycles on an i7-8750H (sign / verify): RSA-2048 3525k → 2401k /
+  limb, and read each word through a compiler barrier: LLVM gathers the
+  strided loads otherwise (VPGATHERDQ, or VPMASKMOVQ on AVX2). Cycles on 
+  an i7-8750H (sign / verify): RSA-2048 3525k → 2401k /
   75k → 62k, RSA-3072 10.0M → 7.6M / 163k → 133k, RSA-4096 21.8M → 16.4M /
   272k → 232k. x86-64 code grows by about 53 KiB. 32-bit targets keep the
   column kernel, where the unrolled kernel would add 255 KiB.
@@ -128,6 +130,17 @@ compatible.
   targets (`x86_64-unknown-none`, `*-uefi`) no longer get tokens for SSE
   kernels that could trap. A build whose other crates need a later 0.1
   release fails to resolve until glomar raises the pin.
+- SLH-DSA's SHA-2 parameter sets hash eight tree nodes at once: F, H and
+  PRF are one compression each from the shared prefix state, so they run
+  as eight-lane SHA-256 and SHA-512 on AVX2 or SSE2 (SHA-NI or Arm SHA
+  hosts compress lane by lane). The compressed address is built by one
+  constant function. `cpu::sha2_lanes` reports the tier. Cycles on an
+  i7-8750H: SHA2-128f keygen 2.63M → 0.66M, sign 60.4M → 15.8M, verify
+  4.3M → 1.3M; SHA2-256f sign 207M → 59M.
+- NTRU Prime's portable key generation runs the inversions' divsteps as
+  the AVX2 tier does: Montgomery products mod q and masked arithmetic
+  mod 3, with no division, which LLVM vectorises. sntrup761 keygen with
+  CPU detection compiled out: 46.9M → 8.5M cycles.
 
 ### Fixed
 
@@ -135,6 +148,18 @@ compatible.
   LLVM ran the four `RS` products as vector lanes and reversed the `S`
   words with VINSERTF32X4 and VPERMPS, which are not in Intel's DOIT list.
   Both now pass a compiler barrier per word.
+- ML-DSA signing's portable bound check centres coefficients through a
+  compiler barrier. At opt-level `z` LLVM branched on each coefficient's
+  sign, and on AVX-512 it compared them with VPCMPNLTD, which is not in
+  Intel's DOIT list.
+- ML-KEM's portable inner product, on builds for VNNI CPUs (Sapphire
+  Rapids, Zen 5): LLVM fused its products into VPDPWSSD, which is not in
+  Intel's DOIT list. They now pass a compiler barrier there; such CPUs run
+  the AVX2 tier anyway.
+- `ChaCha20` on AVX-512 runs inputs of at most eight blocks on the AVX2
+  kernel directly. The 16-block kernel's 2 KiB frame no longer sits under
+  them, so a short `ChaCha20-Poly1305` seal stays inside its stack wipe's
+  margin.
 - Streaming ciphers track output alignment within a block. On 32-bit
   targets, reaching 4 GiB of output could return an error after advancing
   the stream and writing the output.
@@ -173,9 +198,13 @@ compatible.
     holding two calls each. The AArch64 `ct-coverage` counts of four files
     were stale since 2026-12-10.
   - asm-audit accepts string instructions only at the widths Intel's DOIT
-    table lists (no `rep movsq`, `rep stosq` or bare `stos`), and SSE2's
-    scalar `movsd` as a reviewed exception: the table's MOVSD is the string
-    move. Its self-test runs whole disassembly lines, prefixes included.
+    table lists (no `rep stosq` or bare `stos`), with two reviewed
+    exceptions: `rep movsq`, the listed `rep movsd` by qwords, which LLVM
+    emits at opt-level `s` to copy 65 to 128 aligned bytes (that build
+    failed the audit everywhere without it); and SSE2's scalar `movsd`, as
+    the table's MOVSD is the string move. Listed forms are checked before
+    reviewed ones, so `rep movsb` and its kin still count as listed. Its
+    self-test runs whole disassembly lines, prefixes included.
   - panic-audit's opaque inputs no longer bound their length to 300 bytes,
     which let LLVM drop panics only longer inputs reach in generic and
     inlined code.

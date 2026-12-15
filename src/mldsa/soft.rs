@@ -1,7 +1,7 @@
 //! The portable NTT, its inverse, the inner product, `Decompose`, and the
 //! sampling and unpacking loops.
 
-use super::poly::{GAMMA2_32, HALF_Q, N, Poly, Q, ZETAS, caddq, centered, montgomery_reduce};
+use super::poly::{GAMMA2_32, N, Poly, Q, ZETAS, caddq, centered, montgomery_reduce};
 use crate::bits;
 use crate::keccak::sponge::RATE_128;
 use crate::platform::buffer::{blocks, blocks_mut};
@@ -76,8 +76,7 @@ fn decompose_coefficient(r: i32, gamma2: i32) -> (i32, i32) {
         let [over, ..] = opaque(u64::from(over)).to_le_bytes();
         r1 &= i32::from(over).wrapping_sub(1);
     }
-    let mut r0 = r.wrapping_sub(r1.wrapping_mul(gamma2).wrapping_mul(2));
-    r0 = r0.wrapping_sub(HALF_Q.wrapping_sub(r0) >> 31 & Q);
+    let r0 = centered(r.wrapping_sub(r1.wrapping_mul(gamma2).wrapping_mul(2)));
     (r1, r0)
 }
 

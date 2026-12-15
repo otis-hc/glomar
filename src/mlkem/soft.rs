@@ -7,6 +7,8 @@ use super::poly::{
     fqmul, montgomery_reduce,
 };
 use crate::keccak::sponge::RATE_128;
+#[cfg(any(target_feature = "avxvnni", target_feature = "avx512vnni"))]
+use crate::platform::ct::opaque;
 
 pub(super) fn ntt(f: &mut Poly) {
     ntt_layer::<8>(f, SPLAT_ZETAS[..1].iter());
@@ -113,11 +115,11 @@ pub(super) fn inner_product(a: &[Poly], b: &[Poly]) -> Poly {
                 let b1_gamma = i32::from(fqmul(b1, gamma));
                 let [a0, a1, b0, b1] = [a0, a1, b0, b1].map(i32::from);
                 *c0 = c0
-                    .wrapping_add(a0.wrapping_mul(b0))
-                    .wrapping_add(a1.wrapping_mul(b1_gamma));
+                    .wrapping_add(unfused(a0.wrapping_mul(b0)))
+                    .wrapping_add(unfused(a1.wrapping_mul(b1_gamma)));
                 *c1 = c1
-                    .wrapping_add(a0.wrapping_mul(b1))
-                    .wrapping_add(a1.wrapping_mul(b0));
+                    .wrapping_add(unfused(a0.wrapping_mul(b1)))
+                    .wrapping_add(unfused(a1.wrapping_mul(b0)));
             }
         }
         for (out, acc) in out.as_flattened_mut().iter_mut().zip(acc.as_flattened()) {
@@ -125,6 +127,20 @@ pub(super) fn inner_product(a: &[Poly], b: &[Poly]) -> Poly {
         }
     }
     f
+}
+
+/// `x`, through a barrier on VNNI targets, where LLVM fuses
+/// [`inner_product`]'s products into VPDPWSSD, which is not in Intel's DOIT
+/// list. Those CPUs all run the AVX2 tier, so the barrier costs nothing.
+#[cfg(any(target_feature = "avxvnni", target_feature = "avx512vnni"))]
+fn unfused(x: i32) -> i32 {
+    let [b0, b1, b2, b3, ..] = opaque(u64::from(x.cast_unsigned())).to_le_bytes();
+    i32::from_le_bytes([b0, b1, b2, b3])
+}
+
+#[cfg(not(any(target_feature = "avxvnni", target_feature = "avx512vnni")))]
+const fn unfused(x: i32) -> i32 {
+    x
 }
 
 pub(super) fn sample_ntt(f: &mut Poly, mut filled: usize, bytes: &[u8; RATE_128]) -> usize {

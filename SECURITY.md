@@ -416,8 +416,10 @@ Anything else must be a reviewed exception, which every run prints:
   and `memset`; outlined atomics are callable only from the AEAD counters.
 
 String instructions pass only at the widths Table 1 lists: `rep movs` and
-`rep stos` of bytes, words and dwords, and `movs` alone, but not `rep movsq`,
-`rep stosq` or `stos` alone. No x86 gathers, which aren't listed and leak
+`rep stos` of bytes, words and dwords, and `movs` alone, but not `rep stosq`
+or `stos` alone. `rep movsq` is reviewed: the listed `rep movsd` by qwords,
+whose latency, as for every listed `rep` form, varies with the count alone.
+LLVM emits it at opt-level `s` to copy 65 to 128 aligned bytes. No x86 gathers, which aren't listed and leak
 through Gather Data Sampling.
 Field, scalar, point and ladder kernels must be straight-line.
 

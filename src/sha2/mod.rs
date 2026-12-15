@@ -8,6 +8,9 @@
 mod aarch64;
 #[cfg(target_feature = "sse2")]
 mod avx2;
+pub(crate) mod lanes;
+#[cfg(target_feature = "sse2")]
+mod lanes_x86;
 #[cfg(target_feature = "sse2")]
 mod x86;
 
