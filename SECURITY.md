@@ -788,12 +788,12 @@ where the OS doesn't say (UEFI, bare metal); the depths:
 | `with_scrubbed_stack` | 384 KiB |
 | ML-DSA signing | 320 KiB |
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
-| RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 162 KiB |
+| RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 163 KiB |
 | FrodoKEM key generation, loading, encapsulation and decapsulation | 152 KiB |
 | HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
 | Other KEMs' key generation and loading | 96 KiB |
 | NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 70 KiB |
-| RSA private-key operations, DSA parameters, signing and verification | 52 KiB |
+| RSA private-key operations, DSA parameters, signing and verification | 53 KiB |
 | ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation | 48 KiB |
 
 Rust's spawned threads get 2 MiB by default. Size embedded and green-thread
@@ -836,7 +836,10 @@ spare, the peak being the highest of four builds: fat LTO, no LTO with 16
 codegen units (Cargo's default release profile, so most dependents' build),
 opt-level `s`, and the portable tier, on x86-64 with every hardware tier,
 AVX-512 included. Opt-levels 1, 2 and `z`, and 32-bit x86, keep that
-margin too. The
+margin too, with one known gap: built at opt-level `s` or `z` for AVX-512,
+AES-GCM, SEED-GCM and SEED-CCM, ChaCha20-Poly1305, Poly1305 and random bytes
+peak inside their wipes but past the margin (up to 8.0 KiB under 9 KiB,
+measured on Sapphire Rapids). The
 test in `src/platform/stack/tests.rs`
 fails if any call site goes without a case, if a call reaches deeper than its
 wipe allows with that margin, whatever its bytes hold, or if a known secret
@@ -848,13 +851,13 @@ is left anywhere in the stack under the caller or in the vector registers.
 | A context's key setup and update, Poly1305 key setup, SipHash, Threefish blocks, key wrapping, QUIC header protection, Ascon-AEAD128 | 4 KiB |
 | Random bytes from a DRBG already instantiated | 6 KiB |
 | AES-GCM, CCM, OCB, SIV and EAX on AES-NI with PCLMULQDQ (x86 without VAES), whose 128-bit kernels keep smaller frames; AEGIS-128X2 and AEGIS-256X2 on hardware AES; AEGIS-128L and AEGIS-256 | 6 KiB |
-| AES-GCM, CCM, OCB, SIV and EAX on other tiers, Camellia-GCM, AEGIS-128X4 and AEGIS-256X4, AEGIS-128X2 and AEGIS-256X2 on the bitsliced tier, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
-| HMAC, KMAC, BLAKE2, SipHash, CMAC, AES key-wrap and QUIC header-protection keys; HKDF extract and the TLS PRF; Ed25519 expanded and Red25519 keys; key export; calls that only move a key built by a deeper wiped call (TLS record, randomized-nonce and OpenSSH keys, `BoundKey`, key generation wrappers) | 8 KiB |
+| AES-GCM, CCM, OCB, SIV and EAX on other tiers, Camellia-GCM, ARIA-GCM, SEED-GCM and SEED-CCM, SM4-GCM and SM4-CCM, AEGIS-128X4 and AEGIS-256X4, AEGIS-128X2 and AEGIS-256X2 on the bitsliced tier, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
+| HMAC, KMAC, BLAKE2, SipHash, CMAC, AES key-wrap and QUIC header-protection keys; HKDF extract and the TLS PRF; Ed25519 expanded and Red25519 keys; key export but KEM decapsulation keys'; calls that only move a key built by a deeper wiped call (TLS record, randomized-nonce and OpenSSH keys, `BoundKey`, key generation wrappers) | 8 KiB |
 | Poly1305, HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, secretstream, Elligator 2 | 9 KiB |
 | ChaCha20-Poly1305, (X)Salsa20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
 | AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key per message, and AES-CBC-HMAC-SHA2 | 14 KiB |
 | Classical private-key operations | 32 KiB |
-| Other key setup, loading and derivation (Argon2 too, whose memory is wiped as well), DRBG instantiation, AEAD and AES `cipher` keys, every `crypto_box` call (each agrees a key) | 33 KiB |
+| Other key setup, loading and derivation (Argon2 too, whose memory is wiped as well), KEM decapsulation key export, DRBG instantiation, AEAD and AES `cipher` keys, every `crypto_box` call (each agrees a key) | 33 KiB |
 | Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 43 KiB |
 
 A short message pays most for this, as a wipe costs the same whatever the

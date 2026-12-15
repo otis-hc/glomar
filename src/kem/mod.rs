@@ -482,9 +482,8 @@ impl<Id: AlgorithmIdentifier> DecapsulationKey<Id> {
     ///
     /// Never, in this implementation.
     pub fn key_bytes(&self) -> Result<DecapsulationKeyBytes<'static>, Unspecified> {
-        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
-            DecapsulationKeyBytes::from_writer(|w| self.key.encode(w))
-        })
+        // Up to 3.2 KB moved by value: two copies can share the frame.
+        scrubbed::<{ stack::KEY }, _>(|| DecapsulationKeyBytes::from_writer(|w| self.key.encode(w)))
     }
 
     /// The seed, for [`Self::from_seed`]. Not in `aws-lc-rs`.

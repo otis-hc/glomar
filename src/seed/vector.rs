@@ -53,22 +53,37 @@ macro_rules! width {
                 round_keys: &[u32; 32],
                 chunks: &mut [[[Block; $n]; K]],
             ) {
+                // In place, not through `map`: at opt-levels `s` and `z` each
+                // `map` stays a call with a fresh array, past SEED-GCM's stack
+                // wipe on 512-bit registers.
                 for chunk in chunks {
-                    let mut x = chunk.each_ref().map(|set| load(set));
+                    let mut x = [[set1(0); 4]; K];
+                    for (x, set) in x.iter_mut().zip(chunk.iter()) {
+                        *x = load(set);
+                    }
+                    let mut t = [[set1(0); 2]; K];
                     for [k0, k1] in round_keys.as_chunks::<2>().0 {
                         let (k0, k1) = (set1(*k0), set1(*k1));
                         // F (§2.1) stage by stage across the sets.
-                        let mut t = x.map(|[_, _, r0, r1]| {
-                            let c = xor(r0, k0);
-                            [c, xor(xor(c, r1), k1)]
-                        });
-                        t = t.map(|[c, d]| [c, g(d)]);
-                        t = t.map(|[c, t1]| [g(add(c, t1)), t1]);
-                        t = t.map(|[t0, t1]| [t0, g(add(t1, t0))]);
-                        t = t.map(|[t0, t1]| [add(t0, t1), t1]);
-                        for (set, [t0, t1]) in x.iter_mut().zip(t) {
+                        for (t, [_, _, r0, r1]) in t.iter_mut().zip(&x) {
+                            let c = xor(*r0, k0);
+                            *t = [c, xor(xor(c, *r1), k1)];
+                        }
+                        for [_, d] in &mut t {
+                            *d = g(*d);
+                        }
+                        for [c, t1] in &mut t {
+                            *c = g(add(*c, *t1));
+                        }
+                        for [t0, t1] in &mut t {
+                            *t1 = g(add(*t1, *t0));
+                        }
+                        for [t0, t1] in &mut t {
+                            *t0 = add(*t0, *t1);
+                        }
+                        for (set, [t0, t1]) in x.iter_mut().zip(&t) {
                             let [l0, l1, r0, r1] = *set;
-                            *set = [r0, r1, xor(l0, t0), xor(l1, t1)];
+                            *set = [r0, r1, xor(l0, *t0), xor(l1, *t1)];
                         }
                     }
                     // The last round does not swap: the output is `R || L`.

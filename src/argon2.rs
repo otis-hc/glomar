@@ -138,10 +138,12 @@ impl Params {
     /// cannot be addressed here.
     #[must_use]
     pub fn block_count(&self) -> usize {
-        Layout::new(*self)
-            .map(|layout| layout.blocks)
-            .filter(|&blocks| core::alloc::Layout::array::<Block>(blocks).is_ok())
-            .unwrap_or(usize::MAX)
+        match Layout::new(*self) {
+            Some(layout) if core::alloc::Layout::array::<Block>(layout.blocks).is_ok() => {
+                layout.blocks
+            }
+            _ => usize::MAX,
+        }
     }
 }
 

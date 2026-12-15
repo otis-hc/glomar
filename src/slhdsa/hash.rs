@@ -207,9 +207,11 @@ impl Sha2Prefixes {
             pad_blocks(&mut blocks, adrs, msgs);
             let mut state = self.lanes512;
             lanes::compress512(&mut state, &blocks);
+            // Each word through a barrier: LLVM gathers a column of the
+            // state (VPGATHERDD on Skylake tuning), outside Intel's DOIT list.
             for (j, o) in out.iter_mut().enumerate() {
                 for (bytes, lanes) in o.as_chunks_mut::<8>().0.iter_mut().zip(&state) {
-                    *bytes = lanes.get(j).copied().unwrap_or(0).to_be_bytes();
+                    *bytes = opaque(lanes.get(j).copied().unwrap_or(0)).to_be_bytes();
                 }
             }
             overwrite(&mut blocks, [[0; 128]; WAYS]);
@@ -221,7 +223,9 @@ impl Sha2Prefixes {
             lanes::compress256(&mut state, &blocks);
             for (j, o) in out.iter_mut().enumerate() {
                 for (bytes, lanes) in o.as_chunks_mut::<4>().0.iter_mut().zip(&state) {
-                    *bytes = lanes.get(j).copied().unwrap_or(0).to_be_bytes();
+                    let word = lanes.get(j).copied().unwrap_or(0);
+                    let [b0, b1, b2, b3, ..] = opaque(u64::from(word)).to_le_bytes();
+                    *bytes = [b3, b2, b1, b0];
                 }
             }
             overwrite(&mut blocks, [[0; 64]; WAYS]);

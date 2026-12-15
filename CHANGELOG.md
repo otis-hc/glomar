@@ -19,7 +19,11 @@ compatible.
   (RFC 6209, 4162). Their S-boxes are AES's between affine maps, so no
   tables: ARIA byte-sliced in 64, 32 or 16 blocks, SEED in 16, 8 or 4, on
   GFNI (AVX-512, AVX2), VAES, AES-NI + AVX2, AES-NI and Armv8 AES + NEON
-  tiers, otherwise bitsliced through the AES circuit. `cpu::aria` and
+  tiers, otherwise bitsliced through the AES circuit. Both ciphers' rounds
+  update their state in place, and SEED's 512-bit kernel runs beside its
+  256-bit rest, not under it: at opt-levels 1, `s` and `z`, which keep the
+  rounds as calls, ARIA-GCM reached 7.7 KiB and SEED-GCM 8 KiB under a
+  7 KiB stack wipe. `cpu::aria` and
   `cpu::seed` report the tier.
 - `glomar-rustls`: the TLS 1.2 ARIA suites (`ECDHE_ECDSA`, `ECDHE_RSA` and
   `DHE_RSA` with `ARIA_128_GCM_SHA256`, `ARIA_256_GCM_SHA384`,
@@ -116,7 +120,8 @@ compatible.
 - Key calls that take a hash or a block or two wipe 8 KiB of stack, not
   the 33 KiB other key calls now need: HMAC, KMAC, BLAKE2, SipHash, CMAC,
   AES key-wrap and QUIC header-protection keys, HKDF extract, the TLS PRF,
-  Ed25519 expanded and Red25519 keys, key export, and calls that only move
+  Ed25519 expanded and Red25519 keys, key export (but KEM decapsulation
+  keys, up to 3.2 KB moved by value, which keep 33 KiB), and calls that only move
   a key a deeper wiped call built (TLS record, randomized-nonce and OpenSSH
   keys, `BoundKey`, key generation wrappers). None of them peaks above
   5 KiB in any build the residue test runs. With a 2 KiB signal frame,
@@ -136,7 +141,9 @@ compatible.
   hosts compress lane by lane). The compressed address is built by one
   constant function. `cpu::sha2_lanes` reports the tier. Cycles on an
   i7-8750H: SHA2-128f keygen 2.63M → 0.66M, sign 60.4M → 15.8M, verify
-  4.3M → 1.3M; SHA2-256f sign 207M → 59M.
+  4.3M → 1.3M; SHA2-256f sign 207M → 59M. Each output word passes a
+  compiler barrier: tuned for Skylake, LLVM read the lanes' digests as
+  columns with VPGATHERDD, which is not in Intel's DOIT list.
 - NTRU Prime's portable key generation runs the inversions' divsteps as
   the AVX2 tier does: Montgomery products mod q and masked arithmetic
   mod 3, with no division, which LLVM vectorises. sntrup761 keygen with
@@ -144,6 +151,10 @@ compatible.
 
 ### Fixed
 
+- AES-GCM's fused kernels keep their counter blocks in place rather than
+  return them by value. Built at opt-level `z` for VAES with AVX-512, an
+  HPKE seal reached 32 bytes past its 7 KiB stack wipe; it now peaks at
+  5.8 KiB.
 - Twofish key setup on AVX-512 builds (`x86-64-v4`, Sapphire Rapids, Zen 5):
   LLVM ran the four `RS` products as vector lanes and reversed the `S`
   words with VINSERTF32X4 and VPERMPS, which are not in Intel's DOIT list.
@@ -226,7 +237,8 @@ compatible.
   depths grow: AES-NI AEADs and AEGIS-X2 5 → 6 KiB, other symmetric
   operations 8 → 9, XAES-256-GCM and AES-CBC-HMAC 12 → 14, key calls
   26 → 33, other `cipher` keys 36 → 43, NTRU Prime, HPKE setup and SLH-DSA
-  signing 64 → 70, RSA, DSA, ElGamal and DHE keys 140 → 162.
+  signing 64 → 70, RSA, DSA, ElGamal and DHE keys 140 → 163, and RSA
+  private-key operations 52 → 53.
 
 ## [0.5.0] - 2026-12-08
 

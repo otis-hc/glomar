@@ -47,28 +47,19 @@ pub(super) fn tail(
 
 /// Registers in bit-reversed order (an involution): the transpose leaves
 /// the blocks in that order across each register.
-pub(super) const fn bit_reverse<T: Copy>(x: [T; 16]) -> [T; 16] {
+pub(super) const fn bit_reverse<T>(x: &mut [[T; 4]; 4]) {
     let [
-        a0,
-        a1,
-        a2,
-        a3,
-        a4,
-        a5,
-        a6,
-        a7,
-        a8,
-        a9,
-        a10,
-        a11,
-        a12,
-        a13,
-        a14,
-        a15,
+        [_, a1, a2, a3],
+        [a4, a5, _, a7],
+        [a8, _, a10, a11],
+        [a12, a13, a14, _],
     ] = x;
-    [
-        a0, a8, a4, a12, a2, a10, a6, a14, a1, a9, a5, a13, a3, a11, a7, a15,
-    ]
+    core::mem::swap(a1, a8);
+    core::mem::swap(a2, a4);
+    core::mem::swap(a3, a12);
+    core::mem::swap(a5, a10);
+    core::mem::swap(a7, a14);
+    core::mem::swap(a11, a13);
 }
 
 pub(super) const fn words<T: Copy>(x: [T; 16]) -> [[T; 4]; 4] {
@@ -166,27 +157,33 @@ pub(super) fn interleave<V: Copy>(x: [V; 16], unpack: impl Fn(V, V) -> [V; 2]) -
 macro_rules! diffusion {
     ($(#[$attr:meta])* fn $name:ident($v:ty, $xor:expr)) => {
         $(#[$attr])*
-        fn $name(x: [[$v; 4]; 4]) -> [[$v; 4]; 4] {
+        fn $name(x: &mut [[$v; 4]; 4]) {
             let xor = $xor;
-            let word = |[a0, a1, a2, a3]: [$v; 4], [b0, b1, b2, b3]: [$v; 4]| {
-                [xor(a0, b0), xor(a1, b1), xor(a2, b2), xor(a3, b3)]
+            let word = |a: &mut [$v; 4], b: [$v; 4]| {
+                a.iter_mut().zip(b).for_each(|(a, b)| *a = xor(*a, b));
             };
             // `DW`: T1 ^= T2, T2 ^= T3, T0 ^= T1, T3 ^= T1, T2 ^= T0, T1 ^= T2.
-            let words = |[mut t0, mut t1, mut t2, mut t3]: [[$v; 4]; 4]| {
-                t1 = word(t1, t2);
-                t2 = word(t2, t3);
-                t0 = word(t0, t1);
-                t3 = word(t3, t1);
-                t2 = word(t2, t0);
-                t1 = word(t1, t2);
-                [t0, t1, t2, t3]
+            let words = |[t0, t1, t2, t3]: &mut [[$v; 4]; 4]| {
+                word(t1, *t2);
+                word(t2, *t3);
+                word(t0, *t1);
+                word(t3, *t1);
+                word(t2, *t0);
+                word(t1, *t2);
             };
-            let m1 = x.map(|[b0, b1, b2, b3]| {
+            for w in x.iter_mut() {
+                let [b0, b1, b2, b3] = *w;
                 let sum = xor(xor(b0, b1), xor(b2, b3));
-                [xor(sum, b0), xor(sum, b1), xor(sum, b2), xor(sum, b3)]
-            });
-            let [t0, [b0, b1, b2, b3], [c0, c1, c2, c3], [d0, d1, d2, d3]] = words(m1);
-            words([t0, [b1, b0, b3, b2], [c2, c3, c0, c1], [d3, d2, d1, d0]])
+                *w = [xor(sum, b0), xor(sum, b1), xor(sum, b2), xor(sum, b3)];
+            }
+            words(x);
+            let [_, [b0, b1, b2, b3], [c0, c1, c2, c3], d] = x;
+            core::mem::swap(b0, b1);
+            core::mem::swap(b2, b3);
+            core::mem::swap(c0, c2);
+            core::mem::swap(c1, c3);
+            d.reverse();
+            words(x);
         }
     };
 }
@@ -226,7 +223,10 @@ macro_rules! width {
             }
 
             /// Out of line: inside the loop over sets, LLVM hoists every
-            /// round key's broadcasts and spills them, 8.5 KiB of stack.
+            /// round key's broadcasts and spills them, 8.5 KiB of stack. The
+            /// helpers work in place: at opt-levels 1, `s` and `z` they stay
+            /// calls, and passing the state by value put a 512-byte copy per
+            /// call in this frame, past ARIA-GCM's stack wipe.
             #[inline(never)]
             #[target_feature(enable = $feature)]
             fn crypt_set(keys: &[Block], set: &mut [Block; $n]) {
@@ -236,33 +236,40 @@ macro_rules! width {
                 let Some((final_even, rounds)) = rounds.split_last() else {
                     return;
                 };
-                let mut x = load(set);
+                let mut x = [[set1(0); 4]; 4];
+                load(set, &mut x);
                 // One `diffuse` call site, so that LLVM inlines it.
-                for (key, odd) in rounds.iter().zip([true, false].into_iter().cycle()) {
-                    let y = add_key(x, key);
-                    x = diffuse(if odd { sl1(y) } else { sl2(y) });
+                let mut odd = true;
+                for key in rounds {
+                    add_key(&mut x, key);
+                    if odd {
+                        sl1(&mut x);
+                    } else {
+                        sl2(&mut x);
+                    }
+                    diffuse(&mut x);
+                    odd = !odd;
                 }
-                x = add_key(sl2(add_key(x, final_even)), last);
+                add_key(&mut x, final_even);
+                sl2(&mut x);
+                add_key(&mut x, last);
                 // 14 rounds.
                 if SHIFTED && keys.len() == 15 {
                     let m = mask(&SHIFT_ROWS2);
-                    x = x.map(|w| w.map(|v| shuffle(v, m)));
+                    x.as_flattened_mut().iter_mut().for_each(|v| *v = shuffle(*v, m));
                 }
-                store(x, set);
+                store(&mut x, set);
             }
 
             /// Byte `j` of `key` across register `j`.
             #[target_feature(enable = $feature)]
-            fn add_key(x: [[V; 4]; 4], key: &Block) -> [[V; 4]; 4] {
+            fn add_key(x: &mut [[V; 4]; 4], key: &Block) {
                 let k = mask(key);
                 let mut j = 0i8;
-                x.map(|w| {
-                    w.map(|v| {
-                        let byte = shuffle(k, set1(j));
-                        j = j.wrapping_add(1);
-                        xor(v, byte)
-                    })
-                })
+                for v in x.as_flattened_mut() {
+                    *v = xor(*v, shuffle(k, set1(j)));
+                    j = j.wrapping_add(1);
+                }
             }
 
             diffusion! {
@@ -271,40 +278,45 @@ macro_rules! width {
             }
 
             #[target_feature(enable = $feature)]
-            fn sl1(x: [[V; 4]; 4]) -> [[V; 4]; 4] {
-                x.map(|[a, b, c, d]| [sb1(a), sb2(b), sb3(c), sb4(d)])
+            fn sl1(x: &mut [[V; 4]; 4]) {
+                for [a, b, c, d] in x {
+                    [*a, *b, *c, *d] = [sb1(*a), sb2(*b), sb3(*c), sb4(*d)];
+                }
             }
 
             #[target_feature(enable = $feature)]
-            fn sl2(x: [[V; 4]; 4]) -> [[V; 4]; 4] {
-                x.map(|[a, b, c, d]| [sb3(a), sb4(b), sb1(c), sb2(d)])
+            fn sl2(x: &mut [[V; 4]; 4]) {
+                for [a, b, c, d] in x {
+                    [*a, *b, *c, *d] = [sb3(*a), sb4(*b), sb1(*c), sb2(*d)];
+                }
             }
 
             /// The 16x16 byte transpose of each lane, as four rounds of
             /// unpacks of registers `i` and `i + 8`: register `j` takes byte
             /// `j` of each register, in [`bit_reverse`]d order.
             #[target_feature(enable = $feature)]
-            fn transpose(x: [V; 16]) -> [V; 16] {
-                let x = interleave(x, |a, b| unpack8(a, b));
-                let x = interleave(x, |a, b| unpack16(a, b));
-                let x = interleave(x, |a, b| unpack32(a, b));
-                interleave(x, |a, b| unpack64(a, b))
+            fn transpose(x: &mut [[V; 4]; 4]) {
+                let f = interleave(flatten(*x), |a, b| unpack8(a, b));
+                let f = interleave(f, |a, b| unpack16(a, b));
+                let f = interleave(f, |a, b| unpack32(a, b));
+                *x = words(interleave(f, |a, b| unpack64(a, b)));
             }
 
             #[target_feature(enable = $feature)]
-            fn load(set: &[Block; $n]) -> [[V; 4]; 4] {
-                let mut x = [set1(0); 16];
-                for (v, lanes) in x.iter_mut().zip(set.as_chunks::<LANES>().0) {
+            fn load(set: &[Block; $n], x: &mut [[V; 4]; 4]) {
+                for (v, lanes) in x.as_flattened_mut().iter_mut().zip(set.as_chunks::<LANES>().0) {
                     *v = load_lanes(lanes);
                 }
-                words(transpose(x))
+                transpose(x);
             }
 
             #[target_feature(enable = $feature)]
-            fn store(x: [[V; 4]; 4], set: &mut [Block; $n]) {
-                let x = bit_reverse(transpose(bit_reverse(flatten(x))));
-                for (lanes, v) in set.as_chunks_mut::<LANES>().0.iter_mut().zip(x) {
-                    *lanes = store_lanes(v);
+            fn store(x: &mut [[V; 4]; 4], set: &mut [Block; $n]) {
+                bit_reverse(x);
+                transpose(x);
+                bit_reverse(x);
+                for (lanes, v) in set.as_chunks_mut::<LANES>().0.iter_mut().zip(x.as_flattened()) {
+                    *lanes = store_lanes(*v);
                 }
             }
         }

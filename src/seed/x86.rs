@@ -77,9 +77,16 @@ macro_rules! tail {
 
 cpu::kernel! { SeedGfni512 =>
     pub(super) fn crypt_gfni512(round_keys: &[u32; 32], blocks: &mut [Block]) {
-        let rest = run!(zmm_gfni, 16, round_keys, blocks);
+        let rest = gfni512(round_keys, blocks);
         gfni256(round_keys, rest);
     }
+}
+
+/// Out of line, so that the 256-bit rest runs beside its frame, not on top.
+#[inline(never)]
+#[target_feature(enable = "gfni,avx512f,avx512bw")]
+fn gfni512<'a>(round_keys: &[u32; 32], blocks: &'a mut [Block]) -> &'a mut [Block] {
+    run!(zmm_gfni, 16, round_keys, blocks)
 }
 
 cpu::kernel! { SeedGfni256 =>

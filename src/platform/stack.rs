@@ -54,9 +54,9 @@ pub(crate) const PRIVATE_OP: usize = 32 << 10;
 /// large, and its schedule moves one a few times.
 pub(crate) const CIPHER_KEY: usize = 43 << 10;
 /// RSA key loading and generation.
-pub(crate) const RSA_KEY: usize = 162 << 10;
+pub(crate) const RSA_KEY: usize = 163 << 10;
 /// RSA private-key operations.
-pub(crate) const RSA_OP: usize = 52 << 10;
+pub(crate) const RSA_OP: usize = 53 << 10;
 /// ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation.
 pub(crate) const ML_KEM_OP: usize = 48 << 10;
 /// NTRU Prime encapsulation and decapsulation, HPKE setup, and SLH-DSA

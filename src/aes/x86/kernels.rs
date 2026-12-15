@@ -579,15 +579,17 @@ macro_rules! kernels {
 
                 let step = $load(&lane_step::<$lanes>());
                 let mut next = counters(counter);
-                let mut start = || {
-                    let mut state = [$zero(); 8];
-                    for s in &mut state {
+                // The state in place: at opt-levels `s` and `z` the closures
+                // stay calls, and a state returned by value is another copy
+                // in this frame, past AES-GCM's stack wipe on 512-bit tiers.
+                let mut state = [$zero(); 8];
+                let mut start = |state: &mut [$vec; 8]| {
+                    for s in state {
                         *s = $xor($shuffle(next, reverse), first);
                         next = $add32(next, step);
                     }
-                    state
                 };
-                let finish = |state: [$vec; 8], group: &mut [Block; $group]| {
+                let finish = |state: &[$vec; 8], group: &mut [Block; $group]| {
                     for (s, chunk) in state.iter().zip(group.as_chunks_mut::<$lanes>().0) {
                         *chunk = $store($enclast(*s, $xor(last, $load(chunk))));
                     }
@@ -600,18 +602,18 @@ macro_rules! kernels {
                     Direction::Encrypt => {
                         let mut groups = groups.iter_mut();
                         if let Some(group) = groups.next() {
-                            let mut state = start();
+                            start(&mut state);
                             for &key in middle {
                                 for s in &mut state {
                                     *s = $enc(*s, key);
                                 }
                             }
-                            finish(state, group);
+                            finish(&state, group);
                             let mut previous: &[Block; $group] = group;
                             for group in groups {
-                                let mut state = start();
+                                start(&mut state);
                                 acc = stitched(&mut state, previous.as_chunks().0, acc);
-                                finish(state, group);
+                                finish(&state, group);
                                 previous = group;
                             }
                             acc = absorb(previous.as_chunks().0, hash_keys, reverse, acc);
@@ -619,9 +621,9 @@ macro_rules! kernels {
                     }
                     Direction::Decrypt => {
                         for group in groups.iter_mut() {
-                            let mut state = start();
+                            start(&mut state);
                             acc = stitched(&mut state, group.as_chunks().0, acc);
-                            finish(state, group);
+                            finish(&state, group);
                         }
                     }
                 }

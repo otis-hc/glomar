@@ -168,6 +168,7 @@ src/cpu.rs public: backend reporting
 src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited, never run); the audit's tier-level count, which the debug build doesn't take
     glomar::platform::cpu::AesTier::backend
     glomar::platform::cpu::AriaTier::backend
+    glomar::platform::cpu::BignumTier::backend
     glomar::platform::cpu::Blake2Tier::backend
     glomar::platform::cpu::ChaChaTier::backend
     glomar::platform::cpu::ClmulTier::backend
@@ -213,6 +214,7 @@ src/platform/cpu.rs public: tier names and reports; `Never`'s impls (uninhabited
     glomar::platform::cpu::report::aes
     glomar::platform::cpu::report::aria
     glomar::platform::cpu::report::backends
+    glomar::platform::cpu::report::bignum
     glomar::platform::cpu::report::blake2
     glomar::platform::cpu::report::chacha20
     glomar::platform::cpu::report::curves
@@ -617,7 +619,6 @@ src/argon2.rs GAP: `hash`/`verify` and H' on the password (only Argon2i's core i
     glomar::argon2::Block as core::fmt::Debug::fmt
     glomar::argon2::Params as core::fmt::Debug::fmt
     glomar::argon2::Params::block_count
-    glomar::argon2::Params::block_count::{closure#0}
     glomar::argon2::h_prime
     glomar::argon2::h_prime::{closure#0}
 src/pbkdf2.rs GAP: PBKDF2 derive and verify
