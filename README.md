@@ -15,9 +15,9 @@ Constant time is checked on the compiled machine code.
 Rename the dependency you already have:
 
 ```toml
-ring = { package = "glomar", version = "0.5" }
+ring = { package = "glomar", version = "0.6" }
 # or
-aws-lc-rs = { package = "glomar", version = "0.5" }
+aws-lc-rs = { package = "glomar", version = "0.6" }
 ```
 
 A few signatures and checks differ on purpose, mostly where glomar is stricter

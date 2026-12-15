@@ -24,7 +24,7 @@ pub static SECP256R1MLKEM768: &dyn SupportedKxGroup = &Hybrid {
 
 /// P-384 with ML-KEM-1024 (RFC 10024).
 pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &Hybrid {
-    name: NamedGroup::Unknown(0x11ed),
+    name: NamedGroup::secp384r1MLKEM1024,
     classical: &kx::SECP384R1_GROUP,
     post_quantum: mlkem::MLKEM1024,
     post_quantum_first: false,

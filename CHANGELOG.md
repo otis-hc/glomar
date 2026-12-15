@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-15
 
 ### Added
 
@@ -60,6 +60,16 @@ compatible.
   and `X448`, following the NSA's December 2026 CNSA advisory, and now
   ends with P-521 then P-384. `ALL_KX_GROUPS` keeps all three; a server
   without a hybrid costs one `HelloRetryRequest`.
+- `glomar-rustls`: rustls 0.23.48 → 0.23.49. A server picks the most
+  secure group both sides support, post-quantum first, and accepts a
+  second `ClientHello` that drops `pre_shared_key`. A client sends one
+  post-quantum and one classical key share, but 0.23.49 counts
+  `SECP384R1MLKEM1024` as classical, so the defaults send it beside
+  `X25519MLKEM768`: a 3.1 KB `ClientHello` and an extra key generation
+  per handshake until a rustls release carries the fix (rustls #3533).
+  Groups rustls has no name for rank below P-384 on a server, so the
+  draft-only hybrids in `ALL_KX_GROUPS` lose to plain P-384, P-521 and
+  X448. `SECP384R1MLKEM1024` now uses rustls's named variant.
 - READMEs and crate docs of all four crates rewritten for docs.rs and
   crates.io: short READMEs that link into the docs, and reference docs
   with one fact per bullet or table row. `glomar-rustls` lists TLS 1.2

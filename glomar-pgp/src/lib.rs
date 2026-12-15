@@ -11,7 +11,7 @@
 //! [differences](#differences-from-rpgp) below:
 //!
 //! ```toml
-//! pgp = { package = "glomar-pgp", version = "0.5" }
+//! pgp = { package = "glomar-pgp", version = "0.6" }
 //! ```
 //!
 //! # Example

@@ -22,7 +22,7 @@ no build script.
 ## Install
 
 ```toml
-pgp = { package = "glomar-pgp", version = "0.5" }
+pgp = { package = "glomar-pgp", version = "0.6" }
 ```
 
 Some rPGP APIs differ on purpose:

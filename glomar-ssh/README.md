@@ -25,10 +25,10 @@ Pure Rust, no C, no build script.
 ## Install
 
 ```toml
-russh = { package = "glomar-ssh", version = "0.5" }
+russh = { package = "glomar-ssh", version = "0.6" }
 ```
 
-Or as itself: `glomar-ssh = "0.5"`.
+Or as itself: `glomar-ssh = "0.6"`.
 Some russh APIs differ on purpose:
 [list](https://docs.rs/glomar-ssh/latest/glomar_ssh/#differences-from-russh).
 

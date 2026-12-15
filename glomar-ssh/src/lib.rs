@@ -12,7 +12,7 @@
 //! [differences](#differences-from-russh) below:
 //!
 //! ```toml
-//! russh = { package = "glomar-ssh", version = "0.5" }
+//! russh = { package = "glomar-ssh", version = "0.6" }
 //! ```
 //!
 //! # Example

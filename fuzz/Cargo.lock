@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "glomar"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cpu-dispatch",
  "getrandom 0.4.3",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-pgp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "bzip2-turbo-rs",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "glomar-ssh"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "futures-core",
@@ -944,9 +944,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"

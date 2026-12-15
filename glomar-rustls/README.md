@@ -24,7 +24,7 @@ script.
 
 ```toml
 [dependencies]
-glomar-rustls = "0.5"
+glomar-rustls = "0.6"
 rustls = { version = "0.23", default-features = false, features = [
     "std",
     "tls12",

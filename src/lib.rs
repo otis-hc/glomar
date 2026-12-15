@@ -18,9 +18,9 @@
 //! Existing `ring` or `aws-lc-rs` code switches with a dependency rename:
 //!
 //! ```toml
-//! ring = { package = "glomar", version = "0.5" }
+//! ring = { package = "glomar", version = "0.6" }
 //! # or
-//! aws-lc-rs = { package = "glomar", version = "0.5" }
+//! aws-lc-rs = { package = "glomar", version = "0.6" }
 //! ```
 //!
 //! HPKE with a hybrid post-quantum KEM:
