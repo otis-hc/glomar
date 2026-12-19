@@ -540,7 +540,7 @@ impl EcdhPublicParams {
 
     fn parse(r: &mut Reader) -> Result<Self> {
         let (_, curve) = read_oid(r)?;
-        let p = Mpi::parse(r)?;
+        let p = Mpi::parse_with_sos(r, curve == ECCCurve::Curve448Legacy)?;
         let kdf = r.u8_prefixed("ECDH KDF parameters")?;
         let mut kdf = Reader::new(kdf);
         let version = kdf.u8("ECDH KDF version")?;
@@ -719,7 +719,7 @@ impl EddsaLegacyPublicParams {
 
     fn parse(r: &mut Reader) -> Result<Self> {
         let (_, curve) = read_oid(r)?;
-        let point = Mpi::parse(r)?;
+        let point = Mpi::parse_with_sos(r, curve == ECCCurve::Ed448Legacy)?;
         Ok(match curve {
             ECCCurve::Ed25519Legacy => Self::Ed25519 {
                 key: native_25519(&point)?,

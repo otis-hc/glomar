@@ -6,7 +6,11 @@
 //! bitsliced software, behind [`BlockCipher`], so every mode is the same
 //! code for each.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 pub(crate) mod soft;
 #[cfg(target_feature = "sse2")]
@@ -39,7 +43,11 @@ enum Keys {
     Soft(soft::RoundKeys, cpu::SoftAes),
     #[cfg(target_feature = "sse2")]
     X86(x86::RoundKeys, x86::Width),
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     Arm(aarch64::RoundKeys, cpu::ArmAes),
 }
 
@@ -68,7 +76,11 @@ impl Aes {
             AesTier::Vaes256(t) => Self::x86(rounds, x86::Width::W256(t.narrow())),
             #[cfg(target_feature = "sse2")]
             AesTier::Vaes512(t) => Self::x86(rounds, x86::Width::W512(t.narrow())),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             AesTier::ArmAes(t) => Self {
                 rounds,
                 keys: Keys::Arm(aarch64::RoundKeys::ZERO, t),
@@ -89,7 +101,11 @@ impl Aes {
             }
             #[cfg(target_feature = "sse2")]
             Keys::X86(ref mut k, width) => k.expand(width, key, self.rounds, decrypts),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Keys::Arm(ref mut k, t) => *k = aarch64::RoundKeys::new(t, key),
         }
         #[cfg(not(target_feature = "sse2"))]
@@ -117,7 +133,11 @@ impl BlockCipher for Aes {
             Keys::Soft(k, _) => soft::encrypt_blocks(k, rounds, blocks),
             #[cfg(target_feature = "sse2")]
             Keys::X86(k, width) => x86::encrypt(*width, k, rounds, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Keys::Arm(k, t) => aarch64::encrypt(*t, k, rounds, blocks),
         }
     }
@@ -128,7 +148,11 @@ impl BlockCipher for Aes {
             Keys::Soft(k, _) => soft::decrypt_blocks(k, rounds, blocks),
             #[cfg(target_feature = "sse2")]
             Keys::X86(k, width) => x86::decrypt(*width, k, rounds, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Keys::Arm(k, t) => aarch64::decrypt(*t, k, rounds, blocks),
         }
     }

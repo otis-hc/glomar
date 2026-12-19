@@ -73,7 +73,7 @@ fn parse_eddsa_legacy(
     public: &crate::types::EddsaLegacyPublicParams,
 ) -> Result<eddsa_legacy::SecretKey> {
     use crate::types::EddsaLegacyPublicParams as P;
-    let mpi = Mpi::parse(r)?;
+    let mpi = Mpi::parse_with_sos(r, matches!(public, P::Ed448 { .. }))?;
     let len = match public {
         P::Ed25519 { .. } => ed25519::KEY_LEN,
         P::Ed448 { .. } => ed448::KEY_LEN,
@@ -235,7 +235,11 @@ impl PlainSecretParams {
             P::DSA(p) => Self::DSA(dsa::SecretKey::try_from_mpi(p, &Mpi::parse(r)?)),
             P::Elgamal(p) => Self::Elgamal(elgamal::SecretKey::try_from_mpi(p, &Mpi::parse(r)?)),
             P::ECDSA(p) => Self::ECDSA(ecdsa::SecretKey::from_mpi(p, Mpi::parse(r)?.as_bytes())?),
-            P::ECDH(p) => Self::ECDH(ecdh::SecretKey::from_mpi(p, Mpi::parse(r)?.as_bytes())?),
+            P::ECDH(p) => {
+                let sos = matches!(p, crate::types::EcdhPublicParams::Curve448Legacy { .. });
+                let mpi = Mpi::parse_with_sos(r, sos)?;
+                Self::ECDH(ecdh::SecretKey::from_mpi(p, mpi.as_bytes())?)
+            }
             P::EdDSALegacy(p) => Self::EdDSALegacy(parse_eddsa_legacy(r, p)?),
             P::Ed25519(_) => Self::Ed25519(ed25519::SecretKey::try_from_bytes(
                 *array::<32>(r)?,

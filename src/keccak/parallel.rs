@@ -4,7 +4,11 @@
 //! state, so the states are kept lane-major; the strided copies between
 //! states and lanes go through [`opaque`] to stay scalar (no gathers).
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 use super::aarch64;
 use super::keccak_f1600;
 #[cfg(target_feature = "sse2")]
@@ -28,7 +32,11 @@ pub(crate) fn permute_with<const N: usize>(tier: KeccakTier, lanes: &mut Lanes<N
         KeccakTier::KeccakAvx512(t) => x86::permute_avx512(t, lanes),
         #[cfg(target_feature = "sse2")]
         KeccakTier::KeccakAvx2(t) => x86::permute_avx2(t, lanes),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         KeccakTier::KeccakSha3(t) => aarch64::permute_sha3(t, lanes),
         KeccakTier::SoftKeccak(_) => {
             let mut state = [0; 25];

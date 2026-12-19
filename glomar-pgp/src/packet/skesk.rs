@@ -191,7 +191,7 @@ impl SymKeyEncryptedSessionKey {
                     let mut fields = Reader::new(r.u8_prefixed("SKESK fields")?);
                     let sym_algorithm = SymmetricKeyAlgorithm::from(fields.u8("cipher")?);
                     let aead = AeadAlgorithm::from(fields.u8("AEAD mode")?);
-                    let s2k = StringToKey::parse(&mut Reader::new(fields.u8_prefixed("S2K")?))?;
+                    let s2k = StringToKey::parse_v6(&mut fields)?;
                     let aead_props = AeadProps::new(aead, &fields.rest())?;
                     let encrypted_key = r.rest();
                     ensure!(
@@ -359,7 +359,7 @@ impl SymKeyEncryptedSessionKey {
         s2k: StringToKey,
         alg: SymmetricKeyAlgorithm,
     ) -> Result<Self> {
-        check_s2k(&s2k)?;
+        s2k.check_for_creation()?;
         let key = s2k.derive_key(&msg_pw.read(), alg.key_size())?;
         let mut encrypted_key = vec![alg.into()];
         encrypted_key.extend_from_slice(session_key.as_ref());
@@ -393,7 +393,7 @@ impl SymKeyEncryptedSessionKey {
         sym_algorithm: SymmetricKeyAlgorithm,
         aead: AeadAlgorithm,
     ) -> Result<Self> {
-        check_s2k(&s2k)?;
+        s2k.check_for_creation()?;
         let ikm = s2k.derive_key(&msg_pw.read(), sym_algorithm.key_size())?;
         let info = info(6, sym_algorithm, aead);
         let kek = v6_kek(ikm.as_ref(), sym_algorithm, &info)?;
@@ -415,18 +415,6 @@ impl SymKeyEncryptedSessionKey {
         }
         Ok(packet)
     }
-}
-
-fn check_s2k(s2k: &StringToKey) -> Result<()> {
-    ensure!(
-        s2k.uses_salt(),
-        "Can not use an s2k algorithm without a salt: {s2k:?}"
-    );
-    ensure!(
-        !s2k.known_weak_hash_algo(),
-        "Weak hash algorithm in S2K not allowed {s2k:?}"
-    );
-    Ok(())
 }
 
 /// RFC 9580 §5.3.1: HKDF-SHA256 of the derived key, no salt.

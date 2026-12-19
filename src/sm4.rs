@@ -10,7 +10,11 @@
 //! S_AES(PRE · x ^ PRE_C) ^ POST_AES_C` (AES-NI and the bitsliced AES
 //! circuit). The matrices are derived in the tests.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 mod soft;
 #[cfg(target_feature = "sse2")]
@@ -59,12 +63,26 @@ const POST_AES: Matrix = [0x48, 0x0e, 0x4c, 0x47, 0x65, 0x1d, 0xba, 0xd3];
 const POST_AES_C: u8 = 0x6c;
 
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "vector tiers only")
 )]
 const PRE_TABLES: [[u8; 16]; 2] = nibble_tables(PRE, PRE_C);
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "vector tiers only")
 )]
 const POST_TABLES: [[u8; 16]; 2] = nibble_tables(POST_AES, POST_AES_C);
@@ -109,7 +127,14 @@ const fn compose(first: [u8; 16], then: [u8; 16]) -> [u8; 16] {
 
 /// The rotations of `L` on an AES S-box output, in `ShiftRows` order.
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "vector tiers only")
 )]
 const L_ROTATIONS_ISR: [[u8; 16]; 4] = rotations(INV_SHIFT_ROWS);
@@ -136,9 +161,17 @@ impl Sm4 {
             Sm4Tier::Sm4AesNiAvx2(t) => x86::expand_aesni(t, key),
             #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4AesNi(t) => x86::expand_aesni(t, key),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Sm4Tier::ArmSm4(t) => aarch64::expand_sm4(t, key),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Sm4Tier::ArmAesSm4(t) => aarch64::expand_aes(t, key),
         };
         // Word by word through a barrier, as LLVM's vector reverse is VPERMPS,
@@ -172,9 +205,17 @@ impl Sm4 {
             Sm4Tier::Sm4AesNiAvx2(t) => x86::crypt_aesni_avx2(t, round_keys, blocks),
             #[cfg(target_feature = "sse2")]
             Sm4Tier::Sm4AesNi(t) => x86::crypt_aesni(t, round_keys, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Sm4Tier::ArmSm4(t) => aarch64::crypt_sm4(t, round_keys, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Sm4Tier::ArmAesSm4(t) => aarch64::crypt_aes(t, round_keys, blocks),
         }
     }

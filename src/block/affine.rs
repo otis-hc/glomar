@@ -9,7 +9,14 @@ use crate::aes::soft::Planes;
 pub(crate) type Matrix = [u8; 8];
 
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "only ARIA's soft tier on these targets")
 )]
 pub(crate) const IDENTITY: Matrix = [1, 2, 4, 8, 16, 32, 64, 128];
@@ -62,7 +69,14 @@ pub(crate) const fn gfni_matrix(m: Matrix) -> u64 {
 /// `m · x ^ c` for each nibble `x`, low (with `c`) and high: the
 /// byte-lookup (PSHUFB, TBL) tables of the affine map.
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "vector tiers only")
 )]
 pub(crate) const fn nibble_tables(m: Matrix, c: u8) -> [[u8; 16]; 2] {

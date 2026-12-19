@@ -227,7 +227,9 @@
 //!   PCLMULQDQ, SHA-NI, GFNI, AVX2, AVX-512; Armv8 crypto extensions.
 //!   [`cpu`] reports which path each primitive uses.
 //! - x86 without SSE2 (`x86_64-unknown-uefi`, `x86_64-unknown-none`, i586)
-//!   uses software paths only and never touches vector registers.
+//!   and `AArch64` without NEON (`aarch64-unknown-none-softfloat`) use
+//!   software paths only and never touch vector registers. Big-endian
+//!   `AArch64` uses software paths too.
 //! - s2n-bignum assembly (P-256/384/521, X25519, Ed25519) runs on x86-64 with
 //!   BMI2 and ADX, and on `AArch64`, on Unix other than Apple's. Elsewhere,
 //!   fiat-crypto's portable code is used. [`cpu`] has the exact split.

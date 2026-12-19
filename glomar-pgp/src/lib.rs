@@ -71,7 +71,7 @@
 //! |---|---|---|
 //! | Ed25519, Ed448 | | RFC 9580 |
 //! | ECDSA | P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1, brainpoolP512r1, secp256k1 | RFC 9580 |
-//! | RSA | 2048 to 8192 bits; verify from 1024 bits | RFC 9580 |
+//! | RSA | Generate 3072, 4096 or 8192 bits, sign from 2048 bits, verify from 1024 bits | RFC 9580 |
 //! | EdDSA (legacy format) | Curve25519 | RFC 9580 |
 //! | EdDSA (GnuPG legacy format) | Ed448, v5 keys; verify only | LibrePGP |
 //! | ML-DSA-65+Ed25519, ML-DSA-87+Ed448 | | RFC 9980 |

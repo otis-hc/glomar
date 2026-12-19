@@ -4,7 +4,11 @@
 //! available; x86 without them schedules with AVX2
 //! (see [`crate::platform::cpu`]).
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 #[cfg(target_feature = "sse2")]
 mod avx2;
@@ -445,7 +449,11 @@ fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
         Sha256Tier::ShaNi(t) => x86::sha256(t, state, blocks),
         #[cfg(target_feature = "sse2")]
         Sha256Tier::Sha256Avx2(t) => avx2::sha256(t, state, blocks),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         Sha256Tier::ArmSha256(t) => aarch64::sha256(t, state, blocks),
     }
 }
@@ -455,7 +463,11 @@ fn sha512_with(tier: Sha512Tier, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
         Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
         #[cfg(target_feature = "sse2")]
         Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         Sha512Tier::ArmSha512(t) => aarch64::sha512(t, state, blocks),
     }
 }
@@ -512,7 +524,17 @@ fn compress512(state: &mut [u64; 8], block: &[u8; 128]) {
 }
 
 // Only the hardware tiers are tested here.
-#[cfg(all(test, any(target_feature = "sse2", target_arch = "aarch64")))]
+#[cfg(all(
+    test,
+    any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )
+))]
 mod tests {
     use super::*;
     use std::vec::Vec;

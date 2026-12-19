@@ -79,6 +79,7 @@ impl EncryptedSecretParams {
             let passphrase = pw.read();
             let (alg, version, params) =
                 (public.algorithm(), public.version(), public.public_params());
+            self.s2k_params.check_secret_key(version)?;
             let plain = match &self.s2k_params {
                 S2kParams::Unprotected => bail!("the key is not encrypted"),
                 S2kParams::LegacyCfb { sym_alg, iv } => {
@@ -119,7 +120,9 @@ impl EncryptedSecretParams {
                 }
             };
             let mut r = Reader::new(Bytes::from_owner(plain));
-            PlainSecretParams::parse(&mut r, version, alg, params, false)
+            let key = PlainSecretParams::parse(&mut r, version, alg, params, false)?;
+            ensure!(r.is_empty(), "trailing decrypted secret key material");
+            Ok(key)
         })
     }
 
@@ -132,6 +135,7 @@ impl EncryptedSecretParams {
         secret_tag: Option<Tag>,
     ) -> Result<Self> {
         let version = public.version();
+        s2k_params.check_secret_key(version)?;
         let data = match &s2k_params {
             S2kParams::Unprotected => bail!("no protection to encrypt with"),
             S2kParams::LegacyCfb { .. } => bail!("refusing to create MD5-derived key protection"),
@@ -139,17 +143,18 @@ impl EncryptedSecretParams {
                 bail!("refusing to create malleable CFB key protection")
             }
             S2kParams::Cfb { sym_alg, s2k, iv } => {
-                ensure_usable(s2k)?;
+                s2k.check_for_creation()?;
                 ensure!(
                     version != KeyVersion::V6,
-                    "v6 keys must use AEAD protection (RFC 9580 §3.7.2.1)"
+                    "glomar-pgp only creates AEAD protection for v6 keys"
                 );
                 let key = s2k.derive_key(passphrase, sym_alg.key_size())?;
-                let mut data = Vec::with_capacity(material.len().saturating_add(20));
+                let mut data =
+                    Zeroizing::new(Vec::with_capacity(material.len().saturating_add(20)));
                 data.extend_from_slice(material);
                 data.extend_from_slice(&checksum::calculate_sha1([material])?);
                 sym_alg.encrypt_with_iv_regular(key.as_ref(), iv, &mut data)?;
-                data
+                std::mem::take(&mut *data)
             }
             S2kParams::Aead {
                 sym_alg,
@@ -157,7 +162,7 @@ impl EncryptedSecretParams {
                 s2k,
                 nonce,
             } => {
-                ensure_usable(s2k)?;
+                s2k.check_for_creation()?;
                 ensure!(
                     version != KeyVersion::V5,
                     "refusing to create LibrePGP v5 key protection"
@@ -166,7 +171,10 @@ impl EncryptedSecretParams {
                 let (kek, aad, nonce) =
                     aead_inputs(s2k, passphrase, *sym_alg, *aead_mode, tag, public, nonce)?;
                 let mut buf = bytes::BytesMut::from(material);
-                aead_mode.encrypt_in_place(sym_alg, &kek, nonce, &aad, &mut buf)?;
+                if let Err(err) = aead_mode.encrypt_in_place(sym_alg, &kek, nonce, &aad, &mut buf) {
+                    buf.as_mut().zeroize();
+                    return Err(err.into());
+                }
                 buf.to_vec()
             }
         };
@@ -263,8 +271,7 @@ fn unlock_v3(
     Ok(plain)
 }
 
-/// RFC 9580 §3.7.2.1: Simple S2K only with high-entropy secrets, which a
-/// passphrase is not; GnuPG's stubs hold no secret at all.
+/// GnuPG stubs hold no secret material.
 fn ensure_usable(s2k: &StringToKey) -> Result<()> {
     match s2k {
         StringToKey::Private { typ: 101, .. } => {

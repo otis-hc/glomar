@@ -8,10 +8,21 @@
 //! by a scan of all 16 entries ([`soft`]) or by byte shuffles (`vector`).
 
 mod soft;
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 mod vector;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 #[cfg(target_feature = "sse2")]
 mod x86;
@@ -20,7 +31,14 @@ use crate::block::{Block, BlockCipher};
 use crate::platform::cpu::TwofishTier;
 use crate::platform::ct::opaque;
 use crate::platform::zeroize::{Zeroize, overwrite};
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use vector::Nibbles;
 
 /// §4.3.5's 4-bit S-boxes `t0` to `t3` of `q0` and of `q1`.
@@ -66,7 +84,14 @@ pub(crate) struct Twofish {
     /// halves of a `u64`.
     s: [u64; 4],
     /// `S` as the vector tiers apply it.
-    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    ))]
     nibbles: Nibbles,
     /// `k = N / 64`.
     words: usize,
@@ -119,7 +144,11 @@ impl Twofish {
             TwofishTier::TwofishSsse3(t) => {
                 x86::expand_ssse3(t, &Nibbles::new(&me_mo, words), words)
             }
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             TwofishTier::TwofishNeon(t) => {
                 aarch64::expand_neon(t, &Nibbles::new(&me_mo, words), words)
             }
@@ -128,7 +157,14 @@ impl Twofish {
         Some(Self {
             tier,
             k,
-            #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+            #[cfg(any(
+                target_feature = "sse2",
+                all(
+                    target_arch = "aarch64",
+                    target_endian = "little",
+                    target_feature = "neon"
+                )
+            ))]
             nibbles: Nibbles::new(&s, words),
             s,
             words,
@@ -157,7 +193,11 @@ impl Twofish {
             TwofishTier::TwofishAvx2(t) => x86::crypt_avx2(t, self, blocks, decrypt),
             #[cfg(target_feature = "sse2")]
             TwofishTier::TwofishSsse3(t) => x86::crypt_ssse3(t, self, blocks, decrypt),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             TwofishTier::TwofishNeon(t) => aarch64::crypt_neon(t, self, blocks, decrypt),
         }
     }

@@ -296,7 +296,7 @@ impl Signature {
                 let pub_alg = PublicKeyAlgorithm::from(r.u8("algorithm")?);
                 let hash_alg = HashAlgorithm::from(r.u8("hash")?);
                 let ls_hash = r.array("signed hash value")?;
-                let sig = signature_value(pub_alg, r)?;
+                let sig = signature_value(pub_alg, version, r)?;
                 let config = if version == SignatureVersion::V2 {
                     SignatureConfig::v2(typ, pub_alg, hash_alg, created, issuer)
                 } else {
@@ -344,7 +344,7 @@ impl Signature {
                     SignatureVersion::V5 => SignatureVersionSpecific::V5,
                     _ => SignatureVersionSpecific::V4,
                 };
-                let sig = signature_value(pub_alg, r)?;
+                let sig = signature_value(pub_alg, version, r)?;
                 let config = SignatureConfig {
                     typ,
                     pub_alg,
@@ -984,7 +984,11 @@ impl Signature {
 }
 
 /// The signature value of `alg`.
-fn signature_value(alg: PublicKeyAlgorithm, r: &mut Reader) -> Result<SignatureBytes> {
+fn signature_value(
+    alg: PublicKeyAlgorithm,
+    version: SignatureVersion,
+    r: &mut Reader,
+) -> Result<SignatureBytes> {
     use PublicKeyAlgorithm as A;
     Ok(match alg {
         A::RSA
@@ -1003,7 +1007,13 @@ fn signature_value(alg: PublicKeyAlgorithm, r: &mut Reader) -> Result<SignatureB
         A::DSA | A::ECDSA | A::Elgamal => {
             SignatureBytes::Mpis(vec![Mpi::parse(r)?, Mpi::parse(r)?])
         }
-        A::EdDSALegacy => SignatureBytes::Mpis(vec![Mpi::parse_sos(r)?, Mpi::parse_sos(r)?]),
+        A::EdDSALegacy => {
+            let sos = version == SignatureVersion::V5;
+            SignatureBytes::Mpis(vec![
+                Mpi::parse_with_sos(r, sos)?,
+                Mpi::parse_with_sos(r, sos)?,
+            ])
+        }
         A::Ed25519 => SignatureBytes::Native(r.take(64, "Ed25519 signature")?),
         A::ElgamalEncrypt => bail!("invalid signature algorithm, encryption only elgamal"),
         a if a.can_encrypt() && !a.can_sign() => {

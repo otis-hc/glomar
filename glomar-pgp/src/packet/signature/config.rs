@@ -460,8 +460,13 @@ impl SignatureConfig {
                 let mut area = Vec::new();
                 for packet in &self.hashed_subpackets {
                     ensure!(
-                        !(packet.is_critical && matches!(packet.typ(), SubpacketType::Other(_))),
-                        "Unknown critical subpacket {packet:?}"
+                        !(packet.is_critical
+                            && matches!(
+                                packet.typ(),
+                                SubpacketType::Other(_) | SubpacketType::Experimental(_)
+                            )),
+                        "unknown critical subpacket {:?}",
+                        packet.typ()
                     );
                     if let SubpacketData::IssuerFingerprint(fp) = &packet.data {
                         ensure!(

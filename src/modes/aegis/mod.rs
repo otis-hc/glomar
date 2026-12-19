@@ -269,7 +269,11 @@ macro_rules! aegis {
     };
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 mod soft;
 #[cfg(target_feature = "sse2")]
@@ -360,7 +364,11 @@ fn crypt_on<const K: usize, const D: usize>(
         AesTier::Vaes256(t) => x86::run_avx::<K, D>(t, key, nonce, aad, data, direction),
         #[cfg(target_feature = "sse2")]
         AesTier::Vaes512(t) => x86::run_avx::<K, D>(t, key, nonce, aad, data, direction),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         AesTier::ArmAes(t) => aarch64::run_arm::<K, D>(t, key, nonce, aad, data, direction),
         AesTier::SoftAes(_) => soft::run::<K, D>(key, nonce, aad, data, direction),
     }

@@ -14,7 +14,11 @@ pub(crate) mod cpu;
 pub(crate) mod ct;
 pub(crate) mod dit;
 pub(crate) mod hex;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 pub(crate) mod neon;
 #[cfg(target_feature = "sse2")]
 pub(crate) mod simd;

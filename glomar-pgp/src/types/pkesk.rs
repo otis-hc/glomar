@@ -116,6 +116,12 @@ fn write_wrapped(w: &mut impl Write, key: &[u8], sym: Option<SymmetricKeyAlgorit
     Ok(w.write_all(key)?)
 }
 
+fn ecdh_point(r: &mut Reader, version: u8) -> Result<Mpi> {
+    // A v3 PKESK omits the curve. Only X448 has a 56-byte point.
+    let sos = version == 3 && r.peek().starts_with(&448u16.to_be_bytes());
+    Mpi::parse_with_sos(r, sos)
+}
+
 impl PkeskBytes {
     /// Reads the fields of `alg` for a version `version` PKESK.
     ///
@@ -141,7 +147,7 @@ impl PkeskBytes {
                 second: Mpi::parse(r)?,
             },
             A::ECDH => Self::Ecdh {
-                public_point: Mpi::parse(r)?,
+                public_point: ecdh_point(r, version)?,
                 encrypted_session_key: r.u8_prefixed("ECDH wrapped key")?,
             },
             A::X25519 => {

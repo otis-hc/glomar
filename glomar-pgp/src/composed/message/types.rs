@@ -6,8 +6,8 @@ use glomar::zeroize::Zeroizing;
 
 use super::decrypt::decrypt_session_key_with_password;
 use super::reader::{
-    CompressedDataReader, LiteralDataReader, PacketBodyReader, SignatureManyReader,
-    SymEncryptedDataReader, SymEncryptedProtectedDataReader,
+    CompressedDataReader, FullSignaturePacket, LiteralDataReader, PacketBodyReader,
+    SignatureManyReader, SymEncryptedDataReader, SymEncryptedProtectedDataReader,
 };
 use crate::armor;
 use crate::composed::{PlainSessionKey, SignedSecretKey};
@@ -15,13 +15,13 @@ use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::errors::{Error, Result};
 use crate::packet::{
-    LiteralDataHeader, Packet, PacketHeader, PacketParser, PacketTrait,
+    LiteralDataHeader, OpsVersionSpecific, Packet, PacketHeader, PacketParser, PacketTrait,
     PublicKeyEncryptedSessionKey, Signature, SignatureType, SymKeyEncryptedSessionKey,
 };
 use crate::ser::Serialize;
 use crate::types::{
-    EskType, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode, SkeskVersion,
-    StringToKey, Tag, VerifyingKey,
+    EskType, Fingerprint, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
+    SkeskVersion, StringToKey, Tag, VerifyingKey,
 };
 use crate::util::extend_wiped;
 
@@ -582,9 +582,21 @@ impl<'a> Message<'a> {
         let hash = reader
             .hash(index)
             .ok_or_else(|| format_err!("cannot verify message before reading it to the end"))?;
-        let signature = reader.signature(index).ok_or_else(|| {
-            format_err!("cannot verify message before reading the final signature packet")
-        })?;
+        let packet = reader
+            .signatures()
+            .and_then(|packets| packets.get(index))
+            .ok_or_else(|| {
+                format_err!("cannot verify message before reading the final signature packet")
+            })?;
+        if let FullSignaturePacket::Ops { ops, .. } = packet
+            && let OpsVersionSpecific::V6 { fingerprint, .. } = ops.version_specific()
+        {
+            ensure!(
+                key.fingerprint() == Fingerprint::V6(*fingerprint),
+                "one-pass signature fingerprint does not match the signing key"
+            );
+        }
+        let signature = packet.signature();
         let (Some(config), Some(signed_hash_value), Some(value)) = (
             signature.config(),
             signature.signed_hash_value(),

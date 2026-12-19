@@ -50,7 +50,7 @@ impl EncryptionCaps {
 /// draft-ietf-openpgp-nist-bp-comp composites besides RFC 9980's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyType {
-    /// RSA of 2048, 3072, 4096 or 8192 bits.
+    /// RSA of 3072, 4096 or 8192 bits.
     Rsa(u32),
     /// ECDH over a curve.
     ECDH(ECCCurve),
@@ -466,8 +466,8 @@ fn validate_keytype(
         ));
     }
     match key_type {
-        KeyType::Rsa(size) if *size < 2048 => {
-            Err("Keys with less than 2048bits are considered insecure".into())
+        KeyType::Rsa(size) if !matches!(size, 3072 | 4096 | 8192) => {
+            Err("RSA generation requires 3072, 4096 or 8192 bits".into())
         }
         KeyType::ECDSA(curve)
             if !matches!(

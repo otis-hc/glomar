@@ -3,7 +3,11 @@
 //! logic ops: constant time by construction. Uses SHA-NI or the Armv8 SHA-1
 //! instructions where available; x86 without them schedules with AVX2.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 #[cfg(target_feature = "sse2")]
 mod avx2;
@@ -95,7 +99,11 @@ fn compress_with(tier: Sha1Tier, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
         Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
         #[cfg(target_feature = "sse2")]
         Sha1Tier::Sha1Avx2(t) => avx2::sha1(t, state, blocks),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         Sha1Tier::ArmSha1(t) => aarch64::sha1(t, state, blocks),
     }
 }

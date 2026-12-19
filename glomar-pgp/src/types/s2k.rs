@@ -179,6 +179,19 @@ impl StringToKey {
         }
     }
 
+    pub(crate) fn check_for_creation(&self) -> Result<()> {
+        ensure!(self.uses_salt(), "S2K requires a salt");
+        ensure!(!self.known_weak_hash_algo(), "weak S2K hash");
+        Ok(())
+    }
+
+    pub(crate) fn parse_v6(r: &mut Reader) -> Result<Self> {
+        let mut fields = Reader::new(r.u8_prefixed("S2K specifier")?);
+        let s2k = Self::parse(&mut fields)?;
+        ensure!(fields.is_empty(), "trailing S2K specifier data");
+        Ok(s2k)
+    }
+
     /// Reads a specifier.
     ///
     /// # Errors
@@ -466,6 +479,29 @@ impl S2kParams {
         }
     }
 
+    pub(crate) fn check_secret_key(&self, version: KeyVersion) -> Result<()> {
+        match self {
+            Self::LegacyCfb { .. } | Self::MalleableCfb { .. } if version == KeyVersion::V6 => {
+                bail!("legacy CFB protection on a v6 key")
+            }
+            Self::Cfb {
+                s2k: StringToKey::Argon2 { .. },
+                ..
+            }
+            | Self::MalleableCfb {
+                s2k: StringToKey::Argon2 { .. },
+                ..
+            } => {
+                bail!("Argon2 secret key protection requires AEAD")
+            }
+            Self::Cfb { s2k, .. } | Self::Aead { s2k, .. } if version == KeyVersion::V6 => {
+                ensure!(!s2k.known_weak_hash_algo(), "weak S2K hash on a v6 key");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Reads the fields after the usage octet `usage` (RFC 9580 §5.5.3).
     pub(crate) fn parse(usage: u8, version: KeyVersion, r: &mut Reader) -> Result<Self> {
         let usage = S2kUsage::from(usage);
@@ -573,7 +609,7 @@ impl S2kParams {
 /// An S2K specifier, length-prefixed in v6.
 fn parse_s2k(r: &mut Reader, version: KeyVersion) -> Result<StringToKey> {
     if version == KeyVersion::V6 {
-        StringToKey::parse(&mut Reader::new(r.u8_prefixed("S2K specifier")?))
+        StringToKey::parse_v6(r)
     } else {
         StringToKey::parse(r)
     }

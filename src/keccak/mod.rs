@@ -6,7 +6,11 @@
 //! register with `AArch64`'s `FEAT_SHA3`), for the
 //! independent hashes of ML-KEM, ML-DSA and SLH-DSA.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 pub(crate) mod parallel;
 pub(crate) mod sp800_185;

@@ -16,9 +16,11 @@ for target in i686-unknown-linux-gnu armv7-unknown-linux-gnueabihf riscv64gc-unk
 done
 # `check`: clippy's missing_const_for_thread_local misfires on Android's emulated TLS.
 CARGO_TARGET_DIR="$cross_dir" cargo check -p glomar --lib --target aarch64-linux-android
-# Soft-float x86 (UEFI, `x86_64-unknown-none`) and i586 have no SSE2: software only.
+# Soft-float x86 (UEFI, `x86_64-unknown-none`) and i586 have no SSE2, soft-float
+# AArch64 no NEON: software only.
 for target in wasm32-unknown-unknown thumbv7em-none-eabihf riscv32imac-unknown-none-elf \
-    x86_64-unknown-none x86_64-unknown-uefi i686-unknown-uefi i586-unknown-linux-gnu; do
+    x86_64-unknown-none x86_64-unknown-uefi i686-unknown-uefi i586-unknown-linux-gnu \
+    aarch64-unknown-none-softfloat; do
     CARGO_TARGET_DIR="$cross_dir-custom" RUSTFLAGS='--cfg getrandom_backend="custom"' \
         cargo clippy -p glomar --lib --no-default-features --features alloc --target "$target"
 done

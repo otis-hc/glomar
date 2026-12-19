@@ -14,9 +14,9 @@ macro_rules! each {
 /// Advanced SIMD write clears), and on SVE builds the predicates, which
 /// compares can leave secret. The low halves of `V8`-`V15` are
 /// callee-saved: the compiler restores the caller's values there.
+#[cfg(target_feature = "neon")]
 #[inline(never)]
 pub(crate) fn clear_vector_registers() {
-    #[cfg(target_feature = "neon")]
     #[allow(unsafe_code, reason = "zeroes vector and predicate registers")]
     // SAFETY: writes only registers `clobber_abi("C")` declares.
     unsafe {
@@ -30,6 +30,10 @@ pub(crate) fn clear_vector_registers() {
         );
     }
 }
+
+/// Soft-float targets have no FP or SIMD registers in use.
+#[cfg(not(target_feature = "neon"))]
+pub(crate) const fn clear_vector_registers() {}
 
 /// Zeroes `X0`-`X17` but the two it works in (`X18` is the platform's),
 /// then the stack from `bottom`, rounded down to 16 bytes, up to the stack
@@ -117,6 +121,7 @@ pub(crate) fn counter() -> u64 {
 /// whose intrinsics are unstable (`stdarch_neon_sm4`). Each is one
 /// instruction on vector registers; `d` is read too where the instruction
 /// reads its destination.
+#[cfg(all(target_endian = "little", target_feature = "neon"))]
 pub(crate) mod sm {
     use core::arch::aarch64::uint32x4_t;
     use core::arch::asm;

@@ -108,6 +108,10 @@ impl OnePassSignature {
                 },
                 6 => {
                     let salt = r.u8_prefixed("salt")?;
+                    ensure!(
+                        hash_algorithm.salt_len() == Some(salt.len()),
+                        "invalid v6 one-pass signature salt length"
+                    );
                     OpsVersionSpecific::V6 {
                         salt,
                         fingerprint: r.array("fingerprint")?,

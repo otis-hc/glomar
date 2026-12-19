@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Pre-1.0, a minor bump (`0.x`) is where breaking changes land; patch releases stay
 compatible.
 
+## [Unreleased]
+
+### Changed
+
+- `glomar-pgp` generates RSA keys of 3072, 4096 or 8192 bits (RFC 9580
+  §12.4). Existing 2048-bit keys still work. Standard MPIs with incorrect
+  bit counts now fail to parse, including in legacy packets.
+- `cpu-dispatch` moves to 0.2 (was pinned to exactly 0.1.5). It is now an
+  ordinary dependency on every target, since 0.2 compiles its SSE and NEON
+  parts out of soft-float targets itself. The `std` feature turns on
+  `cpu-dispatch/std`, so AArch64 on Windows, Apple systems, FreeBSD and
+  OpenBSD detects AES, PMULL, SHA and the other extensions at runtime
+  instead of getting only the target's own features. On AArch64 UEFI,
+  detection now gets only the target's own features until the program
+  calls `cpu_dispatch::detect_bare_metal`.
+
+### Fixed
+
+- `glomar-pgp` checks v6 one-pass signature salts and signer fingerprints,
+  and rejects unknown critical experimental signature subpackets.
+- `glomar-pgp` rejects weak or unsalted S2Ks for new secret key protection,
+  Argon2 with CFB, legacy protection on v6 keys, and trailing bytes in v6
+  S2K fields or decrypted key material. Temporary secret key buffers are
+  wiped on encryption errors.
+- Big-endian AArch64 (`aarch64_be-*`) no longer runs the NEON tiers, which
+  assume little-endian lanes: SHA-256 with Arm SHA-2 returned a wrong
+  digest under `qemu-aarch64_be`. It runs the portable code instead, as
+  s2n-bignum's assembly already required little-endian.
+- Soft-float AArch64 (`aarch64-unknown-none-softfloat`) builds: the NEON
+  code compiles only where `target_feature = "neon"` is enabled, and the
+  vector-register wipe does nothing on targets without FP or SIMD
+  registers. `scripts/cross.sh` checks the target.
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

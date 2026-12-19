@@ -4,7 +4,14 @@
 //! `x86::LEAF` with AVX2.
 
 use super::{MAX_WORDS, Params, Poly};
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use crate::platform::cpu;
 use crate::platform::cpu::{ClmulTier, HqcTier};
 use crate::polyval::soft;
@@ -118,7 +125,11 @@ enum Leaf {
     Soft,
     #[cfg(target_feature = "sse2")]
     Clmul(cpu::Clmul),
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     Pmull(cpu::Pmull),
     #[cfg(target_feature = "sse2")]
     Avx2(cpu::HqcAvx2),
@@ -134,7 +145,11 @@ impl From<ClmulTier> for Leaf {
             ClmulTier::Vpclmul256(t) => Self::Clmul(t.narrow()),
             #[cfg(target_feature = "sse2")]
             ClmulTier::Vpclmul512(t) => Self::Clmul(t.narrow()),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             ClmulTier::Pmull(t) => Self::Pmull(t),
         }
     }
@@ -162,7 +177,11 @@ impl Leaf {
             Self::Soft => schoolbook(r, a, b, soft::clmul),
             #[cfg(target_feature = "sse2")]
             Self::Clmul(t) => x86::schoolbook(t, r, a, b),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Self::Pmull(t) => aarch64::schoolbook(t, r, a, b),
             #[cfg(target_feature = "sse2")]
             Self::Avx2(t) => super::x86::mul_leaf(t, r, a, b),
@@ -193,7 +212,11 @@ mod x86 {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64 {
     use crate::platform::cpu;
     use crate::polyval::soft::split;

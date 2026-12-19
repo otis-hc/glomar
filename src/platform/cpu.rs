@@ -21,7 +21,14 @@
 //! Kani proofs cover detection, so this module has no `unsafe`.
 
 use crate::cpu::{Accel, Backend};
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use cpu_dispatch::Cpu;
 
 /// A tier on a target it can't run on: it has no token.
@@ -42,12 +49,26 @@ impl Never {
 
 /// A token for a tier, or for a wider one: what [`kernel!`] functions take,
 /// narrowed to their own tier at compile time.
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 pub(crate) trait Token: Copy {
     fn narrow<const G: u64>(self) -> Cpu<G>;
 }
 
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 impl<const F: u64> Token for Cpu<F> {
     #[inline]
     fn narrow<const G: u64>(self) -> Cpu<G> {
@@ -198,7 +219,7 @@ macro_rules! families {
         /// }
         /// gcm((aes_token, clmul_token), &keys, blocks);
         /// ```
-        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
         #[allow(unused_macro_rules, reason = "each architecture enters only its own tiers")]
         macro_rules! kernel {
             $($(
@@ -252,7 +273,7 @@ macro_rules! families {
             };
         }
 
-        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")))]
         pub(crate) use kernel;
     };
 }
@@ -264,7 +285,7 @@ macro_rules! arch {
         $cb! { $($pre)* (target_feature = "sse2") $($post)* }
     };
     (arm => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
-        $cb! { $($pre)* (target_arch = "aarch64") $($post)* }
+        $cb! { $($pre)* (all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")) $($post)* }
     };
     (x86_64 => $cb:ident! { $($pre:tt)* } $($post:tt)*) => {
         $cb! { $($pre)* (all(target_arch = "x86_64", target_feature = "sse2")) $($post)* }

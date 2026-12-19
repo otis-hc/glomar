@@ -6,7 +6,11 @@
 //! `mulX(ByteReverse(H))` (RFC 8452, Appendix A), so its blocks are read
 //! big-endian.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 pub(crate) mod soft;
 #[cfg(target_feature = "sse2")]
@@ -36,7 +40,11 @@ enum Tier {
     Vpclmul256(cpu::Vpclmul256),
     #[cfg(target_feature = "sse2")]
     Vpclmul512(cpu::Vpclmul512),
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     Pmull(cpu::Pmull),
 }
 
@@ -74,7 +82,14 @@ const fn only(h: u128) -> [u128; POWERS] {
 impl HashKey {
     /// POLYVAL with the 16-byte key `h`, for about `blocks` blocks of input:
     /// a key used once computes only the powers that input can use.
-    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    ))]
     #[allow(
         clippy::missing_const_for_fn,
         reason = "const only where detection is compiled out; callers must not depend on it"
@@ -89,7 +104,14 @@ impl HashKey {
     }
 
     /// POLYVAL with the 16-byte key `h`.
-    #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )))]
     pub(crate) const fn polyval(h: &Block, blocks: usize) -> Self {
         Self::new(
             u128::from_le_bytes(*h),
@@ -120,7 +142,14 @@ impl HashKey {
         )
     }
 
-    #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )))]
     const fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
         let ClmulTier::SoftClmul(t) = tier;
         Self {
@@ -130,7 +159,11 @@ impl HashKey {
         }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
     const fn new(h: u128, order: Order, tier: ClmulTier, _blocks: usize) -> Self {
         let tier = match tier {
             ClmulTier::SoftClmul(t) => Tier::Soft(t),
@@ -218,7 +251,11 @@ impl Hash<'_> {
             Tier::Vpclmul256(t) => x86::update256(t, key.sixteen(), acc, blocks, order),
             #[cfg(target_feature = "sse2")]
             Tier::Vpclmul512(t) => x86::update512(t, &key.powers, acc, blocks, order),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Tier::Pmull(t) => aarch64::update(t, h, acc, blocks, order),
         };
     }
@@ -255,7 +292,11 @@ impl Hash<'_> {
                 let t: cpu::Clmul = t.narrow();
                 x86::dot128(t, acc, h)
             }
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             Tier::Pmull(t) => aarch64::update(t, h, self.acc, &[block.to_le_bytes()], key.order),
         };
     }

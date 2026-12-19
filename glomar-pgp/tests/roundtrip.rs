@@ -215,8 +215,8 @@ fn brainpool_curves() {
 #[test]
 fn rsa() {
     check(
-        KeyType::Rsa(2048),
-        KeyType::Rsa(2048),
+        KeyType::Rsa(3072),
+        KeyType::Rsa(3072),
         pick(&[KeyVersion::V4, KeyVersion::V6]),
     );
 }

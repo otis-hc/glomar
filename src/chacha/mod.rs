@@ -30,7 +30,11 @@
 //! [`aead::CHACHA20_POLY1305`]: crate::aead::CHACHA20_POLY1305
 //! [`aead::XCHACHA20_POLY1305`]: crate::aead::XCHACHA20_POLY1305
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 pub(crate) mod aarch64;
 #[cfg(test)]
 mod tests;
@@ -56,7 +60,14 @@ macro_rules! quarter_round {
         $x[$b] = $rotl!($xor($x[$b], $x[$c]), 7);
     };
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use quarter_round;
 
 /// The 20 rounds (RFC 8439 §2.3) on `$x`, 16 words of any lane width:
@@ -75,14 +86,28 @@ macro_rules! chacha_rounds {
         }
     };
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use chacha_rounds;
 
 /// XORs `$in_out` with the keystream of `$state`, `4 * $lanes` blocks at a
 /// time (a block per 32-bit lane) while more than `$min` bytes remain, and
 /// returns the rest. With nothing to do, the registers are not set up (or
 /// wiped).
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 macro_rules! xor_lanes {
     ($state:expr, $in_out:expr, $min:expr, $lanes:literal, $splat:path, $offsets:expr,
      $add:path, $xor:path, $rotl:ident, $transpose:path, $load:path, $store:path) => {{
@@ -111,14 +136,28 @@ macro_rules! xor_lanes {
         }
     }};
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use xor_lanes;
 
 /// XORs `$chunk`, `4 * $lanes` blocks, with the keystream `$x + $input` of
 /// 16 words, a block per 32-bit lane. The keystream goes from registers
 /// straight into `$chunk`; `$load` and `$store` move one 16-byte piece per
 /// 128-bit lane. `XSalsa20` shares it: its blocks are words in the same order.
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 macro_rules! xor_keystream {
     ($chunk:expr, $x:expr, $input:expr, $lanes:literal, $add:path, $xor:path,
      $transpose:path, $load:path, $store:path) => {{
@@ -148,11 +187,25 @@ macro_rules! xor_keystream {
         }
     }};
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 pub(crate) use xor_keystream;
 
 /// Bytes `16g..16g + 16` of block `r` of `blocks`.
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 pub(crate) fn piece(blocks: &[u8; 4 * BLOCK_LEN], r: usize, g: usize) -> Option<&[u8; 16]> {
     blocks
         .as_chunks::<BLOCK_LEN>()
@@ -163,7 +216,14 @@ pub(crate) fn piece(blocks: &[u8; 4 * BLOCK_LEN], r: usize, g: usize) -> Option<
         .get(g)
 }
 
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 pub(crate) fn piece_mut(
     blocks: &mut [u8; 4 * BLOCK_LEN],
     r: usize,
@@ -367,7 +427,11 @@ fn apply_keystream_with(tier: ChaChaTier, state: &mut [u32; 16], in_out: &mut [u
         ChaChaTier::ChaChaAvx2(t) => x86::apply_avx2(t, state, in_out),
         #[cfg(target_feature = "sse2")]
         ChaChaTier::ChaChaSsse3(t) => x86::apply_ssse3(t, state, in_out),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         ChaChaTier::ChaChaNeon(t) => aarch64::apply_neon(t, state, in_out),
         ChaChaTier::SoftChaCha(_) => {
             let mut s = *state;

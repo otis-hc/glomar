@@ -11,10 +11,21 @@
 //! lookups, or the bitsliced AES circuit (software). The matrices are
 //! derived in the tests.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 mod soft;
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 mod vector;
 #[cfg(target_feature = "sse2")]
 mod x86;
@@ -115,7 +126,11 @@ impl Seed {
             SeedTier::SeedAesNiAvx2(t) => x86::crypt_aesni_avx2(t, round_keys, blocks),
             #[cfg(target_feature = "sse2")]
             SeedTier::SeedAesNi(t) => x86::crypt_aesni(t, round_keys, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             SeedTier::ArmAesSeed(t) => aarch64::crypt_aes(t, round_keys, blocks),
         }
     }

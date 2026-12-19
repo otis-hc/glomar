@@ -39,7 +39,10 @@ impl Gpg {
         Path::new(GPG).exists().then(|| {
             let dir =
                 std::env::temp_dir().join(format!("glomar-pgp-{:016x}", rand::random::<u64>()));
-            std::fs::create_dir(&dir).expect("temp dir");
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(&dir).expect("temp dir");
             Self(dir)
         })
     }

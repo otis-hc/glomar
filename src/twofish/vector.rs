@@ -18,7 +18,11 @@ use crate::platform::zeroize::overwrite;
 
 #[cfg(target_feature = "sse2")]
 pub(super) const TAG: u8 = 0x80;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 pub(super) const TAG: u8 = 0x10;
 
 /// `t0` to `t3`, each `q0`'s then `q1`'s; `q1`'s `t0` outputs tagged.

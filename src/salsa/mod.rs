@@ -37,7 +37,11 @@
 //! [`aead::XSALSA20_POLY1305`]: crate::aead::XSALSA20_POLY1305
 //! [`cpu::chacha20`]: crate::cpu::chacha20
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 #[cfg(test)]
 mod tests;
@@ -167,7 +171,14 @@ macro_rules! quarter_round {
         $x[$a] = $xor($x[$a], $rotl!($add($x[$d], $x[$c]), 18));
     };
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use quarter_round;
 
 /// The 20 rounds on `$x`, 16 words of any lane width: alternating column
@@ -186,13 +197,27 @@ macro_rules! salsa_rounds {
         }
     };
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use salsa_rounds;
 
 /// `ChaCha20`'s `xor_lanes` for `Salsa20`: its 64-bit block counter, in words
 /// 8 and 9, is set per chunk from `counter_words` (loaded by `$words`), as a
 /// lane's low word may carry into its high one.
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 macro_rules! xor_lanes {
     ($state:expr, $in_out:expr, $min:expr, $lanes:literal, $splat:path, $words:path,
      $add:path, $xor:path, $rotl:ident, $transpose:path, $load:path, $store:path) => {{
@@ -219,12 +244,26 @@ macro_rules! xor_lanes {
         }
     }};
 }
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 use xor_lanes;
 
 /// The low and the high words of the block counters `counter`,
 /// `counter + 1`, ..., `counter + N - 1`.
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 fn counter_words<const N: usize>(counter: u64) -> [[u32; N]; 2] {
     let mut words = [[0; N]; 2];
     let [low, high] = &mut words;
@@ -301,7 +340,11 @@ fn apply_keystream_with(tier: ChaChaTier, state: &mut [u32; 16], in_out: &mut [u
         ChaChaTier::ChaChaAvx2(t) => x86::apply_avx2(t, state, in_out),
         #[cfg(target_feature = "sse2")]
         ChaChaTier::ChaChaSsse3(t) => x86::apply_ssse3(t, state, in_out),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         ChaChaTier::ChaChaNeon(t) => aarch64::apply_neon(t, state, in_out),
         ChaChaTier::SoftChaCha(_) => apply_scalar(state, in_out),
     }

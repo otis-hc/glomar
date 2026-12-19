@@ -519,3 +519,101 @@ fn truncated_header_is_an_error() {
     assert!(packets[0].is_ok());
     assert!(packets[1].is_err());
 }
+
+#[test]
+fn mpi_requires_the_exact_bit_count() {
+    use glomar_pgp::types::Mpi;
+
+    assert!(Mpi::try_from_reader(&[0, 0][..]).expect("zero").is_empty());
+    assert!(Mpi::try_from_reader(&[0, 1, 1][..]).is_ok());
+    for bytes in [&[0, 2, 1][..], &[0, 1, 3], &[0, 8, 0], &[0, 9, 0, 1]] {
+        assert!(Mpi::try_from_reader(bytes).is_err());
+    }
+}
+
+#[test]
+fn v6_one_pass_fingerprint_must_match_the_verifying_key() {
+    let key = generate(KeyType::Ed25519, KeyType::X25519, KeyVersion::V6);
+    let mut builder = MessageBuilder::from_bytes("", random_bytes(64));
+    builder.sign(&key.primary_key, Password::empty(), HashAlgorithm::Sha256);
+    let mut bytes = builder.to_vec(TestRng).expect("signed");
+    let cert = key.to_public_key();
+    let verifies = |input: &[u8]| {
+        Message::from_bytes(input)
+            .expect("message")
+            .verify_read(&cert)
+            .is_ok()
+    };
+    assert!(verifies(&bytes));
+    let fingerprint = cert.fingerprint();
+    let offset = bytes
+        .windows(32)
+        .position(|w| w == fingerprint.as_ref())
+        .expect("OPS fingerprint");
+    bytes[offset] ^= 1;
+    assert!(!verifies(&bytes));
+}
+
+#[test]
+fn secret_key_protection_rejects_weak_or_incompatible_s2ks() {
+    use glomar_pgp::types::S2kParams;
+
+    let mut key = x25519_key();
+    for s2k in [
+        StringToKey::Simple {
+            hash_alg: HashAlgorithm::Sha256,
+        },
+        StringToKey::new_iterated(TestRng, HashAlgorithm::Sha1, 1),
+        StringToKey::new_argon2(TestRng, 1, 1, 10),
+    ] {
+        let params = S2kParams::Cfb {
+            sym_alg: SymmetricKeyAlgorithm::AES256,
+            s2k,
+            iv: random_bytes(16).into(),
+        };
+        assert!(
+            key.primary_key
+                .set_password_with_s2k(&Password::from("test"), params)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn experimental_signature_fields_must_be_noncritical() {
+    use glomar_pgp::crypto::public_key::PublicKeyAlgorithm;
+    use glomar_pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+
+    let hash = HashAlgorithm::Sha256;
+    let mut config = SignatureConfig::v4(SignatureType::Binary, PublicKeyAlgorithm::Ed25519, hash);
+    let field = SubpacketData::Experimental(100, random_bytes(8).into());
+    config
+        .hashed_subpackets
+        .push(Subpacket::regular(field).expect("field"));
+    let digest = |config: &SignatureConfig| {
+        config.hash_signature_data(&mut hash.new_hasher().expect("SHA256"))
+    };
+    assert!(digest(&config).is_ok());
+    config.hashed_subpackets[0].is_critical = true;
+    assert!(digest(&config).is_err());
+}
+
+#[test]
+fn v6_s2k_must_fill_its_declared_length() {
+    use glomar_pgp::packet::PacketHeader;
+    use glomar_pgp::types::Tag;
+
+    // AES-128, GCM, salted SHA-256, 12-byte nonce.
+    let mut body = vec![6, 25, 7, 3, 10, 1, 8];
+    body.extend(random_bytes(8 + 12 + 16 + 16));
+    let parses = |data: &[u8]| {
+        let len = u32::try_from(data.len()).expect("small packet");
+        let header = PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, len);
+        SymKeyEncryptedSessionKey::try_from_reader(header, data).is_ok()
+    };
+    assert!(parses(&body));
+    body.insert(15, 0);
+    body[1] += 1;
+    body[4] += 1;
+    assert!(!parses(&body));
+}

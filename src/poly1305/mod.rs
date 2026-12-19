@@ -22,11 +22,22 @@
 //! # Ok::<(), glomar::error::Unspecified>(())
 //! ```
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 #[cfg(test)]
 mod tests;
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 mod vector;
 #[cfg(target_feature = "sse2")]
 mod x86;
@@ -60,7 +71,11 @@ const AVX512_MIN_BLOCKS: usize = 128;
 const AVX2_MIN_BLOCKS: usize = 20;
 #[cfg(target_feature = "sse2")]
 const SSE2_MIN_BLOCKS: usize = 28;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 const NEON_MIN_BLOCKS: usize = 28;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
@@ -274,7 +289,11 @@ impl Poly1305 {
             }
             _ => blocks,
         };
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         let blocks = match tier {
             Poly1305Tier::Poly1305Neon(t) if blocks.len() >= NEON_MIN_BLOCKS => {
                 let (pairs, rest) = blocks.as_chunks::<2>();
@@ -283,7 +302,14 @@ impl Poly1305 {
             }
             _ => blocks,
         };
-        #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
+        #[cfg(not(any(
+            target_feature = "sse2",
+            all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            )
+        )))]
         let Poly1305Tier::SoftPoly1305(_) = tier;
         let (pairs, blocks) = blocks.as_chunks::<2>();
         if !pairs.is_empty() {

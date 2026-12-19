@@ -2,7 +2,11 @@
 //! a 256-bit Merkle-Damgård hash with SHA-256's padding. Only add, rotate
 //! and logic ops: constant time by construction.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 
 use crate::platform::buffer::BlockBuffer;
@@ -78,7 +82,11 @@ fn compress_with(tier: Sm3Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
         Sm3Tier::SoftSm3(_) => compress(state, blocks),
         #[cfg(target_feature = "sse2")]
         Sm3Tier::Sm3Bmi2(t) => compress_bmi2(t, state, blocks),
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
         Sm3Tier::ArmSm3(t) => aarch64::compress(t, state, blocks),
     }
 }

@@ -64,32 +64,34 @@ impl Mpi {
     ///
     /// # Errors
     ///
-    /// If the input ends early or the MPI is longer than allowed.
+    /// If the input ends early or the bit count is not canonical.
     pub fn try_from_reader<B: BufRead>(mut r: B) -> Result<Self> {
         let mut len = [0; 2];
         r.read_exact(&mut len)?;
         let bits = u16::from_be_bytes(len);
         let mut body = vec![0; usize::from(bits).div_ceil(8)];
         r.read_exact(&mut body)?;
-        Ok(Self::from_slice(&body))
-    }
-
-    /// Reads an MPI, keeping a zero first octet the bit count includes, as
-    /// GnuPG's SOS has for its native Ed448 values.
-    pub(crate) fn parse_sos(r: &mut Reader) -> Result<Self> {
-        let bits = r.be_u16("mpi length")?;
-        let raw = r.take(usize::from(bits).div_ceil(8), "mpi")?;
-        Ok(match raw.first() {
-            Some(0) if usize::from(bits) == raw.len().saturating_mul(8) => Self(raw),
-            _ => Self(raw.slice(raw.len().saturating_sub(strip_leading_zeros(&raw).len())..)),
-        })
+        Self::checked(bits, body.into(), false)
     }
 
     pub(crate) fn parse(r: &mut Reader) -> Result<Self> {
+        Self::parse_with_sos(r, false)
+    }
+
+    /// GnuPG's native Ed448 and X448 fields can count a leading zero octet.
+    pub(crate) fn parse_with_sos(r: &mut Reader, sos: bool) -> Result<Self> {
         let bits = r.be_u16("mpi length")?;
         let raw = r.take(usize::from(bits).div_ceil(8), "mpi")?;
-        let zeros = raw.len().saturating_sub(strip_leading_zeros(&raw).len());
-        Ok(Self(raw.slice(zeros..)))
+        Self::checked(bits, raw, sos)
+    }
+
+    fn checked(bits: u16, raw: Bytes, sos: bool) -> Result<Self> {
+        let mpi = Self(raw);
+        ensure!(
+            (sos || mpi.0.first() != Some(&0)) && mpi.bit_len() == usize::from(bits),
+            "noncanonical MPI bit count"
+        );
+        Ok(mpi)
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {

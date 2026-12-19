@@ -47,6 +47,7 @@ impl SecretParams {
     ) -> Result<Self> {
         let usage = r.u8("S2K usage")?;
         let params = S2kParams::parse(usage, version, r)?;
+        params.check_secret_key(version)?;
         // LibrePGP v5 counts the material; an unprotected key's checksum follows it.
         let counted = if version == KeyVersion::V5 {
             let len = usize::try_from(r.be_u32("secret key material length")?)?;

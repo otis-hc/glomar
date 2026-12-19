@@ -10,10 +10,21 @@
 //! position (software). The diffusion layer is word XORs and byte renaming
 //! ([`diffuse`]). The matrices are derived in the tests.
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 mod aarch64;
 mod soft;
-#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
 mod vector;
 #[cfg(target_feature = "sse2")]
 mod x86;
@@ -41,12 +52,26 @@ const POST2: Matrix = [0x83, 0x12, 0xf3, 0x96, 0x32, 0x1a, 0xa0, 0xe7];
 const POST2_C: u8 = 0x88;
 /// `SB4 = S_AES^-1(PRE4 · x ^ PRE4_C)`, for AESDECLAST.
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "vector tiers only")
 )]
 const PRE4: Matrix = [0x8d, 0xde, 0x58, 0x22, 0xdc, 0x12, 0xcb, 0x52];
 #[cfg_attr(
-    not(any(target_feature = "sse2", target_arch = "aarch64")),
+    not(any(
+        target_feature = "sse2",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
     allow(dead_code, reason = "vector tiers only")
 )]
 const PRE4_C: u8 = 0x04;
@@ -159,7 +184,11 @@ impl Aria {
             AriaTier::AriaAesNiAvx2(t) => x86::crypt_aesni_avx2(t, keys, blocks),
             #[cfg(target_feature = "sse2")]
             AriaTier::AriaAesNi(t) => x86::crypt_aesni(t, keys, blocks),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             AriaTier::ArmAesAria(t) => aarch64::crypt_aes(t, keys, blocks),
         }
     }

@@ -21,8 +21,14 @@ mod x86;
     any(target_os = "linux", target_os = "android", target_vendor = "apple")
 ))]
 pub(crate) use aarch64::dit;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+pub(crate) use aarch64::sm;
 #[cfg(target_arch = "aarch64")]
-pub(crate) use aarch64::{clear_vector_registers, counter, sm, wipe_stack};
+pub(crate) use aarch64::{clear_vector_registers, counter, wipe_stack};
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub(crate) use x86::{clear_vector_registers, counter, wipe_stack};
 #[cfg(target_feature = "sse2")]

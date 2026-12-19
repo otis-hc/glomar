@@ -69,7 +69,7 @@ fn rsa_err(e: impl std::error::Error + Send + Sync + 'static) -> Error {
 }
 
 impl SecretKey {
-    /// Generates a key of `bit_size` bits: 2048, 3072, 4096 or 8192. The
+    /// Generates a key of `bit_size` bits: 3072, 4096 or 8192. The
     /// primes come from glomar's random number generator, not `rng`.
     ///
     /// # Errors
@@ -80,7 +80,6 @@ impl SecretKey {
         bit_size: usize,
     ) -> Result<Self> {
         let size = match bit_size {
-            2048 => KeySize::Rsa2048,
             3072 => KeySize::Rsa3072,
             4096 => KeySize::Rsa4096,
             8192 => KeySize::Rsa8192,
