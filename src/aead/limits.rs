@@ -109,6 +109,7 @@ pub(super) const fn ccm(tag_len: usize) -> Limits {
         forgeries: match tag_len {
             4 => 1 << 11,
             8 => 1 << 6,
+            12 => 1 << 38,
             16 => UNLIMITED,
             _ => 0,
         },
@@ -333,7 +334,7 @@ mod tests {
         let bounds: [(Bound, &[usize]); 6] = [
             (gcm, &[16]),
             (chacha20_poly1305, &[16]),
-            (ccm, &[4, 8, 16]),
+            (ccm, &[4, 8, 12, 16]),
             (ocb, &[8, 12, 16]),
             (misuse_resistant, &[16]),
             (ascon, &[4, 8, 12, 16]),

@@ -545,11 +545,20 @@ pub(super) fn symmetric_cases(scan: &mut Scan) {
     scan.check("AES-CMAC key", secrets, || {
         black_box(&cmac::Key::new(cmac::AES_256, &key));
     });
+    scan.check("Camellia-CMAC key", secrets, || {
+        black_box(&cmac::Key::new(cmac::CAMELLIA_256, &key));
+    });
     scan.check("AES-GMAC key", secrets, || {
         black_box(&gmac::Key::new(gmac::AES_256, &key));
     });
     scan.check("AES key wrap key", secrets, || {
         black_box(&key_wrap::KeyEncryptionKey::new(&key_wrap::AES_256, &key));
+    });
+    scan.check("Camellia key wrap key", secrets, || {
+        black_box(&key_wrap::KeyEncryptionKey::new(
+            &key_wrap::CAMELLIA_256,
+            &key,
+        ));
     });
     scan.check("KMAC key", secrets, || {
         black_box(&kmac::Key::new(&kmac::KMAC256, &key, b""));
@@ -745,6 +754,12 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
     for alg in [
         &aead::CAMELLIA_128_GCM,
         &aead::CAMELLIA_256_GCM,
+        &aead::CAMELLIA_128_CCM,
+        &aead::CAMELLIA_256_OCB,
+        &aead::CAMELLIA_192_EAX,
+        &aead::TWOFISH_256_GCM,
+        &aead::TWOFISH_256_OCB,
+        &aead::TWOFISH_256_EAX,
         &aead::ARIA_128_GCM,
         &aead::ARIA_256_GCM,
         &aead::SEED_GCM,
@@ -1005,6 +1020,25 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
             black_box(&decrypting.decrypt(&mut data, context.unwrap()));
         });
     }
+
+    for alg in [
+        &cipher::SM4_XTS,
+        &cipher::CAMELLIA_256_XTS,
+        &cipher::TWOFISH_256_XTS,
+    ] {
+        let key = random_bytes(alg.key_len());
+        let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
+        let unbound = || UnboundCipherKey::new(alg, &key).unwrap();
+        let encrypting = Box::new(EncryptingKey::xts(unbound()).unwrap());
+        let decrypting = Box::new(DecryptingKey::xts(unbound()).unwrap());
+        let (mut data, mut context) = (plaintext.clone(), None);
+        scan.check(&format!("{alg:?} XTS encrypt"), &secrets, || {
+            context = Some(encrypting.encrypt(&mut data).unwrap());
+        });
+        scan.check(&format!("{alg:?} XTS decrypt"), &secrets, || {
+            black_box(&decrypting.decrypt(&mut data, context.unwrap()));
+        });
+    }
 }
 
 /// MACs, KDFs and key wrapping with a key already built.
@@ -1021,6 +1055,26 @@ pub(super) fn mac_op_cases(scan: &mut Scan) {
     scan.check("AES-CMAC sign", &aes_secrets, || {
         black_box(&cmac::sign(&cmac_key, &data));
     });
+    for alg in [
+        cmac::SM4,
+        cmac::ARIA_256,
+        cmac::SEED,
+        cmac::CAMELLIA_256,
+        cmac::TWOFISH_256,
+    ] {
+        let key = &key[..alg.key_len()];
+        let cmac_key = Box::new(cmac::Key::new(alg, key).unwrap());
+        let mut context = cmac::Context::with_key(&cmac_key);
+        scan.check(&format!("{alg:?}-CMAC sign"), &[("key", key)], || {
+            black_box(&cmac::sign(&cmac_key, &data));
+        });
+        scan.check(&format!("{alg:?}-CMAC update"), &[("key", key)], || {
+            black_box(&context.update(&data));
+        });
+        scan.check(&format!("{alg:?}-CMAC verify"), &[("key", key)], || {
+            black_box(&context.clone().verify(&data[..16]));
+        });
+    }
     let gmac_key = Box::new(gmac::Key::new(gmac::AES_256, &key).unwrap());
     let gmac_secrets: Vec<(&str, &[u8])> = gcm.iter().map(|s| ("derived", &s[..])).collect();
     scan.check("AES-GMAC sign", &gmac_secrets, || {
@@ -1030,6 +1084,18 @@ pub(super) fn mac_op_cases(scan: &mut Scan) {
             &data,
         ));
     });
+    scan.check(
+        "Camellia key wrap",
+        &[("key", &key[..]), ("wrapped", &data[..32])],
+        || {
+            use key_wrap::KeyWrap;
+            let mut out = [0; 40];
+            crate::with_scrubbed_stack(|| {
+                let kek = key_wrap::KeyEncryptionKey::new(&key_wrap::CAMELLIA_256, &key).unwrap();
+                black_box(&kek.wrap(&data[..32], &mut out));
+            });
+        },
+    );
     scan.check(
         "AES key wrap",
         &[aes_secrets[0], aes_secrets[1], ("wrapped", &data[..32])],

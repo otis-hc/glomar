@@ -19,7 +19,9 @@ use glomar_pgp::crypto::ecc_curve::ECCCurve;
 use glomar_pgp::crypto::hash::HashAlgorithm;
 use glomar_pgp::crypto::public_key::PublicKeyAlgorithm;
 use glomar_pgp::crypto::sym::SymmetricKeyAlgorithm;
-use glomar_pgp::types::{CompressionAlgorithm, KeyDetails as _, KeyVersion, Password, SigningKey};
+use glomar_pgp::types::{
+    CompressionAlgorithm, KeyDetails as _, KeyVersion, Password, SignatureBytes, SigningKey,
+};
 
 fn pick<T: Clone>(items: &[T]) -> T {
     items[rand::random_range(0..items.len())].clone()
@@ -98,15 +100,13 @@ fn message_round_trip(key: &SignedSecretKey, public: &SignedPublicKey) {
     } else {
         let aead = pick(&[AeadAlgorithm::Eax, AeadAlgorithm::Ocb, AeadAlgorithm::Gcm]);
         let chunk = pick(&[ChunkSize::C64B, ChunkSize::C4KiB]);
-        // Camellia's only AEAD in glomar is GCM.
-        let sym = match aead {
-            AeadAlgorithm::Gcm => pick(&[
-                pick(&aes),
-                SymmetricKeyAlgorithm::Camellia128,
-                SymmetricKeyAlgorithm::Camellia256,
-            ]),
-            _ => pick(&aes),
-        };
+        let sym = pick(&[
+            pick(&aes),
+            SymmetricKeyAlgorithm::Camellia128,
+            SymmetricKeyAlgorithm::Camellia192,
+            SymmetricKeyAlgorithm::Camellia256,
+            SymmetricKeyAlgorithm::Twofish,
+        ]);
         let mut builder = builder.seipd_v2(TestRng, sym, aead, chunk);
         builder
             .sign(&key.primary_key, Password::empty(), hash)
@@ -256,4 +256,51 @@ fn nist_bp_composites() {
         KeyType::MlKem1024BrainpoolP512,
         KeyVersion::V6,
     );
+}
+
+/// BIP 62's low `s`: the `k256` crate (and so rPGP) rejects the high half.
+#[test]
+fn secp256k1_signs_low_s() {
+    const HALF_ORDER: [u8; 32] = [
+        0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b,
+        0x20, 0xa0,
+    ];
+    let key = generate(
+        KeyType::ECDSA(ECCCurve::Secp256k1),
+        KeyType::ECDH(ECCCurve::P256),
+        KeyVersion::V4,
+    );
+    let public = key.to_public_key();
+    message_round_trip(&key, &public);
+    for _ in 0..32 {
+        let data = random_bytes(64);
+        let sig = DetachedSignature::sign_binary_data(
+            TestRng,
+            &key.primary_key,
+            &Password::empty(),
+            HashAlgorithm::Sha256,
+            &data[..],
+        )
+        .expect("signs");
+        sig.verify(&public, &data).expect("verifies");
+        let Some(SignatureBytes::Mpis(mpis)) = sig.signature.signature() else {
+            panic!("ECDSA signs MPIs");
+        };
+        let s = mpis[1].as_ref();
+        let s = [vec![0; 32 - s.len()], s.to_vec()].concat();
+        assert!(s.as_slice() <= HALF_ORDER.as_slice());
+    }
+}
+
+/// rPGP clamps X448 secrets before checking a v4 key's checksum, so a key
+/// generated unclamped fails to load there.
+#[test]
+fn x448_secrets_are_generated_clamped() {
+    for _ in 0..16 {
+        let key = glomar_pgp::crypto::x448::SecretKey::generate(TestRng);
+        let secret = key.as_bytes();
+        assert_eq!(secret[0] & 3, 0);
+        assert_eq!(secret[55] & 0x80, 0x80);
+    }
 }

@@ -395,6 +395,91 @@ fn xts_data_unit_limit() {
     );
 }
 
+/// XTS (IEEE 1619 §5.3.1, with §5.3.2's stealing) over a `RustCrypto` cipher.
+fn xts_reference<C>(raw_key: &[u8], tweak: &[u8], data: &[u8]) -> Vec<u8>
+where
+    C: ::aes::cipher::BlockCipherEncrypt
+        + ::aes::cipher::KeyInit
+        + ::aes::cipher::BlockSizeUser<BlockSize = ::aes::cipher::consts::U16>,
+{
+    let (key1, key2) = raw_key.split_at(raw_key.len() >> 1);
+    let encrypt = |key: &[u8], block: u128| {
+        let mut block = block.to_le_bytes().into();
+        C::new_from_slice(key).unwrap().encrypt_block(&mut block);
+        u128::from_le_bytes(block.as_slice().try_into().unwrap())
+    };
+    let double = |t: u128| (t << 1) ^ if t >> 127 == 1 { 0x87 } else { 0 };
+    let xex =
+        |p: &[u8; 16], t: u128| (encrypt(key1, u128::from_le_bytes(*p) ^ t) ^ t).to_le_bytes();
+    let mut t = encrypt(key2, u128::from_le_bytes(tweak.try_into().unwrap()));
+    let (blocks, tail) = data.as_chunks::<16>();
+    let whole = blocks.len() - usize::from(!tail.is_empty());
+    let mut out = Vec::new();
+    for block in &blocks[..whole] {
+        out.extend(xex(block, t));
+        t = double(t);
+    }
+    if !tail.is_empty() {
+        let cc = xex(&blocks[whole], t);
+        let mut pp = cc;
+        pp[..tail.len()].copy_from_slice(tail);
+        out.extend(xex(&pp, double(t)));
+        out.extend(&cc[..tail.len()]);
+    }
+    out
+}
+
+/// XTS with SM4, Camellia and Twofish matches the reference on random
+/// lengths and round-trips. XTS-SM4 matches OpenSSL's IEEE 1619 vector
+/// (`evpciph_sm4.txt`), which GB/T 17964-2021's variant fails from the
+/// second block.
+#[test]
+fn xts_other_ciphers() {
+    type Reference = fn(&[u8], &[u8], &[u8]) -> Vec<u8>;
+    let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    let ciphers: [(&'static Algorithm, Reference); 5] = [
+        (&SM4_XTS, xts_reference::<::sm4::Sm4>),
+        (&CAMELLIA_128_XTS, xts_reference::<::camellia::Camellia128>),
+        (&CAMELLIA_256_XTS, xts_reference::<::camellia::Camellia256>),
+        (&TWOFISH_128_XTS, xts_reference::<::twofish::Twofish>),
+        (&TWOFISH_256_XTS, xts_reference::<::twofish::Twofish>),
+    ];
+    for (algorithm, reference) in ciphers {
+        let (raw_key, tweak) = (random(algorithm.key_len()), random(16));
+        let data = random(rand::random_range(16..1300));
+        let mut sealed = data.clone();
+        let context = EncryptingKey::xts(key(algorithm, &raw_key))
+            .unwrap()
+            .less_safe_encrypt(&mut sealed, iv(&tweak))
+            .unwrap();
+        assert_eq!(sealed, reference(&raw_key, &tweak, &data), "{algorithm:?}");
+        let opened = DecryptingKey::xts(key(algorithm, &raw_key))
+            .unwrap()
+            .decrypt(&mut sealed, context)
+            .unwrap();
+        assert_eq!(opened, data, "{algorithm:?}");
+    }
+
+    let mut data = hex(concat!(
+        "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51",
+        "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17",
+    ));
+    EncryptingKey::xts(key(
+        &SM4_XTS,
+        &hex("2b7e151628aed2a6abf7158809cf4f3c000102030405060708090a0b0c0d0e0f"),
+    ))
+    .unwrap()
+    .less_safe_encrypt(&mut data, iv(&hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")))
+    .unwrap();
+    assert_eq!(
+        data,
+        hex(concat!(
+            "e9538251c71d7b80bbe4483fef497bd1b3db1a3e60408c575d63ff7db39f8326",
+            "0869f9e2585fec9f0b863bf8fd784b8627d16c0db6d2cfc7",
+        ))
+    );
+}
+
 /// A key from HKDF output is the key built from the same bytes.
 #[test]
 fn hkdf_keys_match_their_bytes() {

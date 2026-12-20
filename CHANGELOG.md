@@ -10,8 +10,31 @@ compatible.
 
 ## [Unreleased]
 
+### Added
+
+- The 128-bit block ciphers in more modes, where a standard or wide use
+  pairs them:
+  - `aead`: Camellia-128, -192 and -256 in OCB, EAX and GCM, and Twofish
+    with a 256-bit key in all three (`CAMELLIA_*_OCB`, `CAMELLIA_*_EAX`,
+    `CAMELLIA_192_GCM`, `TWOFISH_256_GCM`, `_OCB`, `_EAX`), as OpenPGP
+    (RFC 9580 §5.13) allows. Camellia in CCM (RFC 5528, RFC 5529) with
+    16-, 12- and 8-byte tags (`CAMELLIA_*_CCM`, `_CCM_12`, `_CCM_8`),
+    taking nonces of 7 to 13 bytes: ESP's are 11.
+  - `cipher`: XTS with SM4, Camellia and Twofish (`SM4_XTS`,
+    `CAMELLIA_128_XTS`, `CAMELLIA_256_XTS`, `TWOFISH_128_XTS`,
+    `TWOFISH_256_XTS`), as IEEE 1619 defines it. XTS-SM4 is the IEEE
+    variant Linux uses, not GB/T 17964-2021's.
+  - `cmac`: CMAC with SM4, ARIA, SEED, Camellia and Twofish.
+  - `key_wrap`: Camellia key wrap (RFC 3657) through `CamelliaKek`; KW
+    only, as no standard defines KWP with Camellia.
+- `glomar-pgp` encrypts and decrypts SEIPDv2, GnuPG's OCB packets and AEAD
+  secret keys with Camellia and Twofish in OCB, EAX and GCM. rPGP takes
+  only AES; before, glomar-pgp also took Camellia-128 and -256 in GCM.
+
 ### Changed
 
+- `glomar-ssh` scans fragmented version banners once and tracks queued
+  message bytes incrementally for slow channel readers.
 - `glomar-pgp` generates RSA keys of 3072, 4096 or 8192 bits (RFC 9580
   §12.4). Existing 2048-bit keys still work. Standard MPIs with incorrect
   bit counts now fail to parse, including in legacy packets.
@@ -26,12 +49,20 @@ compatible.
 
 ### Fixed
 
+- `glomar-ssh` preserves unread data across short reads when a channel
+  reader is dropped and recreated. Only consumed bytes release window
+  credit, and zero-length reads leave queued messages untouched.
 - `glomar-pgp` checks v6 one-pass signature salts and signer fingerprints,
   and rejects unknown critical experimental signature subpackets.
 - `glomar-pgp` rejects weak or unsalted S2Ks for new secret key protection,
   Argon2 with CFB, legacy protection on v6 keys, and trailing bytes in v6
   S2K fields or decrypted key material. Temporary secret key buffers are
   wiped on encryption errors.
+- `glomar-pgp` secp256k1 ECDSA signatures use the low `s` (BIP 62):
+  rPGP, through the `k256` crate, rejected about half of them.
+- `glomar-pgp` generates X25519 and X448 secrets already clamped
+  (RFC 7748 §5); the keys are unchanged. rPGP rejected most new v4 X448
+  keys with a checksum error, since it clamps before checking.
 - Big-endian AArch64 (`aarch64_be-*`) no longer runs the NEON tiers, which
   assume little-endian lanes: SHA-256 with Arm SHA-2 returned a wrong
   digest under `qemu-aarch64_be`. It runs the portable code instead, as

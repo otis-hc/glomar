@@ -136,12 +136,42 @@ impl TryFrom<&SecretKey> for EcdsaPublicParams {
 impl Signer for SecretKey {
     fn sign(&self, hash: HashAlgorithm, digest: &[u8]) -> Result<SignatureBytes> {
         let (prime, scalar) = self.scalar()?;
-        let sig = prime.sign(scalar, hash, digest)?;
-        let (r, s) = sig.split_at(prime.field_len());
+        let mut sig = prime.sign(scalar, hash, digest)?;
+        let (r, s) = sig.split_at_mut(prime.field_len());
+        if prime == Prime::K256 {
+            low_s(s);
+        }
         Ok(SignatureBytes::Mpis(vec![
             Mpi::from_slice(r),
             Mpi::from_slice(s),
         ]))
+    }
+}
+
+/// secp256k1's group order `n`, big-endian.
+const K256_ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+];
+
+/// `n / 2`, the largest `s` secp256k1 verifiers following BIP 62 accept.
+const K256_HALF_ORDER: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
+];
+
+/// Replaces a secp256k1 `s` above `n / 2` with `n - s`: both verify, but
+/// rPGP (through the `k256` crate) rejects the high one. `s` is public.
+fn low_s(s: &mut [u8]) {
+    if &*s <= K256_HALF_ORDER.as_slice() {
+        return;
+    }
+    let mut borrow = false;
+    for (byte, n) in s.iter_mut().zip(K256_ORDER).rev() {
+        let (diff, under) = n.overflowing_sub(*byte);
+        let (diff, under_borrow) = diff.overflowing_sub(u8::from(borrow));
+        *byte = diff;
+        borrow = under | under_borrow;
     }
 }
 

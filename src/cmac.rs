@@ -1,5 +1,8 @@
-//! CMAC with AES (SP 800-38B, RFC 4493) or, for legacy protocols, 3TDEA.
+//! CMAC (SP 800-38B) with AES (RFC 4493) or, for legacy protocols, 3TDEA.
 //! The API follows `aws-lc-rs::cmac`.
+//!
+//! The other 128-bit block ciphers of [`crate::cipher`] take it too: SM4,
+//! ARIA, SEED, Camellia and Twofish, which SP 800-38B does not approve.
 //!
 //! # Example
 //!
@@ -13,7 +16,9 @@
 //! ```
 
 use crate::aes::Aes;
+use crate::aria::Aria;
 use crate::block::{BLOCK_LEN, BlockCipher, BlockCipher64};
+use crate::camellia::Camellia;
 use crate::des::TripleDes;
 use crate::error::Unspecified;
 use crate::modes::cmac::{Cmac, CmacKey};
@@ -21,6 +26,9 @@ use crate::platform::array::copy;
 use crate::platform::ct;
 use crate::platform::stack::{self, scrubbed};
 use crate::rand;
+use crate::seed::Seed;
+use crate::sm4::Sm4;
+use crate::twofish::Twofish;
 use core::fmt;
 
 /// The longest tag: the full AES block.
@@ -30,6 +38,7 @@ const MAX_TAG_LEN: usize = BLOCK_LEN;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Algorithm {
     name: &'static str,
+    cipher: Cipher,
     key_len: usize,
     tag_len: usize,
 }
@@ -46,6 +55,27 @@ impl Algorithm {
     pub const fn tag_len(&self) -> usize {
         self.tag_len
     }
+
+    /// Whether the cipher is AES or 3TDEA, whose kernels and key schedules
+    /// stay shallower than the others'.
+    const fn shallow(self) -> bool {
+        matches!(self.cipher, Cipher::Aes | Cipher::Tdea)
+    }
+
+    /// [`scrubbed`] for a key.
+    fn scrubbed_key<R>(self, f: impl FnOnce() -> R) -> R {
+        stack::scrubbed_either::<{ stack::KEY }, { stack::SMALL_KEY }, _>(self.shallow(), f)
+    }
+
+    /// [`scrubbed`] for one step of a [`Context`].
+    fn scrubbed_step<R>(self, f: impl FnOnce() -> R) -> R {
+        stack::scrubbed_either::<{ stack::OP }, { stack::SMALL_OP }, _>(self.shallow(), f)
+    }
+
+    /// [`scrubbed`] for a one-shot [`sign`] or [`verify`].
+    fn scrubbed_message<R>(self, f: impl FnOnce() -> R) -> R {
+        stack::scrubbed_either::<{ stack::OP }, { stack::AES_OP }, _>(self.shallow(), f)
+    }
 }
 
 impl fmt::Debug for Algorithm {
@@ -57,6 +87,7 @@ impl fmt::Debug for Algorithm {
 /// CMAC with AES-128.
 pub const AES_128: Algorithm = Algorithm {
     name: "AES_128",
+    cipher: Cipher::Aes,
     key_len: 16,
     tag_len: BLOCK_LEN,
 };
@@ -64,6 +95,7 @@ pub const AES_128: Algorithm = Algorithm {
 /// CMAC with AES-192.
 pub const AES_192: Algorithm = Algorithm {
     name: "AES_192",
+    cipher: Cipher::Aes,
     key_len: 24,
     tag_len: BLOCK_LEN,
 };
@@ -71,6 +103,7 @@ pub const AES_192: Algorithm = Algorithm {
 /// CMAC with AES-256.
 pub const AES_256: Algorithm = Algorithm {
     name: "AES_256",
+    cipher: Cipher::Aes,
     key_len: 32,
     tag_len: BLOCK_LEN,
 };
@@ -86,49 +119,159 @@ pub const AES_256: Algorithm = Algorithm {
 /// key. Prefer [`AES_256`].
 pub const DES_EDE3_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm {
     name: "DES_EDE3_FOR_LEGACY_USE_ONLY",
+    cipher: Cipher::Tdea,
     key_len: 24,
     tag_len: 8,
 };
+
+/// A CMAC [`Algorithm`] with a 16-byte tag over another 128-bit cipher.
+macro_rules! cmac_algorithm {
+    ($(#[$doc:meta])* $name:ident, $cipher:ident, $len:expr) => {
+        $(#[$doc])*
+        /// Not in `ring` or `aws-lc-rs`.
+        pub const $name: Algorithm = Algorithm {
+            name: stringify!($name),
+            cipher: Cipher::$cipher,
+            key_len: $len,
+            tag_len: BLOCK_LEN,
+        };
+    };
+}
+
+cmac_algorithm!(
+    /// CMAC with SM4 ([`crate::cipher::SM4`]).
+    SM4,
+    Sm4,
+    16
+);
+cmac_algorithm!(
+    /// CMAC with ARIA-128 ([`crate::cipher::ARIA_128`]).
+    ARIA_128,
+    Aria,
+    16
+);
+cmac_algorithm!(
+    /// CMAC with ARIA-192.
+    ARIA_192,
+    Aria,
+    24
+);
+cmac_algorithm!(
+    /// CMAC with ARIA-256.
+    ARIA_256,
+    Aria,
+    32
+);
+cmac_algorithm!(
+    /// CMAC with SEED ([`crate::cipher::SEED`]).
+    SEED,
+    Seed,
+    16
+);
+cmac_algorithm!(
+    /// CMAC with Camellia-128: **legacy**, see
+    /// [`crate::cipher::CAMELLIA_128`].
+    CAMELLIA_128,
+    Camellia,
+    16
+);
+cmac_algorithm!(
+    /// CMAC with Camellia-192: **legacy**, see
+    /// [`crate::cipher::CAMELLIA_128`].
+    CAMELLIA_192,
+    Camellia,
+    24
+);
+cmac_algorithm!(
+    /// CMAC with Camellia-256: **legacy**, see
+    /// [`crate::cipher::CAMELLIA_128`].
+    CAMELLIA_256,
+    Camellia,
+    32
+);
+cmac_algorithm!(
+    /// CMAC with Twofish with a 128-bit key: **legacy**, see
+    /// [`crate::cipher::TWOFISH_256`].
+    TWOFISH_128,
+    Twofish,
+    16
+);
+cmac_algorithm!(
+    /// CMAC with Twofish with a 192-bit key: **legacy**, see
+    /// [`crate::cipher::TWOFISH_256`].
+    TWOFISH_192,
+    Twofish,
+    24
+);
+cmac_algorithm!(
+    /// CMAC with Twofish with a 256-bit key: **legacy**, see
+    /// [`crate::cipher::TWOFISH_256`].
+    TWOFISH_256,
+    Twofish,
+    32
+);
 
 /// [`DES_EDE3_FOR_LEGACY_USE_ONLY`], under its older `aws-lc-rs` name.
 #[deprecated(note = "Use `DES_EDE3_FOR_LEGACY_USE_ONLY`; the two are the same.")]
 pub const TDES_FOR_LEGACY_USE_ONLY: Algorithm = DES_EDE3_FOR_LEGACY_USE_ONLY;
 
-/// The expanded cipher and subkeys.
-#[derive(Clone)]
-enum Subkeys {
-    Aes(CmacKey<Aes>),
-    Tdea(CmacKey<TripleDes, 8>),
+/// Each cipher with its block length: the cipher behind an [`Algorithm`],
+/// its expanded key and subkeys, and a running CMAC.
+macro_rules! ciphers {
+    ($($id:ident($cipher:ty, $block:literal),)+) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Cipher {
+            $($id,)+
+        }
+
+        #[derive(Clone)]
+        enum Subkeys {
+            $($id(CmacKey<$cipher, $block>),)+
+        }
+
+        #[derive(Clone)]
+        enum State {
+            $($id(Cmac<CmacKey<$cipher, $block>, $block>),)+
+        }
+
+        impl Subkeys {
+            fn new(cipher: Cipher, key: &[u8]) -> Option<Self> {
+                match cipher {
+                    $(Cipher::$id => <$cipher>::new(key).map(|c| Self::$id(CmacKey::new(c))),)+
+                }
+            }
+        }
+
+        impl State {
+            fn new(subkeys: &Subkeys) -> Self {
+                match subkeys {
+                    $(Subkeys::$id(key) => Self::$id(Cmac::new(key.clone())),)+
+                }
+            }
+
+            fn update(&mut self, data: &[u8]) {
+                match self {
+                    $(Self::$id(state) => state.update(data),)+
+                }
+            }
+
+            fn finish(self) -> Tag {
+                match self {
+                    $(Self::$id(state) => Tag::new(&state.finish()),)+
+                }
+            }
+        }
+    };
 }
 
-/// A running CMAC.
-#[derive(Clone)]
-enum State {
-    Aes(Cmac<CmacKey<Aes>>),
-    Tdea(Cmac<CmacKey<TripleDes, 8>, 8>),
-}
-
-impl State {
-    fn new(subkeys: &Subkeys) -> Self {
-        match subkeys {
-            Subkeys::Aes(key) => Self::Aes(Cmac::new(key.clone())),
-            Subkeys::Tdea(key) => Self::Tdea(Cmac::new(key.clone())),
-        }
-    }
-
-    fn update(&mut self, data: &[u8]) {
-        match self {
-            Self::Aes(state) => state.update(data),
-            Self::Tdea(state) => state.update(data),
-        }
-    }
-
-    fn finish(self) -> Tag {
-        match self {
-            Self::Aes(state) => Tag::new(&state.finish()),
-            Self::Tdea(state) => Tag::new(&state.finish()),
-        }
-    }
+ciphers! {
+    Aes(Aes, 16),
+    Tdea(TripleDes, 8),
+    Sm4(Sm4, 16),
+    Aria(Aria, 16),
+    Seed(Seed, 16),
+    Camellia(Camellia, 16),
+    Twofish(Twofish, 16),
 }
 
 /// A CMAC key. Wiped on drop (best effort).
@@ -165,15 +308,11 @@ impl Key {
     /// for [`DES_EDE3_FOR_LEGACY_USE_ONLY`], if a `Ki` is weak or semi-weak or
     /// two are equal, as in [`crate::cipher`].
     pub fn new(algorithm: Algorithm, key_value: &[u8]) -> Result<Self, Unspecified> {
-        scrubbed::<{ stack::SMALL_KEY }, _>(|| {
+        algorithm.scrubbed_key(|| {
             if key_value.len() != algorithm.key_len {
                 return Err(Unspecified);
             }
-            let inner = if algorithm.tag_len == BLOCK_LEN {
-                Subkeys::Aes(CmacKey::new(Aes::new(key_value).ok_or(Unspecified)?))
-            } else {
-                Subkeys::Tdea(CmacKey::new(TripleDes::new(key_value).ok_or(Unspecified)?))
-            };
+            let inner = Subkeys::new(algorithm.cipher, key_value).ok_or(Unspecified)?;
             Ok(Self { algorithm, inner })
         })
     }
@@ -248,7 +387,8 @@ impl Context {
     ///
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub fn update(&mut self, data: &[u8]) -> Result<(), Unspecified> {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| {
+        let algorithm = self.algorithm;
+        algorithm.scrubbed_step(|| {
             self.state.update(data);
         });
         Ok(())
@@ -260,7 +400,8 @@ impl Context {
     ///
     /// Never fails; the `Result` matches `aws-lc-rs`.
     pub fn sign(self) -> Result<Tag, Unspecified> {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| Ok(self.state.finish()))
+        let algorithm = self.algorithm;
+        algorithm.scrubbed_step(|| Ok(self.state.finish()))
     }
 
     /// Finishes and checks `tag` in constant time.
@@ -269,7 +410,8 @@ impl Context {
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
     pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
-        scrubbed::<{ stack::SMALL_OP }, _>(|| check(self.state, tag))
+        let algorithm = self.algorithm;
+        algorithm.scrubbed_step(|| check(self.state, tag))
     }
 }
 
@@ -287,7 +429,7 @@ impl fmt::Debug for Context {
 ///
 /// Never fails; the `Result` matches `aws-lc-rs`.
 pub fn sign(key: &Key, data: &[u8]) -> Result<Tag, Unspecified> {
-    scrubbed::<{ stack::AES_OP }, _>(|| {
+    key.algorithm.scrubbed_message(|| {
         let mut state = State::new(&key.inner);
         state.update(data);
         Ok(state.finish())
@@ -316,7 +458,7 @@ pub fn sign_to_buffer<'out>(
 ///
 /// [`Unspecified`] if `tag` is not the full, correct tag.
 pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
-    scrubbed::<{ stack::AES_OP }, _>(|| {
+    key.algorithm.scrubbed_message(|| {
         let mut state = State::new(&key.inner);
         state.update(data);
         check(state, tag)

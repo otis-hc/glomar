@@ -100,6 +100,46 @@ fn matches_rustcrypto() {
     }
 }
 
+/// Camellia KW (RFC 3657) agrees with `aes-kw`'s KW over `RustCrypto`'s
+/// Camellia for every key size, and a tampered wrap fails, zeroed.
+#[test]
+fn camellia_matches_rustcrypto() {
+    use ::aes_kw::AesKw;
+    use ::aes_kw::cipher::KeyInit;
+    use ::camellia::{Camellia128, Camellia192, Camellia256};
+    let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
+    for cipher in [&CAMELLIA_128, &CAMELLIA_192, &CAMELLIA_256] {
+        let (raw_key, pt) = (
+            random(cipher.key_len()),
+            random(8 * rand::random_range(2..40)),
+        );
+        let mut theirs = std::vec![0; pt.len() + 8];
+        match cipher.key_len() {
+            16 => AesKw::<Camellia128>::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut theirs)
+                .unwrap(),
+            24 => AesKw::<Camellia192>::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut theirs)
+                .unwrap(),
+            _ => AesKw::<Camellia256>::new_from_slice(&raw_key)
+                .unwrap()
+                .wrap_key(&pt, &mut theirs)
+                .unwrap(),
+        };
+        let kek = || CamelliaKek::new(cipher, &raw_key).unwrap();
+        let mut ours = std::vec![0; pt.len() + 8];
+        assert_eq!(kek().wrap(&pt, &mut ours).unwrap(), theirs, "{cipher:?}");
+        let mut out = std::vec![0; pt.len()];
+        assert_eq!(kek().unwrap(&theirs, &mut out).unwrap(), pt, "{cipher:?}");
+        let byte = rand::random_range(0..theirs.len());
+        theirs[byte] ^= 1 << rand::random_range(0..8);
+        assert!(kek().unwrap(&theirs, &mut out).is_err(), "{cipher:?}");
+        assert!(out.iter().all(|&b| b == 0), "{cipher:?}");
+    }
+}
+
 fn wrap_padded_with(raw_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Unspecified> {
     let mut out = std::vec![0; plaintext.len().next_multiple_of(8) + 8];
     AesKek::new(cipher(raw_key.len()).unwrap(), raw_key)?

@@ -126,7 +126,8 @@ impl Drop for Gpg {
 }
 
 /// Signed and encrypted messages both ways, with DSA and ElGamal or a
-/// Brainpool curve, in Camellia or Twofish.
+/// Brainpool curve, in Camellia or Twofish; then GnuPG's OCB in the same
+/// cipher.
 #[test]
 fn legacy_keys_both_ways() {
     let Some(gpg) = Gpg::new() else {
@@ -202,6 +203,34 @@ fn legacy_keys_both_ways() {
             data,
             "{primary}"
         );
+
+        // GnuPG's OCB Encrypted Data packet, in the same cipher.
+        let theirs = gpg.run(&[
+            "--force-ocb",
+            "--cipher-algo",
+            cipher,
+            "-r",
+            uid,
+            "--encrypt",
+            "-o",
+            "-",
+            &path,
+        ]);
+        let no_password = Password::empty();
+        let ring = TheRing {
+            secret_keys: vec![&key],
+            key_passwords: vec![&no_password],
+            decrypt_options: DecryptionOptions::new().enable_gnupg_aead(),
+            ..TheRing::default()
+        };
+        let (mut msg, _) = Message::from_bytes(&theirs[..])
+            .expect(primary)
+            .decrypt_the_ring(ring, true)
+            .expect(cipher);
+        if matches!(msg, Message::Compressed { .. }) {
+            msg = msg.decompress().expect(primary);
+        }
+        assert_eq!(msg.as_data_vec().expect(cipher), data, "{cipher} OCB");
     }
 }
 

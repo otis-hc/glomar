@@ -117,19 +117,31 @@ impl AeadAlgorithm {
     }
 
     fn glomar(self, sym: SymmetricKeyAlgorithm) -> Result<&'static gaead::Algorithm, Error> {
-        use SymmetricKeyAlgorithm::{AES128, AES192, AES256, Camellia128, Camellia256};
+        use SymmetricKeyAlgorithm::{
+            AES128, AES192, AES256, Camellia128, Camellia192, Camellia256, Twofish,
+        };
         Ok(match (self, sym) {
             (Self::Ocb, AES128) => &gaead::AES_128_OCB,
             (Self::Ocb, AES192) => &gaead::AES_192_OCB,
             (Self::Ocb, AES256) => &gaead::AES_256_OCB,
+            (Self::Ocb, Camellia128) => &gaead::CAMELLIA_128_OCB,
+            (Self::Ocb, Camellia192) => &gaead::CAMELLIA_192_OCB,
+            (Self::Ocb, Camellia256) => &gaead::CAMELLIA_256_OCB,
+            (Self::Ocb, Twofish) => &gaead::TWOFISH_256_OCB,
             (Self::Eax, AES128) => &gaead::AES_128_EAX,
             (Self::Eax, AES192) => &gaead::AES_192_EAX,
             (Self::Eax, AES256) => &gaead::AES_256_EAX,
+            (Self::Eax, Camellia128) => &gaead::CAMELLIA_128_EAX,
+            (Self::Eax, Camellia192) => &gaead::CAMELLIA_192_EAX,
+            (Self::Eax, Camellia256) => &gaead::CAMELLIA_256_EAX,
+            (Self::Eax, Twofish) => &gaead::TWOFISH_256_EAX,
             (Self::Gcm, AES128) => &gaead::AES_128_GCM,
             (Self::Gcm, AES192) => &gaead::AES_192_GCM,
             (Self::Gcm, AES256) => &gaead::AES_256_GCM,
             (Self::Gcm, Camellia128) => &gaead::CAMELLIA_128_GCM,
+            (Self::Gcm, Camellia192) => &gaead::CAMELLIA_192_GCM,
             (Self::Gcm, Camellia256) => &gaead::CAMELLIA_256_GCM,
+            (Self::Gcm, Twofish) => &gaead::TWOFISH_256_GCM,
             _ => return Err(Error::UnsupporedAlgorithm { alg: self }),
         })
     }
@@ -430,19 +442,19 @@ impl Chunks {
         Ok(tag)
     }
 
-    fn open_chunk(&mut self, chunk: &mut Vec<u8>) -> Result<(), Error> {
+    /// Opens a chunk, ciphertext and tag, in place; returns the plaintext.
+    fn open_chunk<'a>(&mut self, chunk: &'a mut [u8]) -> Result<&'a mut [u8], Error> {
         let alg = self.alg;
-        let len = self
+        let plaintext = self
             .key
             .open_in_place(self.nonce()?, Aad::from(self.aad(None)), chunk)
-            .map_err(|_| Error::Decrypt { alg })?
-            .len();
-        chunk.truncate(len);
+            .map_err(|_| Error::Decrypt { alg })?;
+        let len = plaintext.len();
         self.index = self.index.checked_add(1).ok_or(Error::Decrypt { alg })?;
         self.total = self
             .total
             .saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
-        Ok(())
+        Ok(plaintext)
     }
 
     fn open_final(&self, tag: &[u8]) -> Result<(), Error> {
@@ -477,7 +489,8 @@ pub(crate) fn hkdf_sha256(
 /// The state of a chunked AEAD decryption, apart from its source.
 pub(crate) struct AeadDecryption {
     chunks: Chunks,
-    buffer: Vec<u8>,
+    /// Ciphertext; chunks are opened in it and wiped once copied out.
+    buffer: Zeroizing<Vec<u8>>,
     plaintext: Zeroizing<Vec<u8>>,
     pos: usize,
     done: bool,
@@ -519,7 +532,7 @@ impl AeadDecryption {
     const fn with(chunks: Chunks) -> Self {
         Self {
             chunks,
-            buffer: Vec::new(),
+            buffer: Zeroizing::new(Vec::new()),
             plaintext: Zeroizing::new(Vec::new()),
             pos: 0,
             done: false,
@@ -553,14 +566,14 @@ impl AeadDecryption {
             source.consume(n);
         }
         if !eof {
-            let mut chunk = Zeroizing::new(self.buffer.drain(..full).collect::<Vec<u8>>());
-            self.chunks
-                .open_chunk(&mut chunk)
-                .map_err(io::Error::other)?;
-            extend_wiped(&mut self.plaintext, &chunk);
+            let chunk = self.buffer.get_mut(..full).unwrap_or_default();
+            let opened = self.chunks.open_chunk(chunk).map_err(io::Error::other)?;
+            extend_wiped(&mut self.plaintext, opened);
+            opened.zeroize();
+            self.buffer.drain(..full);
             return Ok(());
         }
-        let rest = std::mem::take(&mut self.buffer);
+        let rest = std::mem::take(&mut *self.buffer);
         let split = rest.len().checked_sub(tag).ok_or_else(|| {
             io::Error::other(Error::Decrypt {
                 alg: self.chunks.alg,
@@ -574,10 +587,11 @@ impl AeadDecryption {
                 }));
             }
             let mut chunk = Zeroizing::new(last.to_vec());
-            self.chunks
+            let opened = self
+                .chunks
                 .open_chunk(&mut chunk)
                 .map_err(io::Error::other)?;
-            extend_wiped(&mut self.plaintext, &chunk);
+            extend_wiped(&mut self.plaintext, opened);
         }
         self.chunks
             .open_final(final_tag)

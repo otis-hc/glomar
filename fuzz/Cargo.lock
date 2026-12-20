@@ -366,6 +366,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacabce4f77ae93ab2c7775fc0bfbdc7acd6e9121eced826d813c0c9116da85b"
 
 [[package]]
+name = "cpu-dispatch"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b328d07c8b78d83aa6a4dfb32a5b077546c41e9e33317c10fd8ead4e09d92f2"
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -386,7 +392,7 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d79bb598fdeb9b48ec153baae4eaaa58933e26be4673b807cfd82558d3ff91b"
 dependencies = [
- "cpu-dispatch",
+ "cpu-dispatch 0.1.5",
 ]
 
 [[package]]
@@ -483,9 +489,9 @@ dependencies = [
 
 [[package]]
 name = "deflate-turbo"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f39875cc65bdccf6bed6d55ef481bb8c710b6860f0afd0b4fd39213de2207ee5"
+checksum = "c0d9ef849ca89bb5843bb7d749aa46f71f32c894f8fe588416261ae04084c46f"
 dependencies = [
  "crc-turbo-rs",
 ]
@@ -653,7 +659,7 @@ dependencies = [
 name = "glomar"
 version = "0.6.0"
 dependencies = [
- "cpu-dispatch",
+ "cpu-dispatch 0.2.0",
  "getrandom 0.4.3",
 ]
 

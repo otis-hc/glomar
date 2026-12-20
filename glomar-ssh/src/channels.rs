@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 
-use bytes::Bytes;
+use bytes::{Buf as _, Bytes};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, mpsc};
 
@@ -251,6 +251,8 @@ pub struct ChannelReadHalf {
     pub(crate) drained: mpsc::Sender<()>,
     /// Data bytes the session handed over that haven't been taken.
     pub(crate) unread: Arc<AtomicUsize>,
+    /// Unread tail of a short stream read, shared with subsequent readers.
+    pub(crate) remainder: Option<(Option<u32>, Bytes)>,
     /// Readers saw the end of the data.
     pub(crate) eof: bool,
 }
@@ -264,18 +266,25 @@ impl Drop for ChannelReadHalf {
 }
 
 impl ChannelReadHalf {
-    /// The next message, or `None` once the session ended.
+    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<ChannelMsg>> {
+        match self.remainder.take() {
+            Some((ext, data)) => Poll::Ready(Some(data_msg(ext, data))),
+            None => self.receiver.poll_recv(cx),
+        }
+    }
+
+    /// The next message, including any unread tail from a previous reader,
+    /// or `None` once the session ended.
     pub async fn wait(&mut self) -> Option<ChannelMsg> {
-        let msg = self.receiver.recv().await;
-        self.took(msg.as_ref());
+        let msg = std::future::poll_fn(|cx| self.poll_message(cx)).await;
+        self.took(msg.as_ref().map_or(0, data_len));
         self.eof |= matches!(msg, Some(ChannelMsg::Eof | ChannelMsg::Close) | None);
         msg
     }
 
-    /// Lets the session grant window for what `msg` held.
-    fn took(&self, msg: Option<&ChannelMsg>) {
-        if let Some(msg) = msg {
-            self.unread.fetch_sub(data_len(msg), Ordering::Relaxed);
+    fn took(&self, bytes: usize) {
+        if bytes != 0 {
+            self.unread.fetch_sub(bytes, Ordering::Relaxed);
         }
         self.drained.try_send(()).ok();
     }
@@ -287,11 +296,7 @@ impl ChannelReadHalf {
 
     /// A reader of the channel's data (`None`) or extended data `ext`.
     pub fn make_reader_ext(&mut self, ext: Option<u32>) -> impl AsyncRead + '_ {
-        ChannelReader {
-            half: self,
-            ext,
-            buffer: Bytes::new(),
-        }
+        ChannelReader { half: self, ext }
     }
 }
 
@@ -684,10 +689,7 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> Channel<S> {
     #[must_use]
     pub fn into_stream(self) -> ChannelStream<S> {
         ChannelStream {
-            reader: OwnedReader {
-                half: self.read_half,
-                buffer: Bytes::new(),
-            },
+            reader: self.read_half,
             writer: ChannelWriter {
                 half: self.write_half,
                 ext: None,
@@ -705,36 +707,41 @@ const fn data_msg(ext: Option<u32>, data: Bytes) -> ChannelMsg {
     }
 }
 
-/// Fills `buf` from `buffer`, then from the channel's matching messages.
 fn poll_read_channel(
     half: &mut ChannelReadHalf,
-    buffer: &mut Bytes,
     ext: Option<u32>,
     cx: &mut Context<'_>,
     buf: &mut ReadBuf<'_>,
 ) -> Poll<io::Result<()>> {
-    while buffer.is_empty() {
-        if half.eof {
-            return Poll::Ready(Ok(()));
+    while buf.remaining() != 0 && !half.eof {
+        let mut data = match ready!(half.poll_message(cx)) {
+            Some(ChannelMsg::Data { data }) if ext.is_none() => data,
+            Some(ChannelMsg::ExtendedData { data, ext: e }) if ext == Some(e) => data,
+            msg => {
+                half.took(msg.as_ref().map_or(0, data_len));
+                half.eof = matches!(msg, Some(ChannelMsg::Eof | ChannelMsg::Close) | None);
+                continue;
+            }
+        };
+        if data.is_empty() {
+            half.took(0);
+            continue;
         }
-        let msg = ready!(half.receiver.poll_recv(cx));
-        half.took(msg.as_ref());
-        match msg {
-            Some(ChannelMsg::Data { data }) if ext.is_none() => *buffer = data,
-            Some(ChannelMsg::ExtendedData { data, ext: e }) if ext == Some(e) => *buffer = data,
-            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => half.eof = true,
-            Some(_) => {}
+        let n = data.len().min(buf.remaining());
+        buf.put_slice(data.get(..n).unwrap_or_default());
+        data.advance(n);
+        if !data.is_empty() {
+            half.remainder = Some((ext, data));
         }
+        half.took(n);
+        break;
     }
-    let n = buffer.len().min(buf.remaining());
-    buf.put_slice(&buffer.split_to(n));
     Poll::Ready(Ok(()))
 }
 
 struct ChannelReader<'a> {
     half: &'a mut ChannelReadHalf,
     ext: Option<u32>,
-    buffer: Bytes,
 }
 
 impl AsyncRead for ChannelReader<'_> {
@@ -744,14 +751,8 @@ impl AsyncRead for ChannelReader<'_> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        poll_read_channel(this.half, &mut this.buffer, this.ext, cx, buf)
+        poll_read_channel(this.half, this.ext, cx, buf)
     }
-}
-
-#[derive(Debug)]
-struct OwnedReader {
-    half: ChannelReadHalf,
-    buffer: Bytes,
 }
 
 type Waiting<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
@@ -831,7 +832,7 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> AsyncWrite for ChannelWr
 /// A channel's data as a byte stream, from [`Channel::into_stream`].
 #[derive(Debug)]
 pub struct ChannelStream<S: From<(ChannelId, ChannelMsg)>> {
-    reader: OwnedReader,
+    reader: ChannelReadHalf,
     writer: ChannelWriter<S>,
 }
 
@@ -841,8 +842,7 @@ impl<S: From<(ChannelId, ChannelMsg)>> AsyncRead for ChannelStream<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let reader = &mut self.get_mut().reader;
-        poll_read_channel(&mut reader.half, &mut reader.buffer, None, cx, buf)
+        poll_read_channel(&mut self.get_mut().reader, None, cx, buf)
     }
 }
 
@@ -865,3 +865,46 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> AsyncWrite for ChannelSt
 }
 
 impl<S: From<(ChannelId, ChannelMsg)>> Unpin for ChannelWriter<S> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_reads_preserve_data_and_window_credit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (sender, receiver) = mpsc::channel(1);
+            let (drained, _wake) = mpsc::channel(1);
+            let bytes: [u8; 32] = rand::random();
+            let mut half = ChannelReadHalf {
+                receiver,
+                drained,
+                unread: Arc::new(AtomicUsize::new(bytes.len())),
+                remainder: None,
+                eof: false,
+            };
+            sender
+                .try_send(data_msg(Some(1), Bytes::copy_from_slice(&bytes)))
+                .unwrap();
+            drop(sender);
+            assert_eq!(half.make_reader().read(&mut []).await.unwrap(), 0);
+            let mut head = [0; 8];
+            for part in head.chunks_mut(4) {
+                half.make_reader_ext(Some(1))
+                    .read_exact(part)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(head, bytes[..8]);
+            assert_eq!(half.unread.load(Ordering::Relaxed), 24);
+            let tail = half.wait().await;
+            assert!(matches!(
+                tail, Some(ChannelMsg::ExtendedData { ext: 1, data }) if data == bytes[8..]
+            ));
+            assert_eq!(half.unread.load(Ordering::Relaxed), 0);
+        });
+    }
+}

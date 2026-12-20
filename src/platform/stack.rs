@@ -31,7 +31,8 @@ pub(crate) const AES_OP: usize = 7 << 10;
 /// hardware AES; AEGIS-128L and AEGIS-256.
 pub(crate) const AES_NI_OP: usize = 6 << 10;
 /// Other symmetric operations: Poly1305, HMAC, KMAC, BLAKE2, `ChaCha20`,
-/// `XSalsa20`, XTS, the other `cipher` ciphers; and Elligator 2.
+/// `XSalsa20`, XTS, the other `cipher` ciphers and CMAC with them; and
+/// Elligator 2.
 pub(crate) const OP: usize = 9 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;

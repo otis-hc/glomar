@@ -105,6 +105,12 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &aead::AES_256_GCM,
         &aead::XAES_256_GCM,
         &aead::CAMELLIA_128_GCM,
+        &aead::CAMELLIA_192_CCM_8,
+        &aead::CAMELLIA_256_OCB,
+        &aead::CAMELLIA_192_EAX,
+        &aead::TWOFISH_256_GCM,
+        &aead::TWOFISH_256_OCB,
+        &aead::TWOFISH_256_EAX,
         &aead::SM4_GCM,
         &aead::SM4_CCM,
         &aead::ARIA_128_GCM,
@@ -603,14 +609,25 @@ pub(super) fn op_threefish(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
 #[inline(never)]
 pub(super) fn op_cmac(secret: &[u8; 64]) -> [u8; 32] {
     let mut out = [0; 32];
-    // Empty, whole-block (`K1`) and partial (`K2`) final blocks.
-    for len in [0, 16, 17, 32] {
-        if let Ok(key) = cmac::Key::new(cmac::AES_256, &secret[..32])
-            && let Ok(tag) = cmac::sign(&key, secret[32..].get(..len).unwrap_or_default())
-        {
-            let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
-            fold(&mut out, tag.as_ref());
-            fold(&mut out, &[ok.bit()]);
+    // Empty, whole-block (`K1`) and partial (`K2`) final blocks, with
+    // each cipher.
+    for algorithm in [
+        cmac::AES_256,
+        cmac::SM4,
+        cmac::ARIA_192,
+        cmac::SEED,
+        cmac::CAMELLIA_128,
+        cmac::TWOFISH_256,
+    ] {
+        for len in [0, 16, 17, 32] {
+            let key_bytes = secret.get(..algorithm.key_len()).unwrap_or_default();
+            if let Ok(key) = cmac::Key::new(algorithm, key_bytes)
+                && let Ok(tag) = cmac::sign(&key, secret[32..].get(..len).unwrap_or_default())
+            {
+                let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+                fold(&mut out, tag.as_ref());
+                fold(&mut out, &[ok.bit()]);
+            }
         }
     }
     out

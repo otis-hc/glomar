@@ -80,9 +80,13 @@ fn vectors() {
     assert!(checked > 500, "only {checked} cases checked");
 }
 
-/// Agrees with `RustCrypto`'s `cmac` on random messages fed in random pieces.
+/// Every cipher agrees with `RustCrypto`'s `cmac` on random messages fed
+/// in random pieces.
 #[test]
 fn matches_rustcrypto() {
+    use crate::test_vectors::{
+        AriaReference128, AriaReference192, AriaReference256, SeedReference,
+    };
     use ::cmac::{Cmac, Mac, digest::KeyInit};
     fn theirs<M: Mac + KeyInit>(key: &[u8], msg: &[u8]) -> Vec<u8> {
         <M as KeyInit>::new_from_slice(key)
@@ -92,22 +96,39 @@ fn matches_rustcrypto() {
             .into_bytes()
             .to_vec()
     }
+    type Oracle = fn(&[u8], &[u8]) -> Vec<u8>;
+    let algorithms: [(Algorithm, Oracle); 15] = [
+        (AES_128, theirs::<Cmac<::aes::Aes128>>),
+        (AES_192, theirs::<Cmac<::aes::Aes192>>),
+        (AES_256, theirs::<Cmac<::aes::Aes256>>),
+        (
+            DES_EDE3_FOR_LEGACY_USE_ONLY,
+            theirs::<Cmac<::des::TdesEde3>>,
+        ),
+        (SM4, theirs::<Cmac<::sm4::Sm4>>),
+        (ARIA_128, theirs::<Cmac<AriaReference128>>),
+        (ARIA_192, theirs::<Cmac<AriaReference192>>),
+        (ARIA_256, theirs::<Cmac<AriaReference256>>),
+        (SEED, theirs::<Cmac<SeedReference>>),
+        (CAMELLIA_128, theirs::<Cmac<::camellia::Camellia128>>),
+        (CAMELLIA_192, theirs::<Cmac<::camellia::Camellia192>>),
+        (CAMELLIA_256, theirs::<Cmac<::camellia::Camellia256>>),
+        (TWOFISH_128, theirs::<Cmac<::twofish::Twofish>>),
+        (TWOFISH_192, theirs::<Cmac<::twofish::Twofish>>),
+        (TWOFISH_256, theirs::<Cmac<::twofish::Twofish>>),
+    ];
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| ::rand::random()).collect() };
-    for alg in [AES_128, AES_192, AES_256, DES_EDE3_FOR_LEGACY_USE_ONLY] {
+    for (alg, oracle) in algorithms {
         let (raw_key, msg) = (random(alg.key_len()), random(::rand::random_range(0..300)));
         let cut = ::rand::random_range(0..=msg.len());
         let mut ctx = Context::with_key(&Key::new(alg, &raw_key).unwrap());
         ctx.update(&msg[..cut]).unwrap();
         ctx.update(&msg[cut..]).unwrap();
-        let theirs = match alg.key_len() {
-            _ if alg == DES_EDE3_FOR_LEGACY_USE_ONLY => {
-                theirs::<Cmac<::des::TdesEde3>>(&raw_key, &msg)
-            }
-            16 => theirs::<Cmac<::aes::Aes128>>(&raw_key, &msg),
-            24 => theirs::<Cmac<::aes::Aes192>>(&raw_key, &msg),
-            _ => theirs::<Cmac<::aes::Aes256>>(&raw_key, &msg),
-        };
-        assert_eq!(ctx.sign().unwrap().as_ref(), theirs.as_slice(), "{alg:?}");
+        assert_eq!(
+            ctx.sign().unwrap().as_ref(),
+            oracle(&raw_key, &msg),
+            "{alg:?}"
+        );
     }
 }
 

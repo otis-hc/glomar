@@ -100,7 +100,7 @@
 //! | Ciphers | AES-128, AES-192, AES-256 | RFC 9580 |
 //! | Ciphers (legacy) | Camellia-128, -192, -256, Twofish: SEIPDv1, SKESK v4, secret keys | RFC 9580 |
 //! | Ciphers (legacy, 64-bit block) | IDEA, Triple DES, CAST5, Blowfish: SEIPDv1, SED, SKESK v4, secret keys | RFC 4880 |
-//! | AEAD | OCB, EAX, GCM with AES; GCM with Camellia-128 and -256 | RFC 9580 |
+//! | AEAD | OCB, EAX, GCM with AES, Camellia-128, -192, -256 and Twofish | RFC 9580 |
 //! | Hashes | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512 | RFC 9580 |
 //! | Hashes (legacy) | SHA-1 (with collision detection), MD5, RIPEMD-160: verify old signatures, read old S2Ks and v3 fingerprints | RFC 9580 |
 //! | Passphrases | Argon2, iterated and salted S2K | RFC 9580 |
@@ -134,8 +134,6 @@
 //!
 //! - **DSA key generation** (`KeyType::Dsa`, `DsaKeySize`): glomar does not
 //!   generate DSA domain parameters. Existing DSA keys sign and verify.
-//! - **AEAD with Twofish, Camellia-192, or Camellia in OCB/EAX** (SEIPDv2, OCB
-//!   Encrypted Data, AEAD SKESK, secret keys): glomar has no such AEAD.
 //! - **RSA under 2048 bits or with `e` ≠ 65537** (e.g. PGP 2 keys) cannot
 //!   sign or decrypt. Their protection still unlocks and their signatures
 //!   verify.
@@ -161,6 +159,8 @@
 //! - GnuPG's secp256k1 ECDH, Ed448 and X448 keys (new `Secp256k1`,
 //!   `Curve448Legacy` and `Ed448` variants).
 //! - PGP 2's MD5-keyed secret keys and conventional encryption.
+//! - AEAD (OCB, EAX, GCM) with Camellia and Twofish, as RFC 9580 §5.13
+//!   allows: rPGP takes AES only.
 //! - [`types::Argon2Limits`] bounds the memory and passes an Argon2 S2K may
 //!   request (rPGP accepts any).
 //!

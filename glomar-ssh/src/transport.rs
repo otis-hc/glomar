@@ -164,6 +164,7 @@ pub(crate) struct Transport {
     local_id: Vec<u8>,
     remote_id: Option<Vec<u8>>,
     banner_lines: usize,
+    banner_scanned: usize,
     input: Vec<u8>,
     /// Bytes at the front of `input` already opened, dropped in one go
     /// when it runs dry: dropping each packet's moves the rest each time.
@@ -220,6 +221,7 @@ impl Transport {
             local_id,
             remote_id: None,
             banner_lines: 0,
+            banner_scanned: 0,
             input: Vec::new(),
             opened: 0,
             output,
@@ -522,7 +524,12 @@ impl Transport {
 
     fn read_version(&mut self) -> Result<bool, Error> {
         loop {
-            let Some(end) = self.input.iter().position(|&b| b == b'\n') else {
+            let rest = self.input.get(self.opened..).ok_or(Error::Version)?;
+            let fresh = rest.get(self.banner_scanned..).ok_or(Error::Version)?;
+            let Some(offset) = fresh.iter().position(|&b| b == b'\n') else {
+                self.input.drain(..self.opened);
+                self.opened = 0;
+                self.banner_scanned = self.input.len();
                 let id = self.is_server()
                     || self.input.starts_with(b"SSH-")
                     || b"SSH-".starts_with(&self.input);
@@ -532,8 +539,10 @@ impl Transport {
                 }
                 return Ok(false);
             };
-            let line: Vec<u8> = self.input.drain(..=end).collect();
-            let line = line.strip_suffix(b"\n").unwrap_or(&line);
+            let end = self.banner_scanned.saturating_add(offset);
+            let line = rest.get(..end).ok_or(Error::Version)?;
+            self.opened = self.opened.saturating_add(end).saturating_add(1);
+            self.banner_scanned = 0;
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.starts_with(b"SSH-") {
                 let supported = line.starts_with(b"SSH-2.0-") || line.starts_with(b"SSH-1.99-");
@@ -950,6 +959,28 @@ mod tests {
     use super::*;
     use crate::keys::ssh_key::rand_core::OsRng;
     use crate::keys::{EcdsaCurve, PrivateKey};
+
+    #[test]
+    fn fragmented_banner_preserves_packet_bytes() {
+        let mut client = Transport::new(
+            b"SSH-2.0-client".to_vec(),
+            Preferred::DEFAULT,
+            Limits::default(),
+            None,
+        )
+        .unwrap();
+        for chunk in b"hello\r\nwelcome\nSSH-2.0-server\r".chunks(rand::random_range(1..=8)) {
+            client.feed(chunk);
+            assert!(!client.read_version().unwrap());
+        }
+        let packet: [u8; 16] = rand::random();
+        client.feed(b"\n");
+        client.feed(&packet);
+        assert!(client.read_version().unwrap());
+        assert_eq!(client.banner_lines, 2);
+        assert_eq!(client.remote_id(), b"SSH-2.0-server");
+        assert_eq!(&client.input[client.opened..], packet);
+    }
 
     fn pump(a: &mut Transport, b: &mut Transport) -> Vec<Event> {
         let mut events = Vec::new();

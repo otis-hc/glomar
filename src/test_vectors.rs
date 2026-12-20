@@ -421,3 +421,64 @@ pub(crate) fn concrete_hybrid_kems() -> Vec<HybridKemCase> {
     }
     cases
 }
+
+/// `sm4` re-exports the `cipher` version `aes-gcm`, `ccm` and `cmac` take.
+use ::sm4::cipher as rc;
+
+/// `RustCrypto`'s block cipher traits on the test references of ciphers
+/// it has no crate for, so its GCM, CCM and CMAC serve as their oracles.
+macro_rules! reference_cipher {
+    ($name:ident, $key_size:ident, |$key:ident, $block:ident| $encrypt:expr) => {
+        #[derive(Clone)]
+        pub(crate) struct $name(Vec<u8>);
+
+        impl rc::KeySizeUser for $name {
+            type KeySize = rc::consts::$key_size;
+        }
+
+        impl rc::KeyInit for $name {
+            fn new(key: &rc::Key<Self>) -> Self {
+                Self(key.to_vec())
+            }
+        }
+
+        impl rc::BlockSizeUser for $name {
+            type BlockSize = rc::consts::U16;
+        }
+
+        impl rc::ParBlocksSizeUser for $name {
+            type ParBlocksSize = rc::consts::U1;
+        }
+
+        impl rc::BlockCipherEncrypt for $name {
+            fn encrypt_with_backend(
+                &self,
+                f: impl rc::BlockCipherEncClosure<BlockSize = Self::BlockSize>,
+            ) {
+                f.call(self);
+            }
+        }
+
+        impl rc::BlockCipherEncBackend for $name {
+            fn encrypt_block(&self, mut block: rc::InOut<'_, '_, rc::Block<Self>>) {
+                let ($key, $block): (&[u8], [u8; 16]) =
+                    (&self.0, block.get_in().as_slice().try_into().unwrap());
+                let out: [u8; 16] = $encrypt;
+                block.get_out().copy_from_slice(&out);
+            }
+        }
+    };
+}
+
+reference_cipher!(AriaReference128, U16, |key, block| {
+    crate::aria::tests::reference(key, block, false)
+});
+reference_cipher!(AriaReference192, U24, |key, block| {
+    crate::aria::tests::reference(key, block, false)
+});
+reference_cipher!(AriaReference256, U32, |key, block| {
+    crate::aria::tests::reference(key, block, false)
+});
+reference_cipher!(SeedReference, U16, |key, block| {
+    crate::seed::tests::reference(&key.try_into().unwrap(), block, false)
+});

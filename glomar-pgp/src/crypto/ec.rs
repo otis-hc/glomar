@@ -236,6 +236,28 @@ impl Montgomery {
         }
     }
 
+    /// A fresh secret, stored clamped (RFC 7748 §5). It is the same key
+    /// either way, but rPGP clamps X448 secrets before checking a v4 key's
+    /// checksum, so unclamped ones fail to load there.
+    pub(crate) fn generate<R: rand_core::RngCore + ?Sized>(
+        self,
+        rng: &mut R,
+    ) -> Zeroizing<Vec<u8>> {
+        let mut secret = Zeroizing::new(vec![0; self.len()]);
+        rng.fill_bytes(&mut secret);
+        let (low, high) = match self {
+            Self::X25519 => (0xf8, 0x40),
+            Self::X448 => (0xfc, 0x80),
+        };
+        if let Some(first) = secret.first_mut() {
+            *first &= low;
+        }
+        if let Some(last) = secret.last_mut() {
+            *last = *last & 0x7f | high;
+        }
+        secret
+    }
+
     pub(crate) fn public(self, secret: &[u8]) -> Result<Vec<u8>> {
         let key = PrivateKey::from_private_key(self.agreement(), secret)
             .map_err(|_| ec_err(Unspecified))?;

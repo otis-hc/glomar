@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_vectors::{Acvp, hex, wycheproof};
+use crate::test_vectors::{
+    Acvp, AriaReference128, AriaReference256, SeedReference, hex, wycheproof,
+};
 use std::boxed::Box;
 use std::vec::Vec;
 
@@ -374,63 +376,65 @@ fn rfc5669_seed() {
     assert_eq!(in_out, hex(SRTP_PAYLOAD));
 }
 
-/// `RustCrypto`'s block cipher traits on the test references of ciphers
-/// it has no crate for, so its GCM and CCM serve as their oracles.
-macro_rules! reference_cipher {
-    ($name:ident, $key_size:ident, |$key:ident, $block:ident| $encrypt:expr) => {
-        #[derive(Clone)]
-        struct $name(Vec<u8>);
+/// RFC 5528 §5 Packet Vectors #1 (8-byte tag, through
+/// [`CAMELLIA_128_CCM_8`] with a 13-byte nonce) and #24 (10-byte tag,
+/// through the mode); then the 13-byte nonce's `2^16 - 1`-byte bound.
+#[test]
+fn rfc5528_camellia_ccm() {
+    let key = LessSafeKey::new(
+        UnboundKey::new(
+            &CAMELLIA_128_CCM_8,
+            &hex("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"),
+        )
+        .unwrap(),
+    );
+    let nonce = || Nonce::try_assume_unique_for_key(&hex("00000003020100a0a1a2a3a4a5")).unwrap();
+    let aad = hex("0001020304050607");
+    let plaintext = hex("08090a0b0c0d0e0f101112131415161718191a1b1c1d1e");
+    let mut in_out = plaintext.clone();
+    key.seal_in_place_append_tag(nonce(), Aad::from(&aad), &mut in_out)
+        .unwrap();
+    assert_eq!(
+        in_out,
+        hex("ba737185e719310492f38a5f1251da55fafbc949848a0dfcaece746b3db9ad")
+    );
+    let opened = key
+        .open_in_place(nonce(), Aad::from(&aad), &mut in_out)
+        .unwrap();
+    assert_eq!(opened, plaintext);
 
-        impl rc::KeySizeUser for $name {
-            type KeySize = rc::consts::$key_size;
-        }
+    let ccm =
+        <ccm::Key<Camellia> as Aead>::new(&hex("d75c2778078ca93d971f96fde720f4cd"), 10).unwrap();
+    let nonce = hex("003b8fd8d3a937b160b6a31c1c");
+    let aad = hex("a4d499f78419728c19178b0c");
+    let plaintext = hex("9dc9edae2ff5df8636e8c6de0eed55f7867e33337d");
+    let mut in_out = plaintext.clone();
+    let tag = ccm.seal(&nonce, &aad, &mut in_out).unwrap();
+    assert_eq!(
+        (in_out.clone(), tag[..10].to_vec()),
+        (
+            hex("4b198156393b0f7796086aafb454f8c3f034cca966"),
+            hex("945f1fcea7e11bee6a2f")
+        )
+    );
+    assert_eq!(ccm.open(&nonce, &aad, &mut in_out, &tag[..10]).bit(), 1);
+    assert_eq!(in_out, plaintext);
 
-        impl rc::KeyInit for $name {
-            fn new(key: &rc::Key<Self>) -> Self {
-                Self(key.to_vec())
-            }
-        }
-
-        impl rc::BlockSizeUser for $name {
-            type BlockSize = rc::consts::U16;
-        }
-
-        impl rc::ParBlocksSizeUser for $name {
-            type ParBlocksSize = rc::consts::U1;
-        }
-
-        impl rc::BlockCipherEncrypt for $name {
-            fn encrypt_with_backend(
-                &self,
-                f: impl rc::BlockCipherEncClosure<BlockSize = Self::BlockSize>,
-            ) {
-                f.call(self);
-            }
-        }
-
-        impl rc::BlockCipherEncBackend for $name {
-            fn encrypt_block(&self, mut block: rc::InOut<'_, '_, rc::Block<Self>>) {
-                let ($key, $block): (&[u8], Block) =
-                    (&self.0, block.get_in().as_slice().try_into().unwrap());
-                let out: Block = $encrypt;
-                block.get_out().copy_from_slice(&out);
-            }
-        }
-    };
+    let nonce = || Nonce::try_assume_unique_for_key(&[7; 13]).unwrap();
+    let mut longest = std::vec![0; 0xffff];
+    let mut too_long = std::vec![0; 0x10000];
+    assert!(
+        key.seal_in_place_separate_tag(nonce(), Aad::empty(), &mut longest)
+            .is_ok()
+    );
+    assert!(
+        key.seal_in_place_separate_tag(nonce(), Aad::empty(), &mut too_long)
+            .is_err()
+    );
 }
 
 /// `sm4` re-exports the `cipher` version `aes-gcm` and `ccm` take.
 use ::sm4::cipher as rc;
-
-reference_cipher!(AriaReference128, U16, |key, block| {
-    crate::aria::tests::reference(key, block, false)
-});
-reference_cipher!(AriaReference256, U32, |key, block| {
-    crate::aria::tests::reference(key, block, false)
-});
-reference_cipher!(SeedReference, U16, |key, block| {
-    crate::seed::tests::reference(&key.try_into().unwrap(), block, false)
-});
 
 /// Seals with `RustCrypto`'s implementation.
 fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
@@ -449,16 +453,40 @@ fn rustcrypto<C: ::aes_gcm::aead::AeadInOut + ::aes_gcm::aead::KeyInit>(
 
 type Oracle = fn(&[u8], &[u8], &[u8], &[u8]) -> (Vec<u8>, Vec<u8>);
 
-/// EAX has no hyper-popular oracle, so its mode, which `wycheproof_aeads`
-/// checks, stands in: this covers the public API around it.
-fn eax_mode(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    Key::new(Mode::Eax, key, nonce.len(), 16)
+/// EAX (FSE 2004, Figure 3) from `RustCrypto`'s CMAC and CTR, as no
+/// hyper-popular crate implements it: `N = OMAC^0(nonce)`, CTR from `N`,
+/// and the tag `N ^ OMAC^1(aad) ^ OMAC^2(ct)`.
+fn eax_reference<C>(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u8>)
+where
+    C: rc::BlockCipherEncrypt
+        + rc::BlockSizeUser<BlockSize = rc::consts::U16>
+        + rc::KeyInit
+        + Clone,
+{
+    use ::cmac::{KeyInit, Mac};
+    use ::ctr::cipher::{KeyIvInit, StreamCipher};
+    let omac = |t: u8, data: &[u8]| {
+        let mut mac = <::cmac::Cmac<C> as KeyInit>::new_from_slice(key).unwrap();
+        mac.update(&[[0; 15].as_slice(), &[t]].concat());
+        mac.update(data);
+        mac.finalize().into_bytes()
+    };
+    let n = omac(0, nonce);
+    let mut ct = msg.to_vec();
+    ::ctr::Ctr128BE::<C>::new_from_slices(key, &n)
         .unwrap()
-        .seal(nonce, aad, msg, 16)
+        .apply_keystream(&mut ct);
+    let tag = n
+        .iter()
+        .zip(omac(1, aad))
+        .zip(omac(2, &ct))
+        .map(|((n, h), c)| n ^ h ^ c)
+        .collect();
+    (ct, tag)
 }
 
-/// AEGIS has no audited pure-Rust oracle, so likewise its mode, which the
-/// draft's vectors check, stands in.
+/// AEGIS has no audited pure-Rust oracle, so its mode, which the draft's
+/// vectors check, stands in.
 fn aegis_mode<const K: usize, const D: usize>(
     key: &[u8],
     nonce: &[u8],
@@ -530,9 +558,10 @@ fn secretbox<C: ::salsa20::cipher::KeyIvInit + ::salsa20::cipher::StreamCipher>(
 }
 
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 54] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 73] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
+    use ::camellia::{Camellia128 as C128, Camellia192 as C192, Camellia256 as C256};
     type Gcm<C> = ::aes_gcm::AesGcm<C, U12>;
     type GcmSiv<C> = ::aes_gcm_siv::AesGcmSiv<C>;
     type Ccm<C, T, N> = ::ccm::Ccm<C, T, N>;
@@ -546,16 +575,31 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 54] {
         (&AES_192_GCM, 12, rustcrypto::<Gcm<A192>>),
         (&AES_256_GCM, 12, rustcrypto::<Gcm<A256>>),
         (&XAES_256_GCM, 24, xaes_256_gcm),
+        (&CAMELLIA_128_GCM, 12, rustcrypto::<Gcm<C128>>),
+        (&CAMELLIA_192_GCM, 12, rustcrypto::<Gcm<C192>>),
+        (&CAMELLIA_256_GCM, 12, rustcrypto::<Gcm<C256>>),
+        (&CAMELLIA_128_CCM, 12, rustcrypto::<Ccm<C128, U16, U12>>),
+        (&CAMELLIA_128_CCM_12, 12, rustcrypto::<Ccm<C128, U12, U12>>),
+        (&CAMELLIA_128_CCM_8, 12, rustcrypto::<Ccm<C128, U8, U12>>),
+        (&CAMELLIA_192_CCM, 12, rustcrypto::<Ccm<C192, U16, U12>>),
+        (&CAMELLIA_192_CCM_12, 12, rustcrypto::<Ccm<C192, U12, U12>>),
+        (&CAMELLIA_192_CCM_8, 12, rustcrypto::<Ccm<C192, U8, U12>>),
+        (&CAMELLIA_256_CCM, 12, rustcrypto::<Ccm<C256, U16, U12>>),
+        (&CAMELLIA_256_CCM_12, 12, rustcrypto::<Ccm<C256, U12, U12>>),
+        (&CAMELLIA_256_CCM_8, 12, rustcrypto::<Ccm<C256, U8, U12>>),
+        (&CAMELLIA_128_OCB, 12, rustcrypto::<Ocb<C128, U16>>),
+        (&CAMELLIA_192_OCB, 12, rustcrypto::<Ocb<C192, U16>>),
+        (&CAMELLIA_256_OCB, 12, rustcrypto::<Ocb<C256, U16>>),
+        (&CAMELLIA_128_EAX, 16, eax_reference::<C128>),
+        (&CAMELLIA_192_EAX, 16, eax_reference::<C192>),
+        (&CAMELLIA_256_EAX, 16, eax_reference::<C256>),
+        (&TWOFISH_256_GCM, 12, rustcrypto::<Gcm<::twofish::Twofish>>),
         (
-            &CAMELLIA_128_GCM,
+            &TWOFISH_256_OCB,
             12,
-            rustcrypto::<Gcm<::camellia::Camellia128>>,
+            rustcrypto::<Ocb<::twofish::Twofish, U16>>,
         ),
-        (
-            &CAMELLIA_256_GCM,
-            12,
-            rustcrypto::<Gcm<::camellia::Camellia256>>,
-        ),
+        (&TWOFISH_256_EAX, 16, eax_reference::<::twofish::Twofish>),
         (&SM4_GCM, 12, rustcrypto::<Gcm<::sm4::Sm4>>),
         (&SM4_CCM, 12, rustcrypto::<Ccm<::sm4::Sm4, U16, U12>>),
         (&ARIA_128_GCM, 12, rustcrypto::<Gcm<AriaReference128>>),
@@ -583,9 +627,9 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 54] {
         (&AES_256_OCB_TAGLEN64, 12, rustcrypto::<Ocb<A256, U8>>),
         (&AES_SIV_CMAC_256, 16, rustcrypto::<Aes128SivAead>),
         (&AES_SIV_CMAC_512, 16, rustcrypto::<Aes256SivAead>),
-        (&AES_128_EAX, 16, eax_mode),
-        (&AES_192_EAX, 16, eax_mode),
-        (&AES_256_EAX, 16, eax_mode),
+        (&AES_128_EAX, 16, eax_reference::<A128>),
+        (&AES_192_EAX, 16, eax_reference::<A192>),
+        (&AES_256_EAX, 16, eax_reference::<A256>),
         (&CHACHA20_POLY1305, 12, rustcrypto::<ChaCha20Poly1305>),
         (&XCHACHA20_POLY1305, 24, rustcrypto::<XChaCha20Poly1305>),
         (&XSALSA20_POLY1305, 24, secretbox::<::salsa20::XSalsa20>),

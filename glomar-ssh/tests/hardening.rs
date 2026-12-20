@@ -404,16 +404,22 @@ impl server::Handler for Target {
     }
 }
 
-fn config() -> server::Config {
+fn base_config() -> server::Config {
     server::Config {
         keys: vec![PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap()],
         auth_rejection_time: Duration::ZERO,
+        ..Default::default()
+    }
+}
+
+fn config() -> server::Config {
+    server::Config {
         // `Peer` speaks only curve25519-sha256.
         preferred: Preferred {
             kex: vec![kex::CURVE25519].into(),
             ..Preferred::DEFAULT
         },
-        ..Default::default()
+        ..base_config()
     }
 }
 

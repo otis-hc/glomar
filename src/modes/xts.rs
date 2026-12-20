@@ -33,15 +33,7 @@ impl<C: BlockCipher> Key<C> {
         })
     }
 
-    pub(crate) fn encrypt(&self, tweak: &Block, data: &mut [u8]) -> Result<(), Unspecified> {
-        self.crypt(tweak, data, Direction::Encrypt)
-    }
-
-    pub(crate) fn decrypt(&self, tweak: &Block, data: &mut [u8]) -> Result<(), Unspecified> {
-        self.crypt(tweak, data, Direction::Decrypt)
-    }
-
-    fn crypt(
+    pub(crate) fn crypt(
         &self,
         tweak: &Block,
         data: &mut [u8],

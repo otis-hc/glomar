@@ -37,13 +37,13 @@ code_enum! {
         AES192 = 8,
         /// AES-256.
         AES256 = 9,
-        /// Twofish with a 256-bit key. CFB only: no AEAD.
+        /// Twofish with a 256-bit key.
         Twofish = 10,
-        /// Camellia-128. CFB only: no AEAD.
+        /// Camellia-128.
         Camellia128 = 11,
-        /// Camellia-192. CFB only: no AEAD.
+        /// Camellia-192.
         Camellia192 = 12,
-        /// Camellia-256. CFB only: no AEAD.
+        /// Camellia-256.
         Camellia256 = 13,
         /// GnuPG's private code point 110.
         Private10 = 110,

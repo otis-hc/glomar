@@ -80,7 +80,7 @@ scope.
 - **Hashes and MACs:** SHA-2, SHA-3, SHAKE, BLAKE2, Ascon-Hash, SM3, HMAC,
   CMAC, GMAC, KMAC, UMAC
 - **KDFs:** HKDF, PBKDF2, Argon2, SP 800-108, SP 800-56C, TLS 1.2 PRF
-- **Key wrap:** AES-KW, AES-KWP
+- **Key wrap:** AES-KW, AES-KWP, Camellia-KW
 - **Key agreement:** X25519, X448, ECDH (NIST, secp256k1, Brainpool, SM2),
   finite-field DH
 - **Public-key encryption:** HPKE, RSA-OAEP, NaCl `crypto_box`, SM2

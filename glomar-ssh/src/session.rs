@@ -121,7 +121,7 @@ pub(crate) struct ChannelState {
     /// counts against the window we grant.
     unread: Arc<AtomicUsize>,
     /// Messages the channel's reader hasn't room for yet.
-    overflow: VecDeque<ChannelMsg>,
+    overflow: Overflow,
     /// Data sent through the session, waiting for window.
     pending: VecDeque<Pending>,
     /// Messages waiting for the open to be confirmed.
@@ -264,21 +264,27 @@ pub(crate) struct Connection {
     buffer_size: usize,
     drained: mpsc::Sender<()>,
     /// Readers of removed channels, still owed the messages kept for them.
-    draining: Vec<(mpsc::Sender<ChannelMsg>, VecDeque<ChannelMsg>)>,
+    draining: Vec<(mpsc::Sender<ChannelMsg>, Overflow)>,
     replies: VecDeque<GlobalReply>,
 }
 
-/// Sends `kept` to the reader as it has room; whether all went (or the
-/// reader is gone).
-fn hand_over(sender: &mpsc::Sender<ChannelMsg>, kept: &mut VecDeque<ChannelMsg>) -> bool {
-    while let Some(msg) = kept.pop_front() {
+#[derive(Default)]
+struct Overflow {
+    messages: VecDeque<ChannelMsg>,
+    bytes: usize,
+}
+
+/// Whether all messages went through or the reader is gone.
+fn hand_over(sender: &mpsc::Sender<ChannelMsg>, kept: &mut Overflow) -> bool {
+    while let Some(msg) = kept.messages.pop_front() {
+        let bytes = weight(&msg);
         match sender.try_send(msg) {
-            Ok(()) => {}
+            Ok(()) => kept.bytes = kept.bytes.saturating_sub(bytes),
             Err(mpsc::error::TrySendError::Full(msg)) => {
-                kept.push_front(msg);
+                kept.messages.push_front(msg);
                 return false;
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => kept.clear(),
+            Err(mpsc::error::TrySendError::Closed(_)) => *kept = Overflow::default(),
         }
     }
     true
@@ -351,7 +357,7 @@ fn mergeable(a: &ChannelMsg, b: &ChannelMsg) -> bool {
     }
 }
 
-fn keep(overflow: &mut VecDeque<ChannelMsg>, msg: ChannelMsg) -> Result<(), Error> {
+fn keep(overflow: &mut Overflow, msg: ChannelMsg) -> Result<(), Error> {
     let join = |kept: &mut Bytes, more: &[u8]| {
         let mut joined = BytesMut::from(core::mem::take(kept));
         joined.extend_from_slice(more);
@@ -359,6 +365,7 @@ fn keep(overflow: &mut VecDeque<ChannelMsg>, msg: ChannelMsg) -> Result<(), Erro
     };
     // Streams may pass each other, never another message.
     let last = overflow
+        .messages
         .iter_mut()
         .rev()
         .take_while(|kept| {
@@ -380,14 +387,12 @@ fn keep(overflow: &mut VecDeque<ChannelMsg>, msg: ChannelMsg) -> Result<(), Erro
             ChannelMsg::WindowAdjusted { new_size: newer },
         ) => *new_size = newer,
         (_, msg) => {
-            let bytes = overflow
-                .iter()
-                .map(weight)
-                .fold(weight(&msg), usize::saturating_add);
-            if overflow.len() >= MAX_OVERFLOW || bytes > MAX_OVERFLOW_BYTES {
+            let bytes = overflow.bytes.saturating_add(weight(&msg));
+            if overflow.messages.len() >= MAX_OVERFLOW || bytes > MAX_OVERFLOW_BYTES {
                 return Err(Error::Inconsistent);
             }
-            overflow.push_back(msg);
+            overflow.bytes = bytes;
+            overflow.messages.push_back(msg);
         }
     }
     Ok(())
@@ -555,7 +560,7 @@ impl Connection {
                 local_window: self.window_size,
                 sender,
                 unread: unread.clone(),
-                overflow: VecDeque::new(),
+                overflow: Overflow::default(),
                 pending: VecDeque::new(),
                 held: Vec::new(),
                 answers: 0,
@@ -570,6 +575,7 @@ impl Connection {
             receiver,
             drained: self.drained.clone(),
             unread,
+            remainder: None,
             eof: false,
         };
         (ChannelId(id), read_half, window)
@@ -584,7 +590,7 @@ impl Connection {
                 self.queued = self.queued.saturating_sub(cost(p.len()));
             }
             self.drop_pending(state.pending);
-            if !state.overflow.is_empty() {
+            if !state.overflow.messages.is_empty() {
                 self.draining.push((state.sender, state.overflow));
             }
         }
@@ -901,7 +907,8 @@ impl Connection {
             u32::try_from(state.unread.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
         };
         let held = state.local_window.saturating_add(unread);
-        if !state.overflow.is_empty() || state.close == Phase::Sent || held >= target >> 1 {
+        if !state.overflow.messages.is_empty() || state.close == Phase::Sent || held >= target >> 1
+        {
             if state.local_window < target >> 1 && unread > 0 {
                 // The reader's next read wakes us to try again.
                 self.refills.insert(id);
@@ -932,7 +939,7 @@ impl Connection {
         };
         let len = data_len(&msg);
         state.unread.fetch_add(len, Ordering::Relaxed);
-        let msg = if state.overflow.is_empty() {
+        let msg = if state.overflow.messages.is_empty() {
             match state.sender.try_send(msg) {
                 Ok(()) => return Ok(()),
                 Err(mpsc::error::TrySendError::Full(msg)) => msg,
@@ -1128,16 +1135,16 @@ impl Connection {
         let mut kept = core::mem::take(&mut self.draining);
         for mut state in core::mem::take(&mut self.channels).into_values() {
             state.window.close();
-            state.overflow.push_back(ChannelMsg::Close);
+            state.overflow.messages.push_back(ChannelMsg::Close);
             kept.push((state.sender, state.overflow));
         }
-        for (sender, mut messages) in kept {
-            if hand_over(&sender, &mut messages) {
+        for (sender, mut overflow) in kept {
+            if hand_over(&sender, &mut overflow) {
                 continue;
             }
             // Ends when the reader has them all or is dropped.
             tokio::spawn(async move {
-                for msg in messages {
+                for msg in overflow.messages {
                     if sender.send(msg).await.is_err() {
                         break;
                     }
@@ -1345,8 +1352,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn partial_drain_releases_only_delivered_bytes() {
+        let mut kept = Overflow::default();
+        let request = |n| ChannelMsg::Exec {
+            want_reply: false,
+            command: vec![0; n],
+        };
+        let first = rand::random_range(1..MAX_OVERFLOW_BYTES);
+        keep(&mut kept, request(first)).unwrap();
+        keep(&mut kept, request(MAX_OVERFLOW_BYTES - first)).unwrap();
+        let (sender, _reader) = mpsc::channel(1);
+        assert!(!hand_over(&sender, &mut kept));
+        keep(&mut kept, request(first)).unwrap();
+        assert!(keep(&mut kept, request(1)).is_err());
+    }
+
+    #[test]
     fn overflow_merges_data_and_bounds_the_rest() {
-        let mut kept = VecDeque::new();
+        let mut kept = Overflow::default();
         let mut sent = Vec::new();
         for _ in 0..rand::random_range(MAX_OVERFLOW..4 * MAX_OVERFLOW) {
             let chunk: Vec<u8> = (0..rand::random_range(0..8))
@@ -1360,10 +1383,12 @@ mod tests {
         for size in [rand::random(), new_size] {
             keep(&mut kept, ChannelMsg::WindowAdjusted { new_size: size }).unwrap();
         }
-        assert!(matches!(&kept[0], ChannelMsg::Data { data } if *data == sent));
-        assert!(matches!(kept[1], ChannelMsg::WindowAdjusted { new_size: n } if n == new_size));
+        assert!(matches!(&kept.messages[0], ChannelMsg::Data { data } if *data == sent));
+        assert!(
+            matches!(kept.messages[1], ChannelMsg::WindowAdjusted { new_size: n } if n == new_size)
+        );
 
-        while kept.len() < MAX_OVERFLOW {
+        while kept.messages.len() < MAX_OVERFLOW {
             keep(&mut kept, ChannelMsg::Success).unwrap();
         }
         assert!(keep(&mut kept, ChannelMsg::Success).is_err());

@@ -39,10 +39,12 @@ impl SecretKey {
     /// A fresh key from `rng`.
     pub fn generate<R: rand_core::CryptoRng + rand_core::RngCore>(mut rng: R) -> Self {
         loop {
-            let mut secret = Zeroizing::new([0; KEY_LEN]);
-            rng.fill_bytes(secret.as_mut());
+            let secret = Montgomery::X25519.generate(&mut rng);
             // Every octet string is a key; the loop only satisfies the types.
-            if let Ok(key) = Self::try_from_bytes(*secret) {
+            if let Ok(key) = <[u8; KEY_LEN]>::try_from(secret.as_slice())
+                .map_err(|_| format_err!("X25519 secret"))
+                .and_then(Self::try_from_bytes)
+            {
                 return key;
             }
         }

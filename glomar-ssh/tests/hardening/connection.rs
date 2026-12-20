@@ -462,7 +462,7 @@ fn abandoned_client_ends() {
         assert!(closed.is_ok(), "still connecting");
 
         let (ours, theirs) = tokio::io::duplex(1 << 16);
-        let mut server_config = config();
+        let mut server_config = base_config();
         server_config.channel_buffer_size = 1;
         let running = server::run_stream(
             Arc::new(server_config),
@@ -508,7 +508,7 @@ fn dropped_server_ends_sessions() {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
         let mut listener = Listener;
-        let mut running = listener.run_on_socket(Arc::new(config()), &socket);
+        let mut running = listener.run_on_socket(Arc::new(base_config()), &socket);
         let _handle = running.handle();
         let session = {
             let connect = client::connect(Arc::new(client::Config::default()), address, Trusting);

@@ -65,11 +65,7 @@ impl Ecdh {
         rng: &mut R,
     ) -> Result<Zeroizing<Vec<u8>>> {
         match self {
-            Self::Montgomery(m) => {
-                let mut secret = Zeroizing::new(vec![0; m.len()]);
-                rng.fill_bytes(&mut secret);
-                Ok(secret)
-            }
+            Self::Montgomery(m) => Ok(m.generate(rng)),
             Self::Prime(p) => p.generate(rng),
         }
     }

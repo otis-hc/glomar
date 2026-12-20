@@ -5,7 +5,9 @@
 //! SP 800-38E). [`SM4`] (GB/T 32907-2016), [`ARIA_128`] and its larger keys
 //! (RFC 5794), [`SEED`] (RFC 4269), and Camellia (RFC 3713) and
 //! Twofish for legacy protocols only (see the warnings on [`CAMELLIA_128`]
-//! and [`TWOFISH_256`]), run in the same modes but XTS.
+//! and [`TWOFISH_256`]), run in the same modes. XTS takes AES, and
+//! [`SM4_XTS`], [`CAMELLIA_128_XTS`], [`CAMELLIA_256_XTS`],
+//! [`TWOFISH_128_XTS`] and [`TWOFISH_256_XTS`] as disk encryption uses them.
 //!
 //! The 64-bit block ciphers, DES and Triple DES
 //! ([`DES_EDE3_FOR_LEGACY_USE_ONLY`] and the rest),
@@ -198,6 +200,16 @@ pub enum AlgorithmId {
     Twofish256,
     /// SM4. Not in `aws-lc-rs`.
     Sm4,
+    /// XTS-SM4: two SM4 keys. Not in `aws-lc-rs`.
+    Sm4Xts,
+    /// XTS with two Camellia-128 keys. Not in `aws-lc-rs`.
+    Camellia128Xts,
+    /// XTS with two Camellia-256 keys. Not in `aws-lc-rs`.
+    Camellia256Xts,
+    /// XTS with two 128-bit Twofish keys. Not in `aws-lc-rs`.
+    Twofish128Xts,
+    /// XTS with two 256-bit Twofish keys. Not in `aws-lc-rs`.
+    Twofish256Xts,
     /// ARIA-128. Not in `aws-lc-rs`.
     Aria128,
     /// ARIA-192. Not in `aws-lc-rs`.
@@ -256,6 +268,18 @@ impl Algorithm {
 pub const SM4: Algorithm = Algorithm {
     id: AlgorithmId::Sm4,
     key_len: 16,
+    block_len: BLOCK_LEN,
+};
+
+/// XTS-SM4: a 32-byte key, `Key1 || Key2`, whose halves must differ. Not
+/// in `ring` or `aws-lc-rs`.
+///
+/// XTS as IEEE 1619 defines it, as in Linux and Intel IPP; not GB/T
+/// 17964-2021's variant (OpenSSL's `xts_standard = GB`), which doubles the
+/// tweak bit-reflected.
+pub const SM4_XTS: Algorithm = Algorithm {
+    id: AlgorithmId::Sm4Xts,
+    key_len: 32,
     block_len: BLOCK_LEN,
 };
 
@@ -371,6 +395,55 @@ legacy_cipher!(
     32
 );
 
+/// The warning shared by the legacy ciphers' XTS docs.
+macro_rules! legacy_xts {
+    ($(#[$doc:meta])* $name:ident, $id:ident, $len:expr, $cipher:ident) => {
+        $(#[$doc])*
+        ///
+        /// IEEE 1619's construction, as Linux `dm-crypt` and, with 256-bit
+        /// keys, `VeraCrypt` use it; no standard names it. A key of two
+        /// halves, `Key1 || Key2`, which must differ.
+        ///
+        /// # Security
+        ///
+        #[doc = concat!("**Legacy**: see [`", stringify!($cipher), "`]. Not in `ring` or `aws-lc-rs`.")]
+        pub const $name: Algorithm = Algorithm {
+            id: AlgorithmId::$id,
+            key_len: $len,
+            block_len: BLOCK_LEN,
+        };
+    };
+}
+
+legacy_xts!(
+    /// XTS with Camellia-128.
+    CAMELLIA_128_XTS,
+    Camellia128Xts,
+    32,
+    CAMELLIA_128
+);
+legacy_xts!(
+    /// XTS with Camellia-256.
+    CAMELLIA_256_XTS,
+    Camellia256Xts,
+    64,
+    CAMELLIA_256
+);
+legacy_xts!(
+    /// XTS with Twofish with 128-bit keys.
+    TWOFISH_128_XTS,
+    Twofish128Xts,
+    32,
+    TWOFISH_128
+);
+legacy_xts!(
+    /// XTS with Twofish with 256-bit keys.
+    TWOFISH_256_XTS,
+    Twofish256Xts,
+    64,
+    TWOFISH_256
+);
+
 legacy_cipher64!(
     /// Single DES (FIPS 46-3, withdrawn in 2005).
     ///
@@ -484,10 +557,34 @@ enum Key {
     Cast5(Cast5),
     Idea(Idea),
     Blowfish(Blowfish),
-    Xts(xts::Key<Aes>),
+    Xts(Xts),
     /// Binds to no mode. Only for the infallible HKDF conversion, which
     /// builds it from an XTS key with equal halves.
     Unusable,
+}
+
+/// Two keys of one cipher for XTS.
+enum Xts {
+    Aes(xts::Key<Aes>),
+    Sm4(xts::Key<Sm4>),
+    Camellia(xts::Key<Camellia>),
+    Twofish(xts::Key<Twofish>),
+}
+
+impl Xts {
+    fn crypt(
+        &self,
+        tweak: &[u8; 16],
+        data: &mut [u8],
+        direction: Direction,
+    ) -> Result<(), Unspecified> {
+        match self {
+            Self::Aes(key) => key.crypt(tweak, data, direction),
+            Self::Sm4(key) => key.crypt(tweak, data, direction),
+            Self::Camellia(key) => key.crypt(tweak, data, direction),
+            Self::Twofish(key) => key.crypt(tweak, data, direction),
+        }
+    }
 }
 
 /// A key not yet bound to a mode. Wiped on drop (best effort).
@@ -534,7 +631,14 @@ impl UnboundCipherKey {
     fn key(algorithm: &'static Algorithm, key_bytes: &[u8]) -> Option<Key> {
         match algorithm.id {
             AlgorithmId::Aes128Xts | AlgorithmId::Aes256Xts => {
-                xts::Key::new(key_bytes).map(Key::Xts)
+                xts::Key::new(key_bytes).map(|k| Key::Xts(Xts::Aes(k)))
+            }
+            AlgorithmId::Sm4Xts => xts::Key::new(key_bytes).map(|k| Key::Xts(Xts::Sm4(k))),
+            AlgorithmId::Camellia128Xts | AlgorithmId::Camellia256Xts => {
+                xts::Key::new(key_bytes).map(|k| Key::Xts(Xts::Camellia(k)))
+            }
+            AlgorithmId::Twofish128Xts | AlgorithmId::Twofish256Xts => {
+                xts::Key::new(key_bytes).map(|k| Key::Xts(Xts::Twofish(k)))
             }
             AlgorithmId::Aes128 | AlgorithmId::Aes192 | AlgorithmId::Aes256 => {
                 Aes::new(key_bytes).map(Key::Aes)
@@ -694,13 +798,8 @@ impl Bound {
             Key::Cast5(cast5) => run_mode(cast5, mode, direction, fixed(iv)?, in_out),
             Key::Idea(idea) => run_mode(idea, mode, direction, fixed(iv)?, in_out),
             Key::Blowfish(blowfish) => run_mode(blowfish, mode, direction, fixed(iv)?, in_out),
-            Key::Xts(key) => match (self.mode, fixed::<16>(iv)?, direction) {
-                (OperatingMode::XTS, Some(tweak), Direction::Encrypt) => {
-                    key.encrypt(&tweak, in_out)
-                }
-                (OperatingMode::XTS, Some(tweak), Direction::Decrypt) => {
-                    key.decrypt(&tweak, in_out)
-                }
+            Key::Xts(key) => match (self.mode, fixed::<16>(iv)?) {
+                (OperatingMode::XTS, Some(tweak)) => key.crypt(&tweak, in_out, direction),
                 _ => Err(Unspecified),
             },
             Key::Unusable => Err(Unspecified),
@@ -1073,18 +1172,24 @@ impl fmt::Debug for PaddedBlockDecryptingKey {
     }
 }
 
-/// XTS both ways, without the key check (which branches on its result),
-/// and PKCS#7 unpadding, for `tools/ct-audit`.
+/// XTS both ways with each of its ciphers, without the key check (which
+/// branches on its result), and PKCS#7 unpadding, for `tools/ct-audit`.
 #[cfg(glomar_audit)]
 pub(crate) fn audit_xts_and_unpad(
     key: &[u8],
     tweak: &[u8; 16],
     data: &mut [u8],
 ) -> (crate::platform::ct::Choice, usize) {
-    if let Some(key) = xts::Key::<Aes>::from_halves(key) {
-        let _ = key.encrypt(tweak, data);
-        let _ = key.decrypt(tweak, data);
+    fn both_ways<C: BlockCipher>(key: &[u8], tweak: &[u8; 16], data: &mut [u8]) {
+        if let Some(key) = xts::Key::<C>::from_halves(key) {
+            let _ = key.crypt(tweak, data, Direction::Encrypt);
+            let _ = key.crypt(tweak, data, Direction::Decrypt);
+        }
     }
+    both_ways::<Aes>(key, tweak, data);
+    both_ways::<Sm4>(key, tweak, data);
+    both_ways::<Camellia>(key, tweak, data);
+    both_ways::<Twofish>(key, tweak, data);
     pkcs7::unpad(data, BLOCK_LEN)
 }
 

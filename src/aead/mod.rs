@@ -4,7 +4,11 @@
 //! |---|---|---|---|---|
 //! | [`AES_128_GCM`], [`AES_192_GCM`], [`AES_256_GCM`] | SP 800-38D | 16, 24, 32 | 12 | 16 |
 //! | [`XAES_256_GCM`] | C2SP `XAES-256-GCM` | 32 | 24 | 16 |
-//! | [`CAMELLIA_128_GCM`], [`CAMELLIA_256_GCM`] | SP 800-38D with Camellia (RFC 3713, RFC 6367) | 16, 32 | 12 | 16 |
+//! | [`CAMELLIA_128_GCM`], [`CAMELLIA_192_GCM`], [`CAMELLIA_256_GCM`] | SP 800-38D with Camellia (RFC 3713, RFC 6367, RFC 9580) | 16, 24, 32 | 12 | 16 |
+//! | [`CAMELLIA_128_CCM`], [`CAMELLIA_192_CCM`], [`CAMELLIA_256_CCM`] and `_12`, `_8` | RFC 5528, RFC 5529 | 16, 24, 32 | 7–13 (12 recommended) | 16, 12, 8 |
+//! | [`CAMELLIA_128_OCB`], [`CAMELLIA_192_OCB`], [`CAMELLIA_256_OCB`] | RFC 7253 with Camellia (RFC 9580) | 16, 24, 32 | 1–15 (12 recommended) | 16 |
+//! | [`CAMELLIA_128_EAX`], [`CAMELLIA_192_EAX`], [`CAMELLIA_256_EAX`] | EAX with Camellia (RFC 9580) | 16, 24, 32 | 1–128 (16 recommended) | 16 |
+//! | [`TWOFISH_256_GCM`], [`TWOFISH_256_OCB`], [`TWOFISH_256_EAX`] | GCM, OCB and EAX with Twofish (RFC 9580) | 32 | 12; 1–15; 1–128 | 16 |
 //! | [`SM4_GCM`], [`SM4_CCM`] | RFC 8998 §2.2: SP 800-38D and SP 800-38C with SM4 | 16 | 12 | 16 |
 //! | [`ARIA_128_GCM`], [`ARIA_256_GCM`] | SP 800-38D with ARIA (RFC 5794, RFC 6209, RFC 8269) | 16, 32 | 12 | 16 |
 //! | [`SEED_GCM`], [`SEED_CCM`] | SP 800-38D and SP 800-38C with SEED (RFC 4269, RFC 5669) | 16 | 12 | 16 |
@@ -119,6 +123,7 @@ use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::Zeroize;
 use crate::seed::Seed;
 use crate::sm4::Sm4;
+use crate::twofish::Twofish;
 use core::fmt;
 use core::ops::{RangeFrom, RangeInclusive};
 use limits::{Limits, Usage};
@@ -160,8 +165,6 @@ pub struct Algorithm {
     nonce_len: usize,
     nonce_lens: RangeInclusive<usize>,
     tag_len: usize,
-    /// Longest plaintext, in bytes.
-    max_input_len: u64,
     /// Longest associated data, in bytes.
     max_aad_len: u64,
     limits: Limits,
@@ -235,6 +238,12 @@ modes! {
     Gcm => gcm::Key<Aes>,
     XaesGcm => xaes_gcm::Key,
     CamelliaGcm => gcm::Key<Camellia>,
+    CamelliaCcm => ccm::Key<Camellia>,
+    CamelliaOcb => ocb::Key<Camellia>,
+    CamelliaEax => eax::Key<Camellia>,
+    TwofishGcm => gcm::Key<Twofish>,
+    TwofishOcb => ocb::Key<Twofish>,
+    TwofishEax => eax::Key<Twofish>,
     Sm4Gcm => gcm::Key<Sm4>,
     Sm4Ccm => ccm::Key<Sm4>,
     AriaGcm => gcm::Key<Aria>,
@@ -272,6 +281,12 @@ impl Id {
                 stack::scrubbed_either::<{ stack::AES_OP }, { stack::AES_NI_OP }, _>(aes_ni, f)
             }
             Self::CamelliaGcm
+            | Self::CamelliaCcm
+            | Self::CamelliaOcb
+            | Self::CamelliaEax
+            | Self::TwofishGcm
+            | Self::TwofishOcb
+            | Self::TwofishEax
             | Self::Sm4Gcm
             | Self::Sm4Ccm
             | Self::AriaGcm
@@ -298,18 +313,24 @@ impl Id {
     }
 
     /// The longest plaintext, in bytes, with a `nonce_len`-byte nonce.
-    const fn max_input_len(self, nonce_len: usize) -> u64 {
+    fn max_input_len(self, nonce_len: usize) -> u64 {
         match self {
             Self::Gcm
             | Self::XaesGcm
             | Self::CamelliaGcm
+            | Self::TwofishGcm
             | Self::Sm4Gcm
             | Self::AriaGcm
             | Self::SeedGcm => GCM_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
-            Self::Ccm | Self::Sm4Ccm | Self::SeedCcm => ccm_max(nonce_len),
-            Self::Ocb => OCB_MAX,
-            Self::Siv | Self::Eax | Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => u64::MAX,
+            Self::Ccm | Self::CamelliaCcm | Self::Sm4Ccm | Self::SeedCcm => ccm_max(nonce_len),
+            Self::Ocb | Self::CamelliaOcb | Self::TwofishOcb => OCB_MAX,
+            Self::Siv
+            | Self::Eax
+            | Self::CamelliaEax
+            | Self::TwofishEax
+            | Self::Salsa20Poly1305
+            | Self::XSalsa20Poly1305 => u64::MAX,
             Self::ChaCha20Poly1305 | Self::XChaCha20Poly1305 => CHACHA_MAX,
             Self::Aegis128L
             | Self::Aegis128X2
@@ -327,11 +348,12 @@ impl Id {
             Self::Gcm
             | Self::XaesGcm
             | Self::CamelliaGcm
+            | Self::TwofishGcm
             | Self::Sm4Gcm
             | Self::AriaGcm
             | Self::SeedGcm => GCM_AAD_MAX,
             Self::GcmSiv => GCM_SIV_MAX,
-            Self::Ocb => OCB_MAX,
+            Self::Ocb | Self::CamelliaOcb | Self::TwofishOcb => OCB_MAX,
             Self::Aegis128L
             | Self::Aegis128X2
             | Self::Aegis128X4
@@ -341,10 +363,13 @@ impl Id {
             Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
             Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => 0,
             Self::Ccm
+            | Self::CamelliaCcm
             | Self::Sm4Ccm
             | Self::SeedCcm
             | Self::Siv
             | Self::Eax
+            | Self::CamelliaEax
+            | Self::TwofishEax
             | Self::ChaCha20Poly1305
             | Self::XChaCha20Poly1305 => u64::MAX,
         }
@@ -357,13 +382,14 @@ impl Id {
             Self::Gcm
             | Self::XaesGcm
             | Self::CamelliaGcm
+            | Self::TwofishGcm
             | Self::Sm4Gcm
             | Self::AriaGcm
             | Self::SeedGcm => limits::gcm(tag_len),
             Self::GcmSiv | Self::Siv => limits::misuse_resistant(tag_len),
-            Self::Ccm | Self::Sm4Ccm | Self::SeedCcm => limits::ccm(tag_len),
-            Self::Ocb => limits::ocb(tag_len),
-            Self::Eax => limits::eax(tag_len),
+            Self::Ccm | Self::CamelliaCcm | Self::Sm4Ccm | Self::SeedCcm => limits::ccm(tag_len),
+            Self::Ocb | Self::CamelliaOcb | Self::TwofishOcb => limits::ocb(tag_len),
+            Self::Eax | Self::CamelliaEax | Self::TwofishEax => limits::eax(tag_len),
             // Poly1305's bound; with no length block it charges one too many.
             Self::ChaCha20Poly1305
             | Self::XChaCha20Poly1305
@@ -449,9 +475,12 @@ const AEGIS_MAX: u64 = (1 << 61) - 1;
 /// SP 800-232 R6: `2^54` bytes per key, its 16-byte nonce included.
 const ASCON_MAX: u64 = (1 << 54) - 16;
 
-/// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1).
-const fn ccm_max(nonce_len: usize) -> u64 {
-    (1u64 << 15usize.wrapping_sub(nonce_len).wrapping_mul(8)).wrapping_sub(1)
+/// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1);
+/// eight of them cover any length.
+fn ccm_max(nonce_len: usize) -> u64 {
+    let bits = u32::try_from(15usize.wrapping_sub(nonce_len).wrapping_mul(8)).unwrap_or(u32::MAX);
+    1u64.checked_shl(bits)
+        .map_or(u64::MAX, |n| n.wrapping_sub(1))
 }
 
 /// The algorithms, one per line: what a mode fixes (its length limits and
@@ -470,7 +499,6 @@ macro_rules! algorithms {
                 nonce_len: $nonce,
                 nonce_lens: algorithms!(@lens $nonce $($lens)?),
                 tag_len: $tag,
-                max_input_len: Id::$id.max_input_len($nonce),
                 max_aad_len: Id::$id.max_aad_len(),
                 limits: Id::$id.limits($tag),
             };
@@ -506,9 +534,62 @@ algorithms! {
     /// Camellia-128 in GCM, as in TLS's `CAMELLIA_128_GCM` suites (RFC
     /// 6367), for legacy protocols only. Not in `ring` or `aws-lc-rs`.
     CAMELLIA_128_GCM: CamelliaGcm, key 16, nonce 12, tag 16;
+    /// Camellia-192 in GCM, as `OpenPGP` (RFC 9580 §5.13.5) allows, for
+    /// legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_192_GCM: CamelliaGcm, key 24, nonce 12, tag 16;
     /// Camellia-256 in GCM, as in TLS's `CAMELLIA_256_GCM` suites (RFC
     /// 6367), for legacy protocols only. Not in `ring` or `aws-lc-rs`.
     CAMELLIA_256_GCM: CamelliaGcm, key 32, nonce 12, tag 16;
+    /// Camellia-128 in CCM (RFC 5528), as in `IPsec` ESP (RFC 5529), for
+    /// legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    ///
+    /// Nonces of 7 to 13 bytes: ESP's are 11, RFC 5528's 13. Plaintexts up
+    /// to `2^24 - 1` bytes with a 12-byte nonce, `2^16 - 1` with 13.
+    CAMELLIA_128_CCM: CamelliaCcm, key 16, nonce 12 in 7..=13, tag 16;
+    /// [`CAMELLIA_128_CCM`] with ESP's 12-byte tag.
+    CAMELLIA_128_CCM_12: CamelliaCcm, key 16, nonce 12 in 7..=13, tag 12;
+    /// [`CAMELLIA_128_CCM`] with ESP's 8-byte tag.
+    CAMELLIA_128_CCM_8: CamelliaCcm, key 16, nonce 12 in 7..=13, tag 8;
+    /// Camellia-192 in CCM: see [`CAMELLIA_128_CCM`].
+    CAMELLIA_192_CCM: CamelliaCcm, key 24, nonce 12 in 7..=13, tag 16;
+    /// [`CAMELLIA_192_CCM`] with ESP's 12-byte tag.
+    CAMELLIA_192_CCM_12: CamelliaCcm, key 24, nonce 12 in 7..=13, tag 12;
+    /// [`CAMELLIA_192_CCM`] with ESP's 8-byte tag.
+    CAMELLIA_192_CCM_8: CamelliaCcm, key 24, nonce 12 in 7..=13, tag 8;
+    /// Camellia-256 in CCM: see [`CAMELLIA_128_CCM`].
+    CAMELLIA_256_CCM: CamelliaCcm, key 32, nonce 12 in 7..=13, tag 16;
+    /// [`CAMELLIA_256_CCM`] with ESP's 12-byte tag.
+    CAMELLIA_256_CCM_12: CamelliaCcm, key 32, nonce 12 in 7..=13, tag 12;
+    /// [`CAMELLIA_256_CCM`] with ESP's 8-byte tag.
+    CAMELLIA_256_CCM_8: CamelliaCcm, key 32, nonce 12 in 7..=13, tag 8;
+    /// Camellia-128 in OCB (RFC 7253), as in `OpenPGP` (RFC 9580 §5.13.4), for
+    /// legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_128_OCB: CamelliaOcb, key 16, nonce 12 in 1..=15, tag 16;
+    /// Camellia-192 in OCB (RFC 7253), as in `OpenPGP` (RFC 9580 §5.13.4), for
+    /// legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_192_OCB: CamelliaOcb, key 24, nonce 12 in 1..=15, tag 16;
+    /// Camellia-256 in OCB (RFC 7253), as in `OpenPGP` (RFC 9580 §5.13.4), for
+    /// legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_256_OCB: CamelliaOcb, key 32, nonce 12 in 1..=15, tag 16;
+    /// Camellia-128 in EAX, as in `OpenPGP` (RFC 9580 §5.13.3), for legacy
+    /// protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_128_EAX: CamelliaEax, key 16, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
+    /// Camellia-192 in EAX, as in `OpenPGP` (RFC 9580 §5.13.3), for legacy
+    /// protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_192_EAX: CamelliaEax, key 24, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
+    /// Camellia-256 in EAX, as in `OpenPGP` (RFC 9580 §5.13.3), for legacy
+    /// protocols only. Not in `ring` or `aws-lc-rs`.
+    CAMELLIA_256_EAX: CamelliaEax, key 32, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
+    /// Twofish with a 256-bit key in GCM, as `OpenPGP` (RFC 9580 §5.13.5)
+    /// allows, for legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    TWOFISH_256_GCM: TwofishGcm, key 32, nonce 12, tag 16;
+    /// Twofish with a 256-bit key in OCB (RFC 7253), as `OpenPGP` (RFC 9580
+    /// §5.13.4) allows, for legacy protocols only. Not in `ring` or
+    /// `aws-lc-rs`.
+    TWOFISH_256_OCB: TwofishOcb, key 32, nonce 12 in 1..=15, tag 16;
+    /// Twofish with a 256-bit key in EAX, as `OpenPGP` (RFC 9580 §5.13.3)
+    /// allows, for legacy protocols only. Not in `ring` or `aws-lc-rs`.
+    TWOFISH_256_EAX: TwofishEax, key 32, nonce 16 in 1..=MAX_NONCE_LEN, tag 16;
     /// `AEAD_SM4_GCM` (RFC 8998 §2.2.1): SM4 in GCM, as in TLS 1.3's
     /// `TLS_SM4_GCM_SM3`. Not in `ring` or `aws-lc-rs`.
     SM4_GCM: Sm4Gcm, key 16, nonce 12, tag 16;
@@ -854,7 +935,7 @@ impl UnboundKey {
         let len = |x: usize| u64::try_from(x).map_err(|_| Unspecified);
         if a.nonce_lens.contains(&nonce.len())
             && len(aad.len())? <= a.max_aad_len
-            && len(input_len)? <= a.max_input_len
+            && len(input_len)? <= a.id.max_input_len(nonce.len())
         {
             Ok(())
         } else {
