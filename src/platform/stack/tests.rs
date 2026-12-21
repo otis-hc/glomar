@@ -161,6 +161,17 @@ pub(super) mod probe {
         exit_at(depth, extent, top);
     }
 
+    /// Where a wipe without `asm!` zeroed, known only once it has: a local
+    /// that starts a little below `sp - depth`.
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(in crate::platform::stack) fn zeroed(from: usize, to: usize) {
+        ACTIVE.with_borrow_mut(|active| {
+            if let Some(outer) = active.as_mut().and_then(|active| active.levels.last_mut()) {
+                outer.wiped.push((from, to));
+            }
+        });
+    }
+
     #[inline(never)]
     fn exit_at(depth: usize, extent: usize, sp: usize) {
         ACTIVE.with_borrow_mut(|active| {
@@ -225,6 +236,13 @@ fn vector_registers() -> Vec<u8> {
     #[allow(unsafe_code, reason = "reads what the stores wrote")]
     // SAFETY: every byte was written.
     unsafe { out.assume_init() }.to_vec()
+}
+
+/// WebAssembly has no registers the module can read: the engine's are out of
+/// reach, and only the shadow stack in linear memory is scanned.
+#[cfg(target_family = "wasm")]
+const fn vector_registers() -> Vec<u8> {
+    Vec::new()
 }
 
 /// On 32-bit x86, ZMM0-7 or YMM0-7.
@@ -426,9 +444,17 @@ fn random_bytes(len: usize) -> Vec<u8> {
     (0..len).map(|_| rand::random()).collect()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn on_big_stack(run: impl FnOnce() + Send + 'static) {
     let thread = std::thread::Builder::new().stack_size(16 << 20);
     thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// WASI has no threads: the module is linked with a big main stack
+/// (`scripts/wasm.sh`).
+#[cfg(target_family = "wasm")]
+fn on_big_stack(run: impl FnOnce() + Send + 'static) {
+    run();
 }
 
 #[test]

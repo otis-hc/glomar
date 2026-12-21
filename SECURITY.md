@@ -183,7 +183,7 @@ variable-latency instructions.
 | Truth tables as immediates, each output bit read by a rotation by the S-box input (`ROR` by a register); on 32-bit targets, whose `u64` rotations branch on the amount, a masked select of `u32` halves first | DES and Triple DES |
 | No tables; branch-free multiplication mod `2^16 + 1` | IDEA |
 | Additions, rotations and xors only | Threefish, ChaCha20, Salsa20, MD5, RIPEMD-160; CAST5's rotations by key bits are `ROL` by a register |
-| Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |
+| Integer multiplication on masked operands; only 32×32→32 multiplies on 32-bit targets other than WebAssembly (some cores' 32×32→64 are variable time) | Software GHASH, POLYVAL, Argon2's `BlaMka` |
 | `AESRound` on AES instructions or bitsliced | AEGIS-128L, AEGIS-256 and their X2 and X4 forms |
 | 64-bit xor, and, not and rotations only (bitsliced S-box) | Ascon-AEAD128, Ascon-Hash256 |
 | AES's field inversion through an isomorphism (GFNI, AES-NI, Arm SM4, or the bitsliced AES circuit) | SM4 |
@@ -932,7 +932,23 @@ bytes at a time. Big-endian correctness is tested on s390x and PowerPC
 under QEMU by `scripts/cross.sh`.
 
 On WebAssembly the engine recompiles the module with its own optimiser, which no
-Rust-side barrier reaches. **Treat constant time as absent there.**
+Rust-side barrier reaches. **Treat constant time as absent there.** Without
+`asm!`, LLVM's WebAssembly backend turns mask arithmetic into `select`
+(checked 2026-12-20), which the volatile reads prevent; `black_box`, behind
+`clobber`, lowers to an empty inline-asm block there as elsewhere.
+The stack wipe zeroes the shadow stack in linear memory, where LLVM keeps
+every local whose address is taken and every array; locals the engine holds
+in its own registers and stack can't be reached from the module.
+`scripts/wasm.sh` runs every core test on `wasm32-wasip1` under Node's WASI:
+on the default 1 MiB shadow stack, which every call fits, and the
+stack-residue test above against the shadow stack, without the vector
+register scan. Rust links the shadow stack below static data
+(`--stack-first`), so an overflow traps instead of overwriting it.
+WebAssembly takes the 64-bit targets' multiplies and rotations (POLYVAL,
+Argon2, DES), not the 32-bit ones' constant-time substitutes: engines run
+`i64.mul` and `i64.rotr` natively on 64-bit hosts, and the substitutes
+promise nothing once recompiled. The `wasm-simd` tiers run with
+`scripts/wasm.sh`'s tests and residue check as well.
 
 ## Out of scope
 

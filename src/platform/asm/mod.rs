@@ -53,8 +53,25 @@ macro_rules! stack_pointer {
         sp
     }};
 }
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+/// Elsewhere: an address just below the frame this expands in (on
+/// WebAssembly, in the shadow stack). Not a local of that frame, which may
+/// hold live locals below it.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+macro_rules! stack_pointer {
+    () => {
+        $crate::platform::asm::below_caller()
+    };
+}
 pub(crate) use stack_pointer;
+
+/// The address of a local of this call's own frame, which lies below its
+/// caller's.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+#[inline(never)]
+pub(crate) fn below_caller() -> usize {
+    let here = 0u8;
+    core::ptr::from_ref(core::hint::black_box(&here)).addr()
+}
 
 #[cfg(any(
     target_arch = "x86",

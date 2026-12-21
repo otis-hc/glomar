@@ -80,38 +80,46 @@ pub(crate) const ALL: usize = 384 << 10;
 #[cfg(not(all(
     test,
     not(debug_assertions),
-    target_os = "linux",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_family = "wasm", target_os = "wasi")
+    )
 )))]
 mod probe {
     pub(super) const fn enter(_top: usize) {}
     pub(super) const fn exit(_depth: usize, _extent: usize, _top: usize) {}
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(super) const fn zeroed(_from: usize, _to: usize) {}
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 use super::asm::stack_pointer;
-
-/// Elsewhere the wipe is a local, which needs no address.
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
-macro_rules! stack_pointer {
-    () => {
-        0
-    };
-}
 
 #[cfg(all(
     test,
     not(debug_assertions),
-    target_os = "linux",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_family = "wasm", target_os = "wasi")
+    )
 ))]
 mod tests;
 
 #[cfg(all(
     test,
     not(debug_assertions),
-    target_os = "linux",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_family = "wasm", target_os = "wasi")
+    )
 ))]
 use tests::probe;
 
@@ -179,16 +187,25 @@ fn wipe<const DEPTH: usize>(top: usize) {
     super::asm::wipe_stack(top.wrapping_sub(extent));
 }
 
-/// Elsewhere: a local of `DEPTH` bytes, zeroed eight at a time. It starts
-/// below this call's own frame (on WebAssembly, in the shadow stack in
-/// linear memory), and registers keep theirs.
+/// Elsewhere: a local of `DEPTH` bytes, zeroed eight at a time (on
+/// WebAssembly, in the shadow stack in linear memory). Registers keep theirs.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+fn wipe<const DEPTH: usize>(top: usize) {
+    probe::exit(DEPTH, DEPTH, top);
+    let low = zero_below::<DEPTH>();
+    probe::zeroed(low, low.wrapping_add(DEPTH));
+}
+
+/// Not inlined, so the local starts below the caller's frame. Uninitialised,
+/// so the volatile stores are its only pass. Returns its address.
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline(never)]
-fn wipe<const DEPTH: usize>(_top: usize) {
-    probe::exit(DEPTH, DEPTH, 0);
-    let mut dead = [0u8; DEPTH];
+fn zero_below<const DEPTH: usize>() -> usize {
+    use core::mem::MaybeUninit;
+    let mut dead = [MaybeUninit::<u8>::uninit(); DEPTH];
     let (words, _) = dead.as_chunks_mut::<8>();
-    super::asm::fill(words, [0; 8]);
+    super::asm::fill(words, [MaybeUninit::new(0); 8]);
+    dead.as_ptr().addr()
 }
 
 /// Room for a signal frame, which the kernel writes below the stack pointer

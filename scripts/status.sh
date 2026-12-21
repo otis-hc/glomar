@@ -6,7 +6,7 @@ source scripts/lib.sh
 
 state="$(tree_state)"
 stamps="$(target_dir)/gate-stamps"
-for name in check check-quick panic ct cross api-compat; do
+for name in check check-quick panic ct cross wasm api-compat; do
     if [[ ! -e $stamps/$name ]]; then
         printf '%-12s never\n' "$name"
         continue

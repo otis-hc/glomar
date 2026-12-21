@@ -119,7 +119,8 @@ const P_SOURCES: [u32; 32] = [
 /// Per S-box and output bit, its truth table `T` over the 6-bit input `v`
 /// (bit `v`), placed so that a rotation right by `v` leaves the bit where
 /// `P` sends it, which `place` masks: `[wide, narrow, place]`. `wide` is `T`
-/// rotated left to the place, for 64-bit targets. `narrow`, for 32-bit ones,
+/// rotated left to the place, for 64-bit targets and WebAssembly
+/// (`i64.rotr`). `narrow`, for other 32-bit targets,
 /// where a `u64` rotation by a register branches on the amount's top bit, is
 /// `T`'s halves `low` and `low ^ high` split on `v`'s top bit, each so
 /// rotated, as `diff << 32 | low`.
@@ -357,7 +358,7 @@ fn f(r: u32, key: u64) -> u32 {
 /// One S-box's output for the input in the low six bits of `x`, each bit
 /// where `P` sends it. Scalar: AVX2 builds vectorise the rotations into
 /// shifts by an xmm count, which Memcheck rejects when the count is secret.
-#[cfg(target_pointer_width = "64")]
+#[cfg(any(target_family = "wasm", target_pointer_width = "64"))]
 fn outputs(sbox: &[[u64; 3]; 4], x: u32) -> u64 {
     sbox.iter().fold(0, |out, &[wide, _, place]| {
         out | (ct::opaque(wide.rotate_right(x)) & place)
@@ -365,7 +366,7 @@ fn outputs(sbox: &[[u64; 3]; 4], x: u32) -> u64 {
 }
 
 /// As above, on `u32` halves picked by masks.
-#[cfg(not(target_pointer_width = "64"))]
+#[cfg(not(any(target_family = "wasm", target_pointer_width = "64")))]
 fn outputs(sbox: &[[u64; 3]; 4], x: u32) -> u64 {
     let [top, ..] = (x >> 5).to_le_bytes();
     let high = 0u32.wrapping_sub(u32::from(ct::Choice::from_bit(top).bit()));

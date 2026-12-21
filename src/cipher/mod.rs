@@ -564,6 +564,10 @@ enum Key {
 }
 
 /// Two keys of one cipher for XTS.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc: XTS needs two expanded keys inline"
+)]
 enum Xts {
     Aes(xts::Key<Aes>),
     Sm4(xts::Key<Sm4>),

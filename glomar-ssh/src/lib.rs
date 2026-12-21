@@ -160,6 +160,8 @@
 //! |---|---|
 //! | Channels per connection | 1024, counting closed ones whose reader is still owed messages. Further opens get `SSH_OPEN_RESOURCE_SHORTAGE`. |
 //! | Application writes | Wait (not queue) while 1 MiB is unsent, a key exchange runs, or 32 MiB waits for the peer's windows and confirmations |
+//! | Pending channel data and messages held for confirmation | 64 MiB per connection including queue overhead |
+//! | Global requests awaiting replies | 1024 per connection, including keepalives |
 //! | Peer input | Waits while 4 MiB is unsent; past 64 MiB the session ends |
 //! | Channel window | Refills only for data the reader took, and not while the handler's answers (past a window or 1 MiB) are unsent |
 //! | Lagging reader | 1024 messages and 1 MiB besides data are kept |

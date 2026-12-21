@@ -5,8 +5,9 @@
 //! (Pornin, `BearSSL` `ghash_ctmul64`). On 32-bit targets a 64-bit multiply
 //! becomes several 32x32->64 ones (`UMULL`), which some cores (e.g. Cortex-M3)
 //! run in variable time, so there only 32x32->32 multiplies are used
-//! (`ghash_ctmul32`). Integer multiplication is constant time on the CPUs
-//! `SECURITY.md` covers.
+//! (`ghash_ctmul32`). WebAssembly keeps the 64-bit form: it gives no timing
+//! guarantee, and engines run `i64.mul` natively on 64-bit hosts. Integer
+//! multiplication is constant time on the CPUs `SECURITY.md` covers.
 
 use super::{Order, element};
 use crate::block::Block;
@@ -21,7 +22,7 @@ pub(super) fn update(h: u128, mut acc: u128, blocks: &[Block], order: Order) -> 
 /// The low 64 bits of the carry-less product of `x` and `y`. Each output bit
 /// sums at most 16 partial products; only bit 60 can reach 16, and its carry
 /// leaves the low half.
-#[cfg(any(test, not(target_pointer_width = "32")))]
+#[cfg(any(test, target_family = "wasm", not(target_pointer_width = "32")))]
 const fn bmul64(x: u64, y: u64) -> u64 {
     const M0: u64 = 0x1111_1111_1111_1111;
     const M1: u64 = M0 << 1;
@@ -38,18 +39,18 @@ const fn bmul64(x: u64, y: u64) -> u64 {
 
 /// The full 127-bit carry-less product as `(low, high)`: the high half is
 /// the low half of the bit-reversed product, reversed and shifted.
-#[cfg(not(target_pointer_width = "32"))]
+#[cfg(any(target_family = "wasm", not(target_pointer_width = "32")))]
 pub(crate) const fn clmul(x: u64, y: u64) -> (u64, u64) {
     let high = bmul64(x.reverse_bits(), y.reverse_bits()).reverse_bits() >> 1;
     (bmul64(x, y), high)
 }
 
-#[cfg(target_pointer_width = "32")]
+#[cfg(all(not(target_family = "wasm"), target_pointer_width = "32"))]
 pub(crate) use clmul_ctmul32 as clmul;
 
 /// [`bmul64`] on 32-bit words: each output bit sums at most 8 partial
 /// products, below the 4-bit spacing of the masks.
-#[cfg(any(test, target_pointer_width = "32"))]
+#[cfg(any(test, all(not(target_family = "wasm"), target_pointer_width = "32")))]
 const fn bmul32(x: u32, y: u32) -> u32 {
     const M0: u32 = 0x1111_1111;
     const M1: u32 = M0 << 1;
@@ -65,14 +66,14 @@ const fn bmul32(x: u32, y: u32) -> u32 {
 }
 
 /// The 63-bit carry-less product of two 32-bit words, as one `u64`.
-#[cfg(any(test, target_pointer_width = "32"))]
+#[cfg(any(test, all(not(target_family = "wasm"), target_pointer_width = "32")))]
 fn clmul32(x: u32, y: u32) -> u64 {
     let high = bmul32(x.reverse_bits(), y.reverse_bits()).reverse_bits() >> 1;
     u64::from(high) << 32 | u64::from(bmul32(x, y))
 }
 
 /// `(low, high)` 32-bit halves.
-#[cfg(any(test, target_pointer_width = "32"))]
+#[cfg(any(test, all(not(target_family = "wasm"), target_pointer_width = "32")))]
 const fn halves(x: u64) -> (u32, u32) {
     match x.to_le_bytes().as_chunks::<4>().0 {
         [lo, hi] => (u32::from_le_bytes(*lo), u32::from_le_bytes(*hi)),
@@ -81,7 +82,7 @@ const fn halves(x: u64) -> (u32, u32) {
 }
 
 /// [`clmul`] from three [`clmul32`] products (Karatsuba).
-#[cfg(any(test, target_pointer_width = "32"))]
+#[cfg(any(test, all(not(target_family = "wasm"), target_pointer_width = "32")))]
 pub(crate) fn clmul_ctmul32(x: u64, y: u64) -> (u64, u64) {
     let (x0, x1) = halves(x);
     let (y0, y1) = halves(y);

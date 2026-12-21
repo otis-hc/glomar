@@ -208,6 +208,10 @@ pub struct KeyEncryptionKey<Cipher: BlockCipher> {
 }
 
 /// The expanded cipher.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc: the expanded key lives inline"
+)]
 enum Kek {
     Aes(Aes),
     Camellia(Camellia),

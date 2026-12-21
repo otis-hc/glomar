@@ -22,6 +22,11 @@ pub(crate) mod hex;
 pub(crate) mod neon;
 #[cfg(target_feature = "sse2")]
 pub(crate) mod simd;
+#[cfg(all(
+    target_arch = "wasm32",
+    any(target_feature = "simd128", feature = "wasm-simd")
+))]
+pub(crate) mod simd128;
 pub(crate) mod stack;
 #[cfg(all(glomar_audit, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) mod valgrind;

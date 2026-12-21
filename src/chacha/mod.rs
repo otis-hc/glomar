@@ -38,6 +38,11 @@
 pub(crate) mod aarch64;
 #[cfg(test)]
 mod tests;
+#[cfg(all(
+    target_arch = "wasm32",
+    any(target_feature = "simd128", feature = "wasm-simd")
+))]
+pub(crate) mod wasm;
 #[cfg(target_feature = "sse2")]
 pub(crate) mod x86;
 
@@ -66,6 +71,10 @@ macro_rules! quarter_round {
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 use quarter_round;
@@ -92,6 +101,10 @@ macro_rules! chacha_rounds {
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 use chacha_rounds;
@@ -106,6 +119,10 @@ use chacha_rounds;
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 macro_rules! xor_lanes {
@@ -142,6 +159,10 @@ macro_rules! xor_lanes {
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 use xor_lanes;
@@ -156,6 +177,10 @@ use xor_lanes;
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 macro_rules! xor_keystream {
@@ -193,6 +218,10 @@ macro_rules! xor_keystream {
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 pub(crate) use xor_keystream;
@@ -204,6 +233,10 @@ pub(crate) use xor_keystream;
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 pub(crate) fn piece(blocks: &[u8; 4 * BLOCK_LEN], r: usize, g: usize) -> Option<&[u8; 16]> {
@@ -222,6 +255,10 @@ pub(crate) fn piece(blocks: &[u8; 4 * BLOCK_LEN], r: usize, g: usize) -> Option<
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 pub(crate) fn piece_mut(
@@ -433,19 +470,27 @@ fn apply_keystream_with(tier: ChaChaTier, state: &mut [u32; 16], in_out: &mut [u
             target_feature = "neon"
         ))]
         ChaChaTier::ChaChaNeon(t) => aarch64::apply_neon(t, state, in_out),
-        ChaChaTier::SoftChaCha(_) => {
-            let mut s = *state;
-            xor_chunks::<BLOCK_LEN>(state, in_out, 0, advance, |chunk| {
-                let mut keystream = block(&s);
-                for (b, k) in chunk.iter_mut().zip(&keystream) {
-                    *b ^= k;
-                }
-                overwrite(&mut keystream, [0; BLOCK_LEN]);
-                advance(&mut s, 1);
-            });
-            overwrite(&mut s, [0; 16]);
-        }
+        #[cfg(all(
+            target_arch = "wasm32",
+            any(target_feature = "simd128", feature = "wasm-simd")
+        ))]
+        ChaChaTier::ChaChaSimd128(t) => wasm::apply_simd128(t, state, in_out),
+        ChaChaTier::SoftChaCha(_) => apply_scalar(state, in_out),
     }
+}
+
+/// [`apply_keystream`] a block at a time.
+fn apply_scalar(state: &mut [u32; 16], in_out: &mut [u8]) {
+    let mut s = *state;
+    xor_chunks::<BLOCK_LEN>(state, in_out, 0, advance, |chunk| {
+        let mut keystream = block(&s);
+        for (b, k) in chunk.iter_mut().zip(&keystream) {
+            *b ^= k;
+        }
+        overwrite(&mut keystream, [0; BLOCK_LEN]);
+        advance(&mut s, 1);
+    });
+    overwrite(&mut s, [0; 16]);
 }
 
 /// Moves `state`'s block counter on by `blocks`.

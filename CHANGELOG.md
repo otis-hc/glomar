@@ -30,17 +30,33 @@ compatible.
 - `glomar-pgp` encrypts and decrypts SEIPDv2, GnuPG's OCB packets and AEAD
   secret keys with Camellia and Twofish in OCB, EAX and GCM. rPGP takes
   only AES; before, glomar-pgp also took Camellia-128 and -256 in GCM.
+- `scripts/wasm.sh` lints every WebAssembly target (`wasm32-wasip1`,
+  `wasm32-wasip2`, `wasm32-unknown-unknown` with `wasm-js`,
+  `wasm32v1-none`) and runs the core tests on `wasm32-wasip1` under Node's
+  WASI: every test on the default 1 MiB shadow stack, and the
+  stack-residue test against the shadow stack in a release build.
+- `wasm-simd` feature: `ChaCha20`, `XChaCha20`, `XSalsa20` and Poly1305 in
+  WebAssembly SIMD128, four `ChaCha20` blocks or two Poly1305 blocks at a
+  time. Built in by the feature or by `-C target-feature=+simd128`; an
+  engine without SIMD128 rejects the module. In Node 26, `ChaCha20` runs
+  3.4 times and Poly1305 2 times as fast on 64 KiB.
 
 ### Changed
 
 - `glomar-ssh` scans fragmented version banners once and tracks queued
   message bytes incrementally for slow channel readers.
+- On WebAssembly, Argon2, software POLYVAL and GHASH, and DES use 64-bit
+  multiplies and rotations, which engines run natively, in place of the
+  32-bit targets' constant-time substitutes, which promise nothing there.
+  In Node 26, Argon2 runs 2.1 times as fast and software AES-256-GCM 23%
+  faster.
 - `glomar-pgp` generates RSA keys of 3072, 4096 or 8192 bits (RFC 9580
   §12.4). Existing 2048-bit keys still work. Standard MPIs with incorrect
   bit counts now fail to parse, including in legacy packets.
 - `cpu-dispatch` moves to 0.2 (was pinned to exactly 0.1.5). It is now an
-  ordinary dependency on every target, since 0.2 compiles its SSE and NEON
-  parts out of soft-float targets itself. The `std` feature turns on
+  ordinary dependency on every target with SSE2 or Advanced SIMD, since 0.2
+  compiles its SSE and NEON parts out of soft-float targets itself; elsewhere,
+  WebAssembly included, glomar has no tier to detect and drops it. The `std` feature turns on
   `cpu-dispatch/std`, so AArch64 on Windows, Apple systems, FreeBSD and
   OpenBSD detects AES, PMULL, SHA and the other extensions at runtime
   instead of getting only the target's own features. On AArch64 UEFI,
@@ -49,6 +65,11 @@ compatible.
 
 ### Fixed
 
+- `glomar-ssh` caps pending channel writes and held messages at 64 MiB
+  per connection and limits unanswered global requests to 1024. One-byte
+  receive windows refill again, and draining a reader no longer schedules
+  duplicate window adjustments or discards send errors. Appending to a
+  blocked channel skips redundant window checks.
 - `glomar-ssh` preserves unread data across short reads when a channel
   reader is dropped and recreated. Only consumed bytes release window
   credit, and zero-length reads leave queued messages untouched.
@@ -71,6 +92,9 @@ compatible.
   code compiles only where `target_feature = "neon"` is enabled, and the
   vector-register wipe does nothing on targets without FP or SIMD
   registers. `scripts/cross.sh` checks the target.
+- The stack wipe on targets without `asm!` (WebAssembly, PowerPC, MIPS,
+  SPARC) no longer zeroes its region twice: a `memset` ran before the
+  volatile stores.
 
 ## [0.6.0] - 2026-12-15
 

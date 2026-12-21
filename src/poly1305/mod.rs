@@ -36,9 +36,18 @@ mod tests;
         target_arch = "aarch64",
         target_endian = "little",
         target_feature = "neon"
+    ),
+    all(
+        target_arch = "wasm32",
+        any(target_feature = "simd128", feature = "wasm-simd")
     )
 ))]
 mod vector;
+#[cfg(all(
+    target_arch = "wasm32",
+    any(target_feature = "simd128", feature = "wasm-simd")
+))]
+mod wasm;
 #[cfg(target_feature = "sse2")]
 mod x86;
 
@@ -64,7 +73,8 @@ type Block = [u8; TAG_LEN];
 
 /// Fewer blocks than these cost more to vectorise, with the powers of `r`
 /// to compute and the lanes to sum, than they save (measured on Coffee Lake;
-/// AVX-512 against AVX2 on Sapphire Rapids; Advanced SIMD on Graviton4).
+/// AVX-512 against AVX2 on Sapphire Rapids; Advanced SIMD on Graviton4;
+/// SIMD128 in Node 26 on Coffee Lake).
 #[cfg(target_feature = "sse2")]
 const AVX512_MIN_BLOCKS: usize = 128;
 #[cfg(target_feature = "sse2")]
@@ -77,6 +87,11 @@ const SSE2_MIN_BLOCKS: usize = 28;
     target_feature = "neon"
 ))]
 const NEON_MIN_BLOCKS: usize = 28;
+#[cfg(all(
+    target_arch = "wasm32",
+    any(target_feature = "simd128", feature = "wasm-simd")
+))]
+const SIMD128_MIN_BLOCKS: usize = 8;
 
 /// A one-time Poly1305 key. Wiped on drop (best effort).
 pub struct Key([u8; KEY_LEN]);
@@ -302,12 +317,28 @@ impl Poly1305 {
             }
             _ => blocks,
         };
+        #[cfg(all(
+            target_arch = "wasm32",
+            any(target_feature = "simd128", feature = "wasm-simd")
+        ))]
+        let blocks = match tier {
+            Poly1305Tier::Poly1305Simd128(t) if blocks.len() >= SIMD128_MIN_BLOCKS => {
+                let (pairs, rest) = blocks.as_chunks::<2>();
+                wasm::absorb_simd128(t, &mut self.h, &self.r, &self.r2, pairs);
+                rest
+            }
+            _ => blocks,
+        };
         #[cfg(not(any(
             target_feature = "sse2",
             all(
                 target_arch = "aarch64",
                 target_endian = "little",
                 target_feature = "neon"
+            ),
+            all(
+                target_arch = "wasm32",
+                any(target_feature = "simd128", feature = "wasm-simd")
             )
         )))]
         let Poly1305Tier::SoftPoly1305(_) = tier;

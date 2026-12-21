@@ -315,6 +315,16 @@ macro_rules! tier {
         #[cfg(not($($cfg)*))]
         pub(crate) type $tier = Never;
     };
+    // SIMD128 is compiled in or absent: no detection (`super::simd128`).
+    (wasm $(#[$doc:meta])* $tier:ident [$($feature:literal),+]) => {
+        $(#[$doc])*
+        #[cfg(all(target_arch = "wasm32", any(target_feature = "simd128", feature = "wasm-simd")))]
+        pub(crate) type $tier = super::simd128::Simd128;
+
+        $(#[$doc])*
+        #[cfg(not(all(target_arch = "wasm32", any(target_feature = "simd128", feature = "wasm-simd"))))]
+        pub(crate) type $tier = Never;
+    };
     ($arch:ident $($rest:tt)*) => {
         arch!($arch => tier! { @ } $($rest)*);
     };
@@ -323,6 +333,10 @@ macro_rules! tier {
 /// The first items where any of the architectures' tiers are detected at
 /// runtime, else the second (`const`, as nothing is detected).
 macro_rules! detected {
+    // Nothing to detect on wasm.
+    (@ [$($cfg:tt)*] [wasm $($archs:ident)*] $($rest:tt)*) => {
+        detected! { @ [$($cfg)*] [$($archs)*] $($rest)* }
+    };
     (@ [$($cfg:tt)*] [$arch:ident $($archs:ident)*] $($rest:tt)*) => {
         arch!($arch => detected! { @ [$($cfg)*] } [$($archs)*] $($rest)*);
     };
@@ -385,6 +399,8 @@ families!($
         ChaChaSsse3: x86 ["ssse3"] "SSSE3" Extension;
         /// Four blocks in 128-bit Advanced SIMD registers.
         ChaChaNeon: arm ["neon"] "Advanced SIMD" Extension;
+        /// Four blocks in WebAssembly's 128-bit registers.
+        ChaChaSimd128: wasm ["simd128"] "SIMD128" Extension;
         // One block at a time.
         _ => SoftChaCha "portable";
     }
@@ -399,6 +415,8 @@ families!($
         Poly1305Sse2: x86 ["sse2"] "SSE2" Extension;
         /// Two blocks in 128-bit Advanced SIMD registers, in 26-bit limbs.
         Poly1305Neon: arm ["neon"] "Advanced SIMD" Extension;
+        /// Two blocks in WebAssembly's 128-bit registers, in 26-bit limbs.
+        Poly1305Simd128: wasm ["simd128"] "SIMD128" Extension;
         // fiat-crypto's 64-bit arithmetic, one block at a time.
         _ => SoftPoly1305 "portable";
     }

@@ -82,6 +82,7 @@ impl Session {
     /// # Errors
     ///
     /// [`Error::WrongChannel`] if the channel doesn't exist or sent EOF.
+    /// [`Error::Inconsistent`] if the connection's pending data would exceed 64 MiB.
     pub fn data(&mut self, channel: ChannelId, data: impl Into<Bytes>) -> Result<(), Error> {
         self.conn.data(channel, None, data.into())
     }

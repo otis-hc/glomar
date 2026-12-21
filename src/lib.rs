@@ -186,7 +186,8 @@
 //! |---|:---:|---|
 //! | `std` | ✓ | Per-thread [`rand::Drbg`] behind `SystemRandom`, seeded from one process-wide root. Implies `alloc`. |
 //! | `alloc` | | [`zeroize::Zeroize`] for `Vec`, `String`, `Box<[T]>`. |
-//! | `wasm-js` | | Web Crypto randomness on `wasm32-unknown-unknown`. |
+//! | `wasm-js` | | Web Crypto randomness (`crypto.getRandomValues`) on `wasm32-unknown-unknown` and `wasm32v1-none`: browsers, workers, Node.js 19 or later, through `wasm-bindgen`. WASI targets need nothing. |
+//! | `wasm-simd` | | SIMD128 code for `ChaCha20`, `XSalsa20` and Poly1305 on `wasm32`, as `-C target-feature=+simd128` also enables. Wasm has no feature detection: an engine without SIMD128 rejects the whole module. |
 //!
 //! Nothing allocates, with or without `std` and `alloc`.
 //!
@@ -213,13 +214,16 @@
 //! | x86-64, `AArch64` | Checked on machine code | `asm!` wipes stack and registers |
 //! | 32-bit x86 | Same code, unchecked | `asm!` wipes stack and registers |
 //! | Arm, RISC-V, `LoongArch`, s390x, `Arm64EC` | `asm!` barriers, software paths | `asm!` barrier; stack via a zeroed local |
-//! | Others (Wasm, PowerPC, MIPS, SPARC, ...) | Best effort: volatile reads | Volatile writes; stack via a zeroed local |
+//! | WebAssembly | Best effort: volatile reads | Volatile writes; shadow stack via a zeroed local, checked for residue |
+//! | Others (PowerPC, MIPS, SPARC, ...) | Best effort: volatile reads | Volatile writes; stack via a zeroed local |
 //!
 //! <div class="warning">
 //!
 //! WebAssembly gives no constant-time guarantee against an attacker on the
 //! same machine: V8, `SpiderMonkey` and Wasmtime recompile the module beyond the
-//! reach of any Rust-side barrier.
+//! reach of any Rust-side barrier. Only linear memory is wiped: values the
+//! engine keeps in its own registers and stack, and any copy JavaScript makes,
+//! are out of reach.
 //!
 //! </div>
 //!

@@ -238,7 +238,11 @@ pub(crate) const MAX_CHANNELS: usize = 1024;
 /// which the application's commands wait. Lower, and one channel whose peer
 /// doesn't read would stop the others; higher, and what a confirmation
 /// releases at once would overrun the transport's queue.
-const PENDING_MAX: usize = 32 << 20;
+const PENDING_HIGH: usize = 32 << 20;
+/// Handler callbacks can still enqueue while application commands wait.
+const PENDING_MAX: usize = 64 << 20;
+/// Even keepalives need a slot to preserve reply order.
+const MAX_GLOBAL_REPLIES: usize = 1024;
 /// A handler's unsent answers to a channel's data past which the channel's
 /// window isn't refilled, unless the window is larger: otherwise echoing
 /// to a peer that doesn't read queues without end.
@@ -437,7 +441,7 @@ impl Connection {
 
     /// Whether the application's commands should wait.
     pub(crate) const fn is_busy(&self) -> bool {
-        self.transport.is_busy() || self.queued >= PENDING_MAX
+        self.transport.is_busy() || self.queued >= PENDING_HIGH
     }
 
     /// Sends `number` and what `body` writes on a channel. Until the open
@@ -450,6 +454,7 @@ impl Connection {
         body_len: usize,
         body: impl FnOnce(&mut Vec<u8>),
     ) -> Result<(), Error> {
+        let queued = self.queued;
         let state = self.channel(id)?;
         if state.close == Phase::Sent {
             return Ok(());
@@ -461,9 +466,12 @@ impl Connection {
         if state.awaiting == Awaiting::Nobody {
             return self.send(p);
         }
-        let cost = cost(p.len());
+        let total = queued.saturating_add(cost(p.len()));
+        if total > PENDING_MAX {
+            return Err(Error::Inconsistent);
+        }
         state.held.push(p);
-        self.queued = self.queued.saturating_add(cost);
+        self.queued = total;
         Ok(())
     }
 
@@ -490,8 +498,7 @@ impl Connection {
             && let Some(state) = self.channels.get_mut(&id.0)
         {
             state.answers = state.answers.saturating_sub(bytes);
-            if state.withheld {
-                self.refills.insert(id);
+            if state.withheld && self.refills.insert(id) {
                 self.drained.try_send(()).ok();
             }
         }
@@ -676,18 +683,30 @@ impl Connection {
     ) -> Result<(), Error> {
         let answers = self.answering;
         let cost = cost(data.len());
+        let total = self.queued.saturating_add(cost);
         let state = self.channel(id)?;
         if state.eof != Phase::Open || state.close != Phase::Open {
             return Err(Error::WrongChannel);
         }
+        if data.is_empty() {
+            return Ok(());
+        }
+        if total > PENDING_MAX {
+            return Err(Error::Inconsistent);
+        }
+        let first = state.pending.is_empty();
         state.pending.push_back(Pending { ext, data, answers });
-        self.queued = self.queued.saturating_add(cost);
+        self.queued = total;
         if let Some(source) = answers
             && let Some(source) = self.channels.get_mut(&source.0)
         {
             source.answers = source.answers.saturating_add(cost);
         }
-        self.flush_pending(id).map(|_| ())
+        // A blocked head resumes on window adjustment, confirmation or transport drain.
+        if first {
+            self.flush_pending(id)?;
+        }
+        Ok(())
     }
 
     /// Sends data whose window the channel already took.
@@ -736,7 +755,7 @@ impl Connection {
             let n = state
                 .window
                 .try_take(u32::try_from(front.data.len()).unwrap_or(u32::MAX).min(max));
-            if n == 0 && !front.data.is_empty() {
+            if n == 0 {
                 return Ok(sent);
             }
             let chunk = front.data.split_to(usize::try_from(n).unwrap_or(0));
@@ -747,9 +766,7 @@ impl Connection {
             }
             self.unqueue(answers, freed);
             sent = sent.saturating_add(chunk.len());
-            if !chunk.is_empty() {
-                self.send_data_now(id, ext, &chunk)?;
-            }
+            self.send_data_now(id, ext, &chunk)?;
         }
         let state = self.channel(id)?;
         let (eof, close) = (state.eof == Phase::Pending, state.close == Phase::Pending);
@@ -852,6 +869,9 @@ impl Connection {
         body: &[u8],
         reply: Option<GlobalReply>,
     ) -> Result<(), Error> {
+        if reply.is_some() && self.replies.len() >= MAX_GLOBAL_REPLIES {
+            return Err(Error::Inconsistent);
+        }
         let mut p = vec![msg::GLOBAL_REQUEST];
         p.put_string(name);
         p.put_bool(reply.is_some());
@@ -907,9 +927,9 @@ impl Connection {
             u32::try_from(state.unread.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
         };
         let held = state.local_window.saturating_add(unread);
-        if !state.overflow.messages.is_empty() || state.close == Phase::Sent || held >= target >> 1
-        {
-            if state.local_window < target >> 1 && unread > 0 {
+        let threshold = target.div_ceil(2);
+        if !state.overflow.messages.is_empty() || state.close == Phase::Sent || held >= threshold {
+            if state.local_window < threshold && unread > 0 {
                 // The reader's next read wakes us to try again.
                 self.refills.insert(id);
             }
@@ -956,15 +976,15 @@ impl Connection {
     }
 
     /// Retries kept messages; the open channels whose window may be due.
-    pub(crate) fn flush_overflow(&mut self) -> Vec<ChannelId> {
-        let mut drained: Vec<_> = core::mem::take(&mut self.refills).into_iter().collect();
+    pub(crate) fn flush_overflow(&mut self) -> BTreeSet<ChannelId> {
+        let mut drained = core::mem::take(&mut self.refills);
         let channels = &mut self.channels;
         self.backlogged.retain(|&id| {
             let Some(state) = channels.get_mut(&id.0) else {
                 return false;
             };
             if hand_over(&state.sender, &mut state.overflow) {
-                drained.push(id);
+                drained.insert(id);
                 return false;
             }
             true
@@ -1350,6 +1370,69 @@ pub(crate) fn request_msg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn connection() -> Connection {
+        let transport = Transport::new(
+            b"SSH-2.0-test".to_vec(),
+            crate::Preferred::DEFAULT,
+            crate::Limits::default(),
+            None,
+        )
+        .unwrap();
+        Connection::new(transport, 1, 1, 1).0
+    }
+
+    #[test]
+    fn one_byte_window_refills_once_after_reader_drains() {
+        let mut conn = connection();
+        let (id, mut reader, _) = conn.new_channel(Some((rand::random(), 1, 1)));
+        conn.send_open_confirmation(id).unwrap();
+        conn.deliver(id, ChannelMsg::Success).unwrap();
+        let data = Bytes::from(vec![rand::random()]);
+        conn.channel(id).unwrap().local_window = 0;
+        conn.deliver(id, ChannelMsg::Data { data }).unwrap();
+        conn.refill(id, 1).unwrap();
+        reader.receiver.try_recv().unwrap();
+        assert_eq!(conn.flush_overflow(), BTreeSet::from([id]));
+        conn.refill(id, 1).unwrap();
+        assert_eq!(conn.channel(id).unwrap().local_window, 0);
+        drop(reader);
+        for id in conn.flush_overflow() {
+            conn.refill(id, 1).unwrap();
+        }
+        assert_eq!(conn.channel(id).unwrap().local_window, 1);
+    }
+
+    #[test]
+    fn pending_limit_counts_held_requests_and_releases_on_close() {
+        let mut conn = connection();
+        let (id, _, _) = conn.new_channel(None);
+        let chunk = Bytes::from(vec![rand::random(); (1 << 20) - cost(0)]);
+        for _ in 0..64 {
+            conn.data(id, None, chunk.clone()).unwrap();
+        }
+        assert_eq!(conn.queued, PENDING_MAX);
+        assert!(conn.data(id, None, chunk).is_err());
+        assert!(conn.send_on(id, msg::CHANNEL_SUCCESS, 0, |_| {}).is_err());
+        conn.remove_channel(id);
+        assert_eq!(conn.queued, 0);
+    }
+
+    #[test]
+    fn global_reply_limit_allows_no_reply_requests_and_recovers() {
+        let mut conn = connection();
+        let ping = |conn: &mut Connection| {
+            conn.global_request("keepalive@openssh.com", &[], Some(GlobalReply::Ignore))
+        };
+        for _ in 0..MAX_GLOBAL_REPLIES {
+            ping(&mut conn).unwrap();
+        }
+        assert!(ping(&mut conn).is_err());
+        conn.global_request("test", &[], None).unwrap();
+        conn.global_reply(None);
+        ping(&mut conn).unwrap();
+        assert_eq!(conn.replies.len(), MAX_GLOBAL_REPLIES);
+    }
 
     #[test]
     fn partial_drain_releases_only_delivered_bytes() {

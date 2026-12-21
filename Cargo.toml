@@ -154,10 +154,13 @@ default = ["std"]
 std = ["alloc", "cpu-dispatch/std"]
 alloc = []
 wasm-js = ["getrandom/wasm_js"]
+wasm-simd = []
 
 [dependencies]
-cpu-dispatch = { version = "0.2", default-features = false }
 getrandom.workspace = true
+
+[target.'cfg(any(target_feature = "sse2", all(target_arch = "aarch64", target_feature = "neon")))'.dependencies]
+cpu-dispatch = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 rand.workspace = true
@@ -193,7 +196,6 @@ x25519-dalek = "3"
 # Benches
 ascon-aead = "0.6"
 ascon-hash = "0.4"
-criterion = "0.8"
 k256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 md-5 = "0.11"
 ripemd = "0.2"
@@ -227,6 +229,10 @@ sntrup-kem = "=0.1.0-rc.0"
 threefish = { version = "0.6", default-features = false }
 twofish = "0.8"
 x448 = "=0.14.0-pre.12"
+
+# Rayon, a default feature, rejects wasm; the lib tests run there.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = "0.8"
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
 aws-lc-rs = "1"

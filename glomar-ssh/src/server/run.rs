@@ -157,7 +157,7 @@ pub(crate) async fn run<H: Handler + Send, R: AsyncRead + AsyncWrite + Unpin + S
                 Wake::Written(n) => state.session.conn.transport.consume_output(n),
                 Wake::Command(Some(Msg(command))) => state.command(command)?,
                 Wake::Open(reply) => state.conn().open_reply(reply)?,
-                Wake::Drained => state.drained(),
+                Wake::Drained => state.drained()?,
                 Wake::Timer => state.tick()?,
             }
             // By a command or in any of the handler's callbacks.
@@ -189,12 +189,13 @@ impl<H: Handler + Send> State<H> {
         self.conn().transport.maybe_rekey()
     }
 
-    fn drained(&mut self) {
+    fn drained(&mut self) -> Result<(), Error> {
         let window = self.session.config.window_size;
         for id in self.conn().flush_overflow() {
             let target = self.handler.adjust_window(id, window);
-            drop(self.conn().refill(id, target));
+            self.conn().refill(id, target)?;
         }
+        Ok(())
     }
 
     fn command(&mut self, command: Command) -> Result<(), Error> {
