@@ -29,6 +29,11 @@ impl<R: BufRead> LiteralDataReader<R> {
         self.source.is_done()
     }
 
+    /// As [`PacketBodyReader::remaining`].
+    pub(crate) const fn remaining(&self) -> u64 {
+        self.source.remaining()
+    }
+
     /// The packet body.
     pub fn into_inner(self) -> PacketBodyReader<R> {
         self.source

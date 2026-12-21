@@ -53,6 +53,7 @@ impl fmt::Display for BlockType {
         match self {
             Self::PublicKey => f.write_str("PGP PUBLIC KEY BLOCK"),
             Self::PrivateKey => f.write_str("PGP PRIVATE KEY BLOCK"),
+            Self::MultiPartMessage(x, 0) => write!(f, "PGP MESSAGE, PART {x}"),
             Self::MultiPartMessage(x, y) => write!(f, "PGP MESSAGE, PART {x}/{y}"),
             Self::Message => f.write_str("PGP MESSAGE"),
             Self::Signature => f.write_str("PGP SIGNATURE"),
@@ -139,15 +140,42 @@ impl Default for Crc24 {
     }
 }
 
+/// The CRC-24 polynomial without its `x^24`, and `x^56` divided by it.
+const POLY: u64 = 0x0086_4cfb;
+const POLY_INVERSE: u64 = 0x0001_f845_fe24;
+
+/// The carryless product of `a` and the constant `B`, below `2^33`.
+#[inline]
+fn mul_by<const B: u64>(a: u32) -> u64 {
+    (0..33)
+        .filter(|&i| B.wrapping_shr(i) & 1 != 0)
+        .fold(0, |product, i| product ^ u64::from(a).wrapping_shl(i))
+}
+
+fn high(x: u64) -> u32 {
+    low(x.wrapping_shr(32))
+}
+
+fn low(x: u64) -> u32 {
+    u32::try_from(x & 0xffff_ffff).unwrap_or_default()
+}
+
 impl Crc24 {
+    /// Barrett reduction, four octets at a time: armor also carries secret
+    /// keys, whose octets must not index a table.
     pub(crate) fn update(&mut self, data: &[u8]) {
-        for &b in data {
+        let (words, tail) = data.as_chunks::<4>();
+        for word in words {
+            let dividend = self.0.wrapping_shl(8) ^ u32::from_be_bytes(*word);
+            let quotient = high(mul_by::<POLY_INVERSE>(dividend));
+            self.0 = low(mul_by::<POLY>(quotient)) & 0x00ff_ffff;
+        }
+        let poly = low(POLY);
+        for &b in tail {
             self.0 ^= u32::from(b).wrapping_shl(16);
             for _ in 0..8 {
-                self.0 = self.0.wrapping_shl(1);
-                if self.0 & 0x0100_0000 != 0 {
-                    self.0 ^= 0x0186_4cfb;
-                }
+                let carry = self.0.wrapping_shr(23).wrapping_neg();
+                self.0 = (self.0.wrapping_shl(1) ^ (carry & poly)) & 0x00ff_ffff;
             }
         }
     }
@@ -165,5 +193,36 @@ impl Write for Crc24 {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc24_matches_its_definition() {
+        let mut crc = Crc24::default();
+        crc.update(b"123456789");
+        assert_eq!(crc.finish(), 0x0021_cf02);
+
+        // Bit by bit, as RFC 9580 §6.1.1 gives it.
+        let mut expected = 0x00b7_04ce_u32;
+        let mut crc = Crc24::default();
+        for _ in 0..32 {
+            let len = rand::random_range(0..64);
+            let data: Vec<u8> = (0..len).map(|_| rand::random()).collect();
+            for &b in &data {
+                expected ^= u32::from(b) << 16;
+                for _ in 0..8 {
+                    expected <<= 1;
+                    if expected & 0x0100_0000 != 0 {
+                        expected ^= 0x0186_4cfb;
+                    }
+                }
+            }
+            crc.update(&data);
+            assert_eq!(crc.finish(), expected);
+        }
     }
 }

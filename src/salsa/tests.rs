@@ -9,7 +9,8 @@ fn random(len: usize) -> Vec<u8> {
 /// A counter with room for `len` bytes: random, a few blocks below a carry
 /// from the low word into the high one, or running up to the last block.
 fn random_counter(len: usize) -> u64 {
-    let room = u64::MAX - u64::try_from(len.div_ceil(BLOCK_LEN)).unwrap() + 1;
+    let blocks = u64::try_from(len.div_ceil(BLOCK_LEN)).unwrap();
+    let room = u64::MAX - blocks.saturating_sub(1);
     match rand::random_range(0..3) {
         0 => rand::random_range(0..=room),
         1 => (rand::random_range(1..=u64::from(u32::MAX)) << 32) - rand::random_range(1..20),
@@ -24,9 +25,10 @@ fn random_counter(len: usize) -> u64 {
 #[test]
 fn matches_rustcrypto() {
     let tiers = ChaChaTier::available();
-    for _ in 0..24 {
+    let random_lengths = (0..18).map(|_| rand::random_range(0..2200));
+    for len in [0, 64, 65, 255, 256, 257].into_iter().chain(random_lengths) {
         let (key, nonce): ([u8; KEY_LEN], [u8; XNONCE_LEN]) = (rand::random(), rand::random());
-        let data = random(rand::random_range(0..2200));
+        let data = random(len);
         let counter = random_counter(data.len());
 
         let mut theirs = data.clone();
@@ -62,7 +64,10 @@ fn matches_rustcrypto() {
         input[8..].copy_from_slice(&counter.to_le_bytes());
         for tier in &tiers {
             let mut theirs = data.clone();
-            apply_keystream_with(*tier, &mut state(&subkey, &input), &mut theirs);
+            let mut state = state(&subkey, &input);
+            apply_keystream_with(*tier, &mut state, &mut theirs);
+            let used = u64::try_from(len.div_ceil(BLOCK_LEN)).unwrap();
+            assert_eq!(super::counter(&state), counter.wrapping_add(used));
             assert_eq!(ours, theirs, "len {} counter {counter:#x}", data.len());
         }
 

@@ -4,7 +4,7 @@ use std::io::{self, BufRead};
 
 use super::{Packet, PacketHeader};
 use crate::composed::PacketBodyReader;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 
 /// The packets of a stream, each parsed whole.
 #[derive(Debug)]
@@ -49,7 +49,9 @@ impl<R: BufRead> PacketParser<R> {
                 return Some(Err(e.into()));
             }
         };
-        Some(PacketBodyReader::new(header, &mut self.reader).map_err(Into::into))
+        let body = PacketBodyReader::new(header, &mut self.reader);
+        self.is_done = body.is_err();
+        Some(body.map_err(Into::into))
     }
 
     /// The next packet's body, owning the source.
@@ -57,7 +59,7 @@ impl<R: BufRead> PacketParser<R> {
         if self.is_done {
             return None;
         }
-        let header = match PacketHeader::try_from_reader(&mut self.reader) {
+        let header = match self.header()? {
             Ok(header) => header,
             Err(e) => return Some(Err(e.into())),
         };
@@ -79,10 +81,11 @@ impl<R: BufRead> Iterator for PacketParser<R> {
                 return Some(Err(e.into()));
             }
         };
-        Some(
-            PacketBodyReader::new(header, &mut self.reader)
-                .map_err(Into::into)
-                .and_then(|mut body| Packet::from_reader(header, &mut body)),
-        )
+        let packet = PacketBodyReader::new(header, &mut self.reader)
+            .map_err(Into::into)
+            .and_then(|mut body| Packet::from_reader(header, &mut body));
+        // The body wasn't skipped, and must not be read as packets.
+        self.is_done = matches!(packet, Err(Error::IO { .. }));
+        Some(packet)
     }
 }

@@ -90,7 +90,7 @@ pub struct Dearmor<R: BufRead> {
     decoder: Decoder,
     out: Vec<u8>,
     pos: usize,
-    pending_line: Option<Vec<u8>>,
+    line: Vec<u8>,
     crc: Option<Crc24>,
     max_buffer_limit: usize,
 }
@@ -138,7 +138,7 @@ impl<R: BufRead> Dearmor<R> {
             decoder: Decoder::default(),
             out: Vec::new(),
             pos: 0,
-            pending_line: None,
+            line: Vec::new(),
             crc: opt.crc24_check.then(Crc24::default),
             max_buffer_limit: opt.limit,
         }
@@ -220,36 +220,30 @@ impl<R: BufRead> Dearmor<R> {
         }
     }
 
-    /// The next line, at most the limit long; `None` at the end.
-    fn line(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let mut line = Vec::new();
-        let limit = u64::try_from(self.max_buffer_limit)
-            .unwrap_or(u64::MAX)
-            .saturating_add(1);
-        (&mut self.source)
-            .take(limit)
-            .read_until(b'\n', &mut line)?;
-        if line.len() > self.max_buffer_limit {
+    fn read_line(&mut self, limit: usize) -> io::Result<bool> {
+        self.line.clear();
+        let max = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        let n = (&mut self.source)
+            .take(max)
+            .read_until(b'\n', &mut self.line)?;
+        if n > limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "armor line too long",
+                "armor input too large",
             ));
         }
-        Ok((!line.is_empty()).then_some(line))
+        Ok(n != 0)
     }
 
     /// Parses the header line and headers. A body line that follows the
     /// headers without the blank separator is kept when `lenient`.
     fn parse_header(&mut self, lenient: bool) -> Result<(BlockType, Headers, bool)> {
         let mut leading = false;
-        let mut seen = 0usize;
+        let mut remaining = self.max_buffer_limit;
         let typ = loop {
-            let line = self
-                .line()?
-                .ok_or_else(|| format_err!("no armor header found"))?;
-            seen = seen.saturating_add(line.len());
-            ensure!(seen <= self.max_buffer_limit, "input too large");
-            let text = trim_end(&line);
+            ensure!(self.read_line(remaining)?, "no armor header found");
+            remaining = remaining.saturating_sub(self.line.len());
+            let text = trim_end(&self.line);
             if let Some(at) = text.windows(11).position(|w| w == b"-----BEGIN ") {
                 let label = text.get(at..).and_then(|t| label(t, b"-----BEGIN "));
                 if let Some(typ) = label.and_then(BlockType::from_label) {
@@ -261,13 +255,11 @@ impl<R: BufRead> Dearmor<R> {
         };
         let mut headers = Headers::new();
         loop {
-            let line = self
-                .line()?
-                .ok_or_else(|| format_err!("armor ends in its headers"))?;
-            seen = seen.saturating_add(line.len());
-            ensure!(seen <= self.max_buffer_limit, "input too large");
-            let text = trim_end(&line);
+            ensure!(self.read_line(remaining)?, "armor ends in its headers");
+            remaining = remaining.saturating_sub(self.line.len());
+            let text = trim_end(&self.line);
             if text.is_empty() {
+                self.line.clear();
                 break;
             }
             let Some(colon) = text.iter().position(|&b| b == b':') else {
@@ -275,7 +267,7 @@ impl<R: BufRead> Dearmor<R> {
                     lenient && typ != BlockType::CleartextMessage,
                     "missing blank line after the armor headers"
                 );
-                self.pending_line = Some(line);
+                // Keep the first body line for next_line.
                 break;
             };
             let (key, value) = text.split_at(colon);
@@ -283,8 +275,9 @@ impl<R: BufRead> Dearmor<R> {
             let value = std::str::from_utf8(value.get(1..).unwrap_or_default())?
                 .trim_start()
                 .to_string();
-            let values = headers.entry(key.clone()).or_default();
-            if typ == BlockType::CleartextMessage && key == "Hash" {
+            let hashes = typ == BlockType::CleartextMessage && key == "Hash";
+            let values = headers.entry(key).or_default();
+            if hashes {
                 values.extend(value.split(',').map(|v| v.trim().to_string()));
             } else {
                 values.push(value);
@@ -295,18 +288,20 @@ impl<R: BufRead> Dearmor<R> {
 
     /// Decodes the next line into `out`, or reads the footer.
     fn next_line(&mut self) -> io::Result<()> {
-        let line = match self.pending_line.take() {
-            Some(line) => line,
-            None => self.line()?.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::UnexpectedEof, "missing armor footer")
-            })?,
-        };
-        let text = trim_end(&line);
+        if self.line.is_empty() && !self.read_line(self.max_buffer_limit)? {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "missing armor footer",
+            ));
+        }
+        let text = trim_end(&self.line);
         if text.starts_with(b"-----END ") {
-            return self.footer(text).map_err(io::Error::other);
+            let typ = label(text, b"-----END ").and_then(BlockType::from_label);
+            return self.footer(typ).map_err(io::Error::other);
         }
         if text.len() == 5 && text.first() == Some(&b'=') && self.checksum.is_none() {
-            let crc = crate::base64::decode(text.get(1..).unwrap_or_default())
+            let crc = base64_turbo::STANDARD
+                .decode(text.get(1..).unwrap_or_default())
                 .map_err(io::Error::other)?;
             let [a, b, c] = crc.as_slice() else {
                 return Err(io::Error::new(
@@ -314,6 +309,7 @@ impl<R: BufRead> Dearmor<R> {
                     "invalid armor checksum",
                 ));
             };
+            self.line.clear();
             self.checksum = Some(u64::from(u32::from_be_bytes([0, *a, *b, *c])));
             return Ok(());
         }
@@ -325,27 +321,25 @@ impl<R: BufRead> Dearmor<R> {
         }
         self.out.clear();
         self.pos = 0;
-        for (at, &c) in text.iter().enumerate() {
-            if !c.is_ascii_whitespace() {
-                self.decoder
-                    .push(at, c, &mut self.out)
-                    .map_err(io::Error::other)?;
-            }
+        for (index, chunk) in text.chunks(4096).enumerate() {
+            self.decoder
+                .push(chunk, index.saturating_mul(4096), &mut self.out)
+                .map_err(io::Error::other)?;
         }
+        self.line.clear();
         if let Some(crc) = &mut self.crc {
             crc.update(&self.out);
         }
         Ok(())
     }
 
-    fn footer(&mut self, text: &[u8]) -> Result<()> {
+    fn footer(&mut self, typ: Option<BlockType>) -> Result<()> {
         self.out.clear();
         self.pos = 0;
         self.decoder.finish_into(&mut self.out)?;
         if let Some(crc) = &mut self.crc {
             crc.update(&self.out);
         }
-        let typ = label(text, b"-----END ").and_then(BlockType::from_label);
         self.state = State::Done;
         ensure!(
             typ.is_some() && typ == self.typ,
@@ -362,6 +356,9 @@ impl<R: BufRead> Dearmor<R> {
 
 impl<R: BufRead> Read for Dearmor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
             if self.pos < self.out.len() {
                 let available = self.out.get(self.pos..).unwrap_or_default();
@@ -374,7 +371,13 @@ impl<R: BufRead> Read for Dearmor<R> {
             }
             match self.state {
                 State::Header => self.read_header().map_err(io::Error::other)?,
-                State::Body => self.next_line()?,
+                State::Body => {
+                    if let Err(err) = self.next_line() {
+                        self.out.clear();
+                        self.state = State::Done;
+                        return Err(err);
+                    }
+                }
                 State::Done => return Ok(0),
             }
         }

@@ -9,10 +9,10 @@ use crate::fiat::poly1305::{
     fiat_poly1305_tight_field_element as Tight,
 };
 use crate::platform::cpu::Poly1305Simd128;
-use crate::platform::ct;
+use crate::platform::{ct, simd128};
 use core::arch::wasm32::{
-    i32x4_shuffle, i64x2_add, i64x2_shl, u64x2, u64x2_extmul_low_u32x4, u64x2_extract_lane,
-    u64x2_shr, u64x2_splat, v128, v128_and, v128_or,
+    i32x4_shuffle, i64x2_add, i64x2_shl, i64x2_shuffle, u64x2, u64x2_extmul_low_u32x4,
+    u64x2_extract_lane, u64x2_shr, u64x2_splat, v128, v128_and, v128_or,
 };
 
 /// Absorbs `pairs` of blocks into `h`, with `r` the clamped key and `r2` its
@@ -112,12 +112,8 @@ fn per_lane(values: [&Limbs; 2]) -> Lanes {
 #[inline]
 #[target_feature(enable = "simd128")]
 fn message(pair: &[Block; 2]) -> Lanes {
-    let word = |b: Option<&[u8; 8]>| u64::from_le_bytes(*b.unwrap_or(&[0; 8]));
-    let [b0, b1] = pair;
-    split(
-        u64x2(word(b0.first_chunk()), word(b1.first_chunk())),
-        u64x2(word(b0.last_chunk()), word(b1.last_chunk())),
-    )
+    let [a, b] = pair.each_ref().map(|block| simd128::load(block));
+    split(i64x2_shuffle::<0, 2>(a, b), i64x2_shuffle::<1, 3>(a, b))
 }
 
 /// The two lanes of each limb, added.

@@ -22,6 +22,7 @@ authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 repository = "https://tee-git.com/hacer-bark/glomar"
 
 [workspace.dependencies]
+base64-turbo = "0.6.3"
 bytes = "1.9"
 bzip2-turbo-rs = "0.2"
 deflate-turbo = "0.3"
@@ -160,7 +161,7 @@ wasm-simd = []
 getrandom.workspace = true
 
 [target.'cfg(any(target_feature = "sse2", all(target_arch = "aarch64", target_feature = "neon")))'.dependencies]
-cpu-dispatch = { version = "0.2", default-features = false }
+cpu-dispatch = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 rand.workspace = true

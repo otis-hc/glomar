@@ -13,7 +13,8 @@ use crate::ser::Serialize;
 ///
 /// # Errors
 ///
-/// If serializing or writing fails.
+/// If a header spans multiple lines, a header key is empty or contains a
+/// colon, or serializing or writing fails.
 pub fn write(
     source: &impl Serialize,
     typ: BlockType,
@@ -41,6 +42,16 @@ pub(crate) fn write_header(
     typ: BlockType,
     headers: Option<&Headers>,
 ) -> Result<()> {
+    for (key, values) in headers.into_iter().flatten() {
+        ensure!(
+            !key.is_empty() && !key.contains([':', '\r', '\n']),
+            "invalid armor header key"
+        );
+        ensure!(
+            !values.iter().any(|v| v.contains(['\r', '\n'])),
+            "invalid armor header value"
+        );
+    }
     writeln!(writer, "-----BEGIN {typ}-----")?;
     for (key, values) in headers.into_iter().flatten() {
         for value in values {
@@ -58,7 +69,11 @@ pub(crate) fn write_footer(
 ) -> Result<()> {
     if let Some(crc) = crc {
         let [_, a, b, c] = crc.finish().to_be_bytes();
-        writeln!(writer, "={}", crate::base64::encode(&[a, b, c]))?;
+        let mut encoded = [0; 4];
+        base64_turbo::STANDARD
+            .encode_slice([a, b, c], &mut encoded)
+            .map_err(std::io::Error::other)?;
+        writeln!(writer, "={}", std::str::from_utf8(&encoded)?)?;
     }
     writeln!(writer, "-----END {typ}-----")?;
     Ok(())

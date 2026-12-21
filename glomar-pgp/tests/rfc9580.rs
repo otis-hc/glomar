@@ -65,7 +65,11 @@ fn v6_keys() {
 #[test]
 fn v6_signed_messages() {
     let cert = cert();
-    let (csf, _) = CleartextSignedMessage::from_string(&block("A.6.")).expect("A.6");
+    let cleartext = block("A.6.");
+    let (csf, _) = CleartextSignedMessage::from_string(&cleartext).expect("A.6");
+    let delimiter = "-----BEGIN PGP SIGNATURE-----";
+    let malformed = cleartext.replace(delimiter, &format!("-----\nextra text\n{delimiter}"));
+    assert!(CleartextSignedMessage::from_string(&malformed).is_err());
     csf.verify(&cert).expect("A.6 verifies");
     let text = "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n";
     assert_eq!(csf.signed_text(), text.replace('\n', "\r\n"));

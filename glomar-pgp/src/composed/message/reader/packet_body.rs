@@ -137,6 +137,11 @@ impl<R: BufRead> PacketBodyReader<R> {
         })
     }
 
+    /// How much of the body is left, as far as the lengths read tell.
+    pub(crate) const fn remaining(&self) -> u64 {
+        self.remaining
+    }
+
     /// A body already read to its end.
     pub const fn new_done(packet_header: PacketHeader, source: R) -> Self {
         Self {
@@ -270,12 +275,6 @@ impl<R: BufRead> BufRead for PacketBodyReader<R> {
 
 impl<R: BufRead> Read for PacketBodyReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let available = self.fill_buf()?;
-        let n = available.len().min(buf.len());
-        buf.get_mut(..n)
-            .unwrap_or_default()
-            .copy_from_slice(available.get(..n).unwrap_or_default());
-        self.consume(n);
-        Ok(n)
+        super::read_buffered(self, buf)
     }
 }

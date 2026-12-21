@@ -23,6 +23,7 @@ draft-wussler-openpgp-forwarding = []
 pqc = []
 
 [dependencies]
+base64-turbo.workspace = true
 bytes.workspace = true
 bzip2-turbo-rs.workspace = true
 deflate-turbo.workspace = true

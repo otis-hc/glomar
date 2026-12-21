@@ -8,8 +8,6 @@ use super::message::MAX_SIGNATURES;
 use crate::armor::{self, BlockType, DearmorOptions, Headers};
 use crate::crypto::hash::HashAlgorithm;
 use crate::errors::{Error, Result, backtrace};
-use crate::line_writer::LineBreak;
-use crate::normalize_lines::normalize_lines;
 use crate::packet::{
     Packet, PacketParser, PacketTrait, Signature, SignatureConfig, SignatureType, Subpacket,
     SubpacketData, V5Literal,
@@ -32,13 +30,17 @@ impl CleartextSignedMessage {
     ///
     /// # Errors
     ///
-    /// If signing fails.
+    /// If the signature type is not text or signing fails.
     pub fn new(
         text: &str,
         config: SignatureConfig,
         key: &impl SigningKey,
         key_pw: &Password,
     ) -> Result<Self> {
+        ensure!(
+            config.typ() == SignatureType::Text,
+            "expected a text signature"
+        );
         let hash = config.hash_alg;
         let csf_encoded_text = dash_escape(text);
         let signed = signed_text(&csf_encoded_text);
@@ -76,15 +78,23 @@ impl CleartextSignedMessage {
     ///
     /// # Errors
     ///
-    /// If `signer` fails, or returns a signature of an unknown version.
+    /// If the signer fails or returns an invalid number or type of signatures.
     pub fn new_many<F>(text: &str, signer: F) -> Result<Self>
     where
         F: FnOnce(&str) -> Result<Vec<Signature>>,
     {
         let csf_encoded_text = dash_escape(text);
         let signatures = signer(&signed_text(&csf_encoded_text))?;
+        ensure!(
+            (1..=MAX_SIGNATURES).contains(&signatures.len()),
+            "invalid signature count"
+        );
         let mut hashes = BTreeSet::new();
         for sig in &signatures {
+            ensure!(
+                sig.typ() == Some(SignatureType::Text),
+                "expected a text signature"
+            );
             hashes.insert(u8::from(sig.hash_alg().ok_or(Error::InvalidInput {
                 backtrace: backtrace(),
             })?));
@@ -205,10 +215,17 @@ impl CleartextSignedMessage {
                 Packet::Signature(_) if signatures.len() >= MAX_SIGNATURES => {
                     bail!("more than {MAX_SIGNATURES} signatures on one message")
                 }
-                Packet::Signature(sig) => signatures.push(sig),
+                Packet::Signature(sig) => {
+                    ensure!(
+                        sig.typ() == Some(SignatureType::Text),
+                        "expected a text signature"
+                    );
+                    signatures.push(sig);
+                }
                 p => bail!("unexpected packet {:?}", p.tag()),
             }
         }
+        ensure!(!signatures.is_empty(), "missing cleartext signature");
         let (_, headers, _, rest) = dearmor.into_parts();
         ensure!(!has_rest(rest)?, "unexpected trailing data");
         Ok((
@@ -307,21 +324,25 @@ fn dash_escape(text: &str) -> String {
 }
 
 fn signed_text(csf: &str) -> String {
-    let mut out = String::with_capacity(csf.len());
+    let mut out = String::with_capacity(csf.len().saturating_add(csf.len().div_ceil(32)));
     for line in csf.split_inclusive('\n') {
         let content = line
             .strip_suffix('\n')
             .map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
-        let end = line.get(content.len()..).unwrap_or_default();
         out.push_str(
             content
                 .strip_prefix("- ")
                 .unwrap_or(content)
                 .trim_end_matches([' ', '\t']),
         );
-        out.push_str(end);
+        match line.get(content.len()..) {
+            // A CR the trimmed blanks separated from the LF joins it.
+            Some("\n") if out.ends_with('\r') => out.push('\n'),
+            Some("\n" | "\r\n") => out.push_str("\r\n"),
+            _ => {}
+        }
     }
-    normalize_lines(&out, LineBreak::Crlf).into_owned()
+    out
 }
 
 fn has_rest<R: BufRead>(mut b: R) -> Result<bool> {
@@ -345,6 +366,7 @@ fn has_rest<R: BufRead>(mut b: R) -> Result<bool> {
 /// The dash-escaped text, without the line ending before the signature,
 /// and the signature's first line.
 fn read_cleartext_body<B: BufRead>(b: &mut B, limit: usize) -> Result<(String, String)> {
+    let mut b = b.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1));
     let mut text = String::new();
     loop {
         let start = text.len();
@@ -355,12 +377,48 @@ fn read_cleartext_body<B: BufRead>(b: &mut B, limit: usize) -> Result<(String, S
             .is_some_and(|line| line.starts_with("-----"))
         {
             let rest = text.split_off(start);
+            ensure!(
+                rest.trim_end_matches(['\r', '\n', ' ', '\t']) == "-----BEGIN PGP SIGNATURE-----",
+                "invalid signature delimiter"
+            );
             if text.ends_with("\r\n") {
                 text.truncate(text.len().saturating_sub(2));
             } else if text.ends_with('\n') {
                 text.truncate(text.len().saturating_sub(1));
             }
             return Ok((text, rest));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::line_writer::LineBreak;
+    use crate::normalize_lines::normalize_lines;
+
+    /// The signed text is each line unescaped and trimmed, then line
+    /// endings normalized.
+    #[test]
+    fn signed_text_trims_then_normalizes() {
+        for _ in 0..2000 {
+            let csf: String = (0..rand::random_range(0..24))
+                .filter_map(|_| "a- \t\r\n".chars().nth(rand::random_range(0..6)))
+                .collect();
+            let trimmed: String = csf
+                .split_inclusive('\n')
+                .map(|line| {
+                    let ending = ["\r\n", "\n", ""]
+                        .into_iter()
+                        .find(|ending| line.ends_with(ending))
+                        .unwrap_or_default();
+                    let content = line.strip_suffix(ending).unwrap_or(line);
+                    let text = content.strip_prefix("- ").unwrap_or(content);
+                    [text.trim_end_matches([' ', '\t']), ending].concat()
+                })
+                .collect();
+            let expected = normalize_lines(&trimmed, LineBreak::Crlf);
+            assert_eq!(signed_text(&csf), expected, "{csf:?}");
         }
     }
 }

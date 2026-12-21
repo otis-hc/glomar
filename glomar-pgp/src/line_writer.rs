@@ -24,7 +24,8 @@ impl AsRef<[u8]> for LineBreak {
 }
 
 /// Writes its input in lines of `N` octets (glomar: a const generic, not
-/// a `typenum` length).
+/// a `typenum` length). A zero width makes writes fail with
+/// [`io::ErrorKind::InvalidInput`].
 #[derive(Debug)]
 pub struct LineWriter<'a, W: io::Write, const N: usize> {
     w: &'a mut W,
@@ -63,6 +64,12 @@ impl<W: io::Write, const N: usize> io::Write for LineWriter<'_, W, N> {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
         if self.finished {
             return Err(io::Error::other("write after finish"));
+        }
+        if N == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "zero line width",
+            ));
         }
         let mut rest = input;
         while !rest.is_empty() {

@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Read};
 
 use bytes::BytesMut;
 use glomar::aead::{self as gaead, Aad, LessSafeKey, Nonce, UnboundKey};
-use glomar::zeroize::{Zeroize, Zeroizing};
+use glomar::zeroize::{Zeroize as _, Zeroizing};
 
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::util::{code_enum, extend_wiped};
@@ -319,6 +319,7 @@ struct Chunks {
     key: LessSafeKey,
     alg: AeadAlgorithm,
     flavor: Flavor,
+    /// The nonce of chunk 0; RFC 9580's ends in zeros, for the index.
     iv: Vec<u8>,
     header: [u8; 5],
     chunk_size: usize,
@@ -355,7 +356,7 @@ impl Chunks {
             key: alg.key(sym, key)?,
             alg,
             flavor: Flavor::Rfc9580,
-            iv: iv.to_vec(),
+            iv: [iv, &[0; 8]].concat(),
             header,
             chunk_size: usize::try_from(chunk_size.as_byte_size()).unwrap_or(usize::MAX),
             index: 0,
@@ -390,81 +391,71 @@ impl Chunks {
     }
 
     fn nonce(&self) -> Result<Nonce, Error> {
+        let mut nonce = [0; 16];
+        let nonce = nonce.get_mut(..self.iv.len()).unwrap_or_default();
+        nonce.copy_from_slice(&self.iv);
         let index = self.index.to_be_bytes();
-        let nonce = match self.flavor {
-            Flavor::Rfc9580 => [self.iv.as_slice(), &index].concat(),
-            Flavor::Gnupg => {
-                let mut nonce = self.iv.clone();
-                let start = nonce.len().saturating_sub(8);
-                if let Some(tail) = nonce.get_mut(start..) {
-                    tail.iter_mut().zip(index).for_each(|(n, i)| *n ^= i);
-                }
-                nonce
-            }
-        };
-        Nonce::try_assume_unique_for_key(&nonce).map_err(|_| Error::Decrypt { alg: self.alg })
+        nonce
+            .iter_mut()
+            .rev()
+            .zip(index.iter().rev())
+            .for_each(|(n, i)| *n ^= i);
+        Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::Decrypt { alg: self.alg })
     }
 
-    fn aad(&self, final_total: Option<u64>) -> Vec<u8> {
-        let mut aad = self.header.to_vec();
+    fn aad(&self, final_total: Option<u64>) -> Aad<Vec<u8>> {
+        let mut aad = Vec::with_capacity(21);
+        aad.extend_from_slice(&self.header);
         if self.flavor == Flavor::Gnupg {
             aad.extend_from_slice(&self.index.to_be_bytes());
         }
         if let Some(total) = final_total {
             aad.extend_from_slice(&total.to_be_bytes());
         }
-        aad
+        Aad::from(aad)
     }
 
-    fn seal_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut data = Vec::with_capacity(plaintext.len().saturating_add(self.tag_len()));
-        data.extend_from_slice(plaintext);
-        let alg = self.alg;
-        self.key
-            .seal_in_place_append_tag(self.nonce()?, Aad::from(self.aad(None)), &mut data)
-            .map_err(|_| Error::Encrypt { alg })?;
-        self.index = self.index.checked_add(1).ok_or(Error::Encrypt { alg })?;
-        self.total = self
-            .total
-            .saturating_add(u64::try_from(plaintext.len()).unwrap_or(u64::MAX));
-        Ok(data)
-    }
-
-    fn seal_final(&self) -> Result<Vec<u8>, Error> {
-        let mut tag = Vec::new();
-        self.key
-            .seal_in_place_append_tag(
-                self.nonce()?,
-                Aad::from(self.aad(Some(self.total))),
-                &mut tag,
-            )
-            .map_err(|_| Error::Encrypt { alg: self.alg })?;
-        Ok(tag)
-    }
-
-    /// Opens a chunk, ciphertext and tag, in place; returns the plaintext.
-    fn open_chunk<'a>(&mut self, chunk: &'a mut [u8]) -> Result<&'a mut [u8], Error> {
-        let alg = self.alg;
-        let plaintext = self
-            .key
-            .open_in_place(self.nonce()?, Aad::from(self.aad(None)), chunk)
-            .map_err(|_| Error::Decrypt { alg })?;
-        let len = plaintext.len();
-        self.index = self.index.checked_add(1).ok_or(Error::Decrypt { alg })?;
+    /// Counts a chunk of `len` octets of plaintext.
+    fn advance(&mut self, len: usize) -> Option<()> {
+        self.index = self.index.checked_add(1)?;
         self.total = self
             .total
             .saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
-        Ok(plaintext)
+        Some(())
     }
 
-    fn open_final(&self, tag: &[u8]) -> Result<(), Error> {
-        let mut tag = tag.to_vec();
+    fn seal_chunk(&mut self, chunk: &mut [u8]) -> Result<gaead::Tag, Error> {
+        let alg = self.alg;
+        let tag = self
+            .key
+            .seal_in_place_separate_tag(self.nonce()?, self.aad(None), chunk)
+            .map_err(|_| Error::Encrypt { alg })?;
+        self.advance(chunk.len()).ok_or(Error::Encrypt { alg })?;
+        Ok(tag)
+    }
+
+    fn seal_final(&self) -> Result<gaead::Tag, Error> {
         self.key
-            .open_in_place(
-                self.nonce()?,
-                Aad::from(self.aad(Some(self.total))),
-                &mut tag,
-            )
+            .seal_in_place_separate_tag(self.nonce()?, self.aad(Some(self.total)), &mut [])
+            .map_err(|_| Error::Encrypt { alg: self.alg })
+    }
+
+    /// Opens a chunk, ciphertext and tag, in place; returns the plaintext's
+    /// length.
+    fn open_chunk(&mut self, chunk: &mut [u8]) -> Result<usize, Error> {
+        let alg = self.alg;
+        let len = self
+            .key
+            .open_in_place(self.nonce()?, self.aad(None), chunk)
+            .map_err(|_| Error::Decrypt { alg })?
+            .len();
+        self.advance(len).ok_or(Error::Decrypt { alg })?;
+        Ok(len)
+    }
+
+    fn open_final(&self, tag: &mut [u8]) -> Result<(), Error> {
+        self.key
+            .open_in_place(self.nonce()?, self.aad(Some(self.total)), tag)
             .map(|_| ())
             .map_err(|_| Error::Decrypt { alg: self.alg })
     }
@@ -489,11 +480,13 @@ pub(crate) fn hkdf_sha256(
 /// The state of a chunked AEAD decryption, apart from its source.
 pub(crate) struct AeadDecryption {
     chunks: Chunks,
-    /// Ciphertext; chunks are opened in it and wiped once copied out.
+    /// Opened chunks up to `end`, then ciphertext, which is opened in place.
     buffer: Zeroizing<Vec<u8>>,
-    plaintext: Zeroizing<Vec<u8>>,
     pos: usize,
+    end: usize,
     done: bool,
+    /// Something was not authentic: every later read fails too.
+    failed: bool,
 }
 
 impl AeadDecryption {
@@ -533,9 +526,10 @@ impl AeadDecryption {
         Self {
             chunks,
             buffer: Zeroizing::new(Vec::new()),
-            plaintext: Zeroizing::new(Vec::new()),
             pos: 0,
+            end: 0,
             done: false,
+            failed: false,
         }
     }
 
@@ -546,75 +540,82 @@ impl AeadDecryption {
         Ok(())
     }
 
-    /// Decrypts the next chunk, or the final tag at the end of input.
+    /// Decrypts the next chunk after the plaintext held, and the final tag
+    /// at the end of input.
     fn next_chunk(&mut self, source: &mut impl BufRead) -> io::Result<()> {
+        let alg = self.chunks.alg;
+        if self.failed {
+            return Err(io::Error::other(Error::Decrypt { alg }));
+        }
         let tag = self.chunks.tag_len();
-        let full = self.chunks.chunk_size.saturating_add(tag);
         // A full chunk is safe to open once one more tag's worth follows it:
         // the final tag, or the start of the next chunk.
-        let want = full.saturating_add(tag);
-        let mut eof = false;
+        let sealed = self
+            .end
+            .saturating_add(self.chunks.chunk_size)
+            .saturating_add(tag);
+        let want = sealed.saturating_add(tag);
         while self.buffer.len() < want {
-            let buf = source.fill_buf()?;
-            if buf.is_empty() {
-                eof = true;
+            let input = source.fill_buf()?;
+            if input.is_empty() {
                 break;
             }
-            let n = buf.len().min(want.saturating_sub(self.buffer.len()));
-            self.buffer
-                .extend_from_slice(buf.get(..n).unwrap_or_default());
+            let n = input.len().min(want.saturating_sub(self.buffer.len()));
+            extend_wiped(&mut self.buffer, input.get(..n).unwrap_or_default());
             source.consume(n);
         }
-        if !eof {
-            let chunk = self.buffer.get_mut(..full).unwrap_or_default();
-            let opened = self.chunks.open_chunk(chunk).map_err(io::Error::other)?;
-            extend_wiped(&mut self.plaintext, opened);
-            opened.zeroize();
-            self.buffer.drain(..full);
-            return Ok(());
-        }
-        let rest = std::mem::take(&mut *self.buffer);
-        let split = rest.len().checked_sub(tag).ok_or_else(|| {
-            io::Error::other(Error::Decrypt {
-                alg: self.chunks.alg,
-            })
-        })?;
-        let (last, final_tag) = rest.split_at(split);
-        if !last.is_empty() {
-            if last.len() < tag || last.len() > full {
-                return Err(io::Error::other(Error::Decrypt {
-                    alg: self.chunks.alg,
-                }));
-            }
-            let mut chunk = Zeroizing::new(last.to_vec());
-            let opened = self
-                .chunks
-                .open_chunk(&mut chunk)
-                .map_err(io::Error::other)?;
-            extend_wiped(&mut self.plaintext, opened);
-        }
-        self.chunks
-            .open_final(final_tag)
-            .map_err(io::Error::other)?;
-        self.done = true;
+        let last = self.buffer.len() < want;
+        let sealed = if last {
+            self.buffer.len().saturating_sub(tag)
+        } else {
+            sealed
+        };
+        let opened = self.open(sealed, last);
+        self.failed = opened.is_err();
+        self.end = opened.map_err(io::Error::other)?;
+        self.done = last;
         Ok(())
     }
 
+    /// Opens the chunk between `end` and `sealed` and, when it is the last,
+    /// the final tag after it; returns where the plaintext now ends.
+    fn open(&mut self, sealed: usize, last: bool) -> Result<usize, Error> {
+        let alg = self.chunks.alg;
+        let (held, final_tag) = self
+            .buffer
+            .split_at_mut_checked(sealed)
+            .ok_or(Error::Decrypt { alg })?;
+        let chunk = held.get_mut(self.end..).ok_or(Error::Decrypt { alg })?;
+        let len = if last && chunk.is_empty() {
+            0
+        } else {
+            self.chunks.open_chunk(chunk)?
+        };
+        let end = self.end.saturating_add(len);
+        if last {
+            self.chunks.open_final(final_tag)?;
+            self.buffer.truncate(end);
+        } else {
+            self.buffer.drain(end..sealed);
+        }
+        Ok(end)
+    }
+
     pub(crate) fn fill_buf<'a>(&'a mut self, source: &mut impl BufRead) -> io::Result<&'a [u8]> {
-        while self.pos >= self.plaintext.len() && !self.done {
-            self.plaintext.clear();
-            self.pos = 0;
+        while self.pos >= self.end && !self.done {
+            self.buffer.drain(..self.end);
+            (self.pos, self.end) = (0, 0);
             self.next_chunk(source)?;
         }
-        Ok(self.plaintext.get(self.pos..).unwrap_or_default())
+        Ok(self.buffer.get(self.pos..self.end).unwrap_or_default())
     }
 
     pub(crate) fn consume(&mut self, amt: usize) {
-        self.pos = self.pos.saturating_add(amt).min(self.plaintext.len());
+        self.pos = self.pos.saturating_add(amt).min(self.end);
     }
 
-    pub(crate) fn is_done(&self) -> bool {
-        self.done && self.pos >= self.plaintext.len()
+    pub(crate) const fn is_done(&self) -> bool {
+        self.done && self.pos >= self.end
     }
 }
 
@@ -724,8 +725,10 @@ impl<R: BufRead> BufRead for StreamDecryptor<R> {
 pub struct StreamEncryptor<R> {
     source: R,
     chunks: Chunks,
-    out: Vec<u8>,
+    /// The chunk, sealed in place, then its tag and the final one.
+    buffer: Zeroizing<Vec<u8>>,
     pos: usize,
+    end: usize,
     done: bool,
 }
 
@@ -750,37 +753,66 @@ impl<R: Read> StreamEncryptor<R> {
         Ok(Self {
             source,
             chunks: Chunks::new_rfc9580(sym, aead, chunk_size, &salt, session_key)?,
-            out: Vec::new(),
+            buffer: Zeroizing::new(Vec::new()),
             pos: 0,
+            end: 0,
             done: false,
         })
     }
 
-    fn refill(&mut self) -> io::Result<()> {
-        let mut chunk = Zeroizing::new(vec![0; self.chunks.chunk_size]);
-        let mut filled = 0;
-        while filled < chunk.len() {
-            let n = self
-                .source
-                .read(chunk.get_mut(filled..).unwrap_or_default())?;
-            if n == 0 {
-                break;
+    /// Reads a chunk of plaintext to the start of the buffer, leaving room
+    /// for two tags; returns its length. The buffer grows with what the
+    /// source has, so a large chunk size costs a short message nothing.
+    fn read_chunk(&mut self) -> io::Result<usize> {
+        const FIRST_READ: usize = 8 << 10;
+        let tags = self.chunks.tag_len().saturating_mul(2);
+        let mut filled = 0usize;
+        while filled < self.chunks.chunk_size {
+            let room = self.buffer.len().saturating_sub(tags);
+            if filled >= room {
+                let room = room
+                    .saturating_mul(2)
+                    .max(FIRST_READ)
+                    .min(self.chunks.chunk_size);
+                let mut grown = Zeroizing::new(vec![0; room.saturating_add(tags)]);
+                if let (Some(to), Some(from)) = (grown.get_mut(..filled), self.buffer.get(..filled))
+                {
+                    to.copy_from_slice(from);
+                }
+                self.buffer = grown;
+                continue;
             }
-            filled = filled.saturating_add(n);
+            let free = self.buffer.get_mut(filled..room).unwrap_or_default();
+            match self.source.read(free) {
+                Ok(0) => break,
+                Ok(n) => filled = filled.saturating_add(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
         }
-        self.out.clear();
-        self.pos = 0;
-        let eof = filled < chunk.len();
-        if filled > 0 || self.chunks.index == 0 {
-            let sealed = self
-                .chunks
-                .seal_chunk(chunk.get(..filled).unwrap_or_default())
-                .map_err(io::Error::other)?;
-            self.out.extend_from_slice(&sealed);
+        Ok(filled)
+    }
+
+    fn append(&mut self, tag: &gaead::Tag) {
+        let end = self.end.saturating_add(tag.as_ref().len());
+        if let Some(room) = self.buffer.get_mut(self.end..end) {
+            room.copy_from_slice(tag.as_ref());
+            self.end = end;
         }
-        if eof {
+    }
+
+    fn refill(&mut self) -> io::Result<()> {
+        (self.pos, self.end) = (0, 0);
+        let len = self.read_chunk()?;
+        if len > 0 || self.chunks.index == 0 {
+            let chunk = self.buffer.get_mut(..len).unwrap_or_default();
+            let tag = self.chunks.seal_chunk(chunk).map_err(io::Error::other)?;
+            self.end = len;
+            self.append(&tag);
+        }
+        if len < self.chunks.chunk_size {
             let tag = self.chunks.seal_final().map_err(io::Error::other)?;
-            self.out.extend_from_slice(&tag);
+            self.append(&tag);
             self.done = true;
         }
         Ok(())
@@ -789,13 +821,13 @@ impl<R: Read> StreamEncryptor<R> {
 
 impl<R: Read> Read for StreamEncryptor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while self.pos >= self.out.len() {
+        while self.pos >= self.end {
             if self.done {
                 return Ok(0);
             }
             self.refill()?;
         }
-        let available = self.out.get(self.pos..).unwrap_or_default();
+        let available = self.buffer.get(self.pos..self.end).unwrap_or_default();
         let n = available.len().min(buf.len());
         buf.get_mut(..n)
             .unwrap_or_default()

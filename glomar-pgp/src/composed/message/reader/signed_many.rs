@@ -348,12 +348,6 @@ impl BufRead for SignatureManyReader<'_> {
 
 impl Read for SignatureManyReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let available = self.fill_buf()?;
-        let n = available.len().min(buf.len());
-        buf.get_mut(..n)
-            .unwrap_or_default()
-            .copy_from_slice(available.get(..n).unwrap_or_default());
-        self.consume(n);
-        Ok(n)
+        super::read_buffered(self, buf)
     }
 }

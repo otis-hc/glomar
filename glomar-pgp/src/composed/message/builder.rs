@@ -404,9 +404,12 @@ impl<'a, R: Read, E: Encryption> MessageBuilder<'a, R, E> {
     ///
     /// # Errors
     ///
-    /// Unless it is a power of two of at least 512.
+    /// Unless it is a power of two from 512 through 2^30.
     pub fn partial_chunk_size(&mut self, size: u32) -> Result<&mut Self> {
-        ensure!(size >= 512, "partial chunk size must be at least 512");
+        ensure!(
+            (512..=1 << 30).contains(&size),
+            "partial chunk size out of range"
+        );
         ensure!(
             size.is_power_of_two(),
             "partial chunk size must be a power of two"
@@ -613,45 +616,37 @@ impl<A: Write, B: Write> Write for Tee<'_, A, B> {
     }
 }
 
-/// Reads until `buf` is full or the source ends.
-fn fill(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while let Some(rest) = buf.get_mut(filled..).filter(|r| !r.is_empty()) {
-        match source.read(rest)? {
-            0 => break,
-            n => filled = filled.saturating_add(n),
-        }
-    }
-    Ok(filled)
-}
-
 /// Frames a body as one packet: with a fixed length when it is known, in
 /// partial chunks otherwise.
 struct PacketFramer<R> {
     source: R,
     tag: Tag,
-    /// The body's first octets, before the source's.
-    prefix: Vec<u8>,
     /// The source's length, when known.
     remaining: Option<u64>,
     chunk_size: usize,
     started: bool,
+    /// [`HEADER_ROOM`], then a chunk; what is left to read starts at `pos`.
     out: Vec<u8>,
     pos: usize,
     done: bool,
 }
 
+/// Room for a packet header in front of a chunk: the tag and a five-octet
+/// length.
+const HEADER_ROOM: usize = 6;
+
 impl<R: Read> PacketFramer<R> {
-    fn new(tag: Tag, prefix: Vec<u8>, source: R, len: Option<u32>, chunk_size: u32) -> Self {
+    /// `prefix` starts the body.
+    fn new(tag: Tag, prefix: &[u8], source: R, len: Option<u32>, chunk_size: u32) -> Self {
+        let out = [&[0; HEADER_ROOM], prefix].concat();
         Self {
             source,
             tag,
-            prefix,
             remaining: len.map(u64::from),
             chunk_size: usize::try_from(chunk_size).unwrap_or(usize::MAX),
             started: false,
-            out: Vec::new(),
-            pos: 0,
+            pos: out.len(),
+            out,
             done: false,
         }
     }
@@ -660,82 +655,88 @@ impl<R: Read> PacketFramer<R> {
         self.source
     }
 
-    fn header(tag: Tag, length: PacketLength) -> io::Result<Vec<u8>> {
-        PacketHeader::from_parts(PacketHeaderVersion::New, tag, length)
-            .and_then(|h| h.to_bytes())
-            .map_err(io::Error::other)
-    }
-
     /// The next framed output.
     fn next(&mut self) -> io::Result<()> {
-        self.out.clear();
-        self.pos = 0;
-        if let Some(remaining) = self.remaining {
-            if !std::mem::replace(&mut self.started, true) {
-                let len = u64::try_from(self.prefix.len())
-                    .unwrap_or(u64::MAX)
-                    .saturating_add(remaining);
-                let len = u32::try_from(len).map_err(io::Error::other)?;
-                self.out = Self::header(self.tag, PacketLength::Fixed(len))?;
-                self.out.extend_from_slice(&self.prefix);
-                return Ok(());
-            }
-            let mut chunk = vec![
-                0;
-                self.chunk_size
-                    .min(usize::try_from(remaining).unwrap_or(usize::MAX))
-                    .max(1)
-            ];
-            let n = fill(&mut self.source, &mut chunk)?;
-            let n64 = u64::try_from(n).unwrap_or(u64::MAX);
-            if n == 0 || n64 > remaining {
-                self.done = true;
-                if remaining != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "input length changed while reading",
-                    ));
-                }
-                return Ok(());
-            }
-            self.remaining = Some(remaining.saturating_sub(n64));
-            chunk.truncate(n);
-            self.out = chunk;
-            return Ok(());
+        if self.started {
+            self.out.truncate(HEADER_ROOM);
         }
-        let first = !std::mem::replace(&mut self.started, true);
-        let mut chunk = if first {
-            std::mem::take(&mut self.prefix)
+        let len = self.out.len().saturating_sub(HEADER_ROOM);
+        let length = if let Some(remaining) = self.remaining {
+            let len = u64::try_from(len)
+                .unwrap_or(u64::MAX)
+                .saturating_add(remaining);
+            PacketLength::Fixed(u32::try_from(len).map_err(io::Error::other)?)
         } else {
-            Vec::new()
+            let room = self.chunk_size.saturating_sub(len);
+            self.source
+                .by_ref()
+                .take(u64::try_from(room).unwrap_or(u64::MAX))
+                .read_to_end(&mut self.out)?;
+            let len = self.out.len().saturating_sub(HEADER_ROOM);
+            let octets = u32::try_from(len).map_err(io::Error::other)?;
+            self.done = len < self.chunk_size;
+            if self.done {
+                PacketLength::Fixed(octets)
+            } else {
+                PacketLength::Partial(octets)
+            }
         };
-        let have = chunk.len();
-        chunk.resize(self.chunk_size.max(have), 0);
-        let n = fill(&mut self.source, chunk.get_mut(have..).unwrap_or_default())?;
-        chunk.truncate(have.saturating_add(n));
-        let length = if chunk.len() == self.chunk_size {
-            PacketLength::Partial(u32::try_from(self.chunk_size).map_err(io::Error::other)?)
+        let mut header = Vec::with_capacity(HEADER_ROOM);
+        if self.started {
+            length.to_writer_new(&mut header)
         } else {
-            self.done = true;
-            PacketLength::Fixed(u32::try_from(chunk.len()).map_err(io::Error::other)?)
-        };
-        self.out = if first {
-            Self::header(self.tag, length)?
-        } else {
-            let mut out = Vec::new();
-            length.to_writer_new(&mut out).map_err(io::Error::other)?;
-            out
-        };
-        self.out.extend_from_slice(&chunk);
+            PacketHeader::from_parts(PacketHeaderVersion::New, self.tag, length)
+                .and_then(|h| h.to_writer(&mut header))
+        }
+        .map_err(io::Error::other)?;
+        self.started = true;
+        self.pos = HEADER_ROOM.saturating_sub(header.len());
+        self.out
+            .get_mut(self.pos..HEADER_ROOM)
+            .unwrap_or_default()
+            .copy_from_slice(&header);
+        Ok(())
+    }
+
+    /// Writes the whole packet, a chunk at a time.
+    fn write_to(mut self, out: &mut impl Write) -> io::Result<()> {
+        while !self.done && self.remaining.is_none() {
+            self.next()?;
+            out.write_all(self.out.get(self.pos..).unwrap_or_default())?;
+            self.pos = self.out.len();
+        }
+        io::copy(&mut self, out)?;
         Ok(())
     }
 }
 
 impl<R: Read> Read for PacketFramer<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         while self.pos >= self.out.len() {
             if self.done {
                 return Ok(0);
+            }
+            if self.started
+                && let Some(remaining) = self.remaining
+            {
+                let limit = usize::try_from(remaining)
+                    .unwrap_or(usize::MAX)
+                    .max(1)
+                    .min(buf.len());
+                let n = self.source.read(buf.get_mut(..limit).unwrap_or_default())?;
+                if (n == 0) != (remaining == 0) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "input length changed while reading",
+                    ));
+                }
+                self.remaining =
+                    Some(remaining.saturating_sub(u64::try_from(n).unwrap_or(u64::MAX)));
+                self.done = n == 0;
+                return Ok(n);
             }
             self.next()?;
         }
@@ -764,28 +765,41 @@ struct Utf8Check {
 }
 
 impl Utf8Check {
-    fn check(&mut self, data: &[u8]) -> io::Result<()> {
-        for &b in data {
-            if b == b'\n' && !self.last_was_cr {
+    fn check(&mut self, mut data: &[u8]) -> io::Result<()> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8 data");
+        let mut last_was_cr = self.last_was_cr;
+        for line in data.split_inclusive(|&b| b == b'\n') {
+            let content = line.strip_suffix(b"\n");
+            if content.is_some_and(|c| c.last().map_or(!last_was_cr, |&b| b != b'\r')) {
                 return Err(io::Error::other(
                     "Illegal line ending (LF without preceding CR)",
                 ));
             }
-            self.last_was_cr = b == b'\r';
+            last_was_cr = line.ends_with(b"\r");
         }
-        self.partial.extend_from_slice(data);
-        let valid = match std::str::from_utf8(&self.partial) {
-            Ok(_) => self.partial.len(),
-            Err(e) if e.error_len().is_none() => e.valid_up_to(),
-            Err(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Invalid UTF-8 data",
-                ));
+        self.last_was_cr = last_was_cr;
+        // A character split between reads.
+        while !self.partial.is_empty() {
+            let Some((&b, rest)) = data.split_first() else {
+                return Ok(());
+            };
+            data = rest;
+            self.partial.push(b);
+            match std::str::from_utf8(&self.partial) {
+                Ok(_) => self.partial.clear(),
+                Err(e) if e.error_len().is_none() => {}
+                Err(_) => return Err(invalid()),
             }
-        };
-        self.partial.drain(..valid);
-        Ok(())
+        }
+        match std::str::from_utf8(data) {
+            Ok(_) => Ok(()),
+            Err(e) if e.error_len().is_none() => {
+                let tail = data.get(e.valid_up_to()..).unwrap_or_default();
+                self.partial.extend_from_slice(tail);
+                Ok(())
+            }
+            Err(_) => Err(invalid()),
+        }
     }
 
     fn finish(&self) -> io::Result<()> {
@@ -802,6 +816,9 @@ impl Utf8Check {
 
 impl<R: Read> Read for Hashing<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let n = self.source.read(buf)?;
         let data = buf.get(..n).unwrap_or_default();
         if let Some(check) = &mut self.utf8 {
@@ -871,7 +888,7 @@ impl<'a, R: Read> Signed<'a, R> {
         let utf8 = (mode == DataMode::Utf8).then(Utf8Check::default);
         let body = PacketFramer::new(
             Tag::LiteralData,
-            header,
+            &header,
             Hashing {
                 source,
                 hashers,
@@ -891,6 +908,9 @@ impl<'a, R: Read> Signed<'a, R> {
 
 impl<R: Read> Read for Signed<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let n = self.pre.read(buf)?;
         if n > 0 {
             return Ok(n);
@@ -925,7 +945,7 @@ fn compressed<'r, R: Read + 'r>(
     source: R,
     chunk_size: u32,
 ) -> Result<Box<dyn Read + 'r>> {
-    let prefix = vec![u8::from(alg)];
+    let prefix = &[u8::from(alg)];
     Ok(match alg {
         CompressionAlgorithm::Uncompressed => Box::new(PacketFramer::new(
             Tag::CompressedData,
@@ -1001,17 +1021,8 @@ impl Encryption for EncryptionSeipdV1 {
             .sym_alg
             .stream_encryptor(rng, self.session_key.as_ref(), generator)?;
         let prefix = SymEncryptedProtectedDataConfig::V1.to_bytes()?;
-        io::copy(
-            &mut PacketFramer::new(
-                Tag::SymEncryptedProtectedData,
-                prefix,
-                encrypted,
-                None,
-                chunk,
-            ),
-            &mut out,
-        )?;
-        Ok(())
+        let tag = Tag::SymEncryptedProtectedData;
+        Ok(PacketFramer::new(tag, &prefix, encrypted, None, chunk).write_to(&mut out)?)
     }
 
     fn is_plaintext(&self) -> bool {
@@ -1061,17 +1072,8 @@ impl Encryption for EncryptionSeipdV2 {
             salt,
             generator,
         )?;
-        io::copy(
-            &mut PacketFramer::new(
-                Tag::SymEncryptedProtectedData,
-                config.to_bytes()?,
-                encrypted,
-                None,
-                chunk,
-            ),
-            &mut out,
-        )?;
-        Ok(())
+        let (tag, prefix) = (Tag::SymEncryptedProtectedData, config.to_bytes()?);
+        Ok(PacketFramer::new(tag, &prefix, encrypted, None, chunk).write_to(&mut out)?)
     }
 
     fn is_plaintext(&self) -> bool {

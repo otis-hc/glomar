@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::io;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
@@ -566,12 +566,9 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> ChannelWriteHalf<S> {
 
     async fn send_bytes(&self, ext: Option<u32>, mut data: Bytes) -> Result<(), Error> {
         while !data.is_empty() {
-            if !self.window.ready().await {
-                return Err(Error::WrongChannel);
-            }
             // The slot first: window taken before an await is lost if
             // cancelled there.
-            let permit = self.sender.reserve().await.map_err(|_| Error::SendError)?;
+            let permit = self.slot().await?;
             let n = self.take_window(data.len());
             if n > 0 {
                 let msg = data_msg(ext, data.split_to(n));
@@ -579,6 +576,14 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> ChannelWriteHalf<S> {
             }
         }
         Ok(())
+    }
+
+    /// Waits for window, taking none, and queue room.
+    async fn slot(&self) -> Result<mpsc::Permit<'_, S>, Error> {
+        if !self.window.ready().await {
+            return Err(Error::WrongChannel);
+        }
+        self.sender.reserve().await.map_err(|_| Error::SendError)
     }
 
     /// Takes window for up to `len` bytes of a packet; how many it got.
@@ -788,9 +793,26 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> AsyncWrite for ChannelWr
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        let half = &this.half;
+        let data = |n| {
+            let data = Bytes::copy_from_slice(buf.get(..n).unwrap_or_default());
+            S::from((half.id, data_msg(this.ext, data)))
+        };
         loop {
+            // Mostly there's room at once, and nothing to allocate for.
+            if this.slot.is_none()
+                && let Poll::Ready(permit) = pin!(half.slot()).poll(cx)
+            {
+                let permit = permit.map_err(to_io)?;
+                let n = half.take_window(buf.len());
+                if n > 0 {
+                    permit.send(data(n));
+                    return Poll::Ready(Ok(n));
+                }
+                continue;
+            }
             let slot = this.slot.get_or_insert_with(|| {
-                let (window, sender) = (this.half.window.clone(), this.half.sender.clone());
+                let (window, sender) = (half.window.clone(), half.sender.clone());
                 Box::pin(async move {
                     if !window.ready().await {
                         return Err(Error::WrongChannel);
@@ -801,10 +823,9 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + 'static> AsyncWrite for ChannelWr
             let permit = ready!(slot.as_mut().poll(cx));
             this.slot = None;
             let permit = permit.map_err(to_io)?;
-            let n = this.half.take_window(buf.len());
+            let n = half.take_window(buf.len());
             if n > 0 {
-                let data = Bytes::copy_from_slice(buf.get(..n).unwrap_or_default());
-                permit.send(S::from((this.half.id, data_msg(this.ext, data))));
+                permit.send(data(n));
                 return Poll::Ready(Ok(n));
             }
         }

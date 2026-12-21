@@ -23,7 +23,7 @@ use crate::types::{
     EskType, Fingerprint, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
     SkeskVersion, StringToKey, Tag, VerifyingKey,
 };
-use crate::util::extend_wiped;
+use crate::util::reserve_wiped;
 
 /// A `BufRead` that is `Debug` and `Send`.
 pub trait DebugBufRead: BufRead + std::fmt::Debug + Send {}
@@ -773,6 +773,15 @@ impl<'a> Message<'a> {
         }
     }
 
+    /// What the literal data packet says is left of it, or 0.
+    fn literal_remaining(&self) -> u64 {
+        match self {
+            Self::Literal { reader, .. } => reader.remaining(),
+            Self::Signed { reader, .. } => reader.get_ref().literal_remaining(),
+            Self::Compressed { .. } | Self::Encrypted { .. } => 0,
+        }
+    }
+
     /// The header of the outermost packet.
     #[must_use]
     pub fn packet_header(&self) -> PacketHeader {
@@ -792,12 +801,19 @@ impl<'a> Message<'a> {
     pub fn as_data_vec(&mut self) -> io::Result<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::new());
         loop {
+            let remaining = usize::try_from(self.literal_remaining()).unwrap_or(usize::MAX);
             let buf = self.fill_buf()?;
             if buf.is_empty() {
                 return Ok(std::mem::take(&mut *out));
             }
             let n = buf.len();
-            extend_wiped(&mut out, buf);
+            if n > out.capacity().saturating_sub(out.len()) {
+                // The length is only a claim: trust it as far as 8 times
+                // what came.
+                let seen = out.len().saturating_add(n);
+                reserve_wiped(&mut out, remaining.min(seen.saturating_mul(8)).max(n));
+            }
+            out.extend_from_slice(buf);
             self.consume(n);
         }
     }

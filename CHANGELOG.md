@@ -43,6 +43,25 @@ compatible.
 
 ### Changed
 
+- `glomar-pgp` uses `base64-turbo` for ASCII armor and CRC-24 encoding.
+  It streams fixed-length packet bodies directly and reuses
+  buffers for partial packets and ASCII armor. Large chunk settings no
+  longer require allocating a full chunk for a short stream.
+
+- `glomar-pgp` encrypts and decrypts messages in one reused buffer per
+  stream instead of several per chunk. On 8 MiB, SEIPDv2 with AES-256-GCM
+  takes 7-39% less time and SEIPDv1 5-10%; a 300-byte SEIPDv1 message
+  takes 56% less, and allocates 38 KB instead of 199 KB.
+- `glomar-pgp` normalizes line endings by line and computes the armor
+  CRC-24 four octets at a time, still without table lookups. Armoring and
+  cleartext signing take about 60% less time, text signatures about 35%.
+- `glomar-ssh` channel writers allocate a future only when they have to
+  wait for window or queue room.
+
+- WebAssembly SIMD128 uses the same full-block loads for Poly1305,
+  ChaCha20 and Salsa20. Both stream ciphers skip scalar setup when
+  the vector loop consumes the entire input.
+
 - `glomar-ssh` scans fragmented version banners once and tracks queued
   message bytes incrementally for slow channel readers.
 - On WebAssembly, Argon2, software POLYVAL and GHASH, and DES use 64-bit
@@ -64,6 +83,23 @@ compatible.
   calls `cpu_dispatch::detect_bare_metal`.
 
 ### Fixed
+
+- `glomar-pgp` keeps failing once SEIPDv1 decryption has failed. Reading
+  on after an error could return unauthenticated plaintext, or a clean
+  end of data.
+- `glomar-pgp` no longer loses plaintext when a source being encrypted to
+  SEIPDv2 returns `ErrorKind::Interrupted`.
+- `PacketParser` stops after refusing a packet's length. It went on to
+  parse that packet's body as packets.
+- `glomar-pgp` bounds cleartext lines while reading, requires at least
+  one text signature and checks the signature delimiter. Armor writers
+  reject multiline headers and omit the total for open-ended multipart
+  messages. Base64 decoding rejects incomplete padding and nonzero pad
+  bits. Owned packet parsing recognizes clean EOF, and zero-width line
+  writers return an error.
+
+- The randomized Salsa20 test no longer overflows its starting counter
+  calculation on empty messages.
 
 - `glomar-ssh` caps pending channel writes and held messages at 64 MiB
   per connection and limits unanswered global requests to 1024. One-byte

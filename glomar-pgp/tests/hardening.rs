@@ -10,18 +10,21 @@
 
 mod common;
 
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read};
 
 use common::{TestRng, random_bytes};
 use glomar_pgp::composed::{
     DecryptionOptions, EncryptionCaps, InnerRingResult, KeyType, Message, MessageBuilder,
     RawSessionKey, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder, TheRing,
 };
-use glomar_pgp::crypto::aead::{AeadAlgorithm, ChunkSize};
+use glomar_pgp::crypto::aead::{self, AeadAlgorithm, ChunkSize};
 use glomar_pgp::crypto::ecc_curve::ECCCurve;
 use glomar_pgp::crypto::hash::HashAlgorithm;
 use glomar_pgp::crypto::sym::SymmetricKeyAlgorithm;
-use glomar_pgp::packet::{CompressedData, PacketParser, PacketTrait, SymKeyEncryptedSessionKey};
+use glomar_pgp::packet::{
+    CompressedData, DataMode, PacketParser, PacketTrait, StreamDecryptor,
+    SymEncryptedProtectedData, SymKeyEncryptedSessionKey,
+};
 use glomar_pgp::types::{
     CompressionAlgorithm, KeyDetails, KeyVersion, Password, PlainSecretParams, SecretParams,
     Seipdv1ReadMode, StringToKey,
@@ -112,7 +115,7 @@ struct Endless {
 }
 
 impl Read for Endless {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = buf.len().min(self.limit - self.read);
         buf[..n].fill(0);
         self.read += n;
@@ -306,6 +309,22 @@ fn oversized_packets_are_refused_unread() {
         refused_early(&[0xc0 | tag, 0xe0 | rand::random_range(9..31)]),
         "partial tag {tag}"
     );
+}
+
+/// A refused body is never read as packets of its own.
+#[test]
+fn refused_bodies_are_not_parsed() {
+    let mut bytes = vec![0xc0 | 2, 0xff];
+    bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+    bytes.extend(literal(&random_bytes(64)));
+
+    let mut parser = PacketParser::new(bytes.as_slice());
+    assert!(matches!(parser.next(), Some(Err(_))));
+    assert!(parser.next().is_none());
+
+    let mut parser = PacketParser::new(bytes.as_slice());
+    assert!(matches!(parser.next_ref(), Some(Err(_))));
+    assert!(parser.next_ref().is_none());
 }
 
 /// The real SKESK after four decoys is not tried: each runs the sender's
@@ -512,6 +531,13 @@ fn open(bytes: &[u8], key: &SignedSecretKey) -> Result<(), Box<dyn std::error::E
 
 #[test]
 fn truncated_header_is_an_error() {
+    assert!(PacketParser::new(&[][..]).next_owned().is_none());
+    assert!(
+        PacketParser::new(&[0xcb][..])
+            .next_owned()
+            .expect("header")
+            .is_err()
+    );
     let mut bytes = literal(&random_bytes(rand::random_range(0..256)));
     bytes.push(0xcb);
     let packets: Vec<_> = PacketParser::new(bytes.as_slice()).collect();
@@ -616,4 +642,272 @@ fn v6_s2k_must_fill_its_declared_length() {
     body[1] += 1;
     body[4] += 1;
     assert!(!parses(&body));
+}
+
+#[test]
+fn cleartext_requires_signatures_and_bounds_unterminated_lines() {
+    use glomar_pgp::armor::{DearmorOptions, Headers};
+    use glomar_pgp::composed::CleartextSignedMessage;
+
+    let empty = concat!(
+        "-----BEGIN PGP SIGNED MESSAGE-----\n\ntext\n",
+        "-----BEGIN PGP SIGNATURE-----\n\n-----END PGP SIGNATURE-----\n",
+    );
+    assert!(CleartextSignedMessage::from_string(empty).is_err());
+    assert!(CleartextSignedMessage::new_many("text", |_| Ok(Vec::new())).is_err());
+
+    let input = [b'x'; 1024];
+    let mut reader = input.as_slice();
+    assert!(
+        CleartextSignedMessage::from_armor_after_header(
+            &mut reader,
+            Headers::new(),
+            DearmorOptions::new().set_limit(64)
+        )
+        .is_err()
+    );
+    assert_eq!(reader.len(), input.len() - 65);
+}
+
+#[test]
+fn base64_tails_require_zero_pad_bits_and_complete_padding() {
+    use glomar_pgp::base64::Base64Decoder;
+
+    for (encoded, expected) in [("Zg", "f"), ("Zg==", "f"), ("Zm8", "fo"), ("Zm8=", "fo")] {
+        let mut out = Vec::new();
+        Base64Decoder::new(encoded.as_bytes())
+            .read_to_end(&mut out)
+            .expect("valid tail");
+        assert_eq!(out, expected.as_bytes());
+    }
+    for encoded in ["Zg=", "Zh", "Zm9", "Zh==", "Zm9=", "Zm9v!"] {
+        let mut reader = Base64Decoder::new(encoded.as_bytes());
+        assert_eq!(reader.read(&mut []).expect("empty read"), 0);
+        assert!(reader.read_to_end(&mut Vec::new()).is_err());
+        assert_eq!(reader.into_inner_with_buffer().1, Vec::<u8>::new());
+    }
+}
+
+#[test]
+fn base64_streams_across_whitespace_and_reports_source_offsets() {
+    use glomar_pgp::base64::{Base64Decoder, DecodeError};
+
+    let mut data = Vec::new();
+    let mut decoder = Base64Decoder::new((&b"Z m"[..]).chain(&b"9v\r\nYg== "[..]));
+    decoder.read_to_end(&mut data).expect("split groups");
+    assert_eq!(data, b"foob");
+
+    let mut decoder = Base64Decoder::new((&b"Zm9v"[..]).chain(&b" Y!g"[..]));
+    let err = decoder
+        .read_to_end(&mut Vec::new())
+        .expect_err("invalid byte");
+    assert_eq!(
+        err.get_ref().and_then(|e| e.downcast_ref::<DecodeError>()),
+        Some(&DecodeError::InvalidByte(6, b'!'))
+    );
+
+    let mut decoder = Base64Decoder::new((&b"Zg=="[..]).chain(&b"Zg=="[..]));
+    assert!(decoder.read_to_end(&mut Vec::new()).is_err());
+}
+
+#[test]
+fn armor_roundtrips_across_batches_and_rejects_multiline_headers() {
+    use glomar_pgp::armor::{self, BlockType, Dearmor, DearmorOptions, Headers};
+    use glomar_pgp::packet::LiteralData;
+    use glomar_pgp::ser::Serialize;
+
+    let body = LiteralData::from_bytes("file", random_bytes(4096).into()).expect("literal");
+    let typ = BlockType::MultiPartMessage(2, 0);
+    let mut out = Vec::new();
+    for (key, value) in [("Bad:Key", "x"), ("Comment", "x\n\nbody"), ("A\rB", "x")] {
+        let headers = Headers::from([(key.to_owned(), vec![value.to_owned()])]);
+        assert!(armor::write(&body, typ, &mut out, Some(&headers), false).is_err());
+        assert_eq!(out, Vec::<u8>::new());
+    }
+    armor::write(&body, typ, &mut out, None, true).expect("armor");
+    assert!(out.starts_with(b"-----BEGIN PGP MESSAGE, PART 2-----\n"));
+    let mut reader = Dearmor::with_options(
+        BufReader::with_capacity(3, out.as_slice()),
+        DearmorOptions::new().enable_crc24_check(),
+    );
+    let mut decoded = Vec::new();
+    reader.read_to_end(&mut decoded).expect("dearmor");
+    assert_eq!(reader.typ, Some(typ));
+    assert_eq!(decoded, body.to_bytes().expect("literal body"));
+}
+
+#[test]
+fn zero_width_writer_refuses_input() {
+    use glomar_pgp::line_writer::{LineBreak, LineWriter};
+    use std::io::Write;
+
+    let mut out = Vec::new();
+    assert!(
+        LineWriter::<_, 0>::new(&mut out, LineBreak::Lf)
+            .write_all(b"x")
+            .is_err()
+    );
+    assert_eq!(out, Vec::<u8>::new());
+}
+
+#[test]
+fn partial_packets_end_at_and_around_chunk_boundaries() {
+    // The literal header occupies six bytes of the first chunk.
+    for len in [505, 506, 507, 1018] {
+        let data = random_bytes(len);
+        let mut builder = MessageBuilder::from_reader("", data.as_slice());
+        builder.partial_chunk_size(512).expect("valid size");
+        let bytes = builder.to_vec(TestRng).expect("frame");
+        assert_eq!(read_all(&bytes).expect("read"), data);
+    }
+
+    let mut builder = MessageBuilder::from_reader("", &b"short"[..]);
+    assert!(builder.partial_chunk_size(1 << 31).is_err());
+    builder.partial_chunk_size(1 << 30).expect("maximum size");
+    let bytes = builder.to_vec(TestRng).expect("short stream");
+    assert_eq!(read_all(&bytes).expect("read"), b"short");
+}
+
+/// Reads until an error: what came before it, and whether reading on
+/// fails too.
+fn read_past_error(mut reader: impl Read) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out).expect_err("must fail");
+    (out, reader.read(&mut [0; 64]).is_err())
+}
+
+#[test]
+fn failed_decryption_releases_nothing_more() {
+    let alg = SymmetricKeyAlgorithm::AES128;
+    let (key, data) = (random_bytes(16), random_bytes(200_000));
+    let body = alg
+        .encrypt_protected(TestRng, &key, &data)
+        .expect("encrypts");
+    let mut tampered = body.clone();
+    *tampered.last_mut().expect("not empty") ^= 1;
+    let v1 = |max_message_size: Option<usize>, body: &[u8]| {
+        let mode = max_message_size.map_or(Seipdv1ReadMode::Streaming, |max_message_size| {
+            Seipdv1ReadMode::CheckFirst { max_message_size }
+        });
+        let reader = alg.stream_decryptor_protected(mode, &key, body);
+        read_past_error(reader.expect("starts"))
+    };
+    for (limit, body) in [
+        (data.len() - 1, body.as_slice()),
+        (data.len(), &tampered),
+        (data.len(), &body[..body.len() - 1]),
+        (data.len(), &body[..7]),
+    ] {
+        assert_eq!(v1(Some(limit), body), (Vec::new(), true));
+        if limit == data.len() {
+            assert!(v1(None, body).1);
+        }
+    }
+
+    let (aead, chunk) = (AeadAlgorithm::Gcm, ChunkSize::C4KiB);
+    let salt = rand::random();
+    let mut body = Vec::new();
+    SymEncryptedProtectedData::encrypt_seipdv2_stream(alg, aead, chunk, &key, salt, &data[..])
+        .expect("starts")
+        .read_to_end(&mut body)
+        .expect("encrypts");
+    let v2 = |body: &[u8]| {
+        let reader = StreamDecryptor::v2(alg, aead, chunk, &salt, &key, body);
+        read_past_error(reader.expect("starts"))
+    };
+    let bad = rand::random_range(0..body.len());
+    body[bad] ^= 1;
+    let (out, failed) = v2(&body);
+    assert!(failed && data.starts_with(&out) && out.len() <= bad);
+    body[bad] ^= 1;
+    body.truncate(rand::random_range(0..body.len()));
+    let (out, failed) = v2(&body);
+    assert!(failed && data.starts_with(&out));
+}
+
+/// Hands out `data` a few octets at a time, interrupted in between.
+struct Interrupted<'a> {
+    data: &'a [u8],
+    ready: bool,
+}
+
+impl Read for Interrupted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.ready = !self.ready;
+        if self.ready {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = buf.len().min(rand::random_range(1..100));
+        self.data.read(&mut buf[..n])
+    }
+}
+
+#[test]
+fn interrupted_sources_lose_nothing() {
+    let (alg, aead) = (SymmetricKeyAlgorithm::AES256, AeadAlgorithm::Ocb);
+    let key = random_bytes(32);
+    for chunk in [ChunkSize::C64B, ChunkSize::C16KiB] {
+        let size = usize::try_from(chunk.as_byte_size()).expect("fits");
+        for len in [0, 1, size, size * 2 + 1] {
+            let (data, salt) = (random_bytes(len), rand::random());
+            let source = Interrupted {
+                data: &data,
+                ready: false,
+            };
+            let mut body = Vec::new();
+            SymEncryptedProtectedData::encrypt_seipdv2_stream(alg, aead, chunk, &key, salt, source)
+                .expect("starts")
+                .read_to_end(&mut body)
+                .expect("encrypts");
+            let mut reader =
+                aead::StreamDecryptor::new_rfc9580(alg, aead, chunk, &salt, &key, body.as_slice())
+                    .expect("starts");
+            let mut head = vec![0; len.min(10)];
+            reader.read_exact(&mut head).expect("decrypts");
+            reader.decrypt_last().expect("authentic");
+            reader.read_to_end(&mut head).expect("decrypted");
+            assert_eq!(head, data);
+        }
+    }
+
+    let data = random_bytes(5000);
+    let body = alg
+        .encrypt_protected(TestRng, &key, &data)
+        .expect("encrypts");
+    let source = BufReader::new(Interrupted {
+        data: &body,
+        ready: false,
+    });
+    let mut out = Vec::new();
+    alg.stream_decryptor_protected(Seipdv1ReadMode::Streaming, &key, source)
+        .expect("starts")
+        .read_to_end(&mut out)
+        .expect("decrypts");
+    assert_eq!(out, data);
+}
+
+#[test]
+fn utf8_is_checked_across_reads() {
+    let text: String = (0..3000)
+        .map(|_| pick(&["a", "é", "€", "😀", "\r", "\r\n"]))
+        .collect();
+    let build = |data: &[u8]| {
+        let source = Interrupted { data, ready: false };
+        let mut builder = MessageBuilder::from_reader("", source);
+        builder.data_mode(DataMode::Utf8).expect("supported");
+        builder.partial_chunk_size(512).expect("valid");
+        builder.to_vec(TestRng)
+    };
+    let message = build(text.as_bytes()).expect("valid text");
+    assert_eq!(read_all(&message).expect("reads"), text.as_bytes());
+    let at = rand::random_range(0..=text.chars().count());
+    let (head, tail): (String, String) = (
+        text.chars().take(at).collect(),
+        text.chars().skip(at).collect(),
+    );
+    for bad in [&b"a\n"[..], b"\xff", b"\xe2\x82"] {
+        let data = [head.as_bytes(), bad, b"a", tail.as_bytes()].concat();
+        assert!(build(&data).is_err(), "{bad:?}");
+    }
+    assert!(build(&[text.as_bytes(), b"\xe2\x82"].concat()).is_err());
 }

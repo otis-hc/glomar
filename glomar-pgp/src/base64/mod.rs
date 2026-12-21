@@ -3,6 +3,8 @@
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 
+use base64_turbo::{STANDARD, STANDARD_NO_PAD};
+
 /// Invalid base64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -27,123 +29,78 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// The six bits of a base64 character.
-const fn sextet(c: u8) -> Option<u8> {
-    Some(match c {
-        b'A'..=b'Z' => c.wrapping_sub(b'A'),
-        b'a'..=b'z' => c.wrapping_sub(b'a').wrapping_add(26),
-        b'0'..=b'9' => c.wrapping_sub(b'0').wrapping_add(52),
-        b'+' => 62,
-        b'/' => 63,
-        _ => return None,
-    })
-}
-
 const fn is_base64(c: u8) -> bool {
-    sextet(c).is_some() || c == b'='
+    c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')
 }
 
-/// Encodes `data`, padded.
-pub(crate) fn encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3).saturating_mul(4));
-    let char_at = |i: u32| {
-        char::from(
-            ALPHABET
-                .get(usize::try_from(i & 63).unwrap_or(0))
-                .copied()
-                .unwrap_or(b'A'),
-        )
-    };
-    for chunk in data.chunks(3) {
-        let bytes = [0, 1, 2].map(|i| chunk.get(i).copied().unwrap_or(0));
-        let n = u32::from(bytes[0]) << 16 | u32::from(bytes[1]) << 8 | u32::from(bytes[2]);
-        out.push(char_at(n >> 18));
-        out.push(char_at(n >> 12));
-        out.push(if chunk.len() > 1 {
-            char_at(n >> 6)
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 { char_at(n) } else { '=' });
-    }
-    out
-}
-
-/// Decodes `text`, which must be whole and padded; whitespace is skipped.
-pub(crate) fn decode(text: &[u8]) -> Result<Vec<u8>, DecodeError> {
-    let mut decoder = Decoder::default();
-    let mut out = Vec::with_capacity(text.len());
-    for (at, &c) in text.iter().enumerate() {
-        if !c.is_ascii_whitespace() {
-            decoder.push(at, c, &mut out)?;
-        }
-    }
-    decoder.finish_into(&mut out)?;
-    Ok(out)
-}
-
-/// The state of a decoding: a partial group and whether padding started.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default)]
 pub(crate) struct Decoder {
-    acc: u32,
-    count: u8,
-    padding: u8,
+    pending: Vec<u8>,
+    padded: bool,
 }
 
 impl Decoder {
-    pub(crate) fn push(&mut self, at: usize, c: u8, out: &mut Vec<u8>) -> Result<(), DecodeError> {
-        if c == b'=' {
-            if self.count < 2 {
-                return Err(DecodeError::InvalidPadding);
-            }
-            self.padding = self.padding.saturating_add(1);
-            self.acc <<= 6;
-        } else {
-            let bits = sextet(c).ok_or(DecodeError::InvalidByte(at, c))?;
-            if self.padding > 0 {
-                return Err(DecodeError::InvalidPadding);
-            }
-            self.acc = (self.acc << 6) | u32::from(bits);
-        }
-        self.count = self.count.saturating_add(1);
-        if self.count == 4 {
-            let [_, a, b, c] = self.acc.to_be_bytes();
-            let keep = 3usize.saturating_sub(usize::from(self.padding));
-            out.extend_from_slice([a, b, c].get(..keep).unwrap_or_default());
-            // The padded-out bits must be zero (RFC 4648 §3.5).
-            let padded_bits = match self.padding {
-                0 => 0,
-                1 => 0xff,
-                _ => 0xffff,
+    pub(crate) fn push(
+        &mut self,
+        input: &[u8],
+        offset: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), DecodeError> {
+        if self.padded {
+            return if input.iter().all(u8::is_ascii_whitespace) {
+                Ok(())
+            } else {
+                Err(DecodeError::InvalidPadding)
             };
-            if self.acc & padded_bits != 0 {
-                return Err(DecodeError::InvalidPadding);
-            }
-            self.acc = 0;
-            self.count = 0;
         }
+        // Complete armor lines can go straight to the engine. On error
+        // decode_vec leaves out unchanged, so retry with whitespace removed.
+        if self.pending.is_empty()
+            && input.len().is_multiple_of(4)
+            && STANDARD.decode_vec(input, out).is_ok()
+        {
+            self.padded = input.ends_with(b"=");
+            return Ok(());
+        }
+
+        for (at, &c) in input.iter().enumerate() {
+            if c.is_ascii_whitespace() {
+                continue;
+            }
+            if !is_base64(c) {
+                return Err(DecodeError::InvalidByte(offset.saturating_add(at), c));
+            }
+            self.pending.push(c);
+        }
+        let (groups, tail) = self.pending.as_chunks::<4>();
+        let complete = groups.as_flattened();
+        self.padded = complete.ends_with(b"=");
+        if self.padded && !tail.is_empty() {
+            return Err(DecodeError::InvalidPadding);
+        }
+        STANDARD
+            .decode_vec(complete, out)
+            .map_err(|_| DecodeError::InvalidPadding)?;
+        self.pending.drain(..complete.len());
         Ok(())
     }
 
-    /// Ends the input; unpadded input is accepted, as GnuPG does.
-    pub(crate) fn finish_into(&mut self, out: &mut Vec<u8>) -> Result<(), DecodeError> {
-        match self.count {
-            0 => Ok(()),
-            1 => Err(DecodeError::InvalidLength),
-            n => {
-                let acc = self.acc << (6 * u32::from(4u8.saturating_sub(n)));
-                let [_, a, b, _] = acc.to_be_bytes();
-                out.push(a);
-                if n == 3 {
-                    out.push(b);
-                }
-                self.count = 0;
-                Ok(())
-            }
+    /// Accept completely omitted padding, as GnuPG does.
+    pub(crate) fn finish_into(&self, out: &mut Vec<u8>) -> Result<(), DecodeError> {
+        if self.pending.len() == 1 {
+            return Err(DecodeError::InvalidLength);
         }
+        STANDARD_NO_PAD
+            .decode_vec(&self.pending, out)
+            .map_err(|_| DecodeError::InvalidPadding)
     }
+}
+
+fn encode_to(writer: &mut impl Write, input: &[u8], scratch: &mut [u8]) -> io::Result<()> {
+    let n = STANDARD
+        .encode_slice(input, scratch)
+        .map_err(io::Error::other)?;
+    writer.write_all(scratch.get(..n).unwrap_or_default())
 }
 
 /// A streaming base64 encoder; [`Encoder::finish`] writes the padded
@@ -164,8 +121,13 @@ impl<W: Write> Encoder<W> {
     }
 
     pub(crate) fn finish(mut self) -> io::Result<W> {
-        let tail = encode(self.pending.get(..self.len).unwrap_or_default());
-        self.inner.write_all(tail.as_bytes())?;
+        if self.len != 0 {
+            encode_to(
+                &mut self.inner,
+                self.pending.get(..self.len).unwrap_or_default(),
+                &mut [0; 4],
+            )?;
+        }
         Ok(self.inner)
     }
 }
@@ -184,13 +146,13 @@ impl<W: Write> Write for Encoder<W> {
             rest = tail;
         }
         if self.len == 3 {
-            self.inner.write_all(encode(&self.pending).as_bytes())?;
+            encode_to(&mut self.inner, &self.pending, &mut [0; 4])?;
             self.len = 0;
         }
         let (groups, tail) = rest.as_chunks::<3>();
-        if !groups.is_empty() {
-            self.inner
-                .write_all(encode(groups.as_flattened()).as_bytes())?;
+        let mut scratch = [0; 4096];
+        for batch in groups.chunks(1024) {
+            encode_to(&mut self.inner, batch.as_flattened(), &mut scratch)?;
         }
         if !tail.is_empty() {
             self.pending
@@ -259,6 +221,9 @@ impl<R: BufRead> Read for Base64Reader<R> {
                 used = used.saturating_add(1);
             }
             self.inner.consume(used);
+            if written > 0 {
+                break;
+            }
         }
         Ok(written)
     }
@@ -281,9 +246,8 @@ impl<R: Read> Base64Decoder<R> {
         Self {
             inner: input,
             decoder: Decoder {
-                acc: 0,
-                count: 0,
-                padding: 0,
+                pending: Vec::new(),
+                padded: false,
             },
             out: Vec::new(),
             pos: 0,
@@ -308,22 +272,27 @@ impl<R: Read> Base64Decoder<R> {
             return self
                 .decoder
                 .finish_into(&mut self.out)
-                .map_err(io::Error::other);
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err));
         }
-        for &c in chunk.get(..n).unwrap_or_default() {
-            if !c.is_ascii_whitespace() {
-                self.decoder
-                    .push(self.position, c, &mut self.out)
-                    .map_err(io::Error::other)?;
-            }
-            self.position = self.position.saturating_add(1);
+        if let Err(err) = self.decoder.push(
+            chunk.get(..n).unwrap_or_default(),
+            self.position,
+            &mut self.out,
+        ) {
+            self.done = true;
+            self.out.clear();
+            return Err(io::Error::new(io::ErrorKind::InvalidData, err));
         }
+        self.position = self.position.saturating_add(n);
         Ok(())
     }
 }
 
 impl<R: Read> Read for Base64Decoder<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         while self.pos >= self.out.len() {
             if self.done {
                 return Ok(0);

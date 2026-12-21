@@ -8,12 +8,12 @@ use glomar::cipher::{
 };
 use glomar::constant_time::verify_slices_are_equal;
 use glomar::digest::Sha1CheckedContext;
-use glomar::zeroize::Zeroizing;
+use glomar::zeroize::{Zeroize as _, Zeroizing};
 
 use crate::composed::RawSessionKey;
 use crate::errors::{Error, Result};
 use crate::types::Seipdv1ReadMode;
-use crate::util::{code_enum, extend_wiped};
+use crate::util::{code_enum, reserve_wiped};
 
 code_enum! {
     /// A symmetric cipher.
@@ -330,18 +330,31 @@ impl Cfb {
         Self::new(alg, key, iv, false)
     }
 
-    /// Encrypts or decrypts `data` in place, continuing the stream.
-    pub(crate) fn apply(&mut self, data: &mut [u8]) -> Result<()> {
-        let mut out = Zeroizing::new(vec![0; data.len().saturating_add(16)]);
+    /// Encrypts or decrypts `input` to the start of `out`, continuing the
+    /// stream; `out` must be [`Self::SLACK`] longer.
+    fn update(&mut self, input: &[u8], out: &mut [u8]) -> Result<()> {
         let written = match self {
-            Self::Encrypt(k) => k.update(data, &mut out).map(|u| u.written().len()),
-            Self::Decrypt(k) => k.update(data, &mut out).map(|u| u.written().len()),
-            Self::Block64(cfb) => return cfb.apply(data),
+            Self::Encrypt(k) => k.update(input, out).map(|u| u.written().len()),
+            Self::Decrypt(k) => k.update(input, out).map(|u| u.written().len()),
+            Self::Block64(cfb) => {
+                let out = out.get_mut(..input.len()).ok_or(Error::BlockMode)?;
+                out.copy_from_slice(input);
+                return cfb.apply(out);
+            }
         }
         .map_err(|_| Error::BlockMode)?;
-        let out = out.get(..written).ok_or(Error::BlockMode)?;
-        ensure!(out.len() == data.len(), "CFB output length mismatch");
-        data.copy_from_slice(out);
+        ensure!(written == input.len(), "CFB output length mismatch");
+        Ok(())
+    }
+
+    /// What glomar's streaming ciphers want `out` to have to spare.
+    const SLACK: usize = 15;
+
+    /// Encrypts or decrypts `data` in place, continuing the stream.
+    pub(crate) fn apply(&mut self, data: &mut [u8]) -> Result<()> {
+        let mut out = Zeroizing::new(vec![0; data.len().saturating_add(Self::SLACK)]);
+        self.update(data, &mut out)?;
+        data.copy_from_slice(out.get(..data.len()).unwrap_or_default());
         Ok(())
     }
 }
@@ -397,6 +410,16 @@ impl std::fmt::Debug for Cfb {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// The random prefix comes next.
+    Prefix,
+    Body,
+    Done,
+    /// Nothing more is released.
+    Failed,
+}
+
 /// The state of a SEIPDv1 or legacy SED decryption, apart from its source.
 pub(crate) struct CfbDecryption {
     alg: SymmetricKeyAlgorithm,
@@ -405,21 +428,20 @@ pub(crate) struct CfbDecryption {
     /// With an MDC: SEIPDv1.
     protected: bool,
     mode: Seipdv1ReadMode,
-    started: bool,
+    progress: Progress,
     sha1: Option<Sha1CheckedContext>,
-    /// Plaintext that may be released.
-    ready: Zeroizing<Vec<u8>>,
+    /// Plaintext that may be released up to `end`; with an MDC, the last
+    /// [`MDC_LEN`] octets decrypted are held back behind it.
+    plain: Zeroizing<Vec<u8>>,
     pos: usize,
-    /// The last [`MDC_LEN`] octets decrypted, held back for the MDC.
-    tail: Zeroizing<Vec<u8>>,
-    done: bool,
+    end: usize,
 }
 
 impl std::fmt::Debug for CfbDecryption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CfbDecryption")
             .field("protected", &self.protected)
-            .field("done", &self.done)
+            .field("progress", &self.progress)
             .finish_non_exhaustive()
     }
 }
@@ -443,19 +465,16 @@ impl CfbDecryption {
             cfb,
             protected,
             mode,
-            started: false,
+            progress: Progress::Prefix,
             sha1: None,
-            ready: Zeroizing::new(Vec::new()),
+            plain: Zeroizing::new(Vec::new()),
             pos: 0,
-            tail: Zeroizing::new(Vec::new()),
-            done: false,
+            end: 0,
         })
     }
 
-    /// Reads the random prefix and, in [`Seipdv1ReadMode::CheckFirst`],
-    /// the whole body.
+    /// Reads the random prefix.
     fn start(&mut self, source: &mut impl BufRead) -> Result<()> {
-        self.started = true;
         let mut prefix = Zeroizing::new(vec![0; self.alg.block_size().saturating_add(2)]);
         source.read_exact(&mut prefix)?;
         let ciphertext_prefix = prefix.to_vec();
@@ -469,86 +488,104 @@ impl CfbDecryption {
             let resync = ciphertext_prefix.get(2..).ok_or(Error::BlockMode)?;
             self.cfb = Cfb::decrypting(self.alg, &self.key, resync)?;
         }
-        if let (true, Seipdv1ReadMode::CheckFirst { max_message_size }) =
-            (self.protected, self.mode)
-        {
-            while !self.done {
-                self.decrypt_chunk(source)?;
-                ensure!(
-                    self.ready.len() <= max_message_size,
-                    "message larger than the {max_message_size} bytes allowed to check first"
-                );
-            }
-        }
+        self.progress = Progress::Body;
         Ok(())
     }
 
-    /// Decrypts the next chunk of `source` into `ready`.
+    /// Decrypts the next chunk of `source` after the plaintext held.
     fn decrypt_chunk(&mut self, source: &mut impl BufRead) -> Result<()> {
-        let chunk = {
-            let buf = source.fill_buf()?;
-            buf.get(..buf.len().min(1 << 16))
-                .unwrap_or_default()
-                .to_vec()
+        let len = loop {
+            match source.fill_buf() {
+                Ok(input) => break input.len().min(1 << 16),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
         };
-        source.consume(chunk.len());
-        if chunk.is_empty() {
+        if len == 0 {
             return self.finish();
         }
-        let mut chunk = Zeroizing::new(chunk);
-        self.cfb.apply(&mut chunk)?;
-        if !self.protected {
-            extend_wiped(&mut self.ready, &chunk);
-            return Ok(());
-        }
-        extend_wiped(&mut self.tail, &chunk);
-        let release = self.tail.len().saturating_sub(MDC_LEN);
-        let released = self.tail.get(..release).unwrap_or_default();
+        let input = source.fill_buf()?.get(..len).unwrap_or_default();
+        let start = self.plain.len();
+        let room = len.saturating_add(Cfb::SLACK);
+        reserve_wiped(&mut self.plain, room);
+        self.plain.resize(start.saturating_add(room), 0);
+        let out = self.plain.get_mut(start..).unwrap_or_default();
+        self.cfb.update(input, out)?;
+        source.consume(len);
+        self.plain.truncate(start.saturating_add(len));
+        let held_back = if self.protected { MDC_LEN } else { 0 };
+        let end = self.plain.len().saturating_sub(held_back);
         if let Some(sha1) = self.sha1.as_mut() {
-            sha1.update(released);
+            sha1.update(self.plain.get(self.end..end).unwrap_or_default());
         }
-        extend_wiped(&mut self.ready, released);
-        self.tail.drain(..release);
+        self.end = end;
         Ok(())
     }
 
     /// At the end of the source: checks the MDC.
     fn finish(&mut self) -> Result<()> {
-        self.done = true;
-        let Some(mut sha1) = self.sha1.take() else {
-            return Ok(());
+        if self.protected {
+            let mut sha1 = self.sha1.take().ok_or(Error::MdcError)?;
+            let tail = self.plain.get(self.end..).unwrap_or_default();
+            let (header, digest) = tail.split_at_checked(2).ok_or(Error::MdcError)?;
+            sha1.update(&MDC_HEADER);
+            let expected = sha1.finish().map_err(|_| Error::MdcError)?;
+            let header_ok = verify_slices_are_equal(header, &MDC_HEADER).is_ok();
+            let digest_ok = verify_slices_are_equal(digest, expected.as_ref()).is_ok();
+            if !(header_ok & digest_ok) {
+                return Err(Error::MdcError);
+            }
+        }
+        self.progress = Progress::Done;
+        Ok(())
+    }
+
+    /// Decrypts until there is something to release, which in
+    /// [`Seipdv1ReadMode::CheckFirst`] is once the MDC was checked.
+    fn advance(&mut self, source: &mut impl BufRead) -> Result<()> {
+        if self.progress == Progress::Prefix {
+            self.start(source)?;
+        }
+        let limit = match self.mode {
+            Seipdv1ReadMode::CheckFirst { max_message_size } if self.protected => {
+                Some(max_message_size)
+            }
+            _ => None,
         };
-        let (header, digest) = self.tail.split_at_checked(2).ok_or(Error::MdcError)?;
-        sha1.update(&MDC_HEADER);
-        let expected = sha1.finish().map_err(|_| Error::MdcError)?;
-        let header_ok = verify_slices_are_equal(header, &MDC_HEADER).is_ok();
-        let digest_ok = verify_slices_are_equal(digest, expected.as_ref()).is_ok();
-        if !(header_ok & digest_ok) {
-            self.ready.clear();
-            self.pos = 0;
-            return Err(Error::MdcError);
+        while self.progress != Progress::Done && (limit.is_some() || self.pos >= self.end) {
+            if let Some(limit) = limit {
+                self.decrypt_chunk(source)?;
+                ensure!(
+                    self.end <= limit,
+                    "message larger than the {limit} bytes allowed to check first"
+                );
+            } else {
+                self.plain.drain(..self.end);
+                (self.pos, self.end) = (0, 0);
+                self.decrypt_chunk(source)?;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn fill_buf<'a>(&'a mut self, source: &mut impl BufRead) -> io::Result<&'a [u8]> {
-        if !self.started {
-            self.start(source).map_err(io::Error::other)?;
+        if self.progress == Progress::Failed {
+            return Err(io::Error::other(Error::MdcError));
         }
-        while self.pos >= self.ready.len() && !self.done {
-            self.ready.clear();
-            self.pos = 0;
-            self.decrypt_chunk(source).map_err(io::Error::other)?;
+        if let Err(e) = self.advance(source) {
+            self.progress = Progress::Failed;
+            self.plain.zeroize();
+            return Err(io::Error::other(e));
         }
-        Ok(self.ready.get(self.pos..).unwrap_or_default())
+        Ok(self.plain.get(self.pos..self.end).unwrap_or_default())
     }
 
     pub(crate) fn consume(&mut self, amt: usize) {
-        self.pos = self.pos.saturating_add(amt).min(self.ready.len());
+        self.pos = self.pos.saturating_add(amt).min(self.end);
     }
 
-    pub(crate) fn is_done(&self) -> bool {
-        self.done && self.pos >= self.ready.len()
+    pub(crate) const fn is_done(&self) -> bool {
+        matches!(self.progress, Progress::Done) && self.pos >= self.end
     }
 }
 
@@ -562,7 +599,7 @@ impl<R: BufRead> std::fmt::Debug for StreamDecryptor<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamDecryptor")
             .field("protected", &self.state.protected)
-            .field("done", &self.state.done)
+            .field("progress", &self.state.progress)
             .finish_non_exhaustive()
     }
 }
@@ -626,13 +663,18 @@ impl<R: BufRead> BufRead for StreamDecryptor<R> {
     }
 }
 
+/// How much plaintext [`StreamEncryptor`] encrypts at a time.
+const READ_LEN: usize = 16 << 10;
+
 /// A reader of the SEIPDv1 body for a plaintext source.
 pub struct StreamEncryptor<R: Read> {
     source: R,
     cfb: Cfb,
     sha1: Option<Sha1CheckedContext>,
+    plain: Zeroizing<Vec<u8>>,
     out: Vec<u8>,
     pos: usize,
+    end: usize,
     done: bool,
 }
 
@@ -669,6 +711,8 @@ impl<R: Read> StreamEncryptor<R> {
             source,
             cfb,
             sha1: Some(sha1),
+            plain: Zeroizing::new(vec![0; READ_LEN]),
+            end: prefix.len(),
             out: prefix,
             pos: 0,
             done: false,
@@ -676,38 +720,42 @@ impl<R: Read> StreamEncryptor<R> {
     }
 
     fn refill(&mut self) -> Result<()> {
-        let mut chunk = Zeroizing::new(vec![0; 1 << 16]);
-        let n = self.source.read(&mut chunk)?;
-        chunk.truncate(n);
-        let mut data = chunk.to_vec();
+        let mut n = self.source.read(&mut self.plain)?;
         if n == 0 {
             self.done = true;
-            data.extend_from_slice(&MDC_HEADER);
             let mut sha1 = self.sha1.take().ok_or(Error::BlockMode)?;
             sha1.update(&MDC_HEADER);
             let mdc = sha1
                 .finish()
                 .map_err(|_| crate::crypto::checksum::Sha1HashCollision)?;
-            data.extend_from_slice(mdc.as_ref());
+            for (to, from) in self
+                .plain
+                .iter_mut()
+                .zip(MDC_HEADER.iter().chain(mdc.as_ref()))
+            {
+                *to = *from;
+            }
+            n = MDC_LEN;
         } else if let Some(sha1) = self.sha1.as_mut() {
-            sha1.update(&data);
+            sha1.update(self.plain.get(..n).unwrap_or_default());
         }
-        self.cfb.apply(&mut data)?;
-        self.out = data;
-        self.pos = 0;
+        self.out.resize(READ_LEN.saturating_add(Cfb::SLACK), 0);
+        self.cfb
+            .update(self.plain.get(..n).unwrap_or_default(), &mut self.out)?;
+        (self.pos, self.end) = (0, n);
         Ok(())
     }
 }
 
 impl<R: Read> Read for StreamEncryptor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while self.pos >= self.out.len() {
+        while self.pos >= self.end {
             if self.done {
                 return Ok(0);
             }
             self.refill()?;
         }
-        let available = self.out.get(self.pos..).unwrap_or_default();
+        let available = self.out.get(self.pos..self.end).unwrap_or_default();
         let n = available.len().min(buf.len());
         buf.get_mut(..n)
             .unwrap_or_default()

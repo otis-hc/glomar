@@ -11,9 +11,9 @@ use super::{
 use crate::platform::cpu::ChaChaSimd128;
 use crate::platform::simd128;
 use crate::platform::zeroize::overwrite;
-use core::arch::wasm32::{
-    i32x4_add, i32x4_shuffle, i64x2_shuffle, u32x4, u32x4_splat, v128, v128_xor,
-};
+use core::arch::wasm32::{i32x4_shuffle, i64x2_shuffle, u32x4, v128};
+
+pub(crate) use core::arch::wasm32::{i32x4_add as add, i32x4_splat as splat, v128_xor as xor};
 
 type Block = [u8; 16];
 
@@ -33,35 +33,24 @@ pub(super) fn apply_simd128(_: ChaChaSimd128, state: &mut [u32; 16], in_out: &mu
         load1,
         store1
     );
-    apply_scalar(state, rest);
-}
-
-#[target_feature(enable = "simd128")]
-pub(crate) fn splat(w: i32) -> v128 {
-    u32x4_splat(w.cast_unsigned())
-}
-
-#[target_feature(enable = "simd128")]
-pub(crate) fn add(a: v128, b: v128) -> v128 {
-    i32x4_add(a, b)
-}
-
-#[target_feature(enable = "simd128")]
-pub(crate) fn xor(a: v128, b: v128) -> v128 {
-    v128_xor(a, b)
+    if !rest.is_empty() {
+        apply_scalar(state, rest);
+    }
 }
 
 macro_rules! rotl {
-    ($x:expr, 16) => {
+    ($x:expr, 16) => {{
+        let x = $x;
         core::arch::wasm32::i8x16_shuffle::<2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13>(
-            $x, $x,
+            x, x,
         )
-    };
-    ($x:expr, 8) => {
+    }};
+    ($x:expr, 8) => {{
+        let x = $x;
         core::arch::wasm32::i8x16_shuffle::<3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14>(
-            $x, $x,
+            x, x,
         )
-    };
+    }};
     ($x:expr, $n:literal) => {{
         use core::arch::wasm32::{u32x4_shl, u32x4_shr, v128_or};
         let x = $x;
@@ -70,7 +59,7 @@ macro_rules! rotl {
 }
 pub(crate) use rotl;
 
-/// Rows `r` of four words of each block `r`.
+/// Transposes four word vectors into one row per block.
 #[target_feature(enable = "simd128")]
 pub(crate) fn transpose([a, b, c, d]: [v128; 4]) -> [v128; 4] {
     let (ab_lo, cd_lo) = (

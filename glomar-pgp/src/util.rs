@@ -2,6 +2,8 @@
 
 use std::io::Write;
 
+use glomar::zeroize::Zeroizing;
+
 use crate::errors::Result;
 
 /// An enum of one-octet code points with a catch-all for the rest.
@@ -91,15 +93,21 @@ pub(crate) fn left_pad(bytes: &[u8], len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Appends `data`, wiping the old allocation when `buf` has to grow.
-pub(crate) fn extend_wiped(buf: &mut glomar::zeroize::Zeroizing<Vec<u8>>, data: &[u8]) {
-    let needed = buf.len().saturating_add(data.len());
+/// Makes room for `additional` octets, wiping the old allocation when `buf`
+/// has to grow.
+pub(crate) fn reserve_wiped(buf: &mut Zeroizing<Vec<u8>>, additional: usize) {
+    let needed = buf.len().saturating_add(additional);
     if needed > buf.capacity() {
         let capacity = needed.max(buf.capacity().saturating_mul(2));
-        let mut grown = glomar::zeroize::Zeroizing::new(Vec::with_capacity(capacity));
+        let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
         grown.extend_from_slice(buf);
         *buf = grown;
     }
+}
+
+/// Appends `data`, growing as [`reserve_wiped`].
+pub(crate) fn extend_wiped(buf: &mut Zeroizing<Vec<u8>>, data: &[u8]) {
+    reserve_wiped(buf, data.len());
     buf.extend_from_slice(data);
 }
 

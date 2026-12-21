@@ -51,10 +51,10 @@ fn theirs<C: KeyIvInit + StreamCipher + StreamCipherSeek>(
 #[test]
 fn matches_rustcrypto() {
     let tiers = ChaChaTier::available();
-    let rounds = 24;
-    for _ in 0..rounds {
+    let random_lengths = (0..18).map(|_| rand::random_range(0..2200));
+    for len in [0, 64, 65, 255, 256, 257].into_iter().chain(random_lengths) {
         let (key, nonce): ([u8; KEY_LEN], [u8; NONCE_LEN]) = (rand::random(), rand::random());
-        let data = random(rand::random_range(0..2200));
+        let data = random(len);
         let counter = random_counter(data.len());
         let expected = reference(state(&key, counter, &nonce), &data);
         if let Some(theirs) = theirs::<::chacha20::ChaCha20>(&key, &nonce, counter, &data) {
@@ -64,7 +64,9 @@ fn matches_rustcrypto() {
             let mut ours = data.clone();
             let mut state = state(&key, counter, &nonce);
             apply_keystream_with(*tier, &mut state, &mut ours);
-            assert_eq!(ours, expected, "len {} counter {counter}", data.len());
+            let used = u32::try_from(len.div_ceil(BLOCK_LEN)).unwrap();
+            assert_eq!(state[12], counter.wrapping_add(used));
+            assert_eq!(ours, expected, "len {len} counter {counter}");
         }
 
         let mut ours = data.clone();

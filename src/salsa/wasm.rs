@@ -17,5 +17,7 @@ pub(super) fn apply_simd128(_: ChaChaSimd128, state: &mut [u32; 16], in_out: &mu
     let rest = xor_lanes!(
         state, in_out, BLOCK_LEN, 1, splat, load_u32, add, xor, rotl, transpose, load1, store1
     );
-    apply_scalar(state, rest);
+    if !rest.is_empty() {
+        apply_scalar(state, rest);
+    }
 }
