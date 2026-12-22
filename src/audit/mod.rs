@@ -8,6 +8,7 @@
 //! ([`use_tier`]).
 
 mod ec;
+mod gost;
 mod pq;
 mod rsa_ffc;
 mod symmetric;
@@ -35,6 +36,7 @@ use ec::{
     op_ed25519, op_point_mul, op_select_signed, op_sm2, op_x448, op_x25519, op_x25519_base,
     wide_fields,
 };
+use gost::{op_gost_keg, op_gost_rekeying, op_gost_sign};
 use pq::{op_frodo, op_hqc, op_ml_dsa, op_ml_kem, op_ntru_prime, op_slh_dsa};
 use rsa_ffc::{op_dhe, op_ffc, op_modular, op_rsa, op_rsa_padding};
 use symmetric::{
@@ -90,7 +92,7 @@ pub fn run(
     public: &[u8; 32],
     scratch: &mut [u8],
     (shard, shards): (usize, usize),
-) -> [[u8; 32]; 64] {
+) -> [[u8; 32]; 67] {
     let [s0, s1] = halves(secret);
     let (fe0, fe1) = (Fe::from_bytes(&s0), Fe::from_bytes(&s1));
     let bit = Choice::from_bit(s0[0] & 1);
@@ -177,6 +179,9 @@ pub fn run(
         op_agree(secret, public),
         op_ecdsa(secret, public),
         op_sm2(secret, public),
+        op_gost_sign(secret, public),
+        op_gost_keg(secret, public),
+        op_gost_rekeying(secret, public),
         op_x448(secret, public),
         op_ed448(secret, public),
         op_mac_kdf(secret, public),

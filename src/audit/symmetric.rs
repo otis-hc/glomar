@@ -116,6 +116,8 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &aead::ARIA_128_GCM,
         &aead::SEED_GCM,
         &aead::SEED_CCM,
+        &aead::KUZNYECHIK_MGM,
+        &aead::MAGMA_MGM,
         &aead::AES_128_GCM_SIV,
         &aead::AES_128_CCM_13_8,
         &aead::AES_192_OCB,
@@ -140,9 +142,12 @@ pub(super) fn op_aead(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         ) else {
             continue;
         };
+        // MGM takes only nonces whose first bit is clear.
+        let mut iv = *public;
+        iv[0] &= 0x7f;
         let nonce = || {
             aead::Nonce::try_assume_unique_for_key(
-                public.get(..algorithm.nonce_len()).unwrap_or_default(),
+                iv.get(..algorithm.nonce_len()).unwrap_or_default(),
             )
         };
         let aad = if algorithm.max_aad_len() == 0 {
@@ -461,6 +466,7 @@ pub(super) fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     // The other 128-bit ciphers, every key size, in a block and a stream mode.
     for algorithm in [
         &cipher::SM4,
+        &cipher::KUZNYECHIK,
         &cipher::CAMELLIA_128,
         &cipher::CAMELLIA_192,
         &cipher::CAMELLIA_256,
@@ -485,6 +491,7 @@ pub(super) fn op_cipher(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         &cipher::CAST5_128_FOR_LEGACY_USE_ONLY,
         &cipher::IDEA_128_FOR_LEGACY_USE_ONLY,
         &cipher::BLOWFISH_128_FOR_LEGACY_USE_ONLY,
+        &cipher::MAGMA,
     ] {
         cbc_and_cfb(algorithm, secret, public, &mut data, &mut out);
         let raw = secret.get(..algorithm.key_len()).unwrap_or_default();
@@ -618,13 +625,18 @@ pub(super) fn op_cmac(secret: &[u8; 64]) -> [u8; 32] {
         cmac::SEED,
         cmac::CAMELLIA_128,
         cmac::TWOFISH_256,
+        cmac::KUZNYECHIK,
+        cmac::MAGMA,
     ] {
         for len in [0, 16, 17, 32] {
             let key_bytes = secret.get(..algorithm.key_len()).unwrap_or_default();
             if let Ok(key) = cmac::Key::new(algorithm, key_bytes)
                 && let Ok(tag) = cmac::sign(&key, secret[32..].get(..len).unwrap_or_default())
             {
-                let ok = crate::platform::ct::bytes_equal(tag.as_ref(), &secret[..16]);
+                let ok = crate::platform::ct::bytes_equal(
+                    tag.as_ref(),
+                    secret.get(..tag.as_ref().len()).unwrap_or_default(),
+                );
                 fold(&mut out, tag.as_ref());
                 fold(&mut out, &[ok.bit()]);
             }
@@ -767,6 +779,7 @@ pub(super) fn op_hashes(msg: &[u8; 64]) -> [u8; 32] {
         &digest::BLAKE2S_256,
         &digest::ASCON_HASH256,
         &digest::SM3,
+        &digest::STREEBOG_512,
     ] {
         let digest = digest::digest(algorithm, msg);
         out.iter_mut()
@@ -820,6 +833,7 @@ pub(super) fn op_mac_kdf(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         hmac::HMAC_SHA256,
         hmac::HMAC_SHA3_256,
         hmac::HMAC_SM3,
+        hmac::HMAC_STREEBOG_256,
     ] {
         let key = hmac::Key::new(algorithm, &secret[..32]);
         fold(&mut out, hmac::sign(&key, &secret[32..]).as_ref());

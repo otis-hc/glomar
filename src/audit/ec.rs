@@ -242,13 +242,14 @@ pub(super) fn op_ecdh(secret: &[u8; 64]) -> [u8; 32] {
 pub(super) fn op_agree(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
     use crate::agreement::{self, PrivateKey, UnparsedPublicKey};
     use crate::error::Unspecified;
-    // A leading zero keeps every ECDH scalar below the order.
+    // A leading zero keeps every ECDH scalar below the order, and a trailing
+    // one GOST's little-endian ones.
     fn key(alg: &'static agreement::Algorithm, len: usize, bytes: &[u8]) -> Option<PrivateKey> {
         let mut raw = cycled::<66>(bytes);
-        if let Some(first) = raw.first_mut() {
-            *first = 0;
-        }
-        PrivateKey::from_private_key(alg, raw.get(..len)?).ok()
+        let raw = raw.get_mut(..len)?;
+        *raw.first_mut()? = 0;
+        *raw.last_mut()? = 0;
+        PrivateKey::from_private_key(alg, raw).ok()
     }
     let mut out = [0; 32];
     for (alg, len) in [
@@ -262,6 +263,13 @@ pub(super) fn op_agree(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         (&agreement::ECDH_BRAINPOOLP384R1, 48),
         (&agreement::ECDH_BRAINPOOLP512R1, 64),
         (&agreement::ECDH_SM2, 32),
+        (&agreement::ECDH_GC256A, 32),
+        (&agreement::ECDH_GC256B, 32),
+        (&agreement::ECDH_GC256C, 32),
+        (&agreement::ECDH_GC256D, 32),
+        (&agreement::ECDH_GC512A, 64),
+        (&agreement::ECDH_GC512B, 64),
+        (&agreement::ECDH_GC512C, 64),
     ] {
         let (Some(mine), Some(peer)) = (key(alg, len, secret), key(alg, len, public)) else {
             continue;

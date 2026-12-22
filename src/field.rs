@@ -161,9 +161,9 @@ pub(crate) fn words_to_be<const W: usize>(words: &[u64; W], out: &mut [u8]) {
 pub(crate) fn sub_borrow<const W: usize>(x: &[u64; W], m: &[u64; W]) -> ([u64; W], u8) {
     let mut out = [0; W];
     let mut borrow = 0;
-    // The barrier keeps the chain scalar; LLVM vectorises it otherwise.
+    // The barriers keep the chain scalar; LLVM vectorises it otherwise.
     for ((o, &a), &b) in out.iter_mut().zip(x).zip(m) {
-        let (d, b1) = a.overflowing_sub(b);
+        let (d, b1) = crate::platform::ct::opaque(a).overflowing_sub(b);
         let (d, b2) = d.overflowing_sub(borrow);
         *o = d;
         borrow = crate::platform::ct::opaque(u64::from(b1) | u64::from(b2));
@@ -269,10 +269,10 @@ pub(crate) const fn reversed<const N: usize>(bytes: &[u8; N]) -> [u8; N] {
 /// `invert = f` for `f(&$name) -> $name`.
 macro_rules! montgomery {
     ($name:ident, $words:literal, $len:literal, invert = $invert:path) => {
-        montgomery!(@field $name, $words, $len; ; $invert);
+        $crate::field::montgomery!(@field $name, $words, $len; ; $invert);
     };
     ($name:ident, $words:literal, $len:literal $(, $scalar:ident)?) => {
-        montgomery!(@field $name, $words, $len; $($scalar)?;);
+        $crate::field::montgomery!(@field $name, $words, $len; $($scalar)?;);
     };
     (@invert $x:expr) => {{
         let mut plain = Plain([0; Self::MODULUS.len()]);
@@ -404,7 +404,7 @@ macro_rules! montgomery {
             }
 
             fn invert(&self) -> Self {
-                montgomery!(@invert self $(, $invert)?)
+                $crate::field::montgomery!(@invert self $(, $invert)?)
             }
         }
 
@@ -429,7 +429,7 @@ macro_rules! montgomery {
         }
 
         $(
-            montgomery!(@$scalar $name, $words);
+            $crate::field::montgomery!(@$scalar $name, $words);
         )?
     };
     (@scalar $name:ident, $words:literal) => {
@@ -447,6 +447,187 @@ macro_rules! montgomery {
     };
 }
 pub(crate) use montgomery;
+
+/// A [`Field`] named `$name` on fiat's unsaturated arithmetic, for `W` limbs,
+/// `$len`-byte encodings and `$top`, the bits of the top byte below fiat's
+/// input bound. Expects fiat's functions and types in scope under the short
+/// names `use`d by its callers. Every element is tight-bounded, which fiat
+/// requires of each input and guarantees of each output used here. Inverts
+/// by [`invert_mod`] unless given an `invert = f`.
+macro_rules! solinas {
+    ($name:ident, $limbs:literal, $len:literal, $top:literal, invert = $invert:path) => {
+        $crate::field::solinas!(@field $name, $limbs, $len, $top; $invert);
+    };
+    ($name:ident, $limbs:literal, $len:literal, $top:literal) => {
+        $crate::field::solinas!(@field $name, $limbs, $len, $top; Self::invert_gcd);
+
+        impl $name {
+            /// `m`, little-endian: odd, so `(m - 1) | 1`.
+            const MODULUS: [u64; $len >> 3] = {
+                let mut minus_one = Loose([0; $limbs]);
+                opp(&mut minus_one, &<Self as $crate::field::Field>::ONE.0);
+                let le = carried(&minus_one).to_le();
+                let mut words = [0; $len >> 3];
+                let (mut bytes, mut out): (&[u8], &mut [u64]) = (&le, &mut words);
+                let mut odd = 1;
+                while let ([b0, b1, b2, b3, b4, b5, b6, b7, rest @ ..], [word, words @ ..]) = (bytes, out) {
+                    *word = u64::from_le_bytes([*b0, *b1, *b2, *b3, *b4, *b5, *b6, *b7]) | odd;
+                    (bytes, out, odd) = (rest, words, 0);
+                }
+                words
+            };
+
+            fn invert_gcd(&self) -> Self {
+                use $crate::field::Field as _;
+                let mut be = [0; $len];
+                let _ = self.write_be(&mut be);
+                let mut words = $crate::field::words_from_be(&be);
+                let bits = const { $crate::field::bit_length(&Self::MODULUS) };
+                let mut inverse = $crate::field::invert_mod(&words, &Self::MODULUS, bits);
+                $crate::field::words_to_be(&inverse, &mut be);
+                let out = Self::from_be_unchecked(&be);
+                $crate::platform::zeroize::overwrite(&mut be, [0; $len]);
+                $crate::platform::zeroize::overwrite(&mut words, [0; $len >> 3]);
+                $crate::platform::zeroize::overwrite(&mut inverse, [0; $len >> 3]);
+                out
+            }
+        }
+    };
+    (@field $name:ident, $limbs:literal, $len:literal, $top:literal; $invert:path) => {
+        #[derive(Clone, Copy)]
+        pub(crate) struct $name(Tight);
+
+        const fn relaxed(tight: &Tight) -> Loose {
+            let mut out = Loose([0; $limbs]);
+            relax(&mut out, tight);
+            out
+        }
+
+        const fn carried(loose: &Loose) -> $name {
+            let mut out = Tight([0; $limbs]);
+            carry(&mut out, loose);
+            $name(out)
+        }
+
+        impl $name {
+            /// `be` must encode a value below `m`.
+            pub(crate) const fn from_be_unchecked(be: &[u8; $len]) -> Self {
+                let mut out = Tight([0; $limbs]);
+                from_bytes(&mut out, &$crate::field::reversed(be));
+                Self(out)
+            }
+
+            /// The canonical little-endian encoding.
+            const fn to_le(self) -> [u8; $len] {
+                let mut out = [0; $len];
+                to_bytes(&mut out, &self.0);
+                out
+            }
+        }
+
+        impl $crate::field::Field for $name {
+            const ZERO: Self = Self(Tight([0; $limbs]));
+            const ONE: Self = {
+                let mut be = [0; $len];
+                be[$len - 1] = 1;
+                Self::from_be_unchecked(&be)
+            };
+            const LEN: usize = $len;
+
+            fn add(&self, rhs: &Self) -> Self {
+                let mut out = Loose([0; $limbs]);
+                add(&mut out, &self.0, &rhs.0);
+                carried(&out)
+            }
+
+            fn sub(&self, rhs: &Self) -> Self {
+                let mut out = Loose([0; $limbs]);
+                sub(&mut out, &self.0, &rhs.0);
+                carried(&out)
+            }
+
+            fn mul(&self, rhs: &Self) -> Self {
+                let mut out = Tight([0; $limbs]);
+                carry_mul(&mut out, &relaxed(&self.0), &relaxed(&rhs.0));
+                Self(out)
+            }
+
+            fn square(&self) -> Self {
+                let mut out = Tight([0; $limbs]);
+                carry_square(&mut out, &relaxed(&self.0));
+                Self(out)
+            }
+
+            fn negate(&self) -> Self {
+                let mut out = Loose([0; $limbs]);
+                opp(&mut out, &self.0);
+                carried(&out)
+            }
+
+            fn is_zero(&self) -> $crate::platform::ct::Choice {
+                let mut le = self.to_le();
+                let any = le.iter().fold(0, |acc, &b| acc | u64::from(b));
+                $crate::platform::zeroize::overwrite(&mut le, [0; $len]);
+                $crate::platform::ct::Choice::is_zero(any)
+            }
+
+            fn from_be_ct(be: &[u8]) -> (Self, $crate::platform::ct::Choice) {
+                use $crate::platform::ct::Select as _;
+                let Ok(be) = <&[u8; $len]>::try_from(be) else {
+                    return (Self::ZERO, $crate::platform::ct::Choice::from_bit(0));
+                };
+                let mut le = $crate::field::reversed(be);
+                // Anything above fiat's input bound, and `m` or more below
+                // it, then fails to round-trip.
+                let mut bounded = le;
+                if let Some(top) = bounded.last_mut() {
+                    *top &= $top;
+                }
+                let mut fe = Self::ZERO;
+                from_bytes(&mut fe.0, &bounded);
+                let canonical = $crate::platform::ct::bytes_equal(&fe.to_le(), &le);
+                $crate::platform::zeroize::overwrite(&mut le, [0; $len]);
+                $crate::platform::zeroize::overwrite(&mut bounded, [0; $len]);
+                (Self::select(&Self::ZERO, &fe, canonical), canonical)
+            }
+
+            fn write_be(&self, out: &mut [u8]) -> Option<()> {
+                let out = out.get_mut(..$len)?;
+                let mut le = self.to_le();
+                for (o, &b) in out.iter_mut().zip(le.iter().rev()) {
+                    *o = b;
+                }
+                $crate::platform::zeroize::overwrite(&mut le, [0; $len]);
+                Some(())
+            }
+
+            fn invert(&self) -> Self {
+                $invert(self)
+            }
+        }
+
+        impl $crate::platform::ct::Select for $name {
+            fn select(a: &Self, b: &Self, choice: $crate::platform::ct::Choice) -> Self {
+                let mut out = [0; $limbs];
+                selectznz(&mut out, choice.bit(), &a.0.0, &b.0.0);
+                Self(Tight(out))
+            }
+        }
+
+        impl $crate::platform::ct::Lookup for $name {
+            fn lookup<T, const N: usize>(table: &[T; N], index: u8, get: impl Fn(&T) -> &Self) -> Self {
+                Self(Tight($crate::platform::ct::lookup_words(table, index, |entry| &get(entry).0.0)))
+            }
+        }
+
+        impl $crate::platform::zeroize::Zeroize for $name {
+            fn zeroize(&mut self) {
+                $crate::platform::zeroize::overwrite(&mut self.0.0, [0; $limbs]);
+            }
+        }
+    };
+}
+pub(crate) use solinas;
 
 #[cfg(test)]
 mod tests {

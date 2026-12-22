@@ -149,9 +149,14 @@ impl<'a> Writer<'a> {
     /// An X.509 `SubjectPublicKeyInfo` (RFC 5280 §4.1.2.7) whose
     /// `AlgorithmIdentifier` holds the concatenated `algorithm`.
     pub(crate) fn spki(&mut self, algorithm: [&[u8]; 2], key: &[u8]) {
+        self.spki_prefixed(algorithm, &[], key);
+    }
+
+    /// [`Self::spki`] whose `BIT STRING` holds `prefix || key`.
+    pub(crate) fn spki_prefixed(&mut self, algorithm: [&[u8]; 2], prefix: &[u8], key: &[u8]) {
         let [oid, params] = algorithm;
         let algorithm_len = oid.len().saturating_add(params.len());
-        let bit_string_len = key.len().saturating_add(1);
+        let bit_string_len = prefix.len().saturating_add(key.len()).saturating_add(1);
         self.header(
             SEQUENCE,
             tlv_len(algorithm_len).saturating_add(tlv_len(bit_string_len)),
@@ -161,6 +166,7 @@ impl<'a> Writer<'a> {
         self.bytes(params);
         self.header(BIT_STRING, bit_string_len);
         self.bytes(&[0]);
+        self.bytes(prefix);
         self.bytes(key);
     }
 }
@@ -171,15 +177,24 @@ pub(crate) fn spki_key<'a>(
     input: &'a [u8],
     algorithm: [&[u8]; 2],
 ) -> Result<&'a [u8], KeyRejected> {
+    let [oid, params] = algorithm;
+    spki_key_if(input, |actual| {
+        actual
+            .split_at_checked(oid.len())
+            .is_some_and(|(o, p)| ct::public_equal(o, oid) && ct::public_equal(p, params))
+    })
+}
+
+/// [`spki_key`] for an `AlgorithmIdentifier` whose contents `is_algorithm`
+/// accepts.
+pub(crate) fn spki_key_if(
+    input: &[u8],
+    is_algorithm: impl FnOnce(&[u8]) -> bool,
+) -> Result<&[u8], KeyRejected> {
     let bad = KeyRejected::invalid_encoding;
     let mut outer = Reader::new(input);
     let mut info = Reader::new(outer.read(SEQUENCE).ok_or_else(bad)?);
-    let [oid, params] = algorithm;
-    let actual = info.read(SEQUENCE).ok_or_else(bad)?;
-    let matches = actual
-        .split_at_checked(oid.len())
-        .is_some_and(|(o, p)| ct::public_equal(o, oid) && ct::public_equal(p, params));
-    if !matches {
+    if !is_algorithm(info.read(SEQUENCE).ok_or_else(bad)?) {
         return Err(KeyRejected::wrong_algorithm());
     }
     let key = info

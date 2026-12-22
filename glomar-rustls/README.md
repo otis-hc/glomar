@@ -17,7 +17,7 @@ script.
   `SECP256R1MLKEM768`, `SECP384R1MLKEM1024` (RFC 10024).
 - Post-quantum signatures: ML-DSA, SLH-DSA.
 - Opt-in extras: AEGIS-128L, Ascon, Camellia, ARIA, SEED, Brainpool, secp256k1, FFDHE,
-  ShangMi (RFC 8998), TLS 1.2 CBC suites, integrity-only `TLS_SHA256_SHA256`.
+  ShangMi (RFC 8998), GOST (RFC 9367, TLS 1.3 only), TLS 1.2 CBC suites, integrity-only `TLS_SHA256_SHA256`.
 - Same layout as rustls's own `ring` and `aws_lc_rs` providers.
 
 ## Usage

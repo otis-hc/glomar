@@ -764,6 +764,8 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
         &aead::ARIA_256_GCM,
         &aead::SEED_GCM,
         &aead::SEED_CCM,
+        &aead::KUZNYECHIK_MGM,
+        &aead::MAGMA_MGM,
         &aead::AEGIS_128L,
         &aead::AEGIS_128X2,
         &aead::AEGIS_128X4,
@@ -774,7 +776,9 @@ pub(super) fn aead_op_cases(scan: &mut Scan) {
         &aead::ASCON_AEAD128_NONCE_MASKING,
     ] {
         let key = random_bytes(alg.key_len());
-        let nonce = random_bytes(alg.nonce_len());
+        // MGM takes only nonces whose first bit is clear.
+        let mut nonce = random_bytes(alg.nonce_len());
+        nonce[0] &= 0x7f;
         let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
         let sealing = Box::new(aead::LessSafeKey::new(
             aead::UnboundKey::new(alg, &key).unwrap(),
@@ -988,8 +992,7 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
         });
     }
 
-    // The 64-bit ciphers, Twofish, ARIA and SEED, whose key schedules run
-    // inside `new`.
+    // The ciphers whose key schedules run inside `new`.
     let cfb64: Constructor = EncryptingKey::cfb64;
     let cfb128: Constructor = EncryptingKey::cfb128;
     for (alg, cfb) in [
@@ -1001,20 +1004,20 @@ pub(super) fn cipher_op_cases(scan: &mut Scan) {
         (&cipher::TWOFISH_256, cfb128),
         (&cipher::ARIA_256, cfb128),
         (&cipher::SEED, cfb128),
+        (&cipher::KUZNYECHIK, cfb128),
+        (&cipher::MAGMA, cfb64),
     ] {
         let key = random_bytes(alg.key_len());
         let secrets = [("key", &key[..]), ("plaintext", &plaintext[..])];
-        let mut encrypting = None;
         scan.check(&format!("{alg:?} key"), &secrets, || {
-            encrypting = Some(Box::new(
-                cfb(UnboundCipherKey::new(alg, &key).unwrap()).unwrap(),
-            ));
+            black_box(&UnboundCipherKey::new(alg, &key));
         });
+        let encrypting = Box::new(cfb(UnboundCipherKey::new(alg, &key).unwrap()).unwrap());
         let decrypting =
             Box::new(DecryptingKey::cbc(UnboundCipherKey::new(alg, &key).unwrap()).unwrap());
         let (mut data, mut context) = (plaintext.clone(), None);
         scan.check(&format!("{alg:?} CFB encrypt"), &secrets, || {
-            context = Some(encrypting.as_ref().unwrap().encrypt(&mut data).unwrap());
+            context = Some(encrypting.encrypt(&mut data).unwrap());
         });
         scan.check(&format!("{alg:?} CBC decrypt"), &secrets, || {
             black_box(&decrypting.decrypt(&mut data, context.unwrap()));
@@ -1061,6 +1064,8 @@ pub(super) fn mac_op_cases(scan: &mut Scan) {
         cmac::SEED,
         cmac::CAMELLIA_256,
         cmac::TWOFISH_256,
+        cmac::KUZNYECHIK,
+        cmac::MAGMA,
     ] {
         let key = &key[..alg.key_len()];
         let cmac_key = Box::new(cmac::Key::new(alg, key).unwrap());
@@ -1071,8 +1076,9 @@ pub(super) fn mac_op_cases(scan: &mut Scan) {
         scan.check(&format!("{alg:?}-CMAC update"), &[("key", key)], || {
             black_box(&context.update(&data));
         });
+        let context = Box::new(context);
         scan.check(&format!("{alg:?}-CMAC verify"), &[("key", key)], || {
-            black_box(&context.clone().verify(&data[..16]));
+            black_box(&context.verify(&data[..16]));
         });
     }
     let gmac_key = Box::new(gmac::Key::new(gmac::AES_256, &key).unwrap());

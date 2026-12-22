@@ -18,6 +18,7 @@
 
 mod cases;
 mod coverage;
+mod gost;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
@@ -501,6 +502,8 @@ fn no_secret_survives_a_call() {
         cases::ffc_cases(&mut scan);
         cases::sm2_cases(&mut scan);
         cases::agreement_cases(&mut scan);
+        gost::key_cases(&mut scan);
+        gost::symmetric_cases(&mut scan);
         cases::symmetric_cases(&mut scan);
         cases::aead_op_cases(&mut scan);
         cases::cipher_op_cases(&mut scan);

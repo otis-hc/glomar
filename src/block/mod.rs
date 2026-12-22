@@ -8,7 +8,7 @@
 //!
 //! Wide-block ciphers (e.g. Threefish's 256-1024-bit blocks) get a sibling
 //! trait when they arrive: these modes are defined for 128-bit blocks. The
-//! legacy 64-bit ciphers implement [`BlockCipher64`], which only the SP
+//! 64-bit ciphers implement [`BlockCipher64`], which only the SP
 //! 800-38A modes take.
 
 pub(crate) mod affine;
@@ -116,8 +116,8 @@ pub(crate) trait BlockCipher: Sized {
     }
 }
 
-/// A block cipher with 64-bit blocks (3DES, CAST5, IDEA, Blowfish), for
-/// legacy protocols only.
+/// A block cipher with 64-bit blocks: 3DES, CAST5, IDEA and Blowfish, for
+/// legacy protocols only, and Magma.
 pub(crate) trait BlockCipher64: Sized {
     /// Expands `key`; `None` if its length does not suit the cipher.
     fn new(key: &[u8]) -> Option<Self>;
@@ -125,6 +125,18 @@ pub(crate) trait BlockCipher64: Sized {
     fn encrypt_block(&self, block: [u8; 8]) -> [u8; 8];
 
     fn decrypt_block(&self, block: [u8; 8]) -> [u8; 8];
+
+    fn encrypt_blocks(&self, blocks: &mut [[u8; 8]]) {
+        for block in blocks {
+            *block = self.encrypt_block(*block);
+        }
+    }
+
+    fn decrypt_blocks(&self, blocks: &mut [[u8; 8]]) {
+        for block in blocks {
+            *block = self.decrypt_block(*block);
+        }
+    }
 }
 
 /// A 64-bit block as its big-endian halves.

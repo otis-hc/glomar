@@ -40,10 +40,12 @@ macro_rules! moves {
 moves! {
     "sse2":
         load load128: [u8; 16] => __m128i;
+        load load_lane: [[u8; 16]; 1] => __m128i;
         load load_u32x4: [u32; 4] => __m128i;
         load load_u64x2: [u64; 2] => __m128i;
     "sse2":
         store store128: __m128i => [u8; 16];
+        store store_lane: __m128i => [[u8; 16]; 1];
         store store_u32x4: __m128i => [u32; 4];
         store store_u64x2: __m128i => [u64; 2];
     "avx":
@@ -66,9 +68,31 @@ moves! {
         load load_u128x4: [u128; 4] => __m512i;
         load load_u64x8: [u64; 8] => __m512i;
         load load_u32x16: [u32; 16] => __m512i;
+        load load_u8x64: [u8; 64] => __m512i;
+        load load_blocks64: [[u8; 8]; 8] => __m512i;
     "avx512f":
         store store512: __m512i => [[u8; 16]; 4];
         store store_u64x8: __m512i => [u64; 8];
+        store store_blocks64: __m512i => [[u8; 8]; 8];
+}
+
+/// `table[i]` for each byte `i` of `index`: a VPERMI2B per half of the table, blended
+/// by the top bits.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(crate) fn lookup256(table: &[u8; 256], index: __m512i) -> __m512i {
+    let mut registers = [arch::_mm512_setzero_si512(); 4];
+    for (register, quarter) in registers
+        .iter_mut()
+        .zip(table.as_chunks::<16>().0.as_chunks::<4>().0)
+    {
+        *register = load512(quarter);
+    }
+    let [a, b, c, d] = registers;
+    arch::_mm512_mask_blend_epi8(
+        arch::_mm512_movepi8_mask(index),
+        arch::_mm512_permutex2var_epi8(a, index, b),
+        arch::_mm512_permutex2var_epi8(c, index, d),
+    )
 }
 
 /// Transposes eight rows of eight 32-bit lanes: rows interleaved by 32 and

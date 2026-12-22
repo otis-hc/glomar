@@ -12,6 +12,7 @@
 //! | [`SM4_GCM`], [`SM4_CCM`] | RFC 8998 §2.2: SP 800-38D and SP 800-38C with SM4 | 16 | 12 | 16 |
 //! | [`ARIA_128_GCM`], [`ARIA_256_GCM`] | SP 800-38D with ARIA (RFC 5794, RFC 6209, RFC 8269) | 16, 32 | 12 | 16 |
 //! | [`SEED_GCM`], [`SEED_CCM`] | SP 800-38D and SP 800-38C with SEED (RFC 4269, RFC 5669) | 16 | 12 | 16 |
+//! | [`KUZNYECHIK_MGM`] and `_TAGLEN96`, [`MAGMA_MGM`] | RFC 9058 (GOST R 34.12-2015, R 1323565.1.026-2019) | 32 | 16, 8 | 16, 12, 8 |
 //! | [`AES_128_GCM_SIV`], [`AES_256_GCM_SIV`] | RFC 8452 | 16, 32 | 12 | 16 |
 //! | [`AES_128_CCM`], [`AES_192_CCM`], [`AES_256_CCM`] | SP 800-38C, RFC 5116 | 16, 24, 32 | 12 | 16 |
 //! | [`AES_128_CCM_8`], [`AES_256_CCM_8`] | RFC 6655 | 16, 32 | 12 | 8 |
@@ -43,7 +44,8 @@
 //! blocks each; CCM: the length field's range; (X)ChaCha20-Poly1305:
 //! `2^32 - 1` blocks of 64 bytes; AEGIS: `2^61 - 1` bytes each; Ascon:
 //! `2^54` bytes per key, nonces included; (X)Salsa20-Poly1305: no
-//! associated data); longer inputs fail.
+//! associated data; MGM: both together under `2^61` bytes with Kuznyechik,
+//! `2^29` with Magma, and not both empty); other inputs fail.
 //!
 //! GCM-SIV and SIV resist nonce reuse: repeating a nonce reveals only
 //! whether two messages are equal. With the others it is catastrophic.
@@ -70,18 +72,19 @@
 //! Every key enforces usage limits (draft-irtf-cfrg-aead-limits): it counts
 //! the data it seals and the forgeries it rejects, and stops at the point
 //! where an attacker's advantage could exceed `2^-57` (`2^-20` for 4-byte CCM
-//! tags, which cannot do better; 4-byte Ascon tags stop after one failed
+//! tags and Magma's 8-byte blocks, which cannot do better: 8 MiB per
+//! [`MAGMA_MGM`] key; 4-byte Ascon tags stop after one failed
 //! open, as SP 800-232 R5 asks). Past the data limit every seal fails;
 //! GCM, for example, allows `2^36` blocks (1 TiB) of seals per key. Past
 //! the forgery limit every open fails and seals still work. CCM, OCB, EAX,
-//! GCM-SIV, SIV and Ascon, whose integrity bounds count both, also fail every open
+//! GCM-SIV, SIV, MGM and Ascon, whose integrity bounds count both, also fail every open
 //! once seals and failed opens together pass the data limit.
 //!
 //! Anyone who can inject messages can spend a key's opens, never its seals.
 //! A short tag's forgery limit is small: 64 failed opens for `AES_*_CCM_8`,
-//! `AES_*_OCB_TAGLEN64` and `ASCON_*_TAGLEN64`, 2048 for 4-byte CCM tags,
+//! `AES_*_OCB_TAGLEN64` and `ASCON_*_TAGLEN64`, 32 for `MAGMA_MGM`, 2048 for 4-byte CCM tags,
 //! one for `ASCON_*_TAGLEN32`; the data limit takes
-//! about 128 GiB of forgeries for OCB and EAX, 256 GiB for CCM, 512 GiB for GCM-SIV
+//! about 8 MiB of forgeries for `MAGMA_MGM`, 128 GiB for OCB and EAX, 256 GiB for CCM, 512 GiB for GCM-SIV
 //! and SIV. A protocol that drops bad messages and keeps its key must count
 //! them and rekey before then, or a spoofer can end its incoming traffic for
 //! good; one that closes on the first bad message, as TLS over TCP does, is
@@ -113,9 +116,11 @@ use crate::ascon;
 use crate::block::{BLOCK_LEN, Block};
 use crate::camellia::Camellia;
 use crate::error::Unspecified;
+use crate::gost::{Kuznyechik, Magma};
 use crate::hkdf;
 use crate::modes::{
-    Aead, aegis, ccm, chacha20_poly1305, eax, gcm, gcm_siv, ocb, salsa20_poly1305, siv, xaes_gcm,
+    Aead, aegis, ccm, chacha20_poly1305, eax, gcm, gcm_siv, mgm, ocb, salsa20_poly1305, siv,
+    xaes_gcm,
 };
 use crate::platform::array::{ArrayBuf, copy};
 use crate::platform::ct::Choice;
@@ -249,6 +254,8 @@ modes! {
     AriaGcm => gcm::Key<Aria>,
     SeedGcm => gcm::Key<Seed>,
     SeedCcm => ccm::Key<Seed>,
+    KuznyechikMgm => mgm::Key<Kuznyechik, 16>,
+    MagmaMgm => mgm::Key<Magma, 8>,
     GcmSiv => gcm_siv::Key,
     Ccm => ccm::Key<Aes>,
     Ocb => ocb::Key<Aes>,
@@ -272,7 +279,7 @@ impl Id {
     /// [`scrubbed`] as deep as this mode's kernels go.
     fn scrubbed<R>(self, f: impl FnOnce() -> R) -> R {
         match self {
-            Self::XaesGcm => scrubbed::<{ stack::COMPOSED_OP }, _>(f),
+            Self::XaesGcm | Self::KuznyechikMgm => scrubbed::<{ stack::COMPOSED_OP }, _>(f),
             Self::Gcm | Self::Ccm | Self::Ocb | Self::Siv | Self::Eax => {
                 use crate::platform::cpu::{AesTier, ClmulTier};
                 // The tiers whose frames fit `AES_NI_OP`.
@@ -308,7 +315,8 @@ impl Id {
             | Self::ChaCha20Poly1305
             | Self::XChaCha20Poly1305
             | Self::Salsa20Poly1305
-            | Self::XSalsa20Poly1305 => scrubbed::<{ stack::LARGE_OP }, _>(f),
+            | Self::XSalsa20Poly1305
+            | Self::MagmaMgm => scrubbed::<{ stack::LARGE_OP }, _>(f),
         }
     }
 
@@ -339,6 +347,8 @@ impl Id {
             | Self::Aegis256X2
             | Self::Aegis256X4 => AEGIS_MAX,
             Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
+            Self::KuznyechikMgm => KUZNYECHIK_MGM_MAX,
+            Self::MagmaMgm => MAGMA_MGM_MAX,
         }
     }
 
@@ -362,6 +372,8 @@ impl Id {
             | Self::Aegis256X4 => AEGIS_MAX,
             Self::AsconAead128 | Self::AsconAead128NonceMasking => ASCON_MAX,
             Self::Salsa20Poly1305 | Self::XSalsa20Poly1305 => 0,
+            Self::KuznyechikMgm => KUZNYECHIK_MGM_MAX,
+            Self::MagmaMgm => MAGMA_MGM_MAX,
             Self::Ccm
             | Self::CamelliaCcm
             | Self::Sm4Ccm
@@ -402,6 +414,8 @@ impl Id {
             | Self::Aegis256X2
             | Self::Aegis256X4 => limits::aegis(tag_len),
             Self::AsconAead128 | Self::AsconAead128NonceMasking => limits::ascon(tag_len),
+            Self::KuznyechikMgm => limits::mgm(16, tag_len),
+            Self::MagmaMgm => limits::mgm(8, tag_len),
         }
     }
 }
@@ -474,6 +488,11 @@ const AEGIS_MAX: u64 = (1 << 61) - 1;
 
 /// SP 800-232 R6: `2^54` bytes per key, its 16-byte nonce included.
 const ASCON_MAX: u64 = (1 << 54) - 16;
+
+/// RFC 9058 §4.1: the data and associated data are together under `2^(n/2)`
+/// bits.
+const KUZNYECHIK_MGM_MAX: u64 = (1 << 61) - 1;
+const MAGMA_MGM_MAX: u64 = (1 << 29) - 1;
 
 /// CCM's payload length field has `15 - nonce_len` bytes (SP 800-38C §A.2.1);
 /// eight of them cover any length.
@@ -611,6 +630,25 @@ algorithms! {
     /// 5669 defines SEED-CCM. Plaintexts up to `2^24 - 1` bytes. Not in
     /// `ring` or `aws-lc-rs`.
     SEED_CCM: SeedCcm, key 16, nonce 12, tag 16;
+    /// Kuznyechik ([`crate::cipher::KUZNYECHIK`]) in MGM (RFC 9058), as in TLS
+    /// 1.3's `TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM` suites (RFC 9367). Not
+    /// in `ring` or `aws-lc-rs`.
+    ///
+    /// Nonces are 127 bits: a set top bit is refused (RFC 9367 clears it),
+    /// as are associated data and plaintext that are both empty.
+    KUZNYECHIK_MGM: KuznyechikMgm, key 32, nonce 16, tag 16;
+    /// [`KUZNYECHIK_MGM`] with the 12-byte tag of `IPsec`'s
+    /// `ENCR_KUZNYECHIK_MGM` (RFC 9227 §4.2).
+    KUZNYECHIK_MGM_TAGLEN96: KuznyechikMgm, key 32, nonce 16, tag 12;
+    /// Magma ([`crate::cipher::MAGMA`]) in MGM (RFC 9058), as in TLS 1.3's
+    /// `TLS_GOSTR341112_256_WITH_MAGMA_MGM` suites (RFC 9367) and `IPsec`'s
+    /// `ENCR_MAGMA_MGM` (RFC 9227). Not in `ring` or `aws-lc-rs`.
+    ///
+    /// Nonces are 63 bits, too short to pick at random; see
+    /// [`KUZNYECHIK_MGM`] for what it refuses. Its 64-bit blocks allow only
+    /// 8 MiB per key, hence those protocols' key trees
+    /// ([`crate::gost::TlsTree`]). Prefer [`KUZNYECHIK_MGM`].
+    MAGMA_MGM: MagmaMgm, key 32, nonce 8, tag 8;
     /// AES-128-GCM-SIV (RFC 8452), nonce-misuse resistant.
     AES_128_GCM_SIV: GcmSiv, key 16, nonce 12, tag 16;
     /// AES-256-GCM-SIV (RFC 8452), nonce-misuse resistant.

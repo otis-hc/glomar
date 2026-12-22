@@ -9,12 +9,13 @@
 //! | ECDSA P-256, P-384, P-521 | FIPS 186-5 | PKCS#8, RFC 5915, raw scalar | Fixed-length (`r \|\| s`) or ASN.1 DER |
 //! | ECDSA secp256k1 | SEC 1 | PKCS#8, RFC 5915, raw scalar | As above; accepts high `s` |
 //! | ECDSA brainpoolP256r1, P384r1, P512r1 | RFC 5639, FIPS 186-5 | PKCS#8, RFC 5915, raw scalar | As above |
+//! | GOST R 34.10-2012, seven curves | RFC 7091, RFC 9215 | PKCS#8 (RFC 9548), raw scalar | [`GostKeyPair`]; `s \|\| r`, little-endian keys |
 //! | DSA (legacy) | FIPS 186-4 | Components, X.509 SPKI | [`DsaKeyPair`]; `p` of 1024 bits verifies only |
 //! | RSA PKCS#1 v1.5, PSS | RFC 8017 | PKCS#8, PKCS#1, components | See [`crate::rsa`] |
 //! | ML-DSA-44, -65, -87 | FIPS 204 | PKCS#8 seed, expanded or both (RFC 9881) | [`PqdsaKeyPair`] |
 //! | SLH-DSA, all 12 sets | FIPS 205 | RFC 9909 | SHA2 and SHAKE, 128/192/256, `s` and `f` |
 //!
-//! Ed25519, Ed448 and ECDSA signing hedges the nonce with fresh randomness
+//! Ed25519, Ed448, ECDSA and GOST signing hedges the nonce with fresh randomness
 //! (draft-irtf-cfrg-det-sigs-with-noise), against fault and side-channel
 //! attacks on deterministic nonces. The signatures are standard ones that
 //! any verifier accepts; signing a message twice gives two different ones.
@@ -57,6 +58,7 @@ pub(crate) mod dsa;
 mod ecdsa;
 mod ed25519_expanded;
 mod eddsa;
+mod gost;
 mod pqdsa;
 mod red25519;
 
@@ -86,6 +88,10 @@ pub use ed25519_expanded::Ed25519ExpandedKeyPair;
 pub use eddsa::{
     ED448, ED25519, ED25519_PUBLIC_KEY_LEN, Ed448KeyPair, Ed25519KeyPair, Ed25519Seed,
     EdDSAParameters,
+};
+pub use gost::{
+    GOST_GC256A, GOST_GC256B, GOST_GC256C, GOST_GC256D, GOST_GC512A, GOST_GC512B, GOST_GC512C,
+    GostKeyPair, GostParameters,
 };
 pub use pqdsa::{
     ML_DSA_44, ML_DSA_44_SIGNING, ML_DSA_65, ML_DSA_65_SIGNING, ML_DSA_87, ML_DSA_87_SIGNING,
@@ -193,7 +199,9 @@ impl fmt::Debug for Signature {
     }
 }
 
-/// A public key: an `EdDSA` encoding, or an uncompressed SEC 1 point.
+/// A public key: an `EdDSA` encoding, an uncompressed SEC 1 point, or a GOST
+/// key's little-endian `X || Y`.
+///
 /// [`AsDer`] gives its X.509 `SubjectPublicKeyInfo`, and [`AsBigEndian`]
 /// an ECDSA key's SEC 1 point, compressed or not.
 #[derive(Clone, Copy)]
@@ -225,7 +233,11 @@ impl crate::encoding::sealed::Sealed for PublicKey {}
 impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
         PublicKeyX509Der::from_writer(|w| {
-            w.spki(self.algorithm.spki_algorithm(), self.as_ref());
+            w.spki_prefixed(
+                self.algorithm.spki_algorithm(),
+                self.algorithm.spki_key_prefix(),
+                self.as_ref(),
+            );
         })
     }
 }
@@ -233,7 +245,7 @@ impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
 impl AsBigEndian<EcPublicKeyUncompressedBin<'static>> for PublicKey {
     /// # Errors
     ///
-    /// [`Unspecified`] for an `EdDSA` key.
+    /// [`Unspecified`] for an `EdDSA` or GOST key.
     fn as_be_bytes(&self) -> Result<EcPublicKeyUncompressedBin<'static>, Unspecified> {
         self.ec_coordinates().ok_or(Unspecified)?;
         EcPublicKeyUncompressedBin::from_writer(|w| {
@@ -245,7 +257,7 @@ impl AsBigEndian<EcPublicKeyUncompressedBin<'static>> for PublicKey {
 impl AsBigEndian<EcPublicKeyCompressedBin<'static>> for PublicKey {
     /// # Errors
     ///
-    /// [`Unspecified`] for an `EdDSA` key.
+    /// [`Unspecified`] for an `EdDSA` or GOST key.
     fn as_be_bytes(&self) -> Result<EcPublicKeyCompressedBin<'static>, Unspecified> {
         let (x, y) = self.ec_coordinates().ok_or(Unspecified)?;
         let parity = y.last().map_or(0, |b| b & 1);
@@ -427,7 +439,11 @@ impl AsDer<PublicKeyX509Der<'static>> for ParsedPublicKey {
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
         let key = self.raw_key()?;
         PublicKeyX509Der::from_writer(|w| {
-            w.spki(self.algorithm.spki_algorithm(), key);
+            w.spki_prefixed(
+                self.algorithm.spki_algorithm(),
+                self.algorithm.spki_key_prefix(),
+                key,
+            );
         })
     }
 }
@@ -459,6 +475,11 @@ pub(crate) mod sealed {
         /// The contents of the key's X.509 `AlgorithmIdentifier`, in two
         /// parts.
         fn spki_algorithm(&self) -> [&'static [u8]; 2];
+
+        /// What precedes the key in its `BIT STRING`.
+        fn spki_key_prefix(&self) -> &'static [u8] {
+            &[]
+        }
 
         /// Whether `signature` over `msg` verifies under `public_key`, in
         /// the raw encoding. Variable time: every input is public.

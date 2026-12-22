@@ -52,9 +52,9 @@
 //! | Hash, XOF | [`digest`], [`blake2`] |
 //! | MAC | [`hmac`], [`cmac`], [`gmac`], [`kmac`], [`umac`], [`blake2`] |
 //! | Short-input keyed hash (`SipHash`) | [`hazmat::siphash`] |
-//! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`] |
+//! | Derive keys | [`hkdf`], [`pbkdf2`], [`kdf`], [`tls_prf`], [`gost`] |
 //! | Hash passwords | [`argon2`], [`pbkdf2`] |
-//! | Wrap keys | [`key_wrap`] |
+//! | Wrap keys | [`key_wrap`], [`gost`] |
 //! | Key agreement | [`agreement`]; [`kem`] (post-quantum); [`dhe`] (finite field) |
 //! | Hide X25519 keys as random bytes | [`hazmat::elligator2`] |
 //! | Sign and verify | [`signature`], [`rsa`] |
@@ -72,13 +72,13 @@
 //! - Follow `aws-lc-rs` only: [`cipher`], [`cmac`], [`kdf`], [`kem`],
 //!   [`key_wrap`], [`tls_prf`].
 //! - In neither: [`argon2`], [`blake2`], [`crypto_box`], [`dhe`], [`elgamal`],
-//!   [`gmac`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`], [`zeroize`].
+//!   [`gmac`], [`gost`], [`hazmat`], [`hpke`], [`kmac`], [`sm2`], [`zeroize`].
 //! - Extra algorithms inside shared modules: AES-EAX, AEGIS, Ascon
 //!   (SP 800-232), XAES-256-GCM, XChaCha20-Poly1305, (X)Salsa20-Poly1305,
 //!   AES-CBC-HMAC-SHA2, libsodium secretstream, cSHAKE, `TurboSHAKE`, parallel
 //!   SHAKE, SHA-1 with collision detection, X448, Ed448, Red25519, secp256k1
-//!   ECDH, Brainpool ECDSA/ECDH, SM2/SM3/SM4, SLH-DSA, hybrid KEMs, NTRU
-//!   Prime, and the [legacy algorithms](#legacy-algorithms).
+//!   ECDH, Brainpool ECDSA/ECDH, SM2/SM3/SM4, GOST R 34.10, 34.11 and 34.12
+//!   (see [`gost`]), SLH-DSA, hybrid KEMs, NTRU Prime, and the [legacy algorithms](#legacy-algorithms).
 //!
 //! ## Signatures
 //!
@@ -179,6 +179,7 @@
 //! | SHA-512/224, SHA-512/256 | ✓ | ✓ | ✓ | ✓ |
 //! | SHA3-224, SHA3-256, SHA3-384, SHA3-512 | ✓ | ✓ | ✓ | ✓ |
 //! | SM3 | ✓ | ✓ | | |
+//! | Streebog-256, Streebog-512 | ✓ | ✓ | ✓ | |
 //!
 //! # Feature flags
 //!
@@ -284,6 +285,7 @@ pub mod elgamal;
 pub mod encoding;
 pub mod error;
 pub mod gmac;
+pub mod gost;
 pub mod hazmat;
 pub mod hkdf;
 pub mod hmac;

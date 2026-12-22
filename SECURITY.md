@@ -189,7 +189,9 @@ variable-latency instructions.
 | AES's field inversion through an isomorphism (GFNI, AES-NI, Arm SM4, or the bitsliced AES circuit) | SM4 |
 | AES's S-box and its inverse between affine maps (GF2P8AFFINEQB and GF2P8AFFINEINVQB, AESENCLAST and AESDECLAST or AESE and AESD between PSHUFB or TBL nibble lookups, or the bitsliced AES circuit) | ARIA, SEED |
 | Additions, rotations and logic only | SM3 |
-| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4, ARIA, SEED), ANDN, RORX, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2, SHA-1, SHA-2, ARIA, SEED and fused AES kernels |
+| The S-box's decomposition over GF(2^4), on bit planes or through PSHUFB or TBL nibble lookups; VPERMI2B with GFNI and AVX-512 VBMI | Kuznyechik, Streebog |
+| PSHUFB or TBL nibble lookups; VPERMB with AVX-512 VBMI; the S-boxes' algebraic normal forms on bit planes in software | Magma |
+| Intel DOIT-listed instructions only | AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, SHA-NI, GFNI (SM4, ARIA, SEED, Kuznyechik, Streebog), ANDN, RORX, AVX2 / AVX-512 integer ops in Keccak, NTRU Prime, BLAKE2, Argon2, SHA-1, SHA-2, ARIA, SEED, GOST and fused AES kernels |
 | Arm DIT-listed instructions under `PSTATE.DIT` (A64 ISA, 2026-09) | AESE, AESD, AESMC, AESIMC, PMULL, SHA-1 / SHA-256 / SHA-512 instructions, SM3 / SM4 instructions, EOR3, RAX1, XAR, BCAX |
 | Vector arithmetic, never branches | Fused kernels' counters and tweaks |
 
@@ -275,7 +277,8 @@ whether a random one is zero (redrawn). They are in `scripts/ct.sh`'s matrix
 (`op_ffc`, `op_dhe`), as are Camellia, Twofish, Threefish, 3DES, CAST5,
 IDEA, Blowfish, AEGIS, Ascon, MD5, RIPEMD-160, the Brainpool curves, and
 SM2 (`op_sm2`: signing, encryption under a secret `k`, decryption), SM3,
-SM4, ARIA and SEED.
+SM4, ARIA, SEED and GOST (`op_gost_sign`; `op_gost_keg`: VKO, KEG and
+`KExp15`; `op_gost_rekeying`: the KDF trees and CTR-ACPKM).
 
 #### Authentication verdicts
 
@@ -572,6 +575,14 @@ Everything hand-written on top of the proven arithmetic:
   references of the RFCs on random keys and blocks, and GCM and CCM against
   RustCrypto's `AesGcm` and `Ccm` over those references. ARIA-GCM in TLS
   against OpenSSL.
+- **GOST:** the examples of RFC 6986 (Streebog), RFC 7801 and GOST R
+  34.13-2015 (Kuznyechik and its modes), RFC 8891 (Magma), RFC 9058 (MGM),
+  RFC 7836 (VKO, HMAC, PRF and KDF), RFC 9337 (PBKDF2), RFC 9189 (KEG,
+  `KExp15`, the key tree), RFC 8645 (CTR-ACPKM), RFC 9215, RFC 9367 and RFC 9548 (signatures, keys and TLS 1.3
+  records); every Streebog, Kuznyechik and Magma tier against the standards'
+  definitions, written out with their tables, on random input. The GFNI and
+  AVX-512 VBMI tiers have not run yet. Each curve's order and cofactor are
+  checked with affine arithmetic of its own.
 - **Ascon:** ACVP's SP 800-232 sets (whole-byte cases, truncated tags
   included) and the designers' `ascon-c` known answers.
 - **KMAC, cSHAKE:** SP 800-185 samples, Wycheproof, ACVP byte-aligned cases.
@@ -588,8 +599,8 @@ verification vs `ring`, encryption vs `aws-lc-rs`), ML-KEM and ML-DSA (vs
 `aws-lc-rs`, including implicit rejection and key checks), and the legacy
 algorithms (MD5, RIPEMD-160, Camellia, Twofish, DES, 3DES, CAST5, IDEA,
 Blowfish, DSA, brainpoolP256r1 and P384r1, SM2, SM3 and SM4 vs RustCrypto).
-ARIA and SEED have no RustCrypto oracle in the fuzz targets and are fuzzed
-for round trips across their batch widths.
+ARIA, SEED and GOST have no RustCrypto oracle in the fuzz targets and are
+fuzzed for round trips across their batch widths.
 X448, Ed448, ElGamal, DHE, brainpoolP512r1, UMAC, KMAC, HQC, FrodoKEM, NTRU
 Prime and SLH-DSA have no audited independent implementation and are fuzzed for
 consistency and by their algebra; AEGIS's AES-instruction tier is fuzzed
@@ -791,7 +802,7 @@ where the OS doesn't say (UEFI, bare metal); the depths:
 | RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 163 KiB |
 | FrodoKEM key generation, loading, encapsulation and decapsulation | 152 KiB |
 | HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
-| Other KEMs' key generation and loading | 96 KiB |
+| Other KEMs' key generation and loading | 104 KiB |
 | NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 70 KiB |
 | RSA private-key operations, DSA parameters, signing and verification | 53 KiB |
 | ML-KEM, X-Wing and ML-KEM-ECDH encapsulation and decapsulation | 48 KiB |
@@ -854,8 +865,8 @@ is left anywhere in the stack under the caller or in the vector registers.
 | AES-GCM, CCM, OCB, SIV and EAX on other tiers, Camellia-GCM, ARIA-GCM, SEED-GCM and SEED-CCM, SM4-GCM and SM4-CCM, AEGIS-128X4 and AEGIS-256X4, AEGIS-128X2 and AEGIS-256X2 on the bitsliced tier, `cipher` but XTS, CMAC, GMAC, UMAC | 7 KiB |
 | HMAC, KMAC, BLAKE2, SipHash, CMAC, AES key-wrap and QUIC header-protection keys; HKDF extract and the TLS PRF; Ed25519 expanded and Red25519 keys; key export but KEM decapsulation keys'; calls that only move a key built by a deeper wiped call (TLS record, randomized-nonce and OpenSSH keys, `BoundKey`, key generation wrappers) | 8 KiB |
 | Poly1305, HMAC, KMAC, BLAKE2, ChaCha20, (X)Salsa20, HSalsa20, XTS, `cipher`'s other ciphers, `tls_cbc` records, secretstream, Elligator 2 | 9 KiB |
-| ChaCha20-Poly1305, (X)Salsa20-Poly1305, AES-GCM-SIV, HKDF output | 9 KiB |
-| AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key per message, and AES-CBC-HMAC-SHA2 | 14 KiB |
+| ChaCha20-Poly1305, (X)Salsa20-Poly1305, AES-GCM-SIV, Magma-MGM, HKDF output | 9 KiB |
+| AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key per message, and AES-CBC-HMAC-SHA2; Kuznyechik-MGM and Kuznyechik in `cipher`; GOST's KDFs and TLS key tree | 14 KiB |
 | Classical private-key operations | 32 KiB |
 | Other key setup, loading and derivation (Argon2 too, whose memory is wiped as well), KEM decapsulation key export, DRBG instantiation, AEAD and AES `cipher` keys, every `crypto_box` call (each agrees a key) | 33 KiB |
 | Other `cipher` key setup, and `tls_cbc`'s (Blowfish's S-boxes make every key 4 KiB) | 43 KiB |

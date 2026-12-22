@@ -2,6 +2,9 @@
 //! SP 800-56A §5.7.1.2) on P-256, P-384, P-521, secp256k1 and
 //! brainpoolP256r1, P384r1 and P512r1 (RFC 5639).
 //!
+//! ECDH on GOST R 34.10-2012's curves (RFC 9367) has little-endian keys and
+//! secrets: see [`ECDH_GC256A`].
+//!
 //! ECDH public keys are uncompressed SEC 1 points, `0x04 || X || Y`, and
 //! shared secrets the big-endian x-coordinate, as in `ring`. Peer keys are
 //! fully validated: both coordinates below p and the point on the curve.
@@ -53,6 +56,7 @@ use crate::platform::stack::{self, scrubbed};
 use crate::platform::zeroize::{Zeroize, Zeroizing};
 use crate::rand::{SecureRandom, SystemRandom};
 use crate::weierstrass::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
+use crate::weierstrass::gost::CurveId;
 use crate::weierstrass::sm2::Sm2;
 use crate::weierstrass::{
     self, Curve, MAX_POINT_LEN, p256::P256, p384::P384, p521::P521, secp256k1::Secp256k1,
@@ -87,6 +91,7 @@ enum Id {
     BrainpoolP384R1,
     BrainpoolP512R1,
     Sm2,
+    Gost(CurveId),
 }
 
 impl Algorithm {
@@ -176,6 +181,73 @@ pub static ECDH_SM2: Algorithm = Algorithm {
     name: "ECDH_SM2",
 };
 
+/// ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-2012-256-paramSetA` (RFC 7836 §A.2), TLS 1.3's
+/// `GC256A`. Not in `ring` or `aws-lc-rs`.
+///
+/// As TLS 1.3 defines it (RFC 9367 §6.1.1). Public keys are `X || Y` and the
+/// shared secret is the x-coordinate of `[h d]Q`, all little-endian, for the
+/// cofactor `h`. Private keys are little-endian too.
+/// [`crate::gost::vko_256`] and [`crate::gost::vko_512`] derive keys from the
+/// same private keys as VKO does.
+pub static ECDH_GC256A: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc256A),
+    name: "ECDH_GC256A",
+};
+
+/// ECDH on GOST R 34.10-2012's `id-GostR3410-2001-CryptoPro-A-ParamSet` (RFC 4357 §11.4), TLS 1.3's
+/// `GC256B`. Not in `ring` or `aws-lc-rs`.
+///
+/// See [`ECDH_GC256A`].
+pub static ECDH_GC256B: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc256B),
+    name: "ECDH_GC256B",
+};
+
+/// ECDH on GOST R 34.10-2012's `id-GostR3410-2001-CryptoPro-B-ParamSet` (RFC 4357 §11.4), TLS 1.3's
+/// `GC256C`. Not in `ring` or `aws-lc-rs`.
+///
+/// See [`ECDH_GC256A`].
+pub static ECDH_GC256C: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc256C),
+    name: "ECDH_GC256C",
+};
+
+/// ECDH on GOST R 34.10-2012's `id-GostR3410-2001-CryptoPro-C-ParamSet` (RFC 4357 §11.4), TLS 1.3's
+/// `GC256D`. Not in `ring` or `aws-lc-rs`.
+///
+/// See [`ECDH_GC256A`].
+pub static ECDH_GC256D: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc256D),
+    name: "ECDH_GC256D",
+};
+
+/// ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-12-512-paramSetA` (RFC 7836 §A.1), TLS 1.3's
+/// `GC512A`. Not in `ring` or `aws-lc-rs`.
+///
+/// See [`ECDH_GC256A`].
+pub static ECDH_GC512A: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc512A),
+    name: "ECDH_GC512A",
+};
+
+/// ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-12-512-paramSetB` (RFC 7836 §A.1), TLS 1.3's
+/// `GC512B`. Not in `ring` or `aws-lc-rs`.
+///
+/// See [`ECDH_GC256A`].
+pub static ECDH_GC512B: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc512B),
+    name: "ECDH_GC512B",
+};
+
+/// ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-2012-512-paramSetC` (RFC 7836 §A.2), TLS 1.3's
+/// `GC512C`. Not in `ring` or `aws-lc-rs`.
+///
+/// See [`ECDH_GC256A`].
+pub static ECDH_GC512C: Algorithm = Algorithm {
+    id: Id::Gost(CurveId::Gc512C),
+    name: "ECDH_GC512C",
+};
+
 impl Id {
     const fn private_key_len(self) -> usize {
         match self {
@@ -184,6 +256,7 @@ impl Id {
             Self::X448 => 56,
             Self::BrainpoolP512R1 => 64,
             Self::P521 => 66,
+            Self::Gost(curve) => curve.len(),
         }
     }
 
@@ -195,17 +268,19 @@ impl Id {
             Self::P384 | Self::BrainpoolP384R1 => 97,
             Self::BrainpoolP512R1 => 129,
             Self::P521 => 133,
+            Self::Gost(curve) => curve.public_key_len(),
         }
     }
 
+    /// Whether keys take SEC 1's and RFC 5915's encodings.
     const fn is_ecdh(self) -> bool {
-        !matches!(self, Self::X25519 | Self::X448)
+        !matches!(self, Self::X25519 | Self::X448 | Self::Gost(_))
     }
 
     /// The named curve's `OBJECT IDENTIFIER`, for ECDH.
     const fn curve_oid(self) -> &'static [u8] {
         match self {
-            Self::X25519 | Self::X448 => &[],
+            Self::X25519 | Self::X448 | Self::Gost(_) => &[],
             Self::P256 => P256::OID,
             Self::P384 => P384::OID,
             Self::P521 => P521::OID,
@@ -217,12 +292,22 @@ impl Id {
         }
     }
 
-    /// RFC 8410 §3 for X25519 and X448; RFC 5480 §2.1.1 for ECDH.
+    /// RFC 8410 §3 for X25519 and X448; RFC 5480 §2.1.1 for ECDH; RFC 9215
+    /// §4 for GOST.
     const fn spki_algorithm(self) -> [&'static [u8]; 2] {
         match self {
             Self::X25519 => [&[0x06, 0x03, 0x2b, 0x65, 0x6e], &[]],
             Self::X448 => [&[0x06, 0x03, 0x2b, 0x65, 0x6f], &[]],
+            Self::Gost(curve) => curve.spki_algorithm(),
             _ => [&pkcs8::EC_PUBLIC_KEY, self.curve_oid()],
+        }
+    }
+
+    /// What precedes the key in an SPKI's `BIT STRING`.
+    const fn spki_key_prefix(self) -> &'static [u8] {
+        match self {
+            Self::Gost(curve) => curve.spki_key_prefix(),
+            _ => &[],
         }
     }
 }
@@ -275,6 +360,7 @@ impl PrivateKey {
                 Id::Sm2 => {
                     weierstrass::generate_scalar::<Sm2>(rng, scalar, &dit)?;
                 }
+                Id::Gost(curve) => curve.generate(rng, scalar, &dit)?,
             }
             Ok(key)
         })
@@ -298,7 +384,7 @@ impl PrivateKey {
 
     /// The key from its raw encoding: the little-endian X25519 or X448
     /// scalar (RFC 7748 §5), or the big-endian ECDH scalar, zero-padded to
-    /// the curve's length (SEC 1 §2.3.7).
+    /// the curve's length (SEC 1 §2.3.7), or the little-endian GOST one.
     ///
     /// # Errors
     ///
@@ -323,6 +409,7 @@ impl PrivateKey {
                 Id::BrainpoolP384R1 => weierstrass::in_range::<BrainpoolP384R1>(key_bytes, &dit),
                 Id::BrainpoolP512R1 => weierstrass::in_range::<BrainpoolP512R1>(key_bytes, &dit),
                 Id::Sm2 => weierstrass::in_range::<Sm2>(key_bytes, &dit),
+                Id::Gost(curve) => curve.is_private_key(key_bytes, &dit),
             };
             if !valid {
                 return Err(KeyRejected::invalid_component());
@@ -334,8 +421,9 @@ impl PrivateKey {
     }
 
     /// Parses an ECDH key from an RFC 5915 `ECPrivateKey`, bare or in a
-    /// PKCS#8 v1 document. Its public key may be absent; if present, it
-    /// must match.
+    /// PKCS#8 v1 document, or a GOST key from a PKCS#8 document (RFC 9548
+    /// §5), as [`crate::signature::GostKeyPair::from_pkcs8`] does. Its
+    /// public key may be absent; if present, it must match.
     ///
     /// # Errors
     ///
@@ -346,6 +434,17 @@ impl PrivateKey {
         key_bytes: &[u8],
     ) -> Result<Self, KeyRejected> {
         scrubbed::<{ stack::SMALL_KEY }, _>(|| {
+            if let Id::Gost(curve) = alg.id {
+                let dit = crate::platform::dit::enable();
+                let (d, public_key) = curve.pkcs8_key(key_bytes, &dit)?;
+                let key = Self::from_private_key(alg, d.as_ref())?;
+                return match public_key {
+                    Some(public) if key.compute_public_key()?.as_ref() != public => {
+                        Err(KeyRejected::inconsistent_components())
+                    }
+                    _ => Ok(key),
+                };
+            }
             if !alg.id.is_ecdh() {
                 return Err(KeyRejected::invalid_encoding());
             }
@@ -384,6 +483,7 @@ impl PrivateKey {
                 Id::BrainpoolP384R1 => ec_public::<BrainpoolP384R1>(d, out, &dit)?,
                 Id::BrainpoolP512R1 => ec_public::<BrainpoolP512R1>(d, out, &dit)?,
                 Id::Sm2 => ec_public::<Sm2>(d, out, &dit)?,
+                Id::Gost(curve) => curve.public_key(self.bytes(), out, &dit)?,
             }
             Ok(public)
         })
@@ -419,8 +519,50 @@ impl PrivateKey {
                 Id::BrainpoolP384R1 => ecdh::<BrainpoolP384R1>(d, peer, shared, dit),
                 Id::BrainpoolP512R1 => ecdh::<BrainpoolP512R1>(d, peer, shared, dit),
                 Id::Sm2 => ecdh::<Sm2>(d, peer, shared, dit),
+                Id::Gost(curve) => {
+                    let mut point = [0; 2 * MAX_LEN];
+                    let agreed = curve.agree(self.bytes(), peer, &[1], &mut point, dit);
+                    copy(shared, &point);
+                    point.zeroize();
+                    agreed
+                }
             },
         )
+    }
+
+    pub(crate) const fn gost_curve(&self) -> Option<CurveId> {
+        match self.algorithm.id {
+            Id::Gost(curve) => Some(curve),
+            _ => None,
+        }
+    }
+
+    /// VKO's point (RFC 7836 §4.3), little-endian `X || Y`, for a GOST key
+    /// and a peer key on the same curve, passed to `kdf`, then wiped.
+    pub(crate) fn vko_with<R>(
+        &self,
+        peer: &UnparsedPublicKey<impl AsRef<[u8]>>,
+        ukm: &[u8],
+        kdf: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, Unspecified> {
+        let curve = self.gost_curve().ok_or(Unspecified)?;
+        if self.algorithm != peer.algorithm {
+            return Err(Unspecified);
+        }
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = crate::platform::dit::enable();
+            let mut point = [0; 2 * MAX_LEN];
+            let result = curve
+                .agree(self.bytes(), peer.as_ref(), ukm, &mut point, &dit)
+                .and_then(|()| {
+                    point
+                        .get(..curve.public_key_len())
+                        .map(kdf)
+                        .ok_or(Unspecified)
+                });
+            point.zeroize();
+            result
+        })
     }
 
     /// [`Self::agree_with`] for an X25519 key only, so a caller that needs
@@ -476,7 +618,7 @@ impl AsDer<EcPrivateKeyRfc5915Der<'static>> for PrivateKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] for X25519 and X448.
+    /// [`Unspecified`] for X25519, X448 and GOST.
     fn as_der(&self) -> Result<EcPrivateKeyRfc5915Der<'static>, Unspecified> {
         scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             let public_key = self.ec_public_key()?;
@@ -493,19 +635,21 @@ impl AsDer<EcPrivateKeyRfc5915Der<'static>> for PrivateKey {
 }
 
 impl AsDer<Pkcs8V1Der<'static>> for PrivateKey {
-    /// A PKCS#8 v1 document, in `ring`'s format for EC keys.
+    /// A PKCS#8 v1 document, in `ring`'s format for EC keys, or RFC 9548's
+    /// for GOST ones.
     ///
     /// # Errors
     ///
     /// [`Unspecified`] for X25519 and X448.
     fn as_der(&self) -> Result<Pkcs8V1Der<'static>, Unspecified> {
         scrubbed::<{ stack::KEY }, _>(|| {
-            let public_key = self.ec_public_key()?;
-            let doc = pkcs8::ec_document(
-                self.algorithm.id.curve_oid(),
-                self.bytes(),
-                public_key.as_ref(),
-            )?;
+            let id = self.algorithm.id;
+            let doc = if let Id::Gost(curve) = id {
+                pkcs8::v1_document(curve.spki_algorithm(), self.bytes())?
+            } else {
+                let public_key = self.ec_public_key()?;
+                pkcs8::ec_document(id.curve_oid(), self.bytes(), public_key.as_ref())?
+            };
             Pkcs8V1Der::from_writer(|w| w.bytes(doc.as_ref()))
         })
     }
@@ -514,7 +658,7 @@ impl AsDer<Pkcs8V1Der<'static>> for PrivateKey {
 impl AsBigEndian<EcPrivateKeyBin<'static>> for PrivateKey {
     /// # Errors
     ///
-    /// [`Unspecified`] for X25519 and X448.
+    /// [`Unspecified`] for X25519, X448 and GOST.
     fn as_be_bytes(&self) -> Result<EcPrivateKeyBin<'static>, Unspecified> {
         scrubbed::<{ stack::SMALL_KEY }, _>(|| {
             if !self.algorithm.id.is_ecdh() {
@@ -653,10 +797,11 @@ impl crate::encoding::sealed::Sealed for PublicKey {}
 
 impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
     /// An X.509 `SubjectPublicKeyInfo`: RFC 8410 for X25519 and X448, RFC
-    /// 5480 for ECDH.
+    /// 5480 for ECDH, RFC 9215 for GOST.
     fn as_der(&self) -> Result<PublicKeyX509Der<'static>, Unspecified> {
         PublicKeyX509Der::from_writer(|w| {
-            w.spki(self.algorithm.id.spki_algorithm(), self.as_ref());
+            let id = self.algorithm.id;
+            w.spki_prefixed(id.spki_algorithm(), id.spki_key_prefix(), self.as_ref());
         })
     }
 }
@@ -664,7 +809,7 @@ impl AsDer<PublicKeyX509Der<'static>> for PublicKey {
 impl AsBigEndian<EcPublicKeyCompressedBin<'static>> for PublicKey {
     /// # Errors
     ///
-    /// [`Unspecified`] for X25519 and X448.
+    /// [`Unspecified`] for X25519, X448 and GOST.
     fn as_be_bytes(&self) -> Result<EcPublicKeyCompressedBin<'static>, Unspecified> {
         let (x, y) = self.ec_coordinates()?;
         let parity = y.last().map_or(0, |b| b & 1);
@@ -680,7 +825,7 @@ impl AsBigEndian<EcPublicKeyUncompressedBin<'static>> for PublicKey {
     ///
     /// # Errors
     ///
-    /// [`Unspecified`] for X25519 and X448.
+    /// [`Unspecified`] for X25519, X448 and GOST.
     fn as_be_bytes(&self) -> Result<EcPublicKeyUncompressedBin<'static>, Unspecified> {
         self.ec_coordinates()?;
         EcPublicKeyUncompressedBin::from_writer(|w| w.bytes(self.as_ref()))

@@ -14,6 +14,8 @@ src/aead/cbc_hmac.rs open_in_place authentic;len;valid ct whether the tag matche
 src/aead/chacha20_poly1305_openssh.rs open_in_place ct::bytes_equal(&expected,tag) - whether the tag matched
 src/aead/mod.rs open self.open_choice(nonce,aad,in_out,tag) ct whether the tag matched
 src/aead/secretstream.rs open ct::bytes_equal(&expected,mac_in);tag_byte ct whether the tag matched; then, under a valid tag, the chunk's tag byte, which the caller gets
+src/gost/kexp15.rs kimp15 valid ct whether the wrapped key's tag matched
+src/modes/mgm.rs open ok ct whether the tag matched, to wipe the output on failure
 src/modes/gcm.rs open ok ct whether the tag matched, so a failure is wiped by a branch rather than every success by a mask
 src/agreement/mod.rs x_agree ct::bytes_equal(&out,&[0;N]) ct whether the X25519/X448 secret is all zero (a small-order peer key), which is rejected
 src/argon2.rs verify Choice::is_zero(u64::from(differs)) - whether the derived key matched
@@ -33,7 +35,7 @@ src/ffc.rs element Choice::from_bit(fits.bit()&below.bit()) ct DSA and ElGamal d
 src/field.rs from_be valid ct field and scalar decoding: whether the encoding was canonical
 src/gmac.rs verify ok - whether the tag matched
 src/hmac.rs verify ok - whether the tag matched
-src/key_wrap.rs unwrap ok - whether the integrity check passed
+src/key_wrap.rs unwrap_kw self.kek.unwrap(*a,r) - whether the integrity check passed
 src/key_wrap.rs unwrap_with_padding ok - whether the integrity check passed
 src/kmac.rs verify_unscrubbed Choice::is_zero(u64::from(diff)) - whether the tag matched
 src/modes/xts.rs new ct::bytes_equal(key1,key2) - XTS key setup: whether the two halves are equal, which is rejected
@@ -50,6 +52,9 @@ src/signature/pqdsa.rs from_raw_private_key crate::platform::ct::bytes_equal(der
 src/siphash.rs verify ok - whether the tag matched
 src/tls_cbc.rs check and(good,mac_ok);len ct TLS CBC record open: whether padding and MAC both passed (one combined verdict, Lucky13-safe), then the plaintext length, which the caller gets with the record
 src/umac.rs verify ok ct whether the tag matched
+src/weierstrass/gost/named.rs public_key identity;valid ct whether the private scalar is in range and gives a nonidentity public key
+src/weierstrass/gost/named.rs unmask valid ct whether the imported key components are in range
+src/weierstrass/gost/vko.rs agree identity;identity;ukm.is_zero() ct whether UKM reduces to zero or the cleared peer or shared point is the identity, all rejected
 src/weierstrass/mod.rs ecdh identity ct whether the shared point is the identity (unreachable for valid keys: prime order, d in [1, n - 1])
 src/weierstrass/mod.rs in_range scalar.is_zero() ct private-key import: whether the scalar is zero, which is rejected
 src/weierstrass/mod.rs public_key identity;valid ct whether the scalar was valid and the public point is not the identity, which is rejected
@@ -73,6 +78,8 @@ src/signature/dsa.rs new ffc::is_zero(&params.reduce_q(&params.p.p_minus_1())) c
 src/signature/dsa.rs scalar Choice::from_bit(valid) - whether x is in [1, q - 1], which is rejected
 src/signature/dsa.rs sign_rs Choice::from_bit(in_range);ffc::is_zero(&r);ffc::is_zero(&s) ct whether a nonce is in [1, q - 1] and whether r or s is zero, redrawn
 src/signature/dsa.rs verify_rs invertible - verification, on public values only
+src/weierstrass/gost/dsa.rs sign Choice::from_bit(r.is_zero().bit()|s.is_zero().bit());in_range ct whether a nonce candidate is out of range or gives zero r or s, which triggers a redraw
+src/weierstrass/gost/dsa.rs verify identity;v.is_zero() - verification on public inputs only
 src/weierstrass/ecdsa.rs sign in_range;r.is_zero();s.is_zero() - whether a nonce or (r, s) is zero, which is redrawn
 src/weierstrass/ecdsa.rs verify identity;v.is_zero() - verification, on public values only
 src/weierstrass/mod.rs generate_scalar k.is_zero() - whether a random scalar is zero, which is redrawn

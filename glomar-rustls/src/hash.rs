@@ -9,11 +9,14 @@ pub(crate) static SHA384: Hash = Hash(&digest::SHA384, HashAlgorithm::SHA384);
 pub(crate) static ASCON_HASH256: Hash = Hash(&digest::ASCON_HASH256, HashAlgorithm::Unknown(0xe0));
 /// SM3 has no `HashAlgorithm` either (RFC 8998 is TLS 1.3 only); likewise.
 pub(crate) static SM3: Hash = Hash(&digest::SM3, HashAlgorithm::Unknown(0xe1));
+/// Nor has Streebog-256 (RFC 9367 is TLS 1.3 only).
+pub(crate) static STREEBOG_256: Hash = Hash(&digest::STREEBOG_256, HashAlgorithm::Unknown(0xe2));
 
 pub(crate) static HMAC_SHA256: Hmac = Hmac(hmac::HMAC_SHA256);
 pub(crate) static HMAC_SHA384: Hmac = Hmac(hmac::HMAC_SHA384);
 pub(crate) static HMAC_ASCON_HASH256: Hmac = Hmac(hmac::HMAC_ASCON_HASH256);
 pub(crate) static HMAC_SM3: Hmac = Hmac(hmac::HMAC_SM3);
+pub(crate) static HMAC_STREEBOG_256: Hmac = Hmac(hmac::HMAC_STREEBOG_256);
 
 pub(crate) struct Hash(&'static digest::Algorithm, HashAlgorithm);
 

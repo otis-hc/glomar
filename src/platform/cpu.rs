@@ -480,6 +480,56 @@ families!($
         _ => SoftSm3 "portable";
     }
 
+    /// Streebog.
+    StreebogTier streebog "Streebog" {
+        /// The state in a 512-bit register: the S-box as two VPERMI2B, the
+        /// matrix as eight GF2P8AFFINEQB.
+        StreebogGfni512: x86 ["gfni", "avx512f", "avx512bw", "avx512vbmi"] "GFNI + AVX-512 VBMI" Hardware;
+        /// The state and key schedule in four 256-bit registers, PSHUFB for
+        /// the S-box and the matrix.
+        StreebogAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// The same in eight 128-bit registers.
+        StreebogSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// The same in eight Advanced SIMD registers, through TBL.
+        StreebogNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // The S-box bitsliced, the matrix on the bytes of words.
+        _ => SoftStreebog "bitsliced";
+    }
+
+    /// Kuznyechik.
+    KuznyechikTier kuznyechik "Kuznyechik" {
+        /// Four blocks per 512-bit register: the S-box as two VPERMI2B, the
+        /// linear layer as sixteen GF2P8MULB.
+        KuznyechikGfni512: x86 ["gfni", "avx512f", "avx512bw", "avx512vbmi"] "GFNI + AVX-512 VBMI" Hardware;
+        /// Thirty-two blocks byte-sliced in 256-bit registers, PSHUFB for
+        /// the S-box and the linear layer.
+        KuznyechikAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// Sixteen blocks byte-sliced in 128-bit registers.
+        KuznyechikSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// Sixteen blocks byte-sliced in Advanced SIMD registers, through
+        /// TBL.
+        KuznyechikNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // Eight blocks byte-sliced, the S-box bitsliced.
+        _ => SoftKuznyechik "bitsliced";
+    }
+
+    /// Magma.
+    MagmaTier magma "Magma" {
+        /// Sixteen blocks in two 512-bit registers, a word to each dword:
+        /// VPERMB for the S-boxes, VPROLD for the rotation.
+        MagmaAvx512: x86 ["avx512f", "avx512bw", "avx512vbmi"] "AVX-512 VBMI" Extension;
+        /// Thirty-two blocks byte-sliced in 256-bit registers, PSHUFB for
+        /// the S-boxes.
+        MagmaAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// Sixteen blocks byte-sliced in 128-bit registers.
+        MagmaSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// Sixteen blocks byte-sliced in Advanced SIMD registers, through
+        /// TBL.
+        MagmaNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // Eight blocks, the S-boxes bitsliced.
+        _ => SoftMagma "bitsliced";
+    }
+
     /// SM4: the S-box is AES's inversion between two affine maps, so the
     /// AES and GFNI instructions compute it.
     Sm4Tier sm4 "SM4" {

@@ -71,7 +71,9 @@ macro_rules! with_cipher {
             Key::Sm4($cipher) => $body,
             Key::Aria($cipher) => $body,
             Key::Seed($cipher) => $body,
-            Key::Des(_)
+            Key::Kuznyechik($cipher) => $body,
+            Key::Magma(_)
+            | Key::Des(_)
             | Key::TripleDes(_)
             | Key::Cast5(_)
             | Key::Idea(_)

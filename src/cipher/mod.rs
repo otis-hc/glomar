@@ -3,19 +3,22 @@
 //! AES-128/192/256 in CTR, CFB128, CFB8, CFB1, OFB, CBC and ECB (SP
 //! 800-38A), CBC and ECB with PKCS#7 padding, and XTS-AES-128/256 (IEEE 1619,
 //! SP 800-38E). [`SM4`] (GB/T 32907-2016), [`ARIA_128`] and its larger keys
-//! (RFC 5794), [`SEED`] (RFC 4269), and Camellia (RFC 3713) and
+//! (RFC 5794), [`SEED`] (RFC 4269), [`KUZNYECHIK`] (GOST R 34.12-2015, RFC
+//! 7801), and Camellia (RFC 3713) and
 //! Twofish for legacy protocols only (see the warnings on [`CAMELLIA_128`]
 //! and [`TWOFISH_256`]), run in the same modes. XTS takes AES, and
 //! [`SM4_XTS`], [`CAMELLIA_128_XTS`], [`CAMELLIA_256_XTS`],
 //! [`TWOFISH_128_XTS`] and [`TWOFISH_256_XTS`] as disk encryption uses them.
 //!
-//! The 64-bit block ciphers, DES and Triple DES
+//! [`MAGMA`], GOST R 34.12-2015's 64-bit block cipher (RFC 8891), takes CFB64
+//! where the others take CFB128, 8-byte IVs ([`EncryptionContext::Iv64`]) and
+//! 8-byte PKCS#7 blocks, and no XTS or streaming.
+//!
+//! The other 64-bit block ciphers, DES and Triple DES
 //! ([`DES_EDE3_FOR_LEGACY_USE_ONLY`] and the rest),
 //! [`CAST5_128_FOR_LEGACY_USE_ONLY`], [`IDEA_128_FOR_LEGACY_USE_ONLY`] and
 //! [`BLOWFISH_128_FOR_LEGACY_USE_ONLY`], are for reading and writing legacy
-//! data only. They take CFB64 where the others take CFB128, 8-byte IVs
-//! ([`EncryptionContext::Iv64`]) and 8-byte PKCS#7 blocks, and no XTS or
-//! streaming. Their small blocks wear out quickly (Sweet32), hence the
+//! data only, in the same modes as Magma. Their small blocks wear out quickly (Sweet32), hence the
 //! suffix on all of them: see [`CAST5_128_FOR_LEGACY_USE_ONLY`].
 //!
 //! CFB8 and CFB1 run the cipher once per byte and once per bit: they exist
@@ -47,6 +50,7 @@ use crate::camellia::Camellia;
 use crate::cast5::Cast5;
 use crate::des::{Des, TripleDes};
 use crate::error::Unspecified;
+use crate::gost::{Kuznyechik, Magma};
 use crate::hkdf;
 use crate::idea::Idea;
 use crate::iv::{FixedLength, IV_LEN_64_BIT, IV_LEN_128_BIT};
@@ -218,6 +222,10 @@ pub enum AlgorithmId {
     Aria256,
     /// SEED. Not in `aws-lc-rs`.
     Seed,
+    /// Kuznyechik. Not in `aws-lc-rs`.
+    Kuznyechik,
+    /// Magma. Not in `aws-lc-rs`.
+    Magma,
     /// Single DES.
     DesForLegacyUseOnly,
     /// Triple DES with two keys (2TDEA, `DES-EDE`).
@@ -312,6 +320,35 @@ pub const SEED: Algorithm = Algorithm {
     id: AlgorithmId::Seed,
     key_len: 16,
     block_len: BLOCK_LEN,
+};
+
+/// Kuznyechik (GOST R 34.12-2015, ISO/IEC 18033-3:2010/Amd 1, RFC 7801),
+/// Russia's 128-bit block cipher. A 32-byte key. Not in `ring` or
+/// `aws-lc-rs`.
+///
+/// The modes are GOST R 34.13-2015's as well, with these IVs: for CTR, an
+/// 8-byte IV followed by 8 zero bytes; for CBC, CFB and OFB, one block
+/// (the standard also allows longer registers, which are not offered).
+pub const KUZNYECHIK: Algorithm = Algorithm {
+    id: AlgorithmId::Kuznyechik,
+    key_len: 32,
+    block_len: BLOCK_LEN,
+};
+
+/// Magma (GOST R 34.12-2015, RFC 8891), Russia's 64-bit block cipher: GOST
+/// 28147-89 with its S-boxes fixed (`id-tc26-gost-28147-param-Z`) and
+/// big-endian blocks. A 32-byte key. Not in `ring` or `aws-lc-rs`.
+///
+/// For GOST R 34.13-2015's CTR, the IV is 4 bytes followed by 4 zero bytes.
+///
+/// # Security
+///
+/// Its 64-bit block leaks plaintext after about `2^32` blocks (32 GiB) under
+/// one key (Sweet32): re-key far sooner, or prefer [`KUZNYECHIK`].
+pub const MAGMA: Algorithm = Algorithm {
+    id: AlgorithmId::Magma,
+    key_len: 32,
+    block_len: 8,
 };
 
 /// The warning shared by the legacy ciphers' docs.
@@ -552,6 +589,8 @@ enum Key {
     Sm4(Sm4),
     Aria(Aria),
     Seed(Seed),
+    Kuznyechik(Kuznyechik),
+    Magma(Magma),
     Des(Des),
     TripleDes(TripleDes),
     Cast5(Cast5),
@@ -658,6 +697,8 @@ impl UnboundCipherKey {
                 Aria::new(key_bytes).map(Key::Aria)
             }
             AlgorithmId::Seed => Seed::new(key_bytes).map(Key::Seed),
+            AlgorithmId::Kuznyechik => Kuznyechik::new(key_bytes).map(Key::Kuznyechik),
+            AlgorithmId::Magma => Magma::new(key_bytes).map(Key::Magma),
             AlgorithmId::DesForLegacyUseOnly => Des::new(key_bytes).map(Key::Des),
             AlgorithmId::DesEdeForLegacyUseOnly | AlgorithmId::DesEde3ForLegacyUseOnly => {
                 TripleDes::new(key_bytes).map(Key::TripleDes)
@@ -723,12 +764,13 @@ struct Bound {
 }
 
 impl Bound {
-    /// [`scrubbed`] as deep as the mode's kernels go: AES's are shallower.
+    /// [`scrubbed`] as deep as the cipher's kernels go.
     fn scrubbed<R>(&self, f: impl FnOnce() -> R) -> R {
-        if matches!(self.key.key, Key::Aes(_)) {
-            scrubbed::<{ stack::AES_OP }, _>(f)
-        } else {
-            scrubbed::<{ stack::OP }, _>(f)
+        match self.key.key {
+            Key::Aes(_) => scrubbed::<{ stack::AES_OP }, _>(f),
+            // 32 blocks at a time with AVX2.
+            Key::Kuznyechik(_) => scrubbed::<{ stack::COMPOSED_OP }, _>(f),
+            _ => scrubbed::<{ stack::OP }, _>(f),
         }
     }
 
@@ -797,6 +839,10 @@ impl Bound {
             Key::Sm4(sm4) => run_mode(sm4, mode, direction, fixed(iv)?, in_out),
             Key::Aria(aria) => run_mode(aria, mode, direction, fixed(iv)?, in_out),
             Key::Seed(seed) => run_mode(seed, mode, direction, fixed(iv)?, in_out),
+            Key::Kuznyechik(kuznyechik) => {
+                run_mode(kuznyechik, mode, direction, fixed(iv)?, in_out)
+            }
+            Key::Magma(magma) => run_mode(magma, mode, direction, fixed(iv)?, in_out),
             Key::Des(des) => run_mode(des, mode, direction, fixed(iv)?, in_out),
             Key::TripleDes(des) => run_mode(des, mode, direction, fixed(iv)?, in_out),
             Key::Cast5(cast5) => run_mode(cast5, mode, direction, fixed(iv)?, in_out),

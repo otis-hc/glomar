@@ -92,7 +92,23 @@ macro_rules! supported_sig_algs {
             SLH_DSA_SHAKE_128F,
             SLH_DSA_SHA2_128S,
             SLH_DSA_SHAKE_128S,
-            SM2_SM3
+            SM2_SM3,
+            GOST_TC26_256A,
+            GOST_TC26_256A_DIGEST,
+            GOST_TC26_256B,
+            GOST_CRYPTOPRO_A,
+            GOST_CRYPTOPRO_XCHA,
+            GOST_TC26_256C,
+            GOST_CRYPTOPRO_B,
+            GOST_TC26_256D,
+            GOST_CRYPTOPRO_C,
+            GOST_CRYPTOPRO_XCHB,
+            GOST_TC26_512A,
+            GOST_TC26_512A_DIGEST,
+            GOST_TC26_512B,
+            GOST_TC26_512B_DIGEST,
+            GOST_TC26_512C,
+            GOST_TC26_512C_DIGEST
             $(, $all)*;
             scheme::ECDSA_BRAINPOOLP512R1_SHA512 => [ECDSA_BRAINPOOLP512R1_SHA512],
             scheme::ECDSA_BRAINPOOLP384R1_SHA384 => [ECDSA_BRAINPOOLP384R1_SHA384],
@@ -110,6 +126,13 @@ macro_rules! supported_sig_algs {
             scheme::SLH_DSA_SHA2_128S => [SLH_DSA_SHA2_128S],
             scheme::SLH_DSA_SHAKE_128S => [SLH_DSA_SHAKE_128S],
             scheme::SM2SIG_SM3 => [SM2SIG_SM3],
+            scheme::GOSTR34102012_256A => [GOSTR34102012_256A],
+            scheme::GOSTR34102012_256B => [GOSTR34102012_256B],
+            scheme::GOSTR34102012_256C => [GOSTR34102012_256C],
+            scheme::GOSTR34102012_256D => [GOSTR34102012_256D],
+            scheme::GOSTR34102012_512A => [GOSTR34102012_512A],
+            scheme::GOSTR34102012_512B => [GOSTR34102012_512B],
+            scheme::GOSTR34102012_512C => [GOSTR34102012_512C],
             SignatureScheme::RSA_PKCS1_SHA1 => [RSA_PKCS1_SHA1],
             SignatureScheme::ECDSA_SHA1_Legacy => [ECDSA_P256_SHA1, ECDSA_P384_SHA1, ECDSA_P521_SHA1]
             $($map)*
@@ -128,8 +151,9 @@ pub static DEFAULT_SIG_ALGS: WebPkiSupportedAlgorithms = sig_algs!(;);
 ///
 /// [`DEFAULT_SIG_ALGS`], then ECDSA on the Brainpool curves (RFC 8734, so
 /// TLS 1.3 only, and certificates), SLH-DSA (draft-reddy-tls-slhdsa), SM2
-/// (RFC 8998, TLS 1.3 only, and certificates), and TLS 1.2's SHA-1
-/// `rsa_pkcs1_sha1` and `ecdsa_sha1` for legacy peers.
+/// (RFC 8998, TLS 1.3 only, and certificates), GOST R 34.10-2012 (RFC 9367,
+/// likewise), and TLS 1.2's SHA-1 `rsa_pkcs1_sha1` and `ecdsa_sha1` for
+/// legacy peers.
 ///
 /// RFC 9155 forbids the SHA-1 schemes. They verify handshake signatures
 /// only: certificates signed with SHA-1 are still rejected.
@@ -195,6 +219,13 @@ pub(crate) mod scheme {
     pub(crate) const SLH_DSA_SHAKE_256S: SignatureScheme = SignatureScheme::Unknown(0x091b);
     pub(crate) const SLH_DSA_SHAKE_256F: SignatureScheme = SignatureScheme::Unknown(0x091c);
     pub(crate) const SM2SIG_SM3: SignatureScheme = SignatureScheme::Unknown(0x0708);
+    pub(crate) const GOSTR34102012_256A: SignatureScheme = SignatureScheme::Unknown(0x0709);
+    pub(crate) const GOSTR34102012_256B: SignatureScheme = SignatureScheme::Unknown(0x070a);
+    pub(crate) const GOSTR34102012_256C: SignatureScheme = SignatureScheme::Unknown(0x070b);
+    pub(crate) const GOSTR34102012_256D: SignatureScheme = SignatureScheme::Unknown(0x070c);
+    pub(crate) const GOSTR34102012_512A: SignatureScheme = SignatureScheme::Unknown(0x070d);
+    pub(crate) const GOSTR34102012_512B: SignatureScheme = SignatureScheme::Unknown(0x070e);
+    pub(crate) const GOSTR34102012_512C: SignatureScheme = SignatureScheme::Unknown(0x070f);
 }
 
 /// RFC 8998 section 3.2.1's SM2 identifier for TLS 1.3 handshake
@@ -229,6 +260,83 @@ impl SignatureVerificationAlgorithm for Sm2Tls13 {
 }
 
 static SM2SIG_SM3: &dyn SignatureVerificationAlgorithm = &Sm2Tls13;
+
+/// GOST R 34.10-2012 (RFC 9215), whose keys are in an `OCTET STRING`.
+#[derive(Debug)]
+struct Gost {
+    alg: Algorithm,
+    /// TLS 1.3's signatures, `r || s` little-endian (RFC 9367 section 5.3),
+    /// are X.509's `s || r` big-endian in reverse.
+    handshake: bool,
+}
+
+impl SignatureVerificationAlgorithm for Gost {
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        let ([0x04, 0x40, key @ ..] | [0x04, 0x81, 0x80, key @ ..]) = public_key else {
+            return Err(InvalidSignature);
+        };
+        let mut signature = signature.to_vec();
+        if self.handshake {
+            signature.reverse();
+        }
+        self.alg.verify_signature(key, message, &signature)
+    }
+
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        self.alg.public_key_alg_id
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        self.alg.signature_alg_id
+    }
+}
+
+macro_rules! gost {
+    ($($name:ident: $key:ident, $signature:ident, $verify:ident, $handshake:literal;)+) => {$(
+        static $name: &dyn SignatureVerificationAlgorithm = &Gost {
+            alg: Algorithm {
+                public_key_alg_id: alg_id::$key,
+                signature_alg_id: $signature,
+                verification_alg: &signature::$verify,
+            },
+            handshake: $handshake,
+        };
+    )+};
+}
+
+// Certificates name a curve in any of RFC 9215 section 4.2's ways. rustls
+// checks a handshake signature against one of them: TC 26's, as RFC 9367's
+// examples have.
+gost! {
+    GOST_TC26_256A: GOST_TC26_256A, GOST_WITH_STREEBOG_256, GOST_GC256A, false;
+    GOST_TC26_256A_DIGEST: GOST_TC26_256A_DIGEST, GOST_WITH_STREEBOG_256, GOST_GC256A, false;
+    GOST_TC26_256B: GOST_TC26_256B, GOST_WITH_STREEBOG_256, GOST_GC256B, false;
+    GOST_CRYPTOPRO_A: GOST_CRYPTOPRO_A, GOST_WITH_STREEBOG_256, GOST_GC256B, false;
+    GOST_CRYPTOPRO_XCHA: GOST_CRYPTOPRO_XCHA, GOST_WITH_STREEBOG_256, GOST_GC256B, false;
+    GOST_TC26_256C: GOST_TC26_256C, GOST_WITH_STREEBOG_256, GOST_GC256C, false;
+    GOST_CRYPTOPRO_B: GOST_CRYPTOPRO_B, GOST_WITH_STREEBOG_256, GOST_GC256C, false;
+    GOST_TC26_256D: GOST_TC26_256D, GOST_WITH_STREEBOG_256, GOST_GC256D, false;
+    GOST_CRYPTOPRO_C: GOST_CRYPTOPRO_C, GOST_WITH_STREEBOG_256, GOST_GC256D, false;
+    GOST_CRYPTOPRO_XCHB: GOST_CRYPTOPRO_XCHB, GOST_WITH_STREEBOG_256, GOST_GC256D, false;
+    GOST_TC26_512A: GOST_TC26_512A, GOST_WITH_STREEBOG_512, GOST_GC512A, false;
+    GOST_TC26_512A_DIGEST: GOST_TC26_512A_DIGEST, GOST_WITH_STREEBOG_512, GOST_GC512A, false;
+    GOST_TC26_512B: GOST_TC26_512B, GOST_WITH_STREEBOG_512, GOST_GC512B, false;
+    GOST_TC26_512B_DIGEST: GOST_TC26_512B_DIGEST, GOST_WITH_STREEBOG_512, GOST_GC512B, false;
+    GOST_TC26_512C: GOST_TC26_512C, GOST_WITH_STREEBOG_512, GOST_GC512C, false;
+    GOST_TC26_512C_DIGEST: GOST_TC26_512C_DIGEST, GOST_WITH_STREEBOG_512, GOST_GC512C, false;
+    GOSTR34102012_256A: GOST_TC26_256A, GOST_WITH_STREEBOG_256, GOST_GC256A, true;
+    GOSTR34102012_256B: GOST_TC26_256B, GOST_WITH_STREEBOG_256, GOST_GC256B, true;
+    GOSTR34102012_256C: GOST_TC26_256C, GOST_WITH_STREEBOG_256, GOST_GC256C, true;
+    GOSTR34102012_256D: GOST_TC26_256D, GOST_WITH_STREEBOG_256, GOST_GC256D, true;
+    GOSTR34102012_512A: GOST_TC26_512A, GOST_WITH_STREEBOG_512, GOST_GC512A, true;
+    GOSTR34102012_512B: GOST_TC26_512B, GOST_WITH_STREEBOG_512, GOST_GC512B, true;
+    GOSTR34102012_512C: GOST_TC26_512C, GOST_WITH_STREEBOG_512, GOST_GC512C, true;
+}
 
 #[derive(Debug)]
 struct Algorithm {
@@ -343,6 +451,14 @@ const ECDSA_WITH_SHA1: AlgorithmIdentifier =
 const SM2_WITH_SM3: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x08\x2a\x81\x1c\xcf\x55\x01\x83\x75");
 
+// 1.2.643.7.1.1.3.2 and .3, GOST R 34.10-2012 with Streebog-256 and -512
+// (RFC 9215 section 3), without parameters.
+const GOST_WITH_STREEBOG_256: AlgorithmIdentifier =
+    AlgorithmIdentifier::from_slice(b"\x06\x08\x2a\x85\x03\x07\x01\x01\x03\x02");
+
+const GOST_WITH_STREEBOG_512: AlgorithmIdentifier =
+    AlgorithmIdentifier::from_slice(b"\x06\x08\x2a\x85\x03\x07\x01\x01\x03\x03");
+
 // id-RSASSA-PSS, 1.2.840.113549.1.1.10, without parameters.
 const RSASSA_PSS: AlgorithmIdentifier =
     AlgorithmIdentifier::from_slice(b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a");
@@ -374,8 +490,8 @@ pq!(
 
 /// `pki_types`' identifiers, plus SLH-DSA's: the OIDs
 /// 2.16.840.1.101.3.4.3.{20..31} (RFC 9909 section 3), without parameters;
-/// and Brainpool keys': id-ecPublicKey with the curve 1.3.36.3.3.2.8.1.1.{7,
-/// 11,13} (RFC 5639 section 4.1).
+/// Brainpool keys': id-ecPublicKey with the curve 1.3.36.3.3.2.8.1.1.{7,
+/// 11,13} (RFC 5639 section 4.1); and GOST keys'.
 pub(crate) mod alg_id {
     use rustls::pki_types::AlgorithmIdentifier;
     pub(crate) use rustls::pki_types::alg_id::*;
@@ -401,6 +517,39 @@ pub(crate) mod alg_id {
         0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x81, 0x1c, 0xcf,
         0x55, 0x01, 0x82, 0x2d,
     ]);
+
+    /// `1.2.643.7.1.1.1.{1,2}`, 256-bit and 512-bit GOST R 34.10-2012 keys,
+    /// with `SEQUENCE { curve, digest OPTIONAL }` (RFC 9215 section 4.2):
+    /// a curve of TC 26's, `1.2.643.7.1.2.1.{1,2}.x`, or for 256-bit keys of
+    /// `CryptoPro`'s, `1.2.643.2.2.{35,36}.x`; and `1.2.643.7.1.1.2.{2,3}`,
+    /// Streebog.
+    macro_rules! gost {
+        ($($name:ident = $bits:literal, $len:literal, $($parameters:literal),+;)+) => {$(
+            pub(crate) const $name: AlgorithmIdentifier = AlgorithmIdentifier::from_slice(&[
+                0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x01, $bits, 0x30, $len,
+                $($parameters),+
+            ]);
+        )+};
+    }
+
+    gost! {
+        GOST_TC26_256A = 1, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x01, 0x01;
+        GOST_TC26_256A_DIGEST = 1, 21, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x01, 0x01, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02;
+        GOST_TC26_256B = 1, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x01, 0x02;
+        GOST_CRYPTOPRO_A = 1, 19, 0x06, 0x07, 0x2a, 0x85, 0x03, 0x02, 0x02, 0x23, 0x01, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02;
+        GOST_CRYPTOPRO_XCHA = 1, 19, 0x06, 0x07, 0x2a, 0x85, 0x03, 0x02, 0x02, 0x24, 0x00, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02;
+        GOST_TC26_256C = 1, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x01, 0x03;
+        GOST_CRYPTOPRO_B = 1, 19, 0x06, 0x07, 0x2a, 0x85, 0x03, 0x02, 0x02, 0x23, 0x02, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02;
+        GOST_TC26_256D = 1, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x01, 0x04;
+        GOST_CRYPTOPRO_C = 1, 19, 0x06, 0x07, 0x2a, 0x85, 0x03, 0x02, 0x02, 0x23, 0x03, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02;
+        GOST_CRYPTOPRO_XCHB = 1, 19, 0x06, 0x07, 0x2a, 0x85, 0x03, 0x02, 0x02, 0x24, 0x01, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x02;
+        GOST_TC26_512A = 2, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x02, 0x01;
+        GOST_TC26_512A_DIGEST = 2, 21, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x03;
+        GOST_TC26_512B = 2, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x02, 0x02;
+        GOST_TC26_512B_DIGEST = 2, 21, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x02, 0x02, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x03;
+        GOST_TC26_512C = 2, 11, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x02, 0x03;
+        GOST_TC26_512C_DIGEST = 2, 21, 0x06, 0x09, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x02, 0x01, 0x02, 0x03, 0x06, 0x08, 0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x02, 0x03;
+    }
 
     macro_rules! slh_dsa {
         ($($name:ident = $arc:literal;)+) => {$(

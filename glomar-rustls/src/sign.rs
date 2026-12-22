@@ -4,13 +4,13 @@
 //!
 //! | Format | Key types |
 //! |---|---|
-//! | PKCS #8 | RSA, ECDSA (P-256, P-384, P-521, brainpoolP256r1, P384r1, P512r1), SM2, Ed25519, Ed448, ML-DSA, SLH-DSA |
+//! | PKCS #8 | RSA, ECDSA (P-256, P-384, P-521, brainpoolP256r1, P384r1, P512r1), SM2, Ed25519, Ed448, GOST R 34.10-2012, ML-DSA, SLH-DSA |
 //! | PKCS #1 | RSA |
 //! | SEC 1 (RFC 5915 `ECPrivateKey`) | ECDSA, SM2 |
 //!
 //! The key's DER encoding is wiped once parsed. Brainpool keys sign with RFC
-//! 8734's schemes and SM2 keys with RFC 8998's `sm2sig_sm3`, so in TLS 1.3
-//! only.
+//! 8734's schemes, SM2 keys with RFC 8998's `sm2sig_sm3` and GOST keys with
+//! RFC 9367's, so in TLS 1.3 only.
 
 use std::fmt;
 use std::slice;
@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use glomar::rand::SystemRandom;
 use glomar::signature::{
-    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed448KeyPair, Ed25519KeyPair, KeyPair as _,
-    PqdsaKeyPair, PqdsaSigningAlgorithm, RsaEncoding, RsaKeyPair,
+    self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed448KeyPair, Ed25519KeyPair, GostKeyPair,
+    GostParameters, KeyPair as _, PqdsaKeyPair, PqdsaSigningAlgorithm, RsaEncoding, RsaKeyPair,
 };
 use rustls::pki_types::{
     AlgorithmIdentifier, PrivateKeyDer, PrivatePkcs8KeyDer, SubjectPublicKeyInfoDer,
@@ -29,7 +29,7 @@ use rustls::{Error, SignatureAlgorithm, SignatureScheme};
 
 use crate::verify::{SM2_TLS13_ID, alg_id, scheme};
 
-/// Loads an RSA, ECDSA, SM2, `EdDSA`, ML-DSA or SLH-DSA private key, as
+/// Loads an RSA, ECDSA, SM2, `EdDSA`, GOST, ML-DSA or SLH-DSA private key, as
 /// [`rustls::crypto::KeyProvider::load_private_key`] does.
 ///
 /// # Errors
@@ -62,13 +62,14 @@ pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>
                 .or_else(|| sm2(der))
                 .or_else(|| ed25519(der))
                 .or_else(|| ed448(der))
+                .or_else(|| gost(der))
                 .or_else(|| pqdsa(der))
         }
         _ => None,
     };
     let key = key.ok_or_else(|| {
         Error::General(
-            "failed to parse private key as RSA, ECDSA, SM2, EdDSA, ML-DSA or SLH-DSA".into(),
+            "failed to parse private key as RSA, ECDSA, SM2, EdDSA, GOST, ML-DSA or SLH-DSA".into(),
         )
     })?;
     Ok(Arc::new(key))
@@ -232,6 +233,55 @@ fn ed448(der: &[u8]) -> Option<Key> {
     })
 }
 
+/// The PKCS #8 algorithm identifier names the curve.
+fn gost(der: &[u8]) -> Option<Key> {
+    GOST.iter().find_map(|(alg, scheme, spki_alg)| {
+        Some(Key {
+            pair: Arc::new(Pair::Gost(GostKeyPair::from_pkcs8(alg, der).ok()?)),
+            schemes: slice::from_ref(scheme),
+            spki_alg: *spki_alg,
+        })
+    })
+}
+
+static GOST: [(&GostParameters, SignatureScheme, AlgorithmIdentifier); 7] = [
+    (
+        &signature::GOST_GC256A,
+        scheme::GOSTR34102012_256A,
+        alg_id::GOST_TC26_256A,
+    ),
+    (
+        &signature::GOST_GC256B,
+        scheme::GOSTR34102012_256B,
+        alg_id::GOST_TC26_256B,
+    ),
+    (
+        &signature::GOST_GC256C,
+        scheme::GOSTR34102012_256C,
+        alg_id::GOST_TC26_256C,
+    ),
+    (
+        &signature::GOST_GC256D,
+        scheme::GOSTR34102012_256D,
+        alg_id::GOST_TC26_256D,
+    ),
+    (
+        &signature::GOST_GC512A,
+        scheme::GOSTR34102012_512A,
+        alg_id::GOST_TC26_512A,
+    ),
+    (
+        &signature::GOST_GC512B,
+        scheme::GOSTR34102012_512B,
+        alg_id::GOST_TC26_512B,
+    ),
+    (
+        &signature::GOST_GC512C,
+        scheme::GOSTR34102012_512C,
+        alg_id::GOST_TC26_512C,
+    ),
+];
+
 /// The PKCS #8 algorithm identifier names the parameter set.
 fn pqdsa(der: &[u8]) -> Option<Key> {
     PQDSA.iter().find_map(|(alg, scheme, spki_alg)| {
@@ -329,6 +379,7 @@ enum Pair {
     Sm2(EcdsaKeyPair),
     Ed25519(Ed25519KeyPair),
     Ed448(Ed448KeyPair),
+    Gost(GostKeyPair),
     Pqdsa(Box<PqdsaKeyPair>),
 }
 
@@ -357,6 +408,10 @@ impl SigningKey for Key {
             Pair::Ecdsa(pair) | Pair::Sm2(pair) => pair.public_key().as_ref(),
             Pair::Ed25519(pair) => pair.public_key().as_ref(),
             Pair::Ed448(pair) => pair.public_key().as_ref(),
+            Pair::Gost(pair) => {
+                let key = gost_octet_string(pair.public_key().as_ref());
+                return Some(public_key_to_spki(&self.spki_alg, key));
+            }
             Pair::Pqdsa(pair) => pair.public_key().as_ref(),
         };
         Some(public_key_to_spki(&self.spki_alg, key))
@@ -369,7 +424,7 @@ impl SigningKey for Key {
             Pair::Ed25519(_) => SignatureAlgorithm::ED25519,
             Pair::Ed448(_) => SignatureAlgorithm::ED448,
             // TLS 1.2's signature algorithms predate these.
-            Pair::Sm2(_) | Pair::Pqdsa(_) => SignatureAlgorithm::Unknown(0),
+            Pair::Sm2(_) | Pair::Gost(_) | Pair::Pqdsa(_) => SignatureAlgorithm::Unknown(0),
         }
     }
 }
@@ -410,6 +465,11 @@ impl Signer for KeySigner {
             }
             Pair::Ed25519(pair) => Some(pair.sign(message).as_ref().to_vec()),
             Pair::Ed448(pair) => Some(pair.sign(message).as_ref().to_vec()),
+            // `r || s` little-endian (RFC 9367 section 5.3): X.509's in reverse.
+            Pair::Gost(pair) => pair
+                .sign(message)
+                .ok()
+                .map(|sig| sig.as_ref().iter().rev().copied().collect()),
             Pair::Pqdsa(pair) => {
                 let mut sig = vec![0; pair.algorithm().signature_len()];
                 pair.sign(message, &mut sig).ok().map(|len| {
@@ -432,6 +492,15 @@ impl fmt::Debug for KeySigner {
             .field("scheme", &self.scheme)
             .finish_non_exhaustive()
     }
+}
+
+/// A GOST public key as its SPKI holds it (RFC 9215 section 4.3).
+fn gost_octet_string(key: &[u8]) -> Vec<u8> {
+    let header: &[u8] = match key.len() {
+        64 => &[0x04, 0x40],
+        _ => &[0x04, 0x81, 0x80],
+    };
+    [header, key].concat()
 }
 
 fn rsa_encoding(scheme: SignatureScheme) -> Option<&'static dyn RsaEncoding> {

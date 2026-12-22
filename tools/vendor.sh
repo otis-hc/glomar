@@ -114,8 +114,9 @@ FIAT_GENERATOR_SHA256=ae8f0329f551f56bcbb3f765e2f2c5a00a9f91ed493fd29bf94d5e4c14
 FIAT_IMAGE=debian@sha256:92d7265e51d67d3a2094c1aad9faa88c74cf9d52e6c354200e429cd60237cc55
 # <file> <word-by-word-montgomery arguments>: the group orders of edwards448
 # (RFC 8032 §5.2) and P-521 (RFC 5903 §3.3), and the primes and group orders
-# of brainpoolP256r1, P384r1 and P512r1 (RFC 5639 §3.4, §3.6, §3.7), with
-# the operations of fiat's other scalar files.
+# of brainpoolP256r1, P384r1 and P512r1 (RFC 5639 §3.4, §3.6, §3.7) and of
+# GOST's curves (RFC 7836 Appendix A, RFC 4357 §11.4), with the operations of
+# fiat's other scalar files.
 FIAT_MONTGOMERY_OPS="mul square add sub opp from_montgomery to_montgomery nonzero selectznz \
 to_bytes from_bytes one msat divstep divstep_precomp"
 FIAT_GENERATED=(
@@ -127,6 +128,23 @@ FIAT_GENERATED=(
     "brainpool_p384r1_scalar_64 brainpool_p384r1_scalar 64 21659270770119316173069236842332604979796116387017648600075645274821611501358515537962695117368903252229601718723941"
     "brainpool_p512r1_64 brainpool_p512r1 64 8948962207650232551656602815159153422162609644098354511344597187200057010413552439917934304191956942765446530386427345937963894309923928536070534607816947"
     "brainpool_p512r1_scalar_64 brainpool_p512r1_scalar 64 8948962207650232551656602815159153422162609644098354511344597187200057010413418528378981730643524959857451398370029280583094215613882043973354392115544169"
+    "gost_p512_64 gost_p512 64 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006083527"
+    "gost256c_64 gost256c 64 57896044618658097711785492504343953926634992332820282019728792003956564823193"
+    "gost256d_64 gost256d 64 70390085352083305199547718019018437841079516630045180471284346843705633502619"
+    "gost512b_64 gost512b 64 6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042159"
+    "gost256a_scalar_64 gost256a_scalar 64 28948022309329048855892746252171976963338560298092253442512153408785530358887"
+    "gost256b_scalar_64 gost256b_scalar 64 115792089237316195423570985008687907853073762908499243225378155805079068850323"
+    "gost256c_scalar_64 gost256c_scalar 64 57896044618658097711785492504343953927102133160255826820068844496087732066703"
+    "gost256d_scalar_64 gost256d_scalar 64 70390085352083305199547718019018437840920882647164081035322601458352298396601"
+    "gost512a_scalar_64 gost512a_scalar 64 13407807929942597099574024998205846127479365820592393377723561443721764030073449232318290585817636498049628612556596899500625279906416653993875474742293109"
+    "gost512b_scalar_64 gost512b_scalar 64 6703903964971298549787012499102923063739682910296196688861780721860882015036922585419853748190383615062910947743405567510148398820717100282856877776119229"
+    "gost512c_scalar_64 gost512c_scalar 64 3351951982485649274893506249551461531869841455148098344430890360930441007518362115868300084349221274418848205850841645514717116281909345935543464929272813"
+)
+# The prime of GOST's CryptoPro-A and id-tc26-gost-3410-2012-256-paramSetA, with
+# the operations and limbs of fiat's p521_64. fiat can't synthesize 2^512 - 569.
+FIAT_SOLINAS_OPS="carry_mul carry_square carry add sub opp selectznz to_bytes from_bytes relax"
+FIAT_SOLINAS=(
+    "gost_p256_64 gost_p256 64 5 '2^256 - 617'"
 )
 # UMAC's primes (RFC 4418 §5.3, §5.4), with only what src/umac/field.rs uses:
 # fiat can't synthesize sub or opp for a one-word modulus.
@@ -250,11 +268,17 @@ for f in "${FIAT_FILES[@]}"; do
     fi
 done
 mkdir "$work/generated"
+# generated <strategy> <file> <arguments>
+generated() {
+    fiat_gen "$1" "--lang Rust --inline $3" "$work/generated/$2.rs"
+    (cd "$work" && sha256sum "generated/$2.rs") >>"$out/vendor/UPSTREAM.sha256"
+    adapt "$work/generated/$2.rs" "$out/vendor/fiat-crypto/$2.rs"
+}
 for entry in "${FIAT_GENERATED[@]/%/ $FIAT_MONTGOMERY_OPS}" "${FIAT_UMAC[@]/%/ $FIAT_UMAC_OPS}"; do
-    f=${entry%% *}
-    fiat_gen word-by-word-montgomery "--lang Rust --inline ${entry#* }" "$work/generated/$f.rs"
-    (cd "$work" && sha256sum "generated/$f.rs") >>"$out/vendor/UPSTREAM.sha256"
-    adapt "$work/generated/$f.rs" "$out/vendor/fiat-crypto/$f.rs"
+    generated word-by-word-montgomery "${entry%% *}" "${entry#* }"
+done
+for entry in "${FIAT_SOLINAS[@]/%/ $FIAT_SOLINAS_OPS}"; do
+    generated unsaturated-solinas "${entry%% *}" "${entry#* }"
 done
 for f in "${FIAT_LICENSES[@]}"; do
     cp "$work/src/fiat/$f" "$out/vendor/fiat-crypto/"

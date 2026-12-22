@@ -1,14 +1,16 @@
 //! Short Weierstrass curves of prime order: NIST P-256, P-384 and P-521
 //! (SP 800-186, identical to SEC 2's secp256r1, secp384r1 and secp521r1),
-//! secp256k1 (SEC 2 §2.4.1), brainpoolP256r1, P384r1 and P512r1 (RFC 5639)
-//! and SM2's curve (GB/T 32918.5-2017). Field and scalar arithmetic is
-//! fiat-crypto's.
+//! secp256k1 (SEC 2 §2.4.1), brainpoolP256r1, P384r1 and P512r1 (RFC 5639),
+//! SM2's curve (GB/T 32918.5-2017) and those of GOST R 34.10-2012. Field and
+//! scalar arithmetic is fiat-crypto's.
 //!
 //! Every curve has cofactor 1, so a point on the curve other than the
-//! identity generates the whole group.
+//! identity generates the whole group, but for two of GOST's, with 4
+//! ([`Curve::COFACTOR_LOG2`]).
 
 pub(crate) mod brainpool;
 pub(crate) mod ecdsa;
+pub(crate) mod gost;
 pub(crate) mod p256;
 pub(crate) mod p384;
 pub(crate) mod p521;
@@ -37,6 +39,10 @@ pub(crate) trait Curve: Sized + 'static {
     const COMB: &'static Comb<Self>;
     /// The bit length of `n`.
     const N_BITS: u32;
+    /// The curve has `2^COFACTOR_LOG2 · n` points. Above 0, decoding a point
+    /// checks that it is in `G`'s subgroup, where the formulas' exceptions
+    /// can't be reached.
+    const COFACTOR_LOG2: u32 = 0;
     /// The named curve's encoded `OBJECT IDENTIFIER` (RFC 5480 §2.1.1.1,
     /// SEC 2 §A.2).
     const OID: &'static [u8];
@@ -147,8 +153,8 @@ pub(crate) const MAX_POINT_LEN: usize = 1 + 2 * MAX_LEN;
 impl<C: Curve> Affine<C> {
     /// SEC 1 §2.3.4 for the uncompressed form `0x04 || X || Y` only, as
     /// `ring` accepts: `None` unless both coordinates are below `p` and the
-    /// point is on the curve (SP 800-56A §5.6.2.3.3 full validation, since
-    /// the cofactor is 1). Variable time: public keys only.
+    /// point is in `G`'s group (SP 800-56A §5.6.2.3.3 full validation).
+    /// Variable time: public keys only.
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
         match bytes.split_first()? {
             (0x04, xy) => Self::from_xy(xy),
@@ -173,6 +179,12 @@ impl<C: Curve> Affine<C> {
             return None;
         }
         let (x, y) = xy.split_at_checked(C::Fe::LEN)?;
+        Self::on_curve(x, y).filter(Self::in_subgroup)
+    }
+
+    /// The point `(x, y)`, big-endian, if both are below `p` and it is on
+    /// the curve, whichever subgroup it is in.
+    fn on_curve(x: &[u8], y: &[u8]) -> Option<Self> {
         let point = Self {
             x: C::Fe::from_be(x)?,
             y: C::Fe::from_be(y)?,
@@ -182,6 +194,44 @@ impl<C: Curve> Affine<C> {
             .square()
             .vartime_eq(&rhs::<C>(&point.x))
             .then_some(point)
+    }
+
+    /// Whether this point on the curve has order `n`.
+    fn in_subgroup(&self) -> bool {
+        C::COFACTOR_LOG2 == 0 || Point::vartime_in_subgroup(self)
+    }
+
+    /// A GOST public key, `X || Y`, both little-endian (RFC 9215 §4.3),
+    /// validated as [`Self::decode`].
+    pub(crate) fn decode_le(xy: &[u8]) -> Option<Self> {
+        Self::decode_le_any_order(xy).filter(Self::in_subgroup)
+    }
+
+    /// [`Self::decode_le`] for a point of any order, whose cofactor the
+    /// caller clears.
+    pub(crate) fn decode_le_any_order(xy: &[u8]) -> Option<Self> {
+        if xy.len() != C::Fe::LEN.saturating_mul(2) {
+            return None;
+        }
+        let mut be = [0; 2 * MAX_LEN];
+        let be = be.get_mut(..xy.len())?;
+        for (o, &b) in be.iter_mut().zip(xy.iter().rev()) {
+            *o = b;
+        }
+        let (y, x) = be.split_at_checked(C::Fe::LEN)?;
+        Self::on_curve(x, y)
+    }
+
+    /// [`Self::decode_le`]'s inverse, into the first `2 LEN` bytes of `out`.
+    /// `None` if `out` is shorter.
+    #[must_use]
+    pub(crate) fn encode_le(&self, out: &mut [u8]) -> Option<()> {
+        let xy = out.get_mut(..C::Fe::LEN.saturating_mul(2))?;
+        let (y, x) = xy.split_at_mut(C::Fe::LEN.min(xy.len()));
+        self.x.write_be(x)?;
+        self.y.write_be(y)?;
+        xy.reverse();
+        Some(())
     }
 
     /// The point with x-coordinate `x` and a `y` of parity `parity`. No
@@ -194,11 +244,12 @@ impl<C: Curve> Affine<C> {
             return None;
         }
         let point = Self { x, y };
-        Some(if point.y_parity() == parity {
+        let point = if point.y_parity() == parity {
             point
         } else {
             Self { x, y: y.negate() }
-        })
+        };
+        Some(point).filter(Self::in_subgroup)
     }
 
     pub(crate) fn negate(&self) -> Self {

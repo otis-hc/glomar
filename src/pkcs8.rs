@@ -180,9 +180,14 @@ pub(crate) fn unwrap_v1<'a>(input: &'a [u8], algorithm: &[u8]) -> Result<&'a [u8
 }
 
 /// A v1 `PrivateKeyInfo` for `algorithm`, an encoded `OBJECT IDENTIFIER`
-/// without parameters, whose `privateKey` holds `private_key`.
-pub(crate) fn pq_document(algorithm: &[u8], private_key: &[u8]) -> Result<Document, Unspecified> {
-    let algorithm_len = der::tlv_len(algorithm.len());
+/// and its parameters, whose `privateKey` holds `private_key`.
+pub(crate) fn v1_document(
+    algorithm: [&[u8]; 2],
+    private_key: &[u8],
+) -> Result<Document, Unspecified> {
+    let [oid, parameters] = algorithm;
+    let identifier_len = oid.len().saturating_add(parameters.len());
+    let algorithm_len = der::tlv_len(identifier_len);
     let key_len = der::tlv_len(private_key.len());
     Document::from_writer(|w| {
         w.header(
@@ -190,8 +195,9 @@ pub(crate) fn pq_document(algorithm: &[u8], private_key: &[u8]) -> Result<Docume
             3usize.saturating_add(algorithm_len).saturating_add(key_len),
         );
         w.bytes(&[der::INTEGER, 1, 0]);
-        w.header(der::SEQUENCE, algorithm.len());
-        w.bytes(algorithm);
+        w.header(der::SEQUENCE, identifier_len);
+        w.bytes(oid);
+        w.bytes(parameters);
         w.header(der::OCTET_STRING, private_key.len());
         w.bytes(private_key);
     })
@@ -204,6 +210,20 @@ pub(crate) fn unwrap_pq<'a>(
     input: &'a [u8],
     algorithm: &[u8],
 ) -> Result<(&'a [u8], Option<&'a [u8]>), KeyRejected> {
+    let (key, public_key) = unwrap_if(input, |actual| actual == algorithm)?;
+    let public_key = public_key
+        .map(|bits| bits.strip_prefix(&[0]))
+        .map(|key| key.ok_or_else(KeyRejected::invalid_encoding))
+        .transpose()?;
+    Ok((key, public_key))
+}
+
+/// [`unwrap_pq`] for an `AlgorithmIdentifier` whose contents `is_algorithm`
+/// accepts, with the public key still after its count of unused bits.
+pub(crate) fn unwrap_if(
+    input: &[u8],
+    is_algorithm: impl FnOnce(&[u8]) -> bool,
+) -> Result<(&[u8], Option<&[u8]>), KeyRejected> {
     let bad = KeyRejected::invalid_encoding;
     let mut outer = Reader::new(input);
     let mut info = Reader::new(outer.read(der::SEQUENCE).ok_or_else(bad)?);
@@ -213,7 +233,7 @@ pub(crate) fn unwrap_pq<'a>(
         Some([v]) if v & 0x80 == 0 => return Err(KeyRejected::version_not_supported()),
         _ => return Err(bad()),
     };
-    if info.read(der::SEQUENCE).ok_or_else(bad)? != algorithm {
+    if !is_algorithm(info.read(der::SEQUENCE).ok_or_else(bad)?) {
         return Err(KeyRejected::wrong_algorithm());
     }
     let key = info.read(der::OCTET_STRING).ok_or_else(bad)?;
@@ -222,8 +242,7 @@ pub(crate) fn unwrap_pq<'a>(
     }
     // `[1] IMPLICIT BIT STRING`, primitive.
     let public_key = if v2 && info.peek(0x81) {
-        let bits = info.read(0x81).ok_or_else(bad)?;
-        Some(bits.strip_prefix(&[0]).ok_or_else(bad)?)
+        Some(info.read(0x81).ok_or_else(bad)?)
     } else {
         None
     };

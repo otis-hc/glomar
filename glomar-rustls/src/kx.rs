@@ -75,6 +75,48 @@ pub static CURVESM2: &dyn SupportedKxGroup = &CURVESM2_GROUP;
 pub(crate) static CURVESM2_GROUP: KxGroup =
     KxGroup::new(NamedGroup::Unknown(0x0029), &agreement::ECDH_SM2).only(ProtocolVersion::TLSv1_3);
 
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-2012-256-paramSetA`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC256A: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0022), &agreement::ECDH_GC256A)
+        .only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-GostR3410-2001-CryptoPro-A-ParamSet`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC256B: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0023), &agreement::ECDH_GC256B)
+        .only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-GostR3410-2001-CryptoPro-B-ParamSet`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC256C: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0024), &agreement::ECDH_GC256C)
+        .only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-GostR3410-2001-CryptoPro-C-ParamSet`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC256D: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0025), &agreement::ECDH_GC256D)
+        .only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-12-512-paramSetA`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC512A: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0026), &agreement::ECDH_GC512A)
+        .only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-12-512-paramSetB`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC512B: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0027), &agreement::ECDH_GC512B)
+        .only(ProtocolVersion::TLSv1_3);
+
+/// Ephemeral ECDH on GOST R 34.10-2012's `id-tc26-gost-3410-2012-512-paramSetC`,
+/// TLS 1.3 only (RFC 9367).
+pub static GC512C: &dyn SupportedKxGroup =
+    &KxGroup::new(NamedGroup::Unknown(0x0028), &agreement::ECDH_GC512C)
+        .only(ProtocolVersion::TLSv1_3);
+
 /// Ephemeral ECDH on secp256k1, TLS 1.2 only: RFC 8422 deprecates it and
 /// TLS 1.3 never defined it.
 pub static SECP256K1: &dyn SupportedKxGroup =
@@ -110,12 +152,11 @@ impl KxGroup {
         self.alg.public_key_len()
     }
 
-    /// A u-coordinate, or a point in the uncompressed form, the only one
-    /// TLS 1.3 allows (RFC 8446 section 4.2.8.2); the curve check is
-    /// glomar's.
-    fn peer_key_shape_ok(&self, key: &[u8]) -> bool {
-        let u_coordinate = matches!(self.name, NamedGroup::X25519 | NamedGroup::X448);
-        key.len() == self.share_len() && (u_coordinate || key.first() == Some(&0x04))
+    /// A u-coordinate, GOST's `X || Y`, or a point in the uncompressed form,
+    /// the only one TLS 1.3 allows (RFC 8446 section 4.2.8.2) and the only
+    /// one here of odd length; the curve check is glomar's.
+    const fn peer_key_shape_ok(&self, key: &[u8]) -> bool {
+        key.len() == self.share_len() && (key.len().is_multiple_of(2) || matches!(key, [0x04, ..]))
     }
 }
 

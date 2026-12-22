@@ -1,4 +1,5 @@
 use super::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
+use super::gost::{Gost256A, Gost256B, Gost256C, Gost256D, Gost512A, Gost512B, Gost512C};
 use super::p256::P256;
 use super::p384::P384;
 use super::p521::P521;
@@ -108,7 +109,10 @@ fn group_laws<C: Curve>() {
             affine(&g.mul(&u.add(&v.mul(&a))))
         );
     }
-    sec1_forms::<C>(&encoded(&pa));
+    // GOST points have no compressed form.
+    if !C::SQRT_EXP.is_empty() {
+        sec1_forms::<C>(&encoded(&pa));
+    }
 }
 
 fn sec1_forms<C: Curve>(uncompressed: &[u8]) {
@@ -221,6 +225,13 @@ fn comb_tables_match_their_definition() {
     comb_table::<BrainpoolP384R1>();
     comb_table::<BrainpoolP512R1>();
     comb_table::<Sm2>();
+    comb_table::<Gost256A>();
+    comb_table::<Gost256B>();
+    comb_table::<Gost256C>();
+    comb_table::<Gost256D>();
+    comb_table::<Gost512A>();
+    comb_table::<Gost512B>();
+    comb_table::<Gost512C>();
 }
 
 #[test]
@@ -234,6 +245,13 @@ fn group_laws_hold() {
         group_laws::<BrainpoolP384R1>();
         group_laws::<BrainpoolP512R1>();
         group_laws::<Sm2>();
+        group_laws::<Gost256A>();
+        group_laws::<Gost256B>();
+        group_laws::<Gost256C>();
+        group_laws::<Gost256D>();
+        group_laws::<Gost512A>();
+        group_laws::<Gost512B>();
+        group_laws::<Gost512C>();
     }
 }
 

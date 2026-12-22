@@ -37,7 +37,8 @@ pub(crate) const OP: usize = 9 << 10;
 /// `ChaCha20-Poly1305` and AES-GCM-SIV seal and open, and HKDF output.
 pub(crate) const LARGE_OP: usize = 9 << 10;
 /// AEADs built from others: XAES-256-GCM, which expands an AES-256-GCM key
-/// per message, and AES-CBC-HMAC-SHA2.
+/// per message, and AES-CBC-HMAC-SHA2. Kuznyechik, 32 blocks at a time,
+/// and GOST's KDFs.
 pub(crate) const COMPOSED_OP: usize = 14 << 10;
 /// Keys that take a hash or a block or two: HMAC, KMAC, BLAKE2, `SipHash`,
 /// CMAC, key-wrap and QUIC header-protection keys, HKDF extract, the TLS
@@ -68,7 +69,7 @@ pub(crate) const HQC: usize = 128 << 10;
 /// `FrodoKEM` key generation, loading, encapsulation and decapsulation.
 pub(crate) const FRODO: usize = 152 << 10;
 /// KEM key generation and loading.
-pub(crate) const KEM_KEY: usize = 96 << 10;
+pub(crate) const KEM_KEY: usize = 104 << 10;
 /// ML-DSA and SLH-DSA key generation and loading.
 pub(crate) const DSA_KEY: usize = 256 << 10;
 /// ML-DSA signing.

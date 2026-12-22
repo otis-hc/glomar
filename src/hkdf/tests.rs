@@ -179,3 +179,35 @@ fn matches_rustcrypto() {
         }
     }
 }
+
+/// The TLS 1.3 key schedule of RFC 9367 Appendix A.1, up to the handshake
+/// secret.
+#[test]
+fn streebog_tls13_schedule() {
+    let expect = |prk: &Prk, transcript: &[u8], expected: &str| {
+        let info: [&[u8]; 5] = [&[0, 32], b"\x0dtls13 derived", &[32], transcript, &[]];
+        let mut out = [0; 32];
+        prk.expand(&info, Len(32)).unwrap().fill(&mut out).unwrap();
+        assert_eq!(out, crate::test_vectors::hex_array(expected));
+        out
+    };
+    let early = Salt::new(HKDF_STREEBOG_256, &[0; 32]).extract(&[0; 32]);
+    let empty = digest::digest(&digest::STREEBOG_256, &[]);
+    let derived = expect(
+        &early,
+        empty.as_ref(),
+        "dbc3c826d877a3b7d2d2453dbfdc6cfbfb1151b3e84f0c8f26011d8d5bf3edf7",
+    );
+    let handshake = Salt::new(HKDF_STREEBOG_256, &derived)
+        .extract(&hex("4de60d21ea8fb9220d146423b490da40ccebc43bc589db79b831a47d6b063007dd03405a1b7976b623dcaa69b011ae106e7e4174385f8626e121b5994363c99f"));
+    let expected = Prk::new_less_safe(
+        HKDF_STREEBOG_256,
+        &hex("44245e2c4332d1f78b0f8d16f403eb69ed2a4053847cdc39fa8b3d2974f745e7"),
+    );
+    let expand = |prk: &Prk| {
+        let mut out = [0; 32];
+        prk.expand(&[], Len(32)).unwrap().fill(&mut out).unwrap();
+        out
+    };
+    assert_eq!(expand(&handshake), expand(&expected));
+}

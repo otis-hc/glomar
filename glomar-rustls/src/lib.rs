@@ -37,7 +37,7 @@
 //! | `TLS13_SHA256_SHA256` | No encryption |
 //! | SHA-1 signatures | Forbidden by RFC 9155 |
 //! | AEGIS, Ascon, SLH-DSA, pure ML-KEM, draft-only hybrids | No RFC yet |
-//! | Brainpool, secp256k1, Camellia, `ShangMi` | Not recommended by IANA; regional or legacy use |
+//! | Brainpool, secp256k1, Camellia, `ShangMi`, GOST | Not recommended by IANA; regional or legacy use |
 //!
 //! With the defaults, a peer that has no hybrid and neither P-521 nor P-384
 //! cannot connect.
@@ -68,6 +68,10 @@
 //! | `TLS13_AES_128_CCM_ASCONHASH256` ¹ | `0x0071` | | SP 800-232 |
 //! | `TLS13_SM4_GCM_SM3` ¹ | `0x00c6` | | RFC 8998 |
 //! | `TLS13_SM4_CCM_SM3` ¹ | `0x00c7` | | RFC 8998 |
+//! | `TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L` ¹ | `0xc103` | | RFC 9367 |
+//! | `TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S` ¹ | `0xc105` | | RFC 9367 |
+//! | `TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L` ¹ | `0xc104` | | RFC 9367 |
+//! | `TLS13_GOSTR341112_256_WITH_MAGMA_MGM_S` ¹ | `0xc106` | | RFC 9367 |
 //! | `TLS13_SHA256_SHA256` ¹ | `0xc0b4` | | RFC 9150 |
 //!
 //! - QUIC packet and header protection follow RFC 9001, with its per-key
@@ -80,6 +84,10 @@
 //!   with its 8-byte rate as the block size; no standard fixes this.
 //! - The SM4 suites use SM3 for the transcript and HKDF. No RFC defines SM4
 //!   QUIC header protection. Not tested against another implementation.
+//! - The GOST suites use Streebog-256 for the transcript and HKDF, IVs as
+//!   long as the cipher's block, and `TLSTREE` to change the record key every
+//!   8192 (Kuznyechik `_L`), 128 (Magma `_L`), 8 (Kuznyechik `_S`) or 1
+//!   (Magma `_S`) records. Checked against RFC 9367's test vectors.
 //! - **`TLS13_SHA256_SHA256` has no confidentiality.** Everything after
 //!   `ServerHello`, certificates included, is sent in the clear,
 //!   authenticated by HMAC-SHA-256.
@@ -161,6 +169,13 @@
 //! | `BRAINPOOLP384R1TLS13` ¹ | `0x0020` | classical | 1.3 | RFC 8734 |
 //! | `BRAINPOOLP512R1TLS13` ¹ | `0x0021` | classical | 1.3 | RFC 8734 |
 //! | `CURVESM2` ¹ | `0x0029` | classical | 1.3 | RFC 8998 |
+//! | `GC256A` ¹ | `0x0022` | classical | 1.3 | RFC 9367 |
+//! | `GC256B` ¹ | `0x0023` | classical | 1.3 | RFC 9367 |
+//! | `GC256C` ¹ | `0x0024` | classical | 1.3 | RFC 9367 |
+//! | `GC256D` ¹ | `0x0025` | classical | 1.3 | RFC 9367 |
+//! | `GC512A` ¹ | `0x0026` | classical | 1.3 | RFC 9367 |
+//! | `GC512B` ¹ | `0x0027` | classical | 1.3 | RFC 9367 |
+//! | `GC512C` ¹ | `0x0028` | classical | 1.3 | RFC 9367 |
 //! | `BRAINPOOLP256R1` ¹ | `0x001a` | classical | 1.2 | RFC 7027 |
 //! | `BRAINPOOLP384R1` ¹ | `0x001b` | classical | 1.2 | RFC 7027 |
 //! | `BRAINPOOLP512R1` ¹ | `0x001c` | classical | 1.2 | RFC 7027 |
@@ -189,6 +204,7 @@
 //! | ECDSA, Brainpool ¹ | `ecdsa_brainpoolP256r1tls13_sha256`, `ecdsa_brainpoolP384r1tls13_sha384`, `ecdsa_brainpoolP512r1tls13_sha512` | | RFC 8734 |
 //! | SLH-DSA ¹ | All 12 parameter sets: SHA2 and SHAKE; 128, 192, 256; `s` and `f` | | draft-reddy-tls-slhdsa |
 //! | SM2 ¹ | `sm2sig_sm3` | | RFC 8998 |
+//! | GOST R 34.10-2012 ¹ | `gostr34102012_256a` to `_256d`, `gostr34102012_512a` to `_512c` | | RFC 9367, RFC 9215 |
 //! | SHA-1 ¹ ³ | `rsa_pkcs1_sha1`, `ecdsa_sha1` | ✓ | RFC 9155 (forbids them) |
 //! | RSASSA-PKCS1-v1_5, client certificates ⁴ | `rsa_pkcs1_sha256_legacy`, `rsa_pkcs1_sha384_legacy`, `rsa_pkcs1_sha512_legacy` | | RFC 9963 |
 //!
@@ -199,12 +215,16 @@
 //! - ⁴ Verify only, by servers, with [`CLIENT_AUTH_SIG_ALGS`] (for smart
 //!   cards and TPMs that sign only PKCS #1 v1.5). RFC 9963 forbids clients
 //!   from offering them.
-//! - Brainpool, SLH-DSA, SM2 and SHA-1 verify only with
+//! - Brainpool, SLH-DSA, SM2, GOST and SHA-1 verify only with
 //!   [`SUPPORTED_SIG_ALGS`] or [`CLIENT_AUTH_SIG_ALGS`]. Signing needs no
 //!   opt-in: a key offers its scheme only to peers that advertise it.
 //! - SM2 uses RFC 8998's identifier `TLSv1.3+GM+Cipher+Suite` for
 //!   `CertificateVerify`, and GM/T 0009's `1234567812345678` for
 //!   certificates. A CA signing with another identifier will not verify.
+//! - GOST certificates may name their curve by any OID of RFC 9215 §4.2. In
+//!   the handshake, rustls checks one per scheme: the server's (or client's)
+//!   own certificate must have TC 26's OID, as RFC 9367's examples do, not
+//!   `CryptoPro`'s older one for the same curve.
 //! - Certificate verification accepts ECDSA with a curve and hash that differ
 //!   (e.g. P-256 with SHA-384), as TLS 1.2 and X.509 allow.
 //!
@@ -212,7 +232,7 @@
 //!
 //! | Primitive | Implementation |
 //! |---|---|
-//! | Hashes, HMAC | SHA-256, SHA-384, SM3, Ascon-Hash256 |
+//! | Hashes, HMAC | SHA-256, SHA-384, SM3, Streebog-256, Ascon-Hash256 |
 //! | TLS 1.3 key schedule | HKDF |
 //! | TLS 1.2 key schedule | RFC 5246 PRF, extended master secret (RFC 7627) |
 //! | Randomness | glomar's system RNG |
@@ -238,11 +258,12 @@
 //! | `TLS_DHE_RSA_WITH_DES_CBC_SHA` | Forbidden in TLS 1.2 (RFC 5469); 56-bit key |
 //! | `TLS_AEGIS_256_SHA512`, `TLS_SHA384_SHA384` | Key or IV larger than rustls's 32-byte slot |
 //! | `encrypt_then_mac` (RFC 7366) | rustls cannot negotiate it |
-//! | ARIA, SEED, GOST, Belarusian `BELT`/`BASH`/`bign`, other IANA curves | Not in glomar |
+//! | GOST in TLS 1.2 (RFC 9189) | Its key transport and `CTR_OMAC` records do not fit rustls's TLS 1.2 |
+//! | Belarusian `BELT`/`BASH`/`bign`, other IANA curves | Not in glomar |
 //! | Brainpool signatures in TLS 1.2 handshakes | Keys sign only with RFC 8734's TLS 1.3 schemes. Brainpool certificates verify in both versions. |
 //! | SHA-1 in certificates; signing with SHA-1 | Forbidden (RFC 9155) |
 //! | TLS 1.2 client `DHE` with non-RFC 7919 server parameters | rustls matches parameters against RFC 7919's groups only |
-//! | `ConnectionTrafficSecrets` export (kTLS) for CCM, Camellia, AEGIS, Ascon, SM4, CBC, integrity-only suites | rustls has no variant for them; returns `UnsupportedOperationError`. AES-GCM and ChaCha20-Poly1305 work. |
+//! | `ConnectionTrafficSecrets` export (kTLS) for CCM, Camellia, AEGIS, Ascon, SM4, GOST, CBC, integrity-only suites | rustls has no variant for them; returns `UnsupportedOperationError`. AES-GCM and ChaCha20-Poly1305 work. |
 //! | FIPS mode | glomar has no FIPS validation; `fips()` is always `false` |
 
 use std::sync::Arc;
@@ -310,7 +331,10 @@ pub mod cipher_suite {
         TLS13_AEGIS_128L_SHA256, TLS13_AES_128_CCM_8_SHA256, TLS13_AES_128_CCM_ASCONHASH256,
         TLS13_AES_128_CCM_SHA256, TLS13_AES_128_GCM_ASCONHASH256, TLS13_AES_128_GCM_SHA256,
         TLS13_AES_256_GCM_SHA384, TLS13_ASCONAEAD128_ASCONHASH256, TLS13_ASCONAEAD128_SHA256,
-        TLS13_CHACHA20_POLY1305_SHA256, TLS13_SHA256_SHA256, TLS13_SM4_CCM_SM3, TLS13_SM4_GCM_SM3,
+        TLS13_CHACHA20_POLY1305_SHA256, TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L,
+        TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S, TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L,
+        TLS13_GOSTR341112_256_WITH_MAGMA_MGM_S, TLS13_SHA256_SHA256, TLS13_SM4_CCM_SM3,
+        TLS13_SM4_GCM_SM3,
     };
 }
 
@@ -323,8 +347,8 @@ pub mod kx_group {
     };
     pub use crate::kx::{
         BRAINPOOLP256R1, BRAINPOOLP256R1TLS13, BRAINPOOLP384R1, BRAINPOOLP384R1TLS13,
-        BRAINPOOLP512R1, BRAINPOOLP512R1TLS13, CURVESM2, SECP256K1, SECP256R1, SECP384R1,
-        SECP521R1, X448, X25519,
+        BRAINPOOLP512R1, BRAINPOOLP512R1TLS13, CURVESM2, GC256A, GC256B, GC256C, GC256D, GC512A,
+        GC512B, GC512C, SECP256K1, SECP256R1, SECP384R1, SECP521R1, X448, X25519,
     };
     pub use crate::mlkem::{MLKEM512, MLKEM768, MLKEM1024};
 }
@@ -363,14 +387,16 @@ use cipher_suite::{
     TLS13_AES_128_CCM_8_SHA256, TLS13_AES_128_CCM_ASCONHASH256, TLS13_AES_128_CCM_SHA256,
     TLS13_AES_128_GCM_ASCONHASH256, TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384,
     TLS13_ASCONAEAD128_ASCONHASH256, TLS13_ASCONAEAD128_SHA256, TLS13_CHACHA20_POLY1305_SHA256,
+    TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L, TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S,
+    TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L, TLS13_GOSTR341112_256_WITH_MAGMA_MGM_S,
     TLS13_SHA256_SHA256, TLS13_SM4_CCM_SM3, TLS13_SM4_GCM_SM3,
 };
 use kx_group::{
     BRAINPOOLP256R1, BRAINPOOLP256R1TLS13, BRAINPOOLP384R1, BRAINPOOLP384R1TLS13, BRAINPOOLP512R1,
     BRAINPOOLP512R1TLS13, CURVESM2, CURVESM2MLKEM768, FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144,
-    FFDHE8192, MLKEM512, MLKEM512X25519, MLKEM768, MLKEM1024, MLKEM1024X448, SECP256K1, SECP256R1,
-    SECP256R1MLKEM512, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP521R1, X448, X25519,
-    X25519MLKEM768,
+    FFDHE8192, GC256A, GC256B, GC256C, GC256D, GC512A, GC512B, GC512C, MLKEM512, MLKEM512X25519,
+    MLKEM768, MLKEM1024, MLKEM1024X448, SECP256K1, SECP256R1, SECP256R1MLKEM512, SECP256R1MLKEM768,
+    SECP384R1, SECP384R1MLKEM1024, SECP521R1, X448, X25519, X25519MLKEM768,
 };
 
 /// The cipher suites of [`default_provider`], most preferred first: TLS 1.3,
@@ -393,8 +419,8 @@ pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
 
 /// All cipher suites, most preferred first.
 ///
-/// [`DEFAULT_CIPHER_SUITES`] with the `CCM_8` suites after their `CCM` counterparts, the AEGIS, Ascon and
-/// SM4 suites after TLS 1.3's, and the integrity-only `TLS13_SHA256_SHA256`
+/// [`DEFAULT_CIPHER_SUITES`] with the `CCM_8` suites after their `CCM` counterparts, the AEGIS, Ascon,
+/// SM4 and GOST suites after TLS 1.3's, and the integrity-only `TLS13_SHA256_SHA256`
 /// last among those; then TLS 1.2's Camellia-GCM, `ECDHE` CBC and `DHE`
 /// suites. These are a fallback for legacy peers: see the crate docs for
 /// what RFC 10015 and RFC 9325 say about `DHE` and CBC, and for what
@@ -415,6 +441,10 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     TLS13_AES_128_CCM_ASCONHASH256,
     TLS13_SM4_GCM_SM3,
     TLS13_SM4_CCM_SM3,
+    TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L,
+    TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S,
+    TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L,
+    TLS13_GOSTR341112_256_WITH_MAGMA_MGM_S,
     TLS13_SHA256_SHA256,
     TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
     TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
@@ -493,7 +523,7 @@ pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 
 /// All key exchange groups, most preferred first: [`DEFAULT_KX_GROUPS`],
 /// then X448, plain X25519 and P-256, pure ML-KEM, the hybrids of individual
-/// drafts, Brainpool, SM2's curve, secp256k1 and FFDHE.
+/// drafts, Brainpool, SM2's curve, GOST's, secp256k1 and FFDHE.
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     X25519MLKEM768,
     SECP256R1MLKEM768,
@@ -514,6 +544,13 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     BRAINPOOLP384R1TLS13,
     BRAINPOOLP512R1TLS13,
     CURVESM2,
+    GC256A,
+    GC256B,
+    GC256C,
+    GC256D,
+    GC512A,
+    GC512B,
+    GC512C,
     BRAINPOOLP256R1,
     BRAINPOOLP384R1,
     BRAINPOOLP512R1,

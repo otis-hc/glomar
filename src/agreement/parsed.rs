@@ -3,7 +3,6 @@
 use super::{Algorithm, Id, UnparsedPublicKey, copy};
 use crate::der;
 use crate::error::KeyRejected;
-use crate::pkcs8;
 use crate::platform::hex::Hex;
 use crate::weierstrass::brainpool::{BrainpoolP256R1, BrainpoolP384R1, BrainpoolP512R1};
 use crate::weierstrass::sm2::Sm2;
@@ -13,10 +12,10 @@ use crate::weierstrass::{
 };
 use core::fmt;
 
-/// The longest encoding: a P-521 point in an RFC 5480 SPKI.
+/// The longest encoding: a 512-bit GOST key in an RFC 9215 SPKI that names
+/// its digest too.
 const MAX_ENCODED_LEN: usize = der::tlv_len(
-    der::tlv_len(pkcs8::EC_PUBLIC_KEY.len().saturating_add(P521::OID.len()))
-        .saturating_add(der::tlv_len(MAX_POINT_LEN.saturating_add(1))),
+    der::tlv_len(10 + der::tlv_len(11 + 10)).saturating_add(der::tlv_len(1 + 3 + 128)),
 );
 
 /// A validated peer public key for [`super::agree`], parsed from an
@@ -24,7 +23,8 @@ const MAX_ENCODED_LEN: usize = der::tlv_len(
 ///
 /// X25519 and X448 keys are raw u-coordinates or RFC 8410 SPKIs. ECDH keys
 /// are SEC 1 points in any form (uncompressed, compressed or hybrid), bare
-/// or in an RFC 5480 SPKI, and fully validated.
+/// or in an RFC 5480 SPKI, and fully validated. GOST keys are `X || Y`, bare
+/// or in an RFC 9215 SPKI, and fully validated.
 #[derive(Clone)]
 pub struct ParsedPublicKey {
     algorithm: &'static Algorithm,
@@ -48,7 +48,7 @@ pub enum ParsedPublicKeyFormat {
     Compressed,
     /// A hybrid SEC 1 point, `06` or `07 || X || Y`.
     Hybrid,
-    /// A raw X25519 or X448 u-coordinate.
+    /// A raw X25519 or X448 u-coordinate, or a GOST `X || Y`.
     Raw,
     /// Never produced here; kept for `aws-lc-rs` compatibility.
     Unknown,
@@ -79,7 +79,11 @@ impl ParsedPublicKey {
             return Err(bad());
         }
         let id = algorithm.id;
-        let (format, key) = der::spki_key(bytes, id.spki_algorithm()).map_or_else(
+        let spki_key = match id {
+            Id::Gost(curve) => curve.spki_key(bytes),
+            _ => der::spki_key(bytes, id.spki_algorithm()),
+        };
+        let (format, key) = spki_key.map_or_else(
             |_| (raw_format(id, bytes), bytes),
             |key| (ParsedPublicKeyFormat::X509, key),
         );
@@ -106,6 +110,10 @@ impl ParsedPublicKey {
             Id::BrainpoolP384R1 => uncompressed::<BrainpoolP384R1>(key, out),
             Id::BrainpoolP512R1 => uncompressed::<BrainpoolP512R1>(key, out),
             Id::Sm2 => uncompressed::<Sm2>(key, out),
+            Id::Gost(curve) => curve.is_public_key(key).then(|| {
+                copy(out, key);
+                key.len()
+            }),
         }
         .ok_or_else(bad)?;
         Ok(parsed)
@@ -114,7 +122,7 @@ impl ParsedPublicKey {
 
 const fn raw_format(id: Id, bytes: &[u8]) -> ParsedPublicKeyFormat {
     match (id, bytes) {
-        (Id::X25519 | Id::X448, _) => ParsedPublicKeyFormat::Raw,
+        (Id::X25519 | Id::X448 | Id::Gost(_), _) => ParsedPublicKeyFormat::Raw,
         (_, [0x02 | 0x03, ..]) => ParsedPublicKeyFormat::Compressed,
         (_, [0x04, ..]) => ParsedPublicKeyFormat::Uncompressed,
         (_, [0x06 | 0x07, ..]) => ParsedPublicKeyFormat::Hybrid,

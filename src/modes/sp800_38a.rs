@@ -52,15 +52,11 @@ impl<C: BlockCipher> Blocks<16> for C {
 
 impl<C: BlockCipher64> Blocks<8> for C {
     fn encrypt_blocks(&self, blocks: &mut [[u8; 8]]) {
-        for block in blocks {
-            *block = self.encrypt_block(*block);
-        }
+        BlockCipher64::encrypt_blocks(self, blocks);
     }
 
     fn decrypt_blocks(&self, blocks: &mut [[u8; 8]]) {
-        for block in blocks {
-            *block = self.decrypt_block(*block);
-        }
+        BlockCipher64::decrypt_blocks(self, blocks);
     }
 
     fn encrypt_one(&self, block: [u8; 8]) -> [u8; 8] {
@@ -72,12 +68,19 @@ impl<C: BlockCipher64> Blocks<8> for C {
     }
 
     fn ctr(&self, counter: &mut [u8; 8], data: &mut [u8]) {
-        for segment in data.chunks_mut(8) {
-            let mut keystream = self.encrypt_block(*counter);
-            xor_into(segment, &keystream);
-            overwrite(&mut keystream, [0; 8]);
-            *counter = u64::from_be_bytes(*counter).wrapping_add(1).to_be_bytes();
+        let mut keystream = [[0; 8]; BATCH];
+        for batch in data.chunks_mut(BATCH * 8) {
+            let used = keystream
+                .get_mut(..batch.len().div_ceil(8))
+                .unwrap_or_default();
+            for block in used.iter_mut() {
+                *block = *counter;
+                *counter = u64::from_be_bytes(*counter).wrapping_add(1).to_be_bytes();
+            }
+            BlockCipher64::encrypt_blocks(self, used);
+            xor_into(batch, used.as_flattened());
         }
+        overwrite(&mut keystream, [[0; 8]; BATCH]);
     }
 }
 

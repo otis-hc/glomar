@@ -381,6 +381,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b328d07c8b78d83aa6a4dfb32a5b077546c41e9e33317c10fd8ead4e09d92f2"
 
 [[package]]
+name = "cpu-dispatch"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb73bb7c38702f9240b25ef5ce8c9ae72554a8cf835f72a73865795a343f1335"
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -668,7 +674,7 @@ dependencies = [
 name = "glomar"
 version = "0.6.0"
 dependencies = [
- "cpu-dispatch 0.2.0",
+ "cpu-dispatch 0.3.0",
  "getrandom 0.4.3",
 ]
 

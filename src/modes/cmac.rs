@@ -105,7 +105,7 @@ impl<K, const N: usize> Cmac<K, N> {
         }
     }
 
-    pub(crate) fn finish<C: CmacCipher<N>>(mut self) -> [u8; N]
+    pub(crate) fn finish<C: CmacCipher<N>>(&mut self) -> [u8; N]
     where
         K: core::borrow::Borrow<CmacKey<C, N>>,
     {

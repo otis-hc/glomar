@@ -3,7 +3,7 @@ use crate::rand::SystemRandom;
 use crate::test_vectors::{damaged, wycheproof};
 use crate::weierstrass::tests::fixed;
 
-const ALL: [&Algorithm; 10] = [
+const ALL: [&Algorithm; 17] = [
     &X25519,
     &X448,
     &ECDH_P256,
@@ -14,6 +14,13 @@ const ALL: [&Algorithm; 10] = [
     &ECDH_BRAINPOOLP384R1,
     &ECDH_BRAINPOOLP512R1,
     &ECDH_SM2,
+    &ECDH_GC256A,
+    &ECDH_GC256B,
+    &ECDH_GC256C,
+    &ECDH_GC256D,
+    &ECDH_GC512A,
+    &ECDH_GC512B,
+    &ECDH_GC512C,
 ];
 
 fn key_from(scalar: &[u8], algorithm: &'static Algorithm) -> EphemeralPrivateKey {
@@ -57,6 +64,43 @@ fn rfc7748_diffie_hellman() {
             agree_ephemeral(alice, &peer, <[u8]>::to_vec).unwrap(),
             hex(shared)
         );
+    }
+}
+
+/// The key exchanges of RFC 9367 Appendix A: on a curve of cofactor 4 and
+/// on one of prime order.
+#[test]
+fn rfc9367_ecdhe() {
+    for (algorithm, client, server, client_public, server_public, shared) in [
+        (
+            &ECDH_GC512C,
+            "04040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404",
+            "aa3ca4f4a50ac05b3742b135b530a9f22ae4f5e185301dec832e77ba3bcd6af18484848484848484848484848484848484848484848484848484848484848404",
+            "05eebdf3ddc1d2f5f3822433241284e77641487938ea88721f26203e9792b5cb97eb70ef02e8f72b7491d4f2cfdc332adf7f1778e854a88ddc2113fec527a15171a04cb0c573793a7aef9bbca486b6b046b2149b46f4332903e5b7c438add05e185efbf45557475a8ccbf6aced1a2eb416f916729d7cef9cbd8334989304afae",
+            "2f3c663fe74735a1c421160df0f43266185fd30b6e5d6e88fc4061faeacab338b10a1bd20cb0b4ee757e74a0027d409fe937f01633a1e3f9a5518defd0f89f9d3d9f6cc651413dec2c74366d83c47ee1de4e421f65cd1163e94ea0c2e19ed45d35558b937d9bfdc5ecc2b2a21b4ec3d53b29579a8fd5e074811028fbcf17994f",
+            "4de60d21ea8fb9220d146423b490da40ccebc43bc589db79b831a47d6b063007dd03405a1b7976b623dcaa69b011ae106e7e4174385f8626e121b5994363c99f",
+        ),
+        (
+            &ECDH_GC256B,
+            "0202020202020202020202020202020202020202020202020202020202020202",
+            "8383838383838383838383838383838383838383838383838383838383838383",
+            "d35aa795c452450949591d60e7d5c076056d6646f3b80708cdc2e7034de85f68d1122dc32a3b986d40ff910622a06c1226d9ec3a7d3a52e0a37c282c47602a43",
+            "3d2fb067e106cc9980fb8842811164ba708bbb5038d5edfbee1d5e5dfbe6f74f1931217c67c2bdf46253db9ce3487241f2dbd84e2dabdf65455851b0b19aefec",
+            "985a8659d55a8d48e0e6771396580b2cdcda37e92aee1814d10e1bf2a44f0d24",
+        ),
+    ] {
+        for (key, public, peer) in [
+            (client, client_public, server_public),
+            (server, server_public, client_public),
+        ] {
+            let key = key_from(&hex(key), algorithm);
+            assert_eq!(key.compute_public_key().unwrap().as_ref(), hex(public));
+            let peer = UnparsedPublicKey::new(algorithm, hex(peer));
+            assert_eq!(
+                agree_ephemeral(key, &peer, <[u8]>::to_vec).unwrap(),
+                hex(shared)
+            );
+        }
     }
 }
 
@@ -132,6 +176,8 @@ fn reusable_keys_and_encodings() {
             if algorithm.id.is_ecdh() {
                 let be: EcPrivateKeyBin<'_> = key.as_be_bytes().unwrap();
                 be.to_vec()
+            } else if key.gost_curve().is_some() {
+                key.bytes().to_vec()
             } else if algorithm == &X25519 {
                 let seed: Curve25519SeedBin<'_> = key.as_be_bytes().unwrap();
                 seed.to_vec()
@@ -172,7 +218,11 @@ fn reusable_keys_and_encodings() {
         } else {
             assert_eq!(agree_with(pb.as_ref()), Ok(ParsedPublicKeyFormat::Raw));
             let der: Result<Pkcs8V1Der<'_>, _> = b.as_der();
-            assert!(der.is_err());
+            assert_eq!(der.is_ok(), b.gost_curve().is_some());
+            if let Ok(der) = der {
+                let parsed = PrivateKey::from_private_key_der(algorithm, der.as_ref()).unwrap();
+                assert_eq!(parsed.compute_public_key().unwrap().as_ref(), pb.as_ref());
+            }
             let seed: Result<Curve25519SeedBin<'_>, _> = b.as_be_bytes();
             assert_eq!(seed.is_ok(), algorithm == &X25519);
             let seed: Result<Curve448SeedBin<'_>, _> = b.as_be_bytes();

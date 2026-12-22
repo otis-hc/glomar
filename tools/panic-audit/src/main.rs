@@ -9,6 +9,7 @@
 
 mod aead_keys;
 mod asymmetric;
+mod gost;
 mod symmetric;
 
 use core::fmt;
@@ -18,7 +19,7 @@ use glomar::aead::{self, Nonce};
 use glomar::cipher::{self};
 use glomar::digest::{self};
 use glomar::error::Unspecified;
-use glomar::key_wrap::{self, AesKek};
+use glomar::key_wrap::{self, AesKek, BlockCipher as _};
 use glomar::rand::{self, Drbg, SecureRandom, SystemRandom};
 use glomar::{cmac, rsa};
 use glomar::{hkdf, hmac};
@@ -56,6 +57,8 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_dhe();
     asymmetric::exercise_modular();
     asymmetric::exercise_sm2();
+    gost::exercise_signature();
+    gost::exercise_key_derivation();
     aead_keys::exercise_aead();
     aead_keys::exercise_randomized_nonce_key();
     aead_keys::exercise_chacha_poly1305();
@@ -253,6 +256,9 @@ fn exercise_accessors() {
     if let Ok(kek) = AesKek::new(black_box(&key_wrap::AES_192), &[0x5a; 24]) {
         let _ = black_box(kek.block_cipher_id());
     }
+    let camellia = black_box(&key_wrap::CAMELLIA_256);
+    let _ = black_box((camellia.id(), camellia.key_len()));
+    debug(camellia);
     let data = [0x5au8; 300];
     let nonce = Nonce::assume_unique_for_key(black_box([0; aead::NONCE_LEN]));
     let _ = black_box(Nonce::try_assume_unique_for_key(opaque_slice(&data)).is_ok());
@@ -290,7 +296,8 @@ fn exercise_cpu() {
     ));
     black_box((cpu::sm3(), cpu::sm4(), cpu::curves(), cpu::twofish()));
     black_box((cpu::threefish_1024(), cpu::hqc(), cpu::frodo()));
-    black_box((cpu::aria(), cpu::seed()));
+    black_box((cpu::aria(), cpu::seed(), cpu::sha2_lanes(), cpu::bignum()));
+    black_box((cpu::kuznyechik(), cpu::magma(), cpu::streebog()));
 }
 
 fn exercise_zeroize() {

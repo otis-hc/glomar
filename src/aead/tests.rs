@@ -557,8 +557,23 @@ fn secretbox<C: ::salsa20::cipher::KeyIvInit + ::salsa20::cipher::StreamCipher>(
     (ct.to_vec(), tag.to_vec())
 }
 
+fn kuznyechik_mgm<const T: usize>(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    msg: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let (ct, mut tag) = mgm::tests::reference::<Kuznyechik, 16>(0x87, [key, nonce, aad, msg]);
+    tag.truncate(T);
+    (ct, tag)
+}
+
+fn magma_mgm(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    mgm::tests::reference::<Magma, 8>(0x1b, [key, nonce, aad, msg])
+}
+
 /// Every public algorithm with its nonce length and `RustCrypto` oracle.
-fn oracles() -> [(&'static Algorithm, usize, Oracle); 73] {
+fn oracles() -> [(&'static Algorithm, usize, Oracle); 76] {
     use ::aes::{Aes128 as A128, Aes192 as A192, Aes256 as A256};
     use ::aes_gcm::aead::consts::{U4, U8, U12, U13, U16};
     use ::camellia::{Camellia128 as C128, Camellia192 as C192, Camellia256 as C256};
@@ -606,6 +621,9 @@ fn oracles() -> [(&'static Algorithm, usize, Oracle); 73] {
         (&ARIA_256_GCM, 12, rustcrypto::<Gcm<AriaReference256>>),
         (&SEED_GCM, 12, rustcrypto::<Gcm<SeedReference>>),
         (&SEED_CCM, 12, rustcrypto::<Ccm<SeedReference, U16, U12>>),
+        (&KUZNYECHIK_MGM, 16, kuznyechik_mgm::<16>),
+        (&KUZNYECHIK_MGM_TAGLEN96, 16, kuznyechik_mgm::<12>),
+        (&MAGMA_MGM, 8, magma_mgm),
         (&AES_128_GCM_SIV, 12, rustcrypto::<GcmSiv<A128>>),
         (&AES_256_GCM_SIV, 12, rustcrypto::<GcmSiv<A256>>),
         (&AES_128_CCM, 12, rustcrypto::<Ccm<A128, U16, U12>>),
@@ -669,14 +687,21 @@ fn matches_rustcrypto() {
     }
     let random = |len: usize| -> Vec<u8> { (0..len).map(|_| rand::random()).collect() };
     for (algorithm, nonce_len, oracle) in algorithms {
-        let (key_bytes, nonce) = (random(algorithm.key_len()), random(nonce_len));
+        let (key_bytes, mut nonce) = (random(algorithm.key_len()), random(nonce_len));
+        // MGM's nonces are a bit short, and it takes no empty message without
+        // associated data.
+        let mgm = matches!(algorithm.id, Id::KuznyechikMgm | Id::MagmaMgm);
+        nonce[0] &= if mgm { 0x7f } else { 0xff };
         let max = 700;
         let aad_len = if algorithm.max_aad_len() == 0 {
             0
         } else {
             rand::random_range(0..40)
         };
-        let (aad, msg) = (random(aad_len), random(rand::random_range(0..max)));
+        let (aad, msg) = (
+            random(aad_len),
+            random(rand::random_range(usize::from(mgm)..max)),
+        );
         let key = LessSafeKey::new(UnboundKey::new(algorithm, &key_bytes).unwrap());
         let nonce_for = || Nonce::try_assume_unique_for_key(&nonce).unwrap();
 

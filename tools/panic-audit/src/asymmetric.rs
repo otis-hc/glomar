@@ -30,6 +30,13 @@ pub(super) fn exercise_agreement() {
         &agreement::ECDH_BRAINPOOLP384R1,
         &agreement::ECDH_BRAINPOOLP512R1,
         &agreement::ECDH_SM2,
+        &agreement::ECDH_GC256A,
+        &agreement::ECDH_GC256B,
+        &agreement::ECDH_GC256C,
+        &agreement::ECDH_GC256D,
+        &agreement::ECDH_GC512A,
+        &agreement::ECDH_GC512B,
+        &agreement::ECDH_GC512C,
     ] {
         debug(algorithm);
         let _ = black_box(algorithm.public_key_len());

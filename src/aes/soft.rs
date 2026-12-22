@@ -440,7 +440,7 @@ const fn swap_move(a: &mut u64, b: &mut u64, d: u32, mask: u64) {
 
 /// Exchanges each bit of the word index with the same bit of the
 /// bit-within-byte index.
-const fn swap_word_bits(w: &mut [u64; 8]) {
+pub(crate) const fn bit_planes(w: &mut [u64; 8]) {
     let [w0, w1, w2, w3, w4, w5, w6, w7] = w;
     swap_move(w0, w1, 1, 0x5555_5555_5555_5555);
     swap_move(w2, w3, 1, 0x5555_5555_5555_5555);
@@ -477,14 +477,14 @@ pub(crate) fn pack(blocks: &[Block; 4]) -> Planes {
     {
         *plane = u64::from_le_bytes(*bytes);
     }
-    swap_word_bits(&mut planes);
+    bit_planes(&mut planes);
     planes.map(transpose8)
 }
 
 /// The inverse of [`pack`]: both steps are involutions.
 pub(crate) fn unpack(planes: Planes) -> [Block; 4] {
     let mut words = planes.map(transpose8);
-    swap_word_bits(&mut words);
+    bit_planes(&mut words);
     let mut blocks = [[0; 16]; 4];
     for (bytes, word) in blocks
         .as_flattened_mut()

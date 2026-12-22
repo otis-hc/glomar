@@ -2,8 +2,8 @@ use super::*;
 use crate::test_vectors::hex;
 use std::vec::Vec;
 
-/// RFC 6070 §2 (SHA-1) and RFC 7914 §11 (SHA-256), including a partial
-/// last block and a multi-block output.
+/// RFC 6070 §2 (SHA-1), RFC 7914 §11 (SHA-256) and RFC 9337 Appendix A
+/// (Streebog-512), including a partial last block and a multi-block output.
 #[test]
 fn rfc_vectors() {
     for (algorithm, secret, salt, iterations, expected) in [
@@ -28,6 +28,20 @@ fn rfc_vectors() {
             80000,
             "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56\
              a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d",
+        ),
+        (
+            PBKDF2_HMAC_STREEBOG_512,
+            "password",
+            "salt",
+            1,
+            "64770af7f748c3b1c9ac831dbcfd85c26111b30a8a657ddc3056b80ca73e040d2854fd36811f6d825cc4ab66ec0a68a490a9e5cf5156b3a2b7eecddbf9a16b47",
+        ),
+        (
+            PBKDF2_HMAC_STREEBOG_512,
+            "passwordPASSWORDpassword",
+            "saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            4096,
+            "b2d8f1245fc4d29274802057e4b54e0a0753aa22fc53760b301cf008679e58fe4bee9addcae99ba2b0b20f431a9c5e50f395c89387d0945aedeca6eb4015dfc2bd2421ee9bb71183ba882ceebfef259f33f9e27dc6178cb89dc37428cf9cc52a2baa2d3a",
         ),
     ] {
         let iterations = NonZeroU32::new(iterations).unwrap();

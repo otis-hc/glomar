@@ -91,6 +91,12 @@ pub static HMAC_SHA3_512: Algorithm = Algorithm(&digest::SHA3_512);
 /// HMAC-SM3 (GB/T 32905-2016's hash in RFC 2104), as RFC 8998's TLS 1.3
 /// suites use it. Not in `ring` or `aws-lc-rs`.
 pub static HMAC_SM3: Algorithm = Algorithm(&digest::SM3);
+/// HMAC-Streebog-256, `HMAC_GOSTR3411_2012_256` (R 50.1.113-2016, RFC 7836
+/// §4.1.1). Not in `ring` or `aws-lc-rs`.
+pub static HMAC_STREEBOG_256: Algorithm = Algorithm(&digest::STREEBOG_256);
+/// HMAC-Streebog-512, `HMAC_GOSTR3411_2012_512` (R 50.1.113-2016, RFC 7836
+/// §4.1.2). Not in `ring` or `aws-lc-rs`.
+pub static HMAC_STREEBOG_512: Algorithm = Algorithm(&digest::STREEBOG_512);
 /// HMAC over Ascon-Hash256 (SP 800-232). Not in `ring` or `aws-lc-rs`.
 ///
 /// Its block is the 8-byte rate, as in `RustCrypto`'s `SimpleHmac`, so keys

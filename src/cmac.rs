@@ -4,6 +4,8 @@
 //! The other 128-bit block ciphers of [`crate::cipher`] take it too: SM4,
 //! ARIA, SEED, Camellia and Twofish, which SP 800-38B does not approve.
 //!
+//! With Kuznyechik and Magma it is GOST R 34.13-2015's MAC, OMAC1.
+//!
 //! # Example
 //!
 //! ```
@@ -21,6 +23,7 @@ use crate::block::{BLOCK_LEN, BlockCipher, BlockCipher64};
 use crate::camellia::Camellia;
 use crate::des::TripleDes;
 use crate::error::Unspecified;
+use crate::gost::{Kuznyechik, Magma};
 use crate::modes::cmac::{Cmac, CmacKey};
 use crate::platform::array::copy;
 use crate::platform::ct;
@@ -124,17 +127,20 @@ pub const DES_EDE3_FOR_LEGACY_USE_ONLY: Algorithm = Algorithm {
     tag_len: 8,
 };
 
-/// A CMAC [`Algorithm`] with a 16-byte tag over another 128-bit cipher.
+/// A CMAC [`Algorithm`] over another cipher, with a tag of its whole block.
 macro_rules! cmac_algorithm {
-    ($(#[$doc:meta])* $name:ident, $cipher:ident, $len:expr) => {
+    ($(#[$doc:meta])* $name:ident, $cipher:ident, $len:expr, $tag:expr) => {
         $(#[$doc])*
         /// Not in `ring` or `aws-lc-rs`.
         pub const $name: Algorithm = Algorithm {
             name: stringify!($name),
             cipher: Cipher::$cipher,
             key_len: $len,
-            tag_len: BLOCK_LEN,
+            tag_len: $tag,
         };
+    };
+    ($(#[$doc:meta])* $name:ident, $cipher:ident, $len:expr) => {
+        cmac_algorithm!($(#[$doc])* $name, $cipher, $len, BLOCK_LEN);
     };
 }
 
@@ -167,6 +173,21 @@ cmac_algorithm!(
     SEED,
     Seed,
     16
+);
+cmac_algorithm!(
+    /// CMAC with Kuznyechik ([`crate::cipher::KUZNYECHIK`]): GOST R
+    /// 34.13-2015 §5.6.
+    KUZNYECHIK,
+    Kuznyechik,
+    32
+);
+cmac_algorithm!(
+    /// CMAC with Magma ([`crate::cipher::MAGMA`]) and 8-byte tags: GOST R
+    /// 34.13-2015 §5.6.
+    MAGMA,
+    Magma,
+    32,
+    8
 );
 cmac_algorithm!(
     /// CMAC with Camellia-128: **legacy**, see
@@ -255,7 +276,8 @@ macro_rules! ciphers {
                 }
             }
 
-            fn finish(self) -> Tag {
+            /// By reference: moved out, the key would stay where it was.
+            fn finish(&mut self) -> Tag {
                 match self {
                     $(Self::$id(state) => Tag::new(&state.finish()),)+
                 }
@@ -270,6 +292,8 @@ ciphers! {
     Sm4(Sm4, 16),
     Aria(Aria, 16),
     Seed(Seed, 16),
+    Kuznyechik(Kuznyechik, 16),
+    Magma(Magma, 8),
     Camellia(Camellia, 16),
     Twofish(Twofish, 16),
 }
@@ -399,7 +423,7 @@ impl Context {
     /// # Errors
     ///
     /// Never fails; the `Result` matches `aws-lc-rs`.
-    pub fn sign(self) -> Result<Tag, Unspecified> {
+    pub fn sign(mut self) -> Result<Tag, Unspecified> {
         let algorithm = self.algorithm;
         algorithm.scrubbed_step(|| Ok(self.state.finish()))
     }
@@ -409,9 +433,9 @@ impl Context {
     /// # Errors
     ///
     /// [`Unspecified`] if `tag` is not the full, correct tag.
-    pub fn verify(self, tag: &[u8]) -> Result<(), Unspecified> {
+    pub fn verify(mut self, tag: &[u8]) -> Result<(), Unspecified> {
         let algorithm = self.algorithm;
-        algorithm.scrubbed_step(|| check(self.state, tag))
+        algorithm.scrubbed_step(|| check(&mut self.state, tag))
     }
 }
 
@@ -461,12 +485,12 @@ pub fn verify(key: &Key, data: &[u8], tag: &[u8]) -> Result<(), Unspecified> {
     key.algorithm.scrubbed_message(|| {
         let mut state = State::new(&key.inner);
         state.update(data);
-        check(state, tag)
+        check(&mut state, tag)
     })
 }
 
 /// Finishes `state` and checks `tag` in constant time.
-fn check(state: State, tag: &[u8]) -> Result<(), Unspecified> {
+fn check(state: &mut State, tag: &[u8]) -> Result<(), Unspecified> {
     let mut expected = state.finish();
     let ok = ct::bytes_equal(expected.as_ref(), tag);
     crate::platform::zeroize::overwrite(&mut expected.bytes, [0; MAX_TAG_LEN]);

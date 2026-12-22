@@ -10,7 +10,7 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 
 use glomar::rand::SystemRandom;
-use glomar::signature::{self, EcdsaKeyPair, Ed448KeyPair, PqdsaKeyPair};
+use glomar::signature::{self, EcdsaKeyPair, Ed448KeyPair, GostKeyPair, PqdsaKeyPair};
 use glomar_rustls::kx_group;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
@@ -105,7 +105,7 @@ fn every_signature_scheme_round_trips() -> Result {
     ] {
         identities.push(rcgen_chain(alg)?);
     }
-    // rcgen has no Ed448, SLH-DSA or Brainpool, so these sign themselves.
+    // rcgen has no Ed448, SLH-DSA, Brainpool or GOST, so these sign themselves.
     let rng = SystemRandom::new();
     identities.push(self_signed(
         Ed448KeyPair::generate_pkcs8(&rng)?.as_ref(),
@@ -126,6 +126,19 @@ fn every_signature_scheme_round_trips() -> Result {
     ] {
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng)?;
         let oid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, hash];
+        identities.push(self_signed(pkcs8.as_ref(), Some(&oid))?);
+    }
+    for (alg, hash) in [
+        (&signature::GOST_GC256A, 2),
+        (&signature::GOST_GC256B, 2),
+        (&signature::GOST_GC256C, 2),
+        (&signature::GOST_GC256D, 2),
+        (&signature::GOST_GC512A, 3),
+        (&signature::GOST_GC512B, 3),
+        (&signature::GOST_GC512C, 3),
+    ] {
+        let pkcs8 = GostKeyPair::generate(alg)?.to_pkcs8()?;
+        let oid = [GOST_WITH_STREEBOG, &[hash]].concat();
         identities.push(self_signed(pkcs8.as_ref(), Some(&oid))?);
     }
 
@@ -547,6 +560,10 @@ fn rcgen_chain(alg: &'static SignatureAlgorithm) -> Result<Identity> {
     ))
 }
 
+/// 1.2.643.7.1.1.3, whose arcs 2 and 3 are GOST R 34.10-2012 with
+/// Streebog-256 and -512.
+const GOST_WITH_STREEBOG: &[u8] = &[0x2a, 0x85, 0x03, 0x07, 0x01, 0x01, 0x03];
+
 /// A self-signed certificate for "localhost", its own root. Signed through
 /// the provider, with the signature algorithm `sig_oid`, or else the key's
 /// algorithm identifier, as `EdDSA` and SLH-DSA have one for both.
@@ -597,10 +614,14 @@ fn self_signed(pkcs8: &[u8], sig_oid: Option<&[u8]>) -> Result<Identity> {
     );
 
     let schemes = glomar_rustls::SUPPORTED_SIG_ALGS.supported_schemes();
-    let signature = signing_key
+    let mut signature = signing_key
         .choose_scheme(&schemes)
         .ok_or("no scheme")?
         .sign(&tbs)?;
+    // TLS 1.3 has GOST signatures in the other byte order (RFC 9367 section 5.3).
+    if sig_oid.is_some_and(|oid| oid.starts_with(GOST_WITH_STREEBOG)) {
+        signature.reverse();
+    }
     let cert = CertificateDer::from(der(
         0x30,
         &[tbs, alg, der(0x03, &[&[0], &signature[..]].concat())].concat(),

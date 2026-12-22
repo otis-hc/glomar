@@ -129,3 +129,51 @@ pub(crate) mod umac_p64;
 #[path = "../vendor/fiat-crypto/umac_p128_64.rs"]
 #[rustfmt::skip]
 pub(crate) mod umac_p128;
+
+#[path = "../vendor/fiat-crypto/gost_p256_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost_p256;
+
+#[path = "../vendor/fiat-crypto/gost_p512_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost_p512;
+
+#[path = "../vendor/fiat-crypto/gost256c_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost256c;
+
+#[path = "../vendor/fiat-crypto/gost256d_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost256d;
+
+#[path = "../vendor/fiat-crypto/gost512b_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost512b;
+
+#[path = "../vendor/fiat-crypto/gost256a_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost256a_scalar;
+
+#[path = "../vendor/fiat-crypto/gost256b_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost256b_scalar;
+
+#[path = "../vendor/fiat-crypto/gost256c_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost256c_scalar;
+
+#[path = "../vendor/fiat-crypto/gost256d_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost256d_scalar;
+
+#[path = "../vendor/fiat-crypto/gost512a_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost512a_scalar;
+
+#[path = "../vendor/fiat-crypto/gost512b_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost512b_scalar;
+
+#[path = "../vendor/fiat-crypto/gost512c_scalar_64.rs"]
+#[rustfmt::skip]
+pub(crate) mod gost512c_scalar;

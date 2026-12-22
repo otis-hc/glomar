@@ -337,6 +337,10 @@ name = "sm"
 harness = false
 
 [[bench]]
+name = "gost"
+harness = false
+
+[[bench]]
 name = "legacy"
 harness = false
 

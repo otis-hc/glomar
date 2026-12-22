@@ -45,6 +45,12 @@ pub static P_SHA256: Algorithm = Algorithm(&hmac::HMAC_SHA256);
 pub static P_SHA384: Algorithm = Algorithm(&hmac::HMAC_SHA384);
 /// `P_SHA512`.
 pub static P_SHA512: Algorithm = Algorithm(&hmac::HMAC_SHA512);
+/// `P_hash` with Streebog-256, `PRF_TLS_GOSTR3411_2012_256` (RFC 7836
+/// §4.2.1), the PRF of RFC 9189's TLS 1.2 suites. Not in `aws-lc-rs`.
+pub static P_STREEBOG_256: Algorithm = Algorithm(&hmac::HMAC_STREEBOG_256);
+/// `P_hash` with Streebog-512, `PRF_TLS_GOSTR3411_2012_512` (RFC 7836
+/// §4.2.2). Not in `aws-lc-rs`.
+pub static P_STREEBOG_512: Algorithm = Algorithm(&hmac::HMAC_STREEBOG_512);
 
 /// A secret for the PRF, or its output. Wiped on drop (best effort).
 pub struct Secret {

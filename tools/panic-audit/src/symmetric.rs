@@ -42,6 +42,8 @@ pub(super) fn exercise_digest() {
         &digest::BLAKE2S_256,
         &digest::ASCON_HASH256,
         &digest::SM3,
+        &digest::STREEBOG_256,
+        &digest::STREEBOG_512,
     ];
     for algorithm in algorithms {
         let algorithm = black_box(algorithm);
@@ -195,6 +197,8 @@ pub(super) fn exercise_hmac_hkdf() {
         (hmac::HMAC_SHA3_384, hkdf::HKDF_SHA3_384),
         (hmac::HMAC_SHA3_512, hkdf::HKDF_SHA3_512),
         (hmac::HMAC_SM3, hkdf::HKDF_SM3),
+        (hmac::HMAC_STREEBOG_256, hkdf::HKDF_STREEBOG_256),
+        (hmac::HMAC_STREEBOG_512, hkdf::HKDF_STREEBOG_512),
     ] {
         let (mac, kdf) = (black_box(mac), black_box(kdf));
         // Keys longer than any block are hashed.
@@ -276,6 +280,7 @@ pub(super) fn exercise_pbkdf2_openssh_quic() {
         pbkdf2::PBKDF2_HMAC_SHA3_256,
         pbkdf2::PBKDF2_HMAC_SHA3_384,
         pbkdf2::PBKDF2_HMAC_SHA3_512,
+        pbkdf2::PBKDF2_HMAC_STREEBOG_512,
     ] {
         let algorithm = black_box(algorithm);
         let mut out = [0u8; 300];
@@ -350,6 +355,8 @@ pub(super) fn exercise_cipher() {
         &cipher::ARIA_192,
         &cipher::ARIA_256,
         &cipher::SEED,
+        &cipher::KUZNYECHIK,
+        &cipher::MAGMA,
         &cipher::TWOFISH_128,
         &cipher::TWOFISH_192,
         &cipher::TWOFISH_256,
@@ -564,6 +571,8 @@ pub(super) fn exercise_mac_and_wrap() {
         cmac::AES_192,
         cmac::AES_256,
         cmac::DES_EDE3_FOR_LEGACY_USE_ONLY,
+        cmac::KUZNYECHIK,
+        cmac::MAGMA,
     ] {
         if let Ok(key) = cmac::Key::new(black_box(algorithm), opaque_len(&data, 24)) {
             debug(&key);
@@ -776,7 +785,12 @@ pub(super) fn exercise_kdf() {
             ));
         }
     }
-    for alg in [&tls_prf::P_SHA256, &tls_prf::P_SHA384, &tls_prf::P_SHA512] {
+    for alg in [
+        &tls_prf::P_SHA256,
+        &tls_prf::P_SHA384,
+        &tls_prf::P_SHA512,
+        &tls_prf::P_STREEBOG_256,
+    ] {
         let secret = || tls_prf::Secret::new(black_box(alg), opaque_slice(&data));
         if let Ok(s) = secret() {
             debug(&s);

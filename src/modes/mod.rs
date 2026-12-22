@@ -12,6 +12,7 @@ pub(crate) mod eax;
 pub(crate) mod gcm;
 pub(crate) mod gcm_siv;
 pub(crate) mod kw;
+pub(crate) mod mgm;
 pub(crate) mod ocb;
 pub(crate) mod pkcs7;
 pub(crate) mod salsa20_poly1305;

@@ -213,6 +213,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gost"
+path = "fuzz_targets/gost.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tls_cbc"
 path = "fuzz_targets/tls_cbc.rs"
 test = false

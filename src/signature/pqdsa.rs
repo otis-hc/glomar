@@ -464,11 +464,11 @@ impl PqdsaKeyPair {
                     let (tag, value) = tagged.split_at_mut(2);
                     tag.copy_from_slice(&[0x80, 0x20]);
                     value.iter_mut().zip(seed).for_each(|(v, &s)| *v = s);
-                    let doc = pkcs8::pq_document(oid, &tagged);
+                    let doc = pkcs8::v1_document([oid, &[]], &tagged);
                     tagged.zeroize();
                     doc
                 }
-                Id::SlhDsa(_) => pkcs8::pq_document(oid, self.secret()),
+                Id::SlhDsa(_) => pkcs8::v1_document([oid, &[]], self.secret()),
             }
         })
     }

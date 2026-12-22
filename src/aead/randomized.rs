@@ -65,6 +65,10 @@ impl RandomizedNonceKey {
         let mut bytes = [0; MAX_NONCE_LEN];
         let random = bytes.get_mut(..len).ok_or(Unspecified)?;
         crate::rand::fill_public(random)?;
+        // MGM's nonces are a bit short of a block.
+        if let (super::Id::KuznyechikMgm, [first, ..]) = (self.key.algorithm.id, &mut *random) {
+            *first &= 0x7f;
+        }
         Nonce::try_assume_unique_for_key(random)
     }
 

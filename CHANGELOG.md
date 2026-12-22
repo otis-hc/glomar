@@ -12,6 +12,32 @@ compatible.
 
 ### Added
 
+- The GOST standards Russia uses now, through the existing modules. Each
+  algorithm has SSSE3, AVX2 and Advanced SIMD code besides the portable;
+  Streebog and Kuznyechik also GFNI with AVX-512 VBMI, and Magma AVX-512
+  VBMI. Short calls, as CMAC and MGM make, take a path of their own.
+  - `digest`: Streebog, GOST R 34.11-2012 (`STREEBOG_256`, `STREEBOG_512`),
+    also in `hmac`, `hkdf`, `pbkdf2` and, as `P_STREEBOG_*`, `tls_prf`.
+  - `aead`: Kuznyechik and Magma in MGM, RFC 9058 (`KUZNYECHIK_MGM`,
+    `KUZNYECHIK_MGM_TAGLEN96`, `MAGMA_MGM`). Nonces are the block's length
+    with the top bit clear. A Magma key stops after 8 MiB.
+  - `cipher` and `cmac`: `KUZNYECHIK` and `MAGMA` (GOST R 34.12-2015) in
+    GOST R 34.13-2015's modes.
+  - `signature`: GOST R 34.10-2012 on the seven curves RFC 9215 and
+    RFC 9367 name (`GostKeyPair`), with hedged nonces.
+  - `agreement`: ECDH on those curves (`ECDH_GC256A` to `ECDH_GC512C`),
+    with PKCS#8 (RFC 9548) and SPKI keys.
+  - `gost`, a new module: VKO, KEG, `KDF_GOSTR3411_2012_256` and
+    `KDF_TREE`, TLS's per-record key tree, `KExp15` key wrap and CTR-ACPKM.
+    `KDF_TREE` encodes the output bit length in up to 64 bits even on
+    32-bit targets.
+  - Left out: GOST 28147-89, GOST R 34.11-94 and GOST R 34.10-2001,
+    withdrawn.
+- `glomar-rustls`: RFC 9367's TLS 1.3 suites
+  (`TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L`, `_S`, `_MAGMA_MGM_L`,
+  `_S`), key exchange groups `GC256A` to `GC512C`, and GOST certificates
+  and signing keys. None is on by default. TLS 1.2's (RFC 9189) do not fit
+  rustls.
 - The 128-bit block ciphers in more modes, where a standard or wide use
   pairs them:
   - `aead`: Camellia-128, -192 and -256 in OCB, EAX and GCM, and Twofish
@@ -84,6 +110,8 @@ compatible.
 
 ### Fixed
 
+- `cmac::Context::sign` and `verify` wipe the context they consume. Its
+  expanded key stayed in the caller's stack frame.
 - `glomar-pgp` keeps failing once SEIPDv1 decryption has failed. Reading
   on after an error could return unauthenticated plaintext, or a clean
   end of data.

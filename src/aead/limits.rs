@@ -43,12 +43,19 @@ pub(super) enum Charge {
     /// 8 blocks), AAD and plaintext as at least one block each, plus one
     /// per string.
     BlocksPlusThirteen,
+    /// MGM's `s + 4q`, in 16-byte blocks.
+    MgmBlocks,
+    /// [`Self::MgmBlocks`] in 8-byte blocks.
+    MgmHalfBlocks,
 }
 
 impl Charge {
     fn cost(self, aad_len: usize, input_len: usize) -> u64 {
-        let blocks = |len: usize| u64::try_from(len.div_ceil(16)).unwrap_or(u64::MAX);
-        let l = blocks(aad_len).saturating_add(blocks(input_len));
+        let sum = |aad: usize, input: usize| {
+            let wide = |blocks| u64::try_from(blocks).unwrap_or(u64::MAX);
+            wide(aad).saturating_add(wide(input))
+        };
+        let l = sum(aad_len.div_ceil(16), input_len.div_ceil(16));
         match self {
             Self::Nothing => 0,
             Self::One => 1,
@@ -56,6 +63,10 @@ impl Charge {
             Self::BlocksPlusTwo => l.saturating_add(2),
             Self::TwiceBlocksPlusTwo => l.saturating_add(2).saturating_mul(2),
             Self::BlocksPlusThirteen => l.saturating_add(13),
+            Self::MgmBlocks => l.saturating_add(4),
+            Self::MgmHalfBlocks => {
+                sum(aad_len.div_ceil(8), input_len.div_ceil(8)).saturating_add(4)
+            }
         }
     }
 }
@@ -180,6 +191,30 @@ pub(super) const fn eax(tag_len: usize) -> Limits {
         data: 1 << 33,
         failure: Charge::One,
         forgeries: full_tag(tag_len, UNLIMITED),
+    }
+}
+
+/// Not in the draft. MGM (RFC 9058 §6): `3 σ² / 2^n + 2 / 2^S` with
+/// `σ = s + 4q`, plus a forgery's own blocks; each half at `p / 2`, as for CCM.
+/// Magma's 64-bit blocks allow 4 of them at `p = 2^-57`, so its data gets
+/// `p = 2^-20`: 8 MiB a key.
+pub(super) const fn mgm(block_len: usize, tag_len: usize) -> Limits {
+    let (charge, data) = match block_len {
+        8 => (Charge::MgmHalfBlocks, 1 << 20),
+        16 => (Charge::MgmBlocks, 1 << 34),
+        _ => (Charge::MgmBlocks, 0),
+    };
+    Limits {
+        seal: charge,
+        failure_data: charge,
+        data,
+        failure: Charge::One,
+        forgeries: match tag_len {
+            8 => 1 << 5,
+            12 => 1 << 37,
+            16 => UNLIMITED,
+            _ => 0,
+        },
     }
 }
 

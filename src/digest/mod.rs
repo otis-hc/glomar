@@ -18,6 +18,10 @@
 //! [`SM3`] is the Chinese national hash (GB/T 32905-2016), for SM2
 //! signatures and RFC 8998's TLS suites.
 //!
+//! [`STREEBOG_256`] and [`STREEBOG_512`] are the Russian national hash (GOST
+//! R 34.11-2012, RFC 6986), for GOST R 34.10-2012 signatures and RFC 9367's
+//! TLS suites.
+//!
 //! [`MD5_FOR_LEGACY_USE_ONLY`] and [`RIPEMD160`] are for reading what older
 //! protocols wrote (OpenPGP v3 and v4 keys and signatures, X.509, RADIUS);
 //! see the warning on each.
@@ -51,6 +55,7 @@ pub use xof::{SHAKE128, SHAKE256, XofAlgorithm, XofContext, XofReader};
 
 use crate::ascon::hash::Sponge as AsconSponge;
 use crate::blake2::engine::{Blake2b, Blake2s};
+use crate::gost::streebog::Streebog;
 use crate::keccak::sponge::{KECCAK_SUFFIX, SHA3_SUFFIX, Sponge, rate};
 use crate::md5::Md5;
 use crate::platform::array::copy;
@@ -109,6 +114,10 @@ pub const BLAKE2B_512_OUTPUT_LEN: usize = 64;
 pub const BLAKE2S_256_OUTPUT_LEN: usize = 32;
 /// The output length of [`SM3`], in bytes.
 pub const SM3_OUTPUT_LEN: usize = 32;
+/// The output length of [`STREEBOG_256`], in bytes.
+pub const STREEBOG_256_OUTPUT_LEN: usize = 32;
+/// The output length of [`STREEBOG_512`], in bytes.
+pub const STREEBOG_512_OUTPUT_LEN: usize = 64;
 /// The output length of [`ASCON_HASH256`], in bytes.
 pub const ASCON_HASH256_OUTPUT_LEN: usize = 32;
 
@@ -149,6 +158,8 @@ enum Id {
     Blake2s256,
     AsconHash256,
     Sm3,
+    Streebog256,
+    Streebog512,
 }
 
 impl Algorithm {
@@ -394,6 +405,26 @@ algorithm!(
     64
 );
 
+algorithm!(
+    /// Streebog-256 (GOST R 34.11-2012, RFC 6986). Not in `ring` or
+    /// `aws-lc-rs`.
+    ///
+    /// The digest is in the byte order every implementation and protocol
+    /// uses; RFC 6986 prints its examples the other way around.
+    STREEBOG_256,
+    Streebog256,
+    STREEBOG_256_OUTPUT_LEN,
+    64
+);
+algorithm!(
+    /// Streebog-512 (GOST R 34.11-2012, RFC 6986), in the byte order of
+    /// [`STREEBOG_256`]. Not in `ring` or `aws-lc-rs`.
+    STREEBOG_512,
+    Streebog512,
+    STREEBOG_512_OUTPUT_LEN,
+    64
+);
+
 /// The largest variant of [`State`].
 const STATE_LEN: usize = {
     let (sponge, blake2b) = (size_of::<Sponge<SHA3_224_RATE>>(), size_of::<Blake2b>());
@@ -458,6 +489,10 @@ enum State {
     Sm3 {
         hash: Sm3,
         _fill: [u8; STATE_LEN - size_of::<Sm3>()],
+    },
+    Streebog {
+        hash: Streebog,
+        _fill: [u8; STATE_LEN - size_of::<Streebog>()],
     },
 }
 
@@ -543,6 +578,14 @@ impl Context {
                 hash: Sm3::new(),
                 _fill: [0; _],
             },
+            Id::Streebog256 => State::Streebog {
+                hash: Streebog::new_256(),
+                _fill: [0; _],
+            },
+            Id::Streebog512 => State::Streebog {
+                hash: Streebog::new_512(),
+                _fill: [0; _],
+            },
         };
         Self { algorithm, state }
     }
@@ -564,6 +607,7 @@ impl Context {
             State::Blake2s { hash: s, .. } => s.update(data),
             State::AsconHash256 { hash: s, .. } => s.update(data),
             State::Sm3 { hash: s, .. } => s.update(data),
+            State::Streebog { hash: s, .. } => s.update(data),
         }
     }
 
@@ -587,6 +631,7 @@ impl Context {
             State::Blake2s { hash: s, .. } => copy(&mut value, &s.finish()),
             State::AsconHash256 { hash: s, .. } => copy(&mut value, &s.finish_hash256()),
             State::Sm3 { hash: s, .. } => copy(&mut value, &s.finish()),
+            State::Streebog { hash: s, .. } => copy(&mut value, &s.finish()),
         }
         self.algorithm.digest(value)
     }
@@ -629,6 +674,7 @@ impl Context {
                 copy(&mut value, &with_data!(s).finish_hash256());
             }
             State::Sm3 { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
+            State::Streebog { hash: s, .. } => copy(&mut value, &with_data!(s).finish()),
         }
         self.algorithm.digest(value)
     }

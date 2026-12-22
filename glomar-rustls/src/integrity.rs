@@ -3,82 +3,23 @@
 //! TLSInnerPlaintext)`.
 //!
 //! The key and IV are both hash-length (RFC 9150 section 6), 64 bytes for
-//! SHA-256, past rustls's 32-byte `AeadKey`. So the suite's HKDF answers
-//! rustls's `key` request with the traffic secret itself, and the record
-//! layer derives RFC 8446 section 7.3's `key` and `iv` from it.
+//! SHA-256, so they come from [`crate::wide_iv`].
 
+use glomar::hmac;
 use glomar::zeroize::Zeroizing;
-use glomar::{hkdf, hmac};
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
     OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
     UnsupportedOperationError, make_tls13_aad,
 };
-use rustls::crypto::hmac::Tag;
-use rustls::crypto::tls13::{Hkdf, HkdfExpander, HkdfUsingHmac, OkmBlock, OutputLengthError};
 use rustls::{ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion};
 
-use crate::hash;
+use crate::{hash, wide_iv};
 
-/// `TLS_SHA256_SHA256`'s HKDF and record protection.
+/// `TLS_SHA256_SHA256`'s record protection.
 pub(crate) struct Sha256;
 
-const HASH_LEN: usize = 32;
-const LABEL_PREFIX: &[u8] = b"tls13 ";
-/// RFC 8446 section 7.1's `HkdfLabel`s for the traffic `key` and `iv`,
-/// hash-length, with an empty context.
-const KEY_INFO: [&[u8]; 6] = [&[0, 32], &[9], LABEL_PREFIX, b"key", &[0], &[]];
-const IV_INFO: [&[u8]; 6] = [&[0, 32], &[8], LABEL_PREFIX, b"iv", &[0], &[]];
-
-impl Hkdf for Sha256 {
-    fn extract_from_zero_ikm(&self, salt: Option<&[u8]>) -> Box<dyn HkdfExpander> {
-        self.extract_from_secret(salt, &[0; HASH_LEN])
-    }
-
-    fn extract_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Box<dyn HkdfExpander> {
-        let salt = OkmBlock::new(salt.unwrap_or(&[0; HASH_LEN]));
-        let prk = self.hmac_sign(&salt, secret);
-        self.expander_for_okm(&OkmBlock::new(prk.as_ref()))
-    }
-
-    fn expander_for_okm(&self, okm: &OkmBlock) -> Box<dyn HkdfExpander> {
-        Box::new(Expander {
-            inner: HkdfUsingHmac(&hash::HMAC_SHA256).expander_for_okm(okm),
-            secret: OkmBlock::new(okm.as_ref()),
-        })
-    }
-
-    fn hmac_sign(&self, key: &OkmBlock, message: &[u8]) -> Tag {
-        HkdfUsingHmac(&hash::HMAC_SHA256).hmac_sign(key, message)
-    }
-}
-
-struct Expander {
-    inner: Box<dyn HkdfExpander>,
-    secret: OkmBlock,
-}
-
-impl HkdfExpander for Expander {
-    fn expand_slice(&self, info: &[&[u8]], output: &mut [u8]) -> Result<(), OutputLengthError> {
-        if info != KEY_INFO {
-            return self.inner.expand_slice(info, output);
-        }
-        let secret = self.secret.as_ref();
-        if output.len() != secret.len() {
-            return Err(OutputLengthError);
-        }
-        output.copy_from_slice(secret);
-        Ok(())
-    }
-
-    fn expand_block(&self, info: &[&[u8]]) -> OkmBlock {
-        self.inner.expand_block(info)
-    }
-
-    fn hash_len(&self) -> usize {
-        self.inner.hash_len()
-    }
-}
+const HASH_LEN: usize = wide_iv::SECRET_LEN;
 
 impl Tls13AeadAlgorithm for Sha256 {
     fn encrypter(&self, secret: AeadKey, _: Iv) -> Box<dyn MessageEncrypter> {
@@ -112,15 +53,14 @@ struct RecordKey {
 
 impl RecordKey {
     fn new(secret: &AeadKey) -> Self {
-        let prk = hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, secret.as_ref());
-        let expand = |info: &[&[u8]], out: &mut [u8]| {
-            prk.expand(info, Len).and_then(|okm| okm.fill(out)).is_ok()
-        };
         let mut key = Zeroizing::new([0; HASH_LEN]);
         let mut iv = Zeroizing::new([0; HASH_LEN]);
-        let derived = expand(&KEY_INFO, key.as_mut()) && expand(&IV_INFO, iv.as_mut());
+        let derived =
+            wide_iv::traffic_key(&hash::HMAC_SHA256, secret.as_ref(), &mut *key, &mut *iv);
         Self {
-            key: derived.then(|| hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())),
+            key: derived
+                .is_ok()
+                .then(|| hmac::Key::new(hmac::HMAC_SHA256, key.as_ref())),
             iv,
         }
     }
@@ -141,14 +81,6 @@ impl RecordKey {
         ctx.update(&make_tls13_aad(record_len));
         ctx.update(inner);
         Some(ctx.sign())
-    }
-}
-
-struct Len;
-
-impl hkdf::KeyType for Len {
-    fn len(&self) -> usize {
-        HASH_LEN
     }
 }
 

@@ -73,7 +73,6 @@ impl<C: Curve> Point<C> {
         }
     }
 
-    #[cfg(any(test, glomar_audit))]
     pub(crate) fn double(&self) -> Self {
         let b3 = C::B.add(&C::B).add(&C::B);
         match C::A {
@@ -247,7 +246,6 @@ impl<C: Curve> Point<C> {
     }
 
     /// Algorithm 6: `a = -3`.
-    #[cfg(any(test, glomar_audit))]
     fn double_a3(&self, b: &C::Fe) -> Self {
         let (x, y, z) = (self.x, self.y, self.z);
         let t0 = x.square(); // 1
@@ -605,6 +603,20 @@ impl<C: Curve> Point<C> {
             }
         }
         acc.map_or(Self::IDENTITY, Jacobian::to_point)
+    }
+
+    /// Whether `q`, any point on the curve, has order `n`: `[n - 1]Q = -Q`.
+    /// Points of the cofactor's order go first, as [`Self::vartime_straus`]
+    /// adds multiples of `Q` that must differ. Variable time: public inputs
+    /// only.
+    pub(crate) fn vartime_in_subgroup(q: &Affine<C>) -> bool {
+        let cleared = (0..C::COFACTOR_LOG2).fold(Self::from_affine(q), |p, _| p.double());
+        if public_is_zero(&cleared.z) {
+            return false;
+        }
+        let minus_one = C::Scalar::ONE.negate();
+        let sum = Self::vartime_straus(&C::Scalar::ZERO, &minus_one, &Self::from_affine(q));
+        sum.vartime_has_x(&q.x) && sum.y.vartime_eq(&q.y.negate().mul(&sum.z))
     }
 
     /// Whether this is not the identity and has x-coordinate `x`, with no

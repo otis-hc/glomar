@@ -50,6 +50,11 @@ pub static PBKDF2_HMAC_SHA3_256: Algorithm = Algorithm(hmac::HMAC_SHA3_256);
 pub static PBKDF2_HMAC_SHA3_384: Algorithm = Algorithm(hmac::HMAC_SHA3_384);
 /// PBKDF2 with HMAC-SHA3-512. Not in `ring` or `aws-lc-rs`.
 pub static PBKDF2_HMAC_SHA3_512: Algorithm = Algorithm(hmac::HMAC_SHA3_512);
+/// PBKDF2 with HMAC-Streebog-256. Not in `ring` or `aws-lc-rs`.
+pub static PBKDF2_HMAC_STREEBOG_256: Algorithm = Algorithm(hmac::HMAC_STREEBOG_256);
+/// PBKDF2 with HMAC-Streebog-512, as RFC 9337 (R 50.1.111-2016) encrypts
+/// GOST private keys. Not in `ring` or `aws-lc-rs`.
+pub static PBKDF2_HMAC_STREEBOG_512: Algorithm = Algorithm(hmac::HMAC_STREEBOG_512);
 
 impl Algorithm {
     const fn hash_len(self) -> usize {

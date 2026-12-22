@@ -76,15 +76,18 @@ scope.
 
 - **AEAD:** AES-GCM, AES-GCM-SIV, AES-CCM, AES-OCB, AES-SIV, AES-EAX,
   (X)ChaCha20-Poly1305, XAES-256-GCM, AEGIS, Ascon, (X)Salsa20-Poly1305,
-  SM4-GCM/CCM, ARIA-GCM, SEED-GCM/CCM, libsodium secretstream
-- **Hashes and MACs:** SHA-2, SHA-3, SHAKE, BLAKE2, Ascon-Hash, SM3, HMAC,
-  CMAC, GMAC, KMAC, UMAC
-- **KDFs:** HKDF, PBKDF2, Argon2, SP 800-108, SP 800-56C, TLS 1.2 PRF
-- **Key wrap:** AES-KW, AES-KWP, Camellia-KW
-- **Key agreement:** X25519, X448, ECDH (NIST, secp256k1, Brainpool, SM2),
-  finite-field DH
+  SM4-GCM/CCM, ARIA-GCM, SEED-GCM/CCM, Kuznyechik-MGM, Magma-MGM, libsodium
+  secretstream
+- **Hashes and MACs:** SHA-2, SHA-3, SHAKE, BLAKE2, Ascon-Hash, SM3, Streebog,
+  HMAC, CMAC, GMAC, KMAC, UMAC
+- **KDFs:** HKDF, PBKDF2, Argon2, SP 800-108, SP 800-56C, TLS 1.2 PRF, GOST KDF
+  trees
+- **Key wrap:** AES-KW, AES-KWP, Camellia-KW, GOST KExp15
+- **Key agreement:** X25519, X448, ECDH (NIST, secp256k1, Brainpool, SM2,
+  GOST), GOST VKO, finite-field DH
 - **Public-key encryption:** HPKE, RSA-OAEP, NaCl `crypto_box`, SM2
-- **Signatures:** Ed25519, Ed448, ECDSA, RSA, ML-DSA, SLH-DSA, SM2
+- **Signatures:** Ed25519, Ed448, ECDSA, RSA, ML-DSA, SLH-DSA, SM2,
+  GOST R 34.10-2012
 - **KEMs:** ML-KEM, X-Wing, ML-KEM + ECDH hybrids, NTRU Prime, HQC, FrodoKEM
 - **Legacy:** SHA-1, MD5, RIPEMD-160, DES, 3DES, CAST5, IDEA, Blowfish,
   Camellia, Twofish, DSA, ElGamal

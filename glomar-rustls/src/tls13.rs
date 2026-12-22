@@ -1,17 +1,20 @@
 use glomar::aead;
+use glomar::gost::{TlsTree, TlsTreeParameters};
+use glomar::zeroize::Zeroizing;
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
     OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
     UnsupportedOperationError, make_tls13_aad,
 };
+use rustls::crypto::hmac::Hmac;
 use rustls::crypto::tls13::HkdfUsingHmac;
 
-use crate::wide_iv::WideIvHkdf;
 use rustls::{
     CipherSuite, CipherSuiteCommon, ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion,
     SupportedCipherSuite, Tls13CipherSuite,
 };
 
+use crate::wide_iv::{self, WideIvHkdf};
 use crate::{hash, integrity, quic};
 
 /// Suites IANA lists with no name in rustls.
@@ -26,6 +29,14 @@ mod code {
     pub(super) const TLS_SM4_GCM_SM3: CipherSuite = CipherSuite::Unknown(0x00c6);
     pub(super) const TLS_SM4_CCM_SM3: CipherSuite = CipherSuite::Unknown(0x00c7);
     pub(super) const TLS_SHA256_SHA256: CipherSuite = CipherSuite::Unknown(0xc0b4);
+    pub(super) const TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L: CipherSuite =
+        CipherSuite::Unknown(0xc103);
+    pub(super) const TLS_GOSTR341112_256_WITH_MAGMA_MGM_L: CipherSuite =
+        CipherSuite::Unknown(0xc104);
+    pub(super) const TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S: CipherSuite =
+        CipherSuite::Unknown(0xc105);
+    pub(super) const TLS_GOSTR341112_256_WITH_MAGMA_MGM_S: CipherSuite =
+        CipherSuite::Unknown(0xc106);
 }
 
 /// `TLS_AES_256_GCM_SHA384`.
@@ -141,8 +152,8 @@ pub static TLS13_AEGIS_128L_SHA256: SupportedCipherSuite =
             // No birthday bound (draft-irtf-cfrg-aegis-aead-18 section 10.3).
             confidentiality_limit: u64::MAX,
         },
-        hkdf_provider: &WideIvHkdf::new(&hash::HMAC_SHA256, &aead::AEGIS_128L),
-        aead_alg: &Aead::wide_iv(&aead::AEGIS_128L),
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_SHA256),
+        aead_alg: &Aead::wide_iv(&aead::AEGIS_128L, &hash::HMAC_SHA256),
         quic: None,
     });
 
@@ -156,8 +167,8 @@ pub static TLS13_ASCONAEAD128_SHA256: SupportedCipherSuite =
             hash_provider: &hash::SHA256,
             confidentiality_limit: ASCON_RECORDS,
         },
-        hkdf_provider: &WideIvHkdf::new(&hash::HMAC_SHA256, &aead::ASCON_AEAD128),
-        aead_alg: &Aead::wide_iv(&aead::ASCON_AEAD128),
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_SHA256),
+        aead_alg: &Aead::wide_iv(&aead::ASCON_AEAD128, &hash::HMAC_SHA256),
         quic: None,
     });
 
@@ -171,8 +182,8 @@ pub static TLS13_ASCONAEAD128_ASCONHASH256: SupportedCipherSuite =
             hash_provider: &hash::ASCON_HASH256,
             confidentiality_limit: ASCON_RECORDS,
         },
-        hkdf_provider: &WideIvHkdf::new(&hash::HMAC_ASCON_HASH256, &aead::ASCON_AEAD128),
-        aead_alg: &Aead::wide_iv(&aead::ASCON_AEAD128),
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_ASCON_HASH256),
+        aead_alg: &Aead::wide_iv(&aead::ASCON_AEAD128, &hash::HMAC_ASCON_HASH256),
         quic: None,
     });
 
@@ -236,6 +247,69 @@ pub static TLS13_SM4_CCM_SM3: SupportedCipherSuite =
         quic: None,
     });
 
+/// `TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L` (RFC 9367): Kuznyechik in
+/// MGM, with Streebog-256 for the transcript and HKDF, and a 16-byte record
+/// IV like [`TLS13_AEGIS_128L_SHA256`].
+///
+/// `TLSTREE` derives a key for every 8192 records, so a connection has no
+/// limit of its own. Not for QUIC: no RFC defines GOST header protection.
+pub static TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L: SupportedCipherSuite =
+    SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+        common: CipherSuiteCommon {
+            suite: code::TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L,
+            hash_provider: &hash::STREEBOG_256,
+            confidentiality_limit: u64::MAX,
+        },
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_STREEBOG_256),
+        aead_alg: &Aead::tree(&aead::KUZNYECHIK_MGM, TlsTreeParameters::KUZNYECHIK_MGM_L),
+        quic: None,
+    });
+
+/// `TLS_GOSTR341112_256_WITH_MAGMA_MGM_L` (RFC 9367): as
+/// [`TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L`] with Magma, whose blocks,
+/// IVs and tags are of 8 bytes. A key for every 128 records.
+pub static TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L: SupportedCipherSuite =
+    SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+        common: CipherSuiteCommon {
+            suite: code::TLS_GOSTR341112_256_WITH_MAGMA_MGM_L,
+            hash_provider: &hash::STREEBOG_256,
+            confidentiality_limit: u64::MAX,
+        },
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_STREEBOG_256),
+        aead_alg: &Aead::tree(&aead::MAGMA_MGM, TlsTreeParameters::MAGMA_MGM_L),
+        quic: None,
+    });
+
+/// `TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S` (RFC 9367): as
+/// [`TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L`], with a key for every 8
+/// records and `2^42` records per traffic key.
+pub static TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S: SupportedCipherSuite =
+    SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+        common: CipherSuiteCommon {
+            suite: code::TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S,
+            hash_provider: &hash::STREEBOG_256,
+            confidentiality_limit: (1 << 42) - SNMAX_MARGIN,
+        },
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_STREEBOG_256),
+        aead_alg: &Aead::tree(&aead::KUZNYECHIK_MGM, TlsTreeParameters::KUZNYECHIK_MGM_S),
+        quic: None,
+    });
+
+/// `TLS_GOSTR341112_256_WITH_MAGMA_MGM_S` (RFC 9367): as
+/// [`TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L`], with a key for every record
+/// and `2^39` records per traffic key.
+pub static TLS13_GOSTR341112_256_WITH_MAGMA_MGM_S: SupportedCipherSuite =
+    SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+        common: CipherSuiteCommon {
+            suite: code::TLS_GOSTR341112_256_WITH_MAGMA_MGM_S,
+            hash_provider: &hash::STREEBOG_256,
+            confidentiality_limit: (1 << 39) - SNMAX_MARGIN,
+        },
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_STREEBOG_256),
+        aead_alg: &Aead::tree(&aead::MAGMA_MGM, TlsTreeParameters::MAGMA_MGM_S),
+        quic: None,
+    });
+
 /// `TLS_SHA256_SHA256` (RFC 9150): **integrity only**.
 ///
 /// Records, from the server's certificate on, cross the wire in the clear,
@@ -250,7 +324,7 @@ pub static TLS13_SHA256_SHA256: SupportedCipherSuite =
             // Nothing to keep confidential, and HMAC has no nonce bound.
             confidentiality_limit: u64::MAX,
         },
-        hkdf_provider: &integrity::Sha256,
+        hkdf_provider: &WideIvHkdf(&hash::HMAC_SHA256),
         aead_alg: &integrity::Sha256,
         quic: None,
     });
@@ -259,13 +333,20 @@ pub static TLS13_SHA256_SHA256: SupportedCipherSuite =
 /// charged a block more by glomar's own limit.
 const ASCON_RECORDS: u64 = 1 << 39;
 
+/// Records kept back from RFC 9367's `SNMAX`, for the key update itself and
+/// alerts, as rustls keeps some back from `2^64`.
+const SNMAX_MARGIN: u64 = 1 << 16;
+
 struct Aead {
     alg: &'static aead::Algorithm,
     /// `None` where rustls has no [`ConnectionTrafficSecrets`] variant.
     secrets: Option<fn(AeadKey, Iv) -> ConnectionTrafficSecrets>,
-    /// The key ends with the record IV, as long as the nonce, which
-    /// [`WideIvHkdf`] puts there; rustls's own `Iv` is ignored.
-    iv_in_key: bool,
+    /// The HMAC to derive the record key and IV with, the latter as long as
+    /// the nonce, from the traffic secret that [`WideIvHkdf`] gives as the
+    /// key; rustls's own `Iv` is ignored.
+    wide_iv: Option<&'static dyn Hmac>,
+    /// The traffic key is the root of record keys (RFC 9367 section 4.1.2).
+    tree: Option<TlsTreeParameters>,
 }
 
 impl Aead {
@@ -276,37 +357,59 @@ impl Aead {
         Self {
             alg,
             secrets,
-            iv_in_key: false,
+            wide_iv: None,
+            tree: None,
         }
     }
 
-    const fn wide_iv(alg: &'static aead::Algorithm) -> Self {
+    const fn wide_iv(alg: &'static aead::Algorithm, hmac: &'static dyn Hmac) -> Self {
         Self {
             alg,
             secrets: None,
-            iv_in_key: true,
+            wide_iv: Some(hmac),
+            tree: None,
+        }
+    }
+
+    const fn tree(alg: &'static aead::Algorithm, parameters: TlsTreeParameters) -> Self {
+        Self {
+            tree: Some(parameters),
+            ..Self::wide_iv(alg, &hash::HMAC_STREEBOG_256)
         }
     }
 
     fn record_key(&self, key: &AeadKey, iv: &Iv) -> RecordKey {
-        let parts = if self.iv_in_key {
-            key.as_ref().split_at_checked(self.alg.key_len())
-        } else {
-            Some((key.as_ref(), iv.as_ref()))
-        };
+        let mut wide_key = Zeroizing::new([0; aead::MAX_KEY_LEN]);
         let mut record_iv = [0; MAX_IV_LEN];
-        let mut iv_len = 0;
+        let iv_len = match self.wide_iv {
+            Some(_) => self.alg.nonce_len(),
+            None => iv.as_ref().len(),
+        };
         // rustls hands over exactly `key_len()` bytes, so only a broken
         // caller gets `None`, and then every record fails.
-        let key = parts.and_then(|(key, iv)| {
-            record_iv.get_mut(..iv.len())?.copy_from_slice(iv);
-            iv_len = iv.len();
-            aead::UnboundKey::new(self.alg, key)
-                .ok()
-                .map(aead::LessSafeKey::new)
+        let key = record_iv.get_mut(..iv_len).and_then(|record_iv| {
+            if let Some(hmac) = self.wide_iv {
+                let wide_key = wide_key.get_mut(..self.alg.key_len())?;
+                wide_iv::traffic_key(hmac, key.as_ref(), wide_key, record_iv).ok()?;
+                Some(&*wide_key)
+            } else {
+                record_iv.copy_from_slice(iv.as_ref());
+                Some(key.as_ref())
+            }
         });
+        let mut rekeying = self.tree.zip(key).and_then(|(parameters, root)| {
+            Some(Rekeying {
+                alg: self.alg,
+                tree: TlsTree::new(parameters, root.try_into().ok()?),
+                seq: 0,
+            })
+        });
+        let key = rekeying
+            .as_mut()
+            .map_or_else(|| less_safe_key(self.alg, key?), |rekeying| rekeying.key(0));
         RecordKey {
             key,
+            rekeying,
             iv: record_iv,
             iv_len,
             tag_len: self.alg.tag_len(),
@@ -314,7 +417,7 @@ impl Aead {
     }
 }
 
-/// AEGIS-128L's and Ascon-AEAD128's nonces.
+/// AEGIS-128L's, Ascon-AEAD128's and Kuznyechik-MGM's nonces.
 const MAX_IV_LEN: usize = 16;
 
 impl Tls13AeadAlgorithm for Aead {
@@ -327,10 +430,9 @@ impl Tls13AeadAlgorithm for Aead {
     }
 
     fn key_len(&self) -> usize {
-        if self.iv_in_key {
-            self.alg.key_len().saturating_add(self.alg.nonce_len())
-        } else {
-            self.alg.key_len()
+        match self.wide_iv {
+            Some(_) => wide_iv::SECRET_LEN,
+            None => self.alg.key_len(),
         }
     }
 
@@ -345,25 +447,56 @@ impl Tls13AeadAlgorithm for Aead {
     }
 }
 
+fn less_safe_key(alg: &'static aead::Algorithm, key: &[u8]) -> Option<aead::LessSafeKey> {
+    aead::UnboundKey::new(alg, key)
+        .ok()
+        .map(aead::LessSafeKey::new)
+}
+
+/// RFC 9367's `TLSTREE`, which gives records their keys.
+struct Rekeying {
+    alg: &'static aead::Algorithm,
+    tree: TlsTree,
+    /// The record whose key is the current one.
+    seq: u64,
+}
+
+impl Rekeying {
+    /// The key for record `seq`; `None` past the suite's `SNMAX`.
+    fn key(&mut self, seq: u64) -> Option<aead::LessSafeKey> {
+        self.seq = seq;
+        less_safe_key(self.alg, self.tree.key(seq).ok()?)
+    }
+}
+
 /// One direction's record protection, RFC 8446 section 5.2.
 struct RecordKey {
     key: Option<aead::LessSafeKey>,
+    rekeying: Option<Rekeying>,
     iv: [u8; MAX_IV_LEN],
     iv_len: usize,
     tag_len: usize,
 }
 
 impl RecordKey {
-    /// The IV, its last 8 bytes XOR `seq` big-endian (RFC 8446 section
-    /// 5.3).
-    fn nonce(&self, seq: u64) -> Result<aead::Nonce, ()> {
+    /// The key for record `seq`, and its nonce: the IV, its last 8 bytes XOR
+    /// `seq` big-endian (RFC 8446 section 5.3). MGM's loses its first bit
+    /// (RFC 9367 section 4.1.1).
+    fn at(&mut self, seq: u64) -> Option<(&aead::LessSafeKey, aead::Nonce)> {
         let mut nonce = self.iv;
-        let nonce = nonce.get_mut(..self.iv_len).ok_or(())?;
-        let tail = nonce.len().checked_sub(8).ok_or(())?;
+        let nonce = nonce.get_mut(..self.iv_len)?;
+        let tail = nonce.len().checked_sub(8)?;
         for (n, s) in nonce.iter_mut().skip(tail).zip(seq.to_be_bytes()) {
             *n ^= s;
         }
-        aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| ())
+        if let Some(rekeying) = &mut self.rekeying {
+            *nonce.first_mut()? &= 0x7f;
+            if !rekeying.tree.same_key(rekeying.seq, seq) {
+                self.key = rekeying.key(seq);
+            }
+        }
+        let key = self.key.as_ref()?;
+        Some((key, aead::Nonce::try_assume_unique_for_key(nonce).ok()?))
     }
 }
 
@@ -373,14 +506,13 @@ impl MessageEncrypter for RecordKey {
         msg: OutboundPlainMessage<'_>,
         seq: u64,
     ) -> Result<OutboundOpaqueMessage, Error> {
-        let key = self.key.as_ref().ok_or(Error::EncryptError)?;
         let total_len = self.encrypted_payload_len(msg.payload.len());
         let mut payload = PrefixedPayload::with_capacity(total_len);
         payload.extend_from_chunks(&msg.payload);
         payload.extend_from_slice(&msg.typ.to_array());
 
         let aad = aead::Aad::from(make_tls13_aad(total_len));
-        let nonce = self.nonce(seq).map_err(|()| Error::EncryptError)?;
+        let (key, nonce) = self.at(seq).ok_or(Error::EncryptError)?;
         key.seal_in_place_append_tag(nonce, aad, &mut payload)
             .map_err(|_| Error::EncryptError)?;
 
@@ -404,18 +536,119 @@ impl MessageDecrypter for RecordKey {
         mut msg: InboundOpaqueMessage<'a>,
         seq: u64,
     ) -> Result<InboundPlainMessage<'a>, Error> {
-        let key = self.key.as_ref().ok_or(Error::DecryptError)?;
+        let (key, nonce) = self.at(seq).ok_or(Error::DecryptError)?;
         let payload = &mut msg.payload;
         let aad = aead::Aad::from(make_tls13_aad(payload.len()));
         let plain_len = key
-            .open_in_place(
-                self.nonce(seq).map_err(|()| Error::DecryptError)?,
-                aad,
-                payload,
-            )
+            .open_in_place(nonce, aad, payload)
             .map_err(|_| Error::DecryptError)?
             .len();
         payload.truncate(plain_len);
         msg.into_tls13_unpadded_message()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::crypto::cipher::{
+        AeadKey, InboundOpaqueMessage, Iv, MessageDecrypter, OutboundChunks, OutboundPlainMessage,
+    };
+    use rustls::crypto::tls13::OkmBlock;
+    use rustls::{ContentType, ProtocolVersion, SupportedCipherSuite};
+
+    use super::{
+        TLS13_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S as KUZNYECHIK_S,
+        TLS13_GOSTR341112_256_WITH_MAGMA_MGM_L as MAGMA_L,
+        TLS13_GOSTR341112_256_WITH_MAGMA_MGM_S as MAGMA_S,
+    };
+
+    type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.as_bytes()
+            .chunks(2)
+            .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+            .collect()
+    }
+
+    fn decrypter(suite: SupportedCipherSuite, secret: &[u8]) -> Result<Box<dyn MessageDecrypter>> {
+        let suite = suite.tls13().ok_or("not TLS 1.3")?;
+        let expander = suite.hkdf_provider.expander_for_okm(&OkmBlock::new(secret));
+        let key: AeadKey = rustls::internal::derive_traffic_key(expander.as_ref(), suite.aead_alg);
+        Ok(suite.aead_alg.decrypter(key, Iv::from([0; 12])))
+    }
+
+    /// RFC 9367 appendices A.1 and A.2: the server's first handshake
+    /// records, from its traffic secret.
+    #[test]
+    fn rfc9367_records() -> Result {
+        let finished = "1400002096145b6168e01c4cf2995096ee12c86b1f531f960a489de9c3442a2433e9aeee";
+        for (suite, secret, records) in [
+            (
+                KUZNYECHIK_S,
+                "70a5f2463df60dbaa2368b67fd45aeff7c1a0ba42d8abd72415ecd1d94e9ef54",
+                &[(
+                    "940e5d2c753ae5febd20012cc9e3eb24a379841e02abbe",
+                    "080000020000",
+                )][..],
+            ),
+            (
+                MAGMA_L,
+                "4ef868e55b27f8888a6f82daa70b011bdab1779510f08878a0222b3e2c76e683",
+                &[
+                    ("4967a7e1ae7bfb375a0f4b25459117", "080000020000"),
+                    (
+                        "3bfb2aeadbc349fd89afb8e481f8426bcc6b7f5d975fe05e5b28755c00bf353fca6a48e9f0145993c40ce06f37",
+                        finished,
+                    ),
+                ],
+            ),
+        ] {
+            let mut decrypter = decrypter(suite, &hex(secret))?;
+            for (seq, (record, plaintext)) in (0..).zip(records) {
+                let mut record = hex(record);
+                let message = InboundOpaqueMessage::new(
+                    ContentType::ApplicationData,
+                    ProtocolVersion::TLSv1_2,
+                    &mut record,
+                );
+                let message = decrypter.decrypt(message, seq)?;
+                assert_eq!(message.typ, ContentType::Handshake);
+                assert_eq!(message.payload, hex(plaintext));
+            }
+        }
+        Ok(())
+    }
+
+    /// Past `SNMAX` there is no record key; below each suite's limit there is.
+    #[test]
+    fn records_stop_at_snmax() -> Result {
+        for (suite, last) in [(KUZNYECHIK_S, (1 << 42) - 1), (MAGMA_S, (1 << 39) - 1)] {
+            assert!(
+                suite
+                    .tls13()
+                    .ok_or("not TLS 1.3")?
+                    .common
+                    .confidentiality_limit
+                    < last
+            );
+            let mut encrypter = {
+                let suite = suite.tls13().ok_or("not TLS 1.3")?;
+                suite
+                    .aead_alg
+                    .encrypter(AeadKey::from(rand::random::<[u8; 32]>()), Iv::from([0; 12]))
+            };
+            let mut encrypts = |seq| {
+                let message = OutboundPlainMessage {
+                    typ: ContentType::ApplicationData,
+                    version: ProtocolVersion::TLSv1_3,
+                    payload: OutboundChunks::Single(b"data"),
+                };
+                encrypter.encrypt(message, seq).is_ok()
+            };
+            assert!(encrypts(last));
+            assert!(!encrypts(last + 1));
+        }
+        Ok(())
     }
 }
