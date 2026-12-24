@@ -299,3 +299,64 @@ fn avx2_matches_portable() {
         }
     }
 }
+
+/// A 128-bit tier's kernels against the portable ones, as for AVX2.
+macro_rules! lanes4_matches_portable {
+    ($test:ident, $cfg:meta, $tier:ident, $token:ident) => {
+        #[cfg($cfg)]
+        #[test]
+        fn $test() {
+            use super::{soft, $tier};
+            use crate::platform::cpu::$token;
+            let Some(token) = $token::get() else {
+                return;
+            };
+            let poly = |low: i32, high: i32| -> Poly {
+                core::array::from_fn(|_| rand::random_range(low..high))
+            };
+            for _ in 0..64 {
+                let f = poly(-Q + 1, Q);
+                let (mut ours, mut theirs) = (f, f);
+                soft::ntt(&mut ours);
+                $tier::ntt(token, &mut theirs);
+                assert_eq!(ours, theirs);
+                let (mut ours, mut theirs) = (f, f);
+                soft::inverse_ntt(&mut ours);
+                $tier::inverse_ntt(token, &mut theirs);
+                assert_eq!(ours, theirs);
+
+                let f: [Poly; 7] = core::array::from_fn(|_| poly(0, Q));
+                let g: [Poly; 7] = core::array::from_fn(|_| poly(-9 * Q + 1, 9 * Q));
+                let (mut ours, mut theirs) = ([0; N], [0; N]);
+                soft::inner_product(&mut ours, &f, &g);
+                $tier::inner_product(token, &mut theirs, &f, &g);
+                assert_eq!(ours, theirs);
+
+                let f = poly(0, Q);
+                for gamma2 in [GAMMA2_32, GAMMA2_88] {
+                    let (mut ours, mut theirs) = (([0; N], [0; N]), ([0; N], [0; N]));
+                    soft::decompose(&f, gamma2, &mut ours.0, &mut ours.1);
+                    $tier::decompose(token, &f, gamma2, &mut theirs.0, &mut theirs.1);
+                    assert_eq!(ours, theirs);
+                }
+            }
+        }
+    };
+}
+
+lanes4_matches_portable!(
+    sse41_matches_portable,
+    target_feature = "sse2",
+    sse41,
+    MlDsaSse41
+);
+lanes4_matches_portable!(
+    neon_matches_portable,
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ),
+    neon,
+    MlDsaNeon
+);

@@ -66,6 +66,17 @@ compatible.
   time. Built in by the feature or by `-C target-feature=+simd128`; an
   engine without SIMD128 rejects the module. In Node 26, `ChaCha20` runs
   3.4 times and Poly1305 2 times as fast on 64 KiB.
+- SHA-256 and SHA-512 have an SSSE3 tier, and SHA-1 one on x86-64: for
+  x86 without SHA-NI or AVX2, the message schedule four or two words per
+  128-bit register. On 32-bit x86, SHA-512's rounds run in vector registers
+  too. In cycles per byte on 16 KiB (i7-8750H): on x86-64, SHA-1 takes 23%
+  fewer, SHA-256 28% and SHA-512 15%; on 32-bit x86, SHA-256 18% and
+  SHA-512 32%. SLH-DSA's batched hashing keeps SSE2's four lanes, which beat
+  these tiers.
+- ML-DSA has SSE4.1 (x86 without AVX2) and Advanced SIMD (`AArch64`)
+  tiers: the NTT, its inverse, the inner product and `Decompose` on rows of
+  four coefficients, one layout for both. With SSE4.1, ML-DSA-65 signs in
+  28% fewer cycles on x86-64 and 32% fewer on 32-bit x86 (i7-8750H).
 
 ### Changed
 

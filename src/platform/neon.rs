@@ -2,8 +2,8 @@
 //! through cpu-dispatch's `cast`, and a 4x4 word transpose.
 
 use core::arch::aarch64::{
-    uint8x16_t, uint32x4_t, uint64x2_t, vreinterpretq_u32_u64, vreinterpretq_u64_u32, vtrn1q_u32,
-    vtrn1q_u64, vtrn2q_u32, vtrn2q_u64,
+    int32x4_t, uint8x16_t, uint32x4_t, uint64x2_t, vreinterpretq_u32_u64, vreinterpretq_u64_u32,
+    vtrn1q_u32, vtrn1q_u64, vtrn2q_u32, vtrn2q_u64,
 };
 use cpu_dispatch::cast;
 
@@ -28,6 +28,7 @@ macro_rules! moves {
 moves! {
     load_u8, store_u8: [u8; 16], uint8x16_t;
     load_u32, store_u32: [u32; 4], uint32x4_t;
+    load_i32, store_i32: [i32; 4], int32x4_t;
     load_u64, store_u64: [u64; 2], uint64x2_t;
 }
 

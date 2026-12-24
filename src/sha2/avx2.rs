@@ -10,7 +10,10 @@
 //!
 //! AVX2 has no vector rotate: `ROTR^n` is a shift each way, `XOR`ed.
 
-use super::{K256, K512, round, rounds16, sigma256, sigma512};
+use super::{
+    K256, K512, round, rounds16, sigma256, sigma512, step256, step256_scheduling, step512,
+    step512_scheduling,
+};
 use crate::platform::cpu;
 use crate::platform::simd::arch::{
     __m256i, _mm_set_epi32, _mm_set_epi64x, _mm256_add_epi32, _mm256_add_epi64, _mm256_alignr_epi8,
@@ -26,38 +29,6 @@ use crate::platform::zeroize::overwrite;
 /// group.
 type Chunk256 = [[u32; 4]; 4];
 type Chunk512 = [[u64; 2]; 8];
-
-/// Round `$i` of a chunk on the working variables `$v`, from a `Chunk256` or
-/// `Chunk512`; expanded in place, so `$v` stays in registers across chunks.
-macro_rules! step256 {
-    ($v:ident, $wk:ident, $i:literal; $($x:literal),+) => {
-        round!(sigma256, $v, $wk[$i >> 2][$i & 3]; $($x),+)
-    };
-}
-macro_rules! step512 {
-    ($v:ident, $wk:ident, $i:literal; $($x:literal),+) => {
-        round!(sigma512, $v, $wk[$i >> 1][$i & 1]; $($x),+)
-    };
-}
-
-/// As `step256` and `step512`, also advancing the schedule `$x` one group
-/// per group of rounds while `$more`.
-macro_rules! step256_scheduling {
-    ($v:ident, $wk:ident, $x:ident, $more:ident, $i:literal; $($idx:literal),+) => {
-        step256!($v, $wk, $i; $($idx),+);
-        if $i & 3 == 3 && $more {
-            $x = next_group256($x);
-        }
-    };
-}
-macro_rules! step512_scheduling {
-    ($v:ident, $wk:ident, $x:ident, $more:ident, $i:literal; $($idx:literal),+) => {
-        step512!($v, $wk, $i; $($idx),+);
-        if $i & 1 == 1 && $more {
-            $x = next_group512($x);
-        }
-    };
-}
 
 cpu::kernel! { Sha256Avx2 =>
     pub(super) fn sha256(state: &mut [u32; 8], blocks: &[[u8; 64]]) {

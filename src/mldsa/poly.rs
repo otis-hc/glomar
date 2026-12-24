@@ -5,11 +5,17 @@
 //! reference implementation does: [`ntt`]'s twiddles carry the factor
 //! `2^32`, [`pointwise`] products lose it, and [`inverse_ntt`] restores it.
 //! [`caddq`] gives the representative in `[0, q)`. No `/` or `%`: they are
-//! variable time. The hot transforms run in [`soft`] or [`x86`].
+//! variable time. The hot transforms run in [`soft`] or a tier's module.
 
-#[cfg(target_feature = "sse2")]
-use super::x86;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+use super::neon;
 use super::{WAYS, soft};
+#[cfg(target_feature = "sse2")]
+use super::{sse41, x86};
 use crate::keccak::parallel;
 use crate::keccak::sponge::{RATE_128, RATE_256, SHAKE_SUFFIX, Squeeze, shake256};
 use crate::platform::cpu::MlDsaTier;
@@ -103,7 +109,9 @@ pub(crate) fn add_assign(f: &mut Poly, g: &Poly) {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::add_assign(t, f, g),
-        MlDsaTier::SoftMlDsa(_) => soft::add_assign(f, g),
+        MlDsaTier::MlDsaSse41(_) | MlDsaTier::MlDsaNeon(_) | MlDsaTier::SoftMlDsa(_) => {
+            soft::add_assign(f, g);
+        }
     }
 }
 
@@ -112,7 +120,9 @@ pub(crate) fn rsub_assign(f: &mut Poly, g: &Poly) {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::rsub_assign(t, f, g),
-        MlDsaTier::SoftMlDsa(_) => soft::rsub_assign(f, g),
+        MlDsaTier::MlDsaSse41(_) | MlDsaTier::MlDsaNeon(_) | MlDsaTier::SoftMlDsa(_) => {
+            soft::rsub_assign(f, g);
+        }
     }
 }
 
@@ -122,7 +132,9 @@ pub(crate) fn all_below(v: &[Poly], bound: i32, centre: bool) -> u8 {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::all_below(t, v, bound, centre),
-        MlDsaTier::SoftMlDsa(_) => soft::all_below(v, bound, centre),
+        MlDsaTier::MlDsaSse41(_) | MlDsaTier::MlDsaNeon(_) | MlDsaTier::SoftMlDsa(_) => {
+            soft::all_below(v, bound, centre)
+        }
     }
 }
 
@@ -132,7 +144,9 @@ pub(crate) fn unpack_mask(out: &mut Poly, bytes: &[u8], gamma1_bits: u32) {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::unpack_mask(t, out, bytes, gamma1_bits),
-        MlDsaTier::SoftMlDsa(_) => soft::unpack_mask(out, bytes, gamma1_bits),
+        MlDsaTier::MlDsaSse41(_) | MlDsaTier::MlDsaNeon(_) | MlDsaTier::SoftMlDsa(_) => {
+            soft::unpack_mask(out, bytes, gamma1_bits);
+        }
     }
 }
 
@@ -142,6 +156,14 @@ pub(crate) fn ntt(f: &mut Poly) {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::ntt(t, f),
+        #[cfg(target_feature = "sse2")]
+        MlDsaTier::MlDsaSse41(t) => sse41::ntt(t, f),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
+        MlDsaTier::MlDsaNeon(t) => neon::ntt(t, f),
         MlDsaTier::SoftMlDsa(_) => soft::ntt(f),
     }
 }
@@ -153,6 +175,14 @@ pub(crate) fn inverse_ntt(f: &mut Poly) {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::inverse_ntt(t, f),
+        #[cfg(target_feature = "sse2")]
+        MlDsaTier::MlDsaSse41(t) => sse41::inverse_ntt(t, f),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
+        MlDsaTier::MlDsaNeon(t) => neon::inverse_ntt(t, f),
         MlDsaTier::SoftMlDsa(_) => soft::inverse_ntt(f),
     }
 }
@@ -163,6 +193,14 @@ pub(crate) fn inner_product(out: &mut Poly, f: &[Poly], g: &[Poly]) {
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::inner_product(t, out, f, g),
+        #[cfg(target_feature = "sse2")]
+        MlDsaTier::MlDsaSse41(t) => sse41::inner_product(t, out, f, g),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
+        MlDsaTier::MlDsaNeon(t) => neon::inner_product(t, out, f, g),
         MlDsaTier::SoftMlDsa(_) => soft::inner_product(out, f, g),
     }
 }
@@ -200,6 +238,14 @@ pub(crate) fn decompose(f: &Poly, gamma2: i32, high: &mut Poly, low: &mut Poly) 
     match MlDsaTier::get() {
         #[cfg(target_feature = "sse2")]
         MlDsaTier::MlDsaAvx2(t) => x86::decompose(t, f, gamma2, high, low),
+        #[cfg(target_feature = "sse2")]
+        MlDsaTier::MlDsaSse41(t) => sse41::decompose(t, f, gamma2, high, low),
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        ))]
+        MlDsaTier::MlDsaNeon(t) => neon::decompose(t, f, gamma2, high, low),
         MlDsaTier::SoftMlDsa(_) => soft::decompose(f, gamma2, high, low),
     }
 }
@@ -240,7 +286,9 @@ pub(crate) fn rej_ntt_polys(f: &mut [Poly], seeds: [&[u8]; WAYS]) {
             *filled = match MlDsaTier::get() {
                 #[cfg(target_feature = "sse2")]
                 MlDsaTier::MlDsaAvx2(t) => x86::rej_ntt_block(t, f, *filled, block),
-                MlDsaTier::SoftMlDsa(_) => soft::rej_ntt_block(f, *filled, block),
+                MlDsaTier::MlDsaSse41(_) | MlDsaTier::MlDsaNeon(_) | MlDsaTier::SoftMlDsa(_) => {
+                    soft::rej_ntt_block(f, *filled, block)
+                }
             };
         }
     }

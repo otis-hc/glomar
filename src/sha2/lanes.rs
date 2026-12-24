@@ -44,13 +44,16 @@ pub(crate) fn compress512(state: &mut State<u64>, blocks: &[[u8; 128]; LANES]) {
 }
 
 /// Without a multi-lane tier, each lane runs the single-hash tier; with
-/// SHA-NI that beats SSE2's four lanes.
+/// SHA-NI that beats SSE2's four lanes, which beat SSSE3's single hashes.
 fn compress256_with(tier: Sha2LanesTier, state: &mut State<u32>, blocks: &[[u8; 64]; LANES]) {
     match (tier, Sha256Tier::get()) {
         #[cfg(target_feature = "sse2")]
         (Sha2LanesTier::Sha2LanesAvx2(t), _) => lanes_x86::sha256_avx2(t, state, blocks),
         #[cfg(target_feature = "sse2")]
-        (Sha2LanesTier::Sha2LanesSse2(t), Sha256Tier::SoftSha256(_)) => {
+        (
+            Sha2LanesTier::Sha2LanesSse2(t),
+            Sha256Tier::SoftSha256(_) | Sha256Tier::Sha256Ssse3(_),
+        ) => {
             lanes_x86::sha256_sse2(t, state, blocks);
         }
         (_, tier) => each_lane(state, blocks, |s, b| sha256_with(tier, s, b)),
@@ -62,7 +65,10 @@ fn compress512_with(tier: Sha2LanesTier, state: &mut State<u64>, blocks: &[[u8; 
         #[cfg(target_feature = "sse2")]
         (Sha2LanesTier::Sha2LanesAvx2(t), _) => lanes_x86::sha512_avx2(t, state, blocks),
         #[cfg(target_feature = "sse2")]
-        (Sha2LanesTier::Sha2LanesSse2(t), Sha512Tier::SoftSha512(_)) => {
+        (
+            Sha2LanesTier::Sha2LanesSse2(t),
+            Sha512Tier::SoftSha512(_) | Sha512Tier::Sha512Ssse3(_),
+        ) => {
             lanes_x86::sha512_sse2(t, state, blocks);
         }
         (_, tier) => each_lane(state, blocks, |s, b| sha512_with(tier, s, b)),

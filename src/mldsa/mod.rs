@@ -3,8 +3,25 @@
 //! and pure ML-DSA's message representative (Algorithms 2, 3).
 
 mod encode;
+#[cfg(any(
+    target_feature = "sse2",
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
+))]
+mod lanes4;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+mod neon;
 mod poly;
 mod soft;
+#[cfg(target_feature = "sse2")]
+mod sse41;
 #[cfg(test)]
 mod tests;
 #[cfg(target_feature = "sse2")]

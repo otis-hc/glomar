@@ -1,7 +1,8 @@
 //! SHA-1, transcribed from FIPS 180-4 §6.1, for legacy protocols only: it is
 //! broken for collision resistance (`SHAttered`, 2017). Only add, rotate and
 //! logic ops: constant time by construction. Uses SHA-NI or the Armv8 SHA-1
-//! instructions where available; x86 without them schedules with AVX2.
+//! instructions where available; x86 without them schedules with AVX2 or
+//! SSSE3.
 
 #[cfg(all(
     target_arch = "aarch64",
@@ -12,6 +13,8 @@ mod aarch64;
 #[cfg(target_feature = "sse2")]
 mod avx2;
 pub(crate) mod dc;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod ssse3;
 #[cfg(target_feature = "sse2")]
 mod x86;
 
@@ -99,6 +102,8 @@ fn compress_with(tier: Sha1Tier, state: &mut [u32; 5], blocks: &[[u8; 64]]) {
         Sha1Tier::Sha1Ni(t) => x86::sha1(t, state, blocks),
         #[cfg(target_feature = "sse2")]
         Sha1Tier::Sha1Avx2(t) => avx2::sha1(t, state, blocks),
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        Sha1Tier::Sha1Ssse3(t) => ssse3::sha1(t, state, blocks),
         #[cfg(all(
             target_arch = "aarch64",
             target_endian = "little",

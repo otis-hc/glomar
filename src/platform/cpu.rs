@@ -428,6 +428,10 @@ families!($
         /// The message schedule of two blocks in AVX2 registers, the rounds
         /// with BMI2's RORX and BMI1's ANDN.
         Sha1Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
+        /// As AVX2, one block at a time in 128-bit registers. x86-64
+        /// only: x86's seven general registers spill, and it loses to the
+        /// portable rounds.
+        Sha1Ssse3: x86_64 ["ssse3"] "SSSE3" Extension;
         /// SHA1C, SHA1P, SHA1M, SHA1H, SHA1SU0, SHA1SU1.
         ArmSha1: arm ["sha2"] "Armv8 SHA-1" Hardware;
         // Portable compression.
@@ -441,6 +445,8 @@ families!($
         /// The message schedule of two blocks in AVX2 registers, the rounds
         /// with BMI2's RORX and BMI1's ANDN.
         Sha256Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
+        /// As AVX2, one block at a time in 128-bit registers.
+        Sha256Ssse3: x86 ["ssse3"] "SSSE3" Extension;
         /// SHA256H, SHA256H2, SHA256SU0, SHA256SU1.
         ArmSha256: arm ["sha2"] "Armv8 SHA-256" Hardware;
         // Portable compression.
@@ -451,6 +457,8 @@ families!($
     Sha512Tier sha512 "SHA-512" {
         /// As `Sha256Avx2`.
         Sha512Avx2: x86 ["avx2", "bmi1", "bmi2"] "AVX2 + BMI2" Extension;
+        /// As `Sha256Ssse3`.
+        Sha512Ssse3: x86 ["ssse3"] "SSSE3" Extension;
         /// `FEAT_SHA512`: SHA512H, SHA512H2, SHA512SU0, SHA512SU1.
         ArmSha512: arm ["sha3"] "Armv8 SHA-512" Hardware;
         // Portable compression.
@@ -464,7 +472,7 @@ families!($
         /// register.
         Sha2LanesAvx2: x86 ["avx2"] "AVX2" Extension;
         /// A word of four SHA-256 or two SHA-512 lanes per 128-bit
-        /// register, where the single-hash tier is software.
+        /// register, where the single-hash tier is SSSE3 or software.
         Sha2LanesSse2: x86 ["sse2"] "SSE2" Extension;
         // A lane at a time, on the single-hash tiers.
         _ => SoftSha2Lanes "one lane at a time";
@@ -679,6 +687,12 @@ families!($
     MlDsaTier ml_dsa "ML-DSA" {
         /// A row of eight 32-bit coefficients per 256-bit register.
         MlDsaAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// A row of four per 128-bit register, with SSE4.1's PMULDQ and
+        /// PMULLD.
+        MlDsaSse41: x86 ["sse4.1"] "SSE4.1" Extension;
+        /// A row of four per Advanced SIMD register, products through
+        /// SQDMULH.
+        MlDsaNeon: arm ["neon"] "Advanced SIMD" Extension;
         // Portable coefficients.
         _ => SoftMlDsa "portable";
     }

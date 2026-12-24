@@ -12,9 +12,9 @@
 //! | GHASH, POLYVAL | VPCLMULQDQ-512, VPCLMULQDQ-256, PCLMULQDQ | PMULL | Integer multiply (32-bit multiplies on 32-bit targets) |
 //! | `ChaCha20`, `XChaCha20`, `XSalsa20` | AVX-512 (16 blocks), AVX2 (8), SSSE3 (4) | Advanced SIMD (4) | Software |
 //! | Poly1305 | AVX-512 (8 blocks), AVX2 (4), SSE2 (2) | Advanced SIMD (2) | Software |
-//! | SHA-1 | SHA-NI | SHA1C/P/M/H/SU0/SU1 | Software |
-//! | SHA-224, SHA-256 | SHA-NI, AVX2 + BMI2 | SHA256H/H2/SU0/SU1 | Software |
-//! | SHA-384, SHA-512 | AVX2 + BMI2 | `FEAT_SHA512` | Software |
+//! | SHA-1 | SHA-NI, AVX2 + BMI2, SSSE3 (x86-64) | SHA1C/P/M/H/SU0/SU1 | Software |
+//! | SHA-224, SHA-256 | SHA-NI, AVX2 + BMI2, SSSE3 | SHA256H/H2/SU0/SU1 | Software |
+//! | SHA-384, SHA-512 | AVX2 + BMI2, SSSE3 | `FEAT_SHA512` | Software |
 //! | `BLAKE2b`, `BLAKE2s`, Argon2 | AVX2, SSSE3, SSE2 | | Software |
 //! | Twofish | AVX2 (4 blocks), SSSE3 (2) | Advanced SIMD (2) | Software |
 //! | ARIA | GFNI AVX-512 (64 blocks), GFNI AVX2 (32), VAES (32), AES-NI + AVX2 (32), AES-NI (16) | AES + NEON (16) | Bitsliced software |

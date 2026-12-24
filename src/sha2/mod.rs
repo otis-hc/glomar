@@ -1,7 +1,7 @@
 //! SHA-2, transcribed from FIPS 180-4. Only add, rotate, shift and logic ops:
 //! constant time by construction. SHA-224/256 use SHA-NI or the Armv8
 //! SHA-256 instructions, and SHA-384/512 Arm's `FEAT_SHA512`, where
-//! available; x86 without them schedules with AVX2
+//! available; x86 without them schedules with AVX2 or SSSE3
 //! (see [`crate::platform::cpu`]).
 
 #[cfg(all(
@@ -15,6 +15,8 @@ mod avx2;
 pub(crate) mod lanes;
 #[cfg(target_feature = "sse2")]
 mod lanes_x86;
+#[cfg(target_feature = "sse2")]
+mod ssse3;
 #[cfg(target_feature = "sse2")]
 mod x86;
 
@@ -428,6 +430,44 @@ macro_rules! rounds16 {
 #[cfg(target_feature = "sse2")]
 use rounds16;
 
+/// Round `$i` of a chunk on the working variables `$v`, from a `Chunk256` or
+/// `Chunk512`; expanded in place, so `$v` stays in registers across chunks.
+#[cfg(target_feature = "sse2")]
+macro_rules! step256 {
+    ($v:ident, $wk:ident, $i:literal; $($x:literal),+) => {
+        round!(sigma256, $v, $wk[$i >> 2][$i & 3]; $($x),+)
+    };
+}
+#[cfg(target_feature = "sse2")]
+macro_rules! step512 {
+    ($v:ident, $wk:ident, $i:literal; $($x:literal),+) => {
+        round!(sigma512, $v, $wk[$i >> 1][$i & 1]; $($x),+)
+    };
+}
+
+/// As `step256` and `step512`, also advancing the schedule `$x` one group
+/// per group of rounds while `$more`.
+#[cfg(target_feature = "sse2")]
+macro_rules! step256_scheduling {
+    ($v:ident, $wk:ident, $x:ident, $more:ident, $i:literal; $($idx:literal),+) => {
+        step256!($v, $wk, $i; $($idx),+);
+        if $i & 3 == 3 && $more {
+            $x = next_group256($x);
+        }
+    };
+}
+#[cfg(target_feature = "sse2")]
+macro_rules! step512_scheduling {
+    ($v:ident, $wk:ident, $x:ident, $more:ident, $i:literal; $($idx:literal),+) => {
+        step512!($v, $wk, $i; $($idx),+);
+        if $i & 1 == 1 && $more {
+            $x = next_group512($x);
+        }
+    };
+}
+#[cfg(target_feature = "sse2")]
+use {step256, step256_scheduling, step512, step512_scheduling};
+
 /// The SHA-256 compression function over `blocks`, for a caller that pads
 /// the message itself (`tls_cbc`'s constant-time MAC).
 pub(crate) fn compress256_blocks(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
@@ -449,6 +489,8 @@ fn sha256_with(tier: Sha256Tier, state: &mut [u32; 8], blocks: &[[u8; 64]]) {
         Sha256Tier::ShaNi(t) => x86::sha256(t, state, blocks),
         #[cfg(target_feature = "sse2")]
         Sha256Tier::Sha256Avx2(t) => avx2::sha256(t, state, blocks),
+        #[cfg(target_feature = "sse2")]
+        Sha256Tier::Sha256Ssse3(t) => ssse3::sha256(t, state, blocks),
         #[cfg(all(
             target_arch = "aarch64",
             target_endian = "little",
@@ -463,6 +505,8 @@ fn sha512_with(tier: Sha512Tier, state: &mut [u64; 8], blocks: &[[u8; 128]]) {
         Sha512Tier::SoftSha512(_) => blocks.iter().for_each(|block| compress512(state, block)),
         #[cfg(target_feature = "sse2")]
         Sha512Tier::Sha512Avx2(t) => avx2::sha512(t, state, blocks),
+        #[cfg(target_feature = "sse2")]
+        Sha512Tier::Sha512Ssse3(t) => ssse3::sha512(t, state, blocks),
         #[cfg(all(
             target_arch = "aarch64",
             target_endian = "little",
