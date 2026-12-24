@@ -8,12 +8,14 @@ use std::io::{BufRead, Write};
 
 use bytes::Bytes;
 
-use crate::crypto::ec::Prime;
+use crate::crypto::ec::{Montgomery, Prime};
 use crate::crypto::ecc_curve::{ECCCurve, ecc_curve_from_oid};
 use crate::crypto::hash::HashAlgorithm;
+use crate::crypto::kem::Ecdh;
+use crate::crypto::kyber::ParameterSet;
 use crate::crypto::public_key::PublicKeyAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::parsing::{Reader, reader_from};
 use crate::ser::Serialize;
 use crate::types::Mpi;
@@ -43,6 +45,8 @@ pub enum PublicParams {
     X448(X448PublicParams),
     /// Ed448.
     Ed448(Ed448PublicParams),
+    /// LibrePGP's ML-KEM + ECDH. Not in rPGP.
+    Kyber(KyberPublicParams),
     /// ML-KEM-768 + X25519.
     MlKem768X25519(MlKem768X25519PublicParams),
     /// ML-KEM-1024 + X448.
@@ -347,16 +351,156 @@ fn native_25519(point: &Mpi) -> Result<[u8; 32]> {
     }
 }
 
+/// LibrePGP's composite of ECDH and ML-KEM (draft-koch-librepgp-05
+/// §5.6.7), for v5 keys. Not in rPGP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KyberPublicParams {
+    curve: ECCCurve,
+    /// As encoded: GnuPG prefixes the native key with 0x40 on Curve25519,
+    /// not on X448; an uncompressed point on the others.
+    ecdh_key: Mpi,
+    parameters: ParameterSet,
+    ml_kem_key: Bytes,
+}
+
+/// LibrePGP requires RFC 8410's Curve25519 OID here, not its own.
+const X25519_OID: &[u8] = &[0x2b, 0x65, 0x6e];
+
+impl KyberPublicParams {
+    pub(crate) fn new(
+        ecdh: &crate::crypto::ecdh::SecretKey,
+        parameters: ParameterSet,
+        ml_kem_key: &[u8],
+    ) -> Result<Self> {
+        Ok(Self {
+            curve: ecdh.curve(),
+            ecdh_key: ecdh.public_params()?.point(),
+            parameters,
+            ml_kem_key: Bytes::copy_from_slice(ml_kem_key),
+        })
+    }
+
+    /// Reads the material.
+    ///
+    /// # Errors
+    ///
+    /// If it is malformed, or for a curve or ML-KEM size LibrePGP does not
+    /// define.
+    pub fn try_from_reader<B: BufRead>(r: B) -> Result<Self> {
+        Self::parse(&mut reader_from(r)?)
+    }
+
+    fn parse(r: &mut Reader) -> Result<Self> {
+        let oid = r.u8_prefixed("curve OID")?;
+        let curve = if oid == X25519_OID {
+            ECCCurve::Curve25519Legacy
+        } else {
+            ecc_curve_from_oid(&oid)
+                .filter(|curve| *curve != ECCCurve::Curve25519Legacy)
+                .ok_or_else(|| {
+                    unsupported_err!("Kyber with curve OID {}", crate::util::hex(&oid))
+                })?
+        };
+        Self::ecdh_of(&curve)?;
+        let ecdh_key = Mpi::parse_with_sos(r, true)?;
+        let len = usize::try_from(r.be_u32("ML-KEM key length")?)?;
+        let parameters = ParameterSet::from_public_len(len)
+            .ok_or_else(|| unsupported_err!("a Kyber key of {len} octets"))?;
+        let params = Self {
+            curve,
+            ecdh_key,
+            parameters,
+            ml_kem_key: r.take(len, "ML-KEM key")?,
+        };
+        params.native_key()?;
+        Ok(params)
+    }
+
+    /// ECDH over `curve`, if LibrePGP's Table 17 has it.
+    pub(crate) fn ecdh_of(curve: &ECCCurve) -> Result<Ecdh> {
+        match curve {
+            ECCCurve::Curve25519Legacy => Some(Ecdh::Montgomery(Montgomery::X25519)),
+            ECCCurve::Curve448Legacy => Some(Ecdh::Montgomery(Montgomery::X448)),
+            ECCCurve::Secp256k1 => None,
+            _ => Prime::from_curve(curve).map(Ecdh::Prime),
+        }
+        .ok_or_else(|| unsupported_err!("Kyber with {curve}"))
+    }
+
+    /// The curve.
+    #[must_use]
+    pub const fn curve(&self) -> &ECCCurve {
+        &self.curve
+    }
+
+    /// The ML-KEM parameter set.
+    #[must_use]
+    pub const fn parameter_set(&self) -> ParameterSet {
+        self.parameters
+    }
+
+    /// The ML-KEM encapsulation key.
+    #[must_use]
+    pub fn ml_kem_key(&self) -> &[u8] {
+        &self.ml_kem_key
+    }
+
+    pub(crate) fn native_key(&self) -> Result<Vec<u8>> {
+        self.native_point(&self.ecdh_key)
+    }
+
+    /// `point` as the KDF hashes it: without LibrePGP's 0x40 prefix.
+    pub(crate) fn native_point(&self, point: &Mpi) -> Result<Vec<u8>> {
+        Ok(match self.curve {
+            ECCCurve::Curve25519Legacy => native_or_prefixed::<32>(point)?.to_vec(),
+            ECCCurve::Curve448Legacy => native_or_prefixed::<56>(point)?.to_vec(),
+            _ => point.as_bytes().to_vec(),
+        })
+    }
+
+    /// An ephemeral point as GnuPG writes it, never prefixed.
+    pub(crate) fn encode_point(&self, native: &[u8]) -> Mpi {
+        match self.curve {
+            ECCCurve::Curve25519Legacy | ECCCurve::Curve448Legacy => Mpi::sos(native),
+            _ => Mpi::from_slice(native),
+        }
+    }
+
+    fn oid(&self) -> Vec<u8> {
+        match self.curve {
+            ECCCurve::Curve25519Legacy => X25519_OID.to_vec(),
+            _ => self.curve.oid(),
+        }
+    }
+}
+
+impl Serialize for KyberPublicParams {
+    fn to_writer<W: Write>(&self, w: &mut W) -> Result<()> {
+        write_u8_prefixed(w, &self.oid())?;
+        self.ecdh_key.to_writer(w)?;
+        crate::util::write_be_u32(w, u32::try_from(self.ml_kem_key.len())?)?;
+        Ok(w.write_all(&self.ml_kem_key)?)
+    }
+
+    fn write_len(&self) -> usize {
+        self.oid()
+            .len()
+            .saturating_add(self.ecdh_key.write_len())
+            .saturating_add(self.ml_kem_key.len())
+            .saturating_add(5)
+    }
+}
+
 /// A native 448 key from GnuPG's MPI: its leading zero octets dropped, and
 /// perhaps prefixed with 0x40.
-pub(crate) fn native_448<const N: usize>(point: &Mpi) -> Result<[u8; N]> {
+pub(crate) fn native_or_prefixed<const N: usize>(point: &Mpi) -> Result<[u8; N]> {
     let bytes = match point.as_bytes().split_first() {
         Some((0x40, rest)) if rest.len() == N => rest,
         _ => point.as_bytes(),
     };
     crate::util::left_pad(bytes, N)
         .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| format_err!("invalid 448 point"))
+        .ok_or_else(|| format_err!("invalid Curve25519 or 448 point"))
 }
 
 fn prefixed_25519(key: &[u8; 32]) -> Mpi {
@@ -572,7 +716,7 @@ impl EcdhPublicParams {
             ECCCurve::BrainpoolP512r1 => Self::Brainpool512 { p, hash, alg_sym },
             ECCCurve::Secp256k1 => Self::Secp256k1 { p, hash, alg_sym },
             ECCCurve::Curve448Legacy => Self::Curve448Legacy {
-                p: native_448(&p)?,
+                p: native_or_prefixed(&p)?,
                 hash,
                 alg_sym,
             },
@@ -725,7 +869,7 @@ impl EddsaLegacyPublicParams {
                 key: native_25519(&point)?,
             },
             ECCCurve::Ed448Legacy => Self::Ed448 {
-                key: native_448(&point)?,
+                key: native_or_prefixed(&point)?,
             },
             curve => {
                 let mut opaque = Vec::new();
@@ -857,6 +1001,16 @@ impl PublicParams {
             A::Ed448 => Self::Ed448(Ed448PublicParams::parse(r)?),
             A::X25519 => Self::X25519(X25519PublicParams::parse(r)?),
             A::X448 => Self::X448(X448PublicParams::parse(r)?),
+            A::Kyber => {
+                let mut data = r.clone();
+                match KyberPublicParams::parse(r) {
+                    Err(Error::Unsupported { .. }) => {
+                        r.rest();
+                        Self::Unknown { data: data.rest() }
+                    }
+                    params => Self::Kyber(params?),
+                }
+            }
             A::MlKem768X25519 => Self::MlKem768X25519(MlKem768X25519PublicParams::parse(r)?),
             A::MlKem1024X448 => Self::MlKem1024X448(MlKem1024X448PublicParams::parse(r)?),
             A::MlKem768P384 => Self::MlKem768P384(MlKem768P384PublicParams::parse(r)?),
@@ -896,6 +1050,7 @@ impl PublicParams {
             Self::ECDSA(
                 EcdsaPublicParams::P521 { .. } | EcdsaPublicParams::Brainpool512 { .. },
             )
+            | Self::EdDSALegacy(EddsaLegacyPublicParams::Ed448 { .. })
             | Self::MlDsa87P521(_)
             | Self::MlDsa87BrainpoolP512(_) => HashAlgorithm::Sha512,
             Self::Ed448(_) | Self::MlDsa87Ed448(_) | Self::SlhDsaShake256s(_) => {
@@ -923,6 +1078,7 @@ impl PublicParams {
                 | (Self::Ed448(_), A::Ed448)
                 | (Self::X25519(_), A::X25519)
                 | (Self::X448(_), A::X448)
+                | (Self::Kyber(_), A::Kyber)
                 | (Self::MlKem768X25519(_), A::MlKem768X25519)
                 | (Self::MlKem1024X448(_), A::MlKem1024X448)
                 | (Self::MlKem768P384(_), A::MlKem768P384)
@@ -956,6 +1112,7 @@ impl Serialize for PublicParams {
             Self::X25519(p) => p.to_writer(w),
             Self::X448(p) => p.to_writer(w),
             Self::Ed448(p) => p.to_writer(w),
+            Self::Kyber(p) => p.to_writer(w),
             Self::MlKem768X25519(p) => p.to_writer(w),
             Self::MlKem1024X448(p) => p.to_writer(w),
             Self::MlKem768P384(p) => p.to_writer(w),
@@ -987,6 +1144,7 @@ impl Serialize for PublicParams {
             Self::X25519(p) => p.write_len(),
             Self::X448(p) => p.write_len(),
             Self::Ed448(p) => p.write_len(),
+            Self::Kyber(p) => p.write_len(),
             Self::MlKem768X25519(p) => p.write_len(),
             Self::MlKem1024X448(p) => p.write_len(),
             Self::MlKem768P384(p) => p.write_len(),

@@ -20,8 +20,8 @@ use crate::packet::{
 };
 use crate::ser::Serialize;
 use crate::types::{
-    EskType, Fingerprint, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
-    SkeskVersion, StringToKey, Tag, VerifyingKey,
+    Argon2Limits, EskType, Fingerprint, KeyDetails, Password, PkeskBytes, PkeskVersion,
+    Seipdv1ReadMode, SkeskVersion, StringToKey, Tag, VerifyingKey,
 };
 use crate::util::reserve_wiped;
 
@@ -307,6 +307,7 @@ pub enum Edata<'a> {
 /// Which encrypted data formats to decrypt, and how.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DecryptionOptions {
+    argon2_limits: Option<Argon2Limits>,
     legacy: bool,
     gnupg_aead: bool,
     seipdv1_read_mode: Seipdv1ReadMode,
@@ -318,6 +319,23 @@ impl DecryptionOptions {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Caps Argon2 for both message passwords and key unlocks in this ring.
+    /// The process-wide [`Argon2Limits`] still apply.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use glomar_pgp::{composed::DecryptionOptions, types::Argon2Limits};
+    /// let limits = Argon2Limits { max_m_enc: 16, max_t: 3 };
+    /// let options = DecryptionOptions::new().set_argon2_limits(limits);
+    /// assert_ne!(options, DecryptionOptions::new());
+    /// ```
+    #[must_use]
+    pub const fn set_argon2_limits(mut self, limits: Argon2Limits) -> Self {
+        self.argon2_limits = Some(limits);
+        self
     }
 
     /// Also the legacy packet without integrity protection.
@@ -799,19 +817,41 @@ impl<'a> Message<'a> {
     ///
     /// If reading fails.
     pub fn as_data_vec(&mut self) -> io::Result<Vec<u8>> {
+        self.as_data_vec_with_limit(usize::MAX)
+    }
+
+    /// Collects at most `limit` more bytes, after any decompression.
+    ///
+    /// # Errors
+    ///
+    /// If reading fails or the data exceeds the limit. Discard the message on error.
+    pub fn as_data_vec_with_limit(&mut self, limit: usize) -> io::Result<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::new());
         loop {
             let remaining = usize::try_from(self.literal_remaining()).unwrap_or(usize::MAX);
-            let buf = self.fill_buf()?;
+            let buf = match self.fill_buf() {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
             if buf.is_empty() {
                 return Ok(std::mem::take(&mut *out));
             }
             let n = buf.len();
+            let room = limit.saturating_sub(out.len());
+            if n > room {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "message exceeds output limit",
+                ));
+            }
             if n > out.capacity().saturating_sub(out.len()) {
                 // The length is only a claim: trust it as far as 8 times
                 // what came.
                 let seen = out.len().saturating_add(n);
-                reserve_wiped(&mut out, remaining.min(seen.saturating_mul(8)).max(n));
+                reserve_wiped(
+                    &mut out,
+                    remaining.min(seen.saturating_mul(8)).max(n).min(room),
+                );
             }
             out.extend_from_slice(buf);
             self.consume(n);
@@ -1046,6 +1086,10 @@ impl TheRing<'_> {
             pkesks.push((pkesk, pkesk.values()?, typ));
         }
 
+        let limits = self
+            .decrypt_options
+            .argon2_limits
+            .unwrap_or_else(Argon2Limits::get);
         let mut candidates = Vec::new();
         for (i, (key, key_result)) in self
             .secret_keys
@@ -1061,8 +1105,9 @@ impl TheRing<'_> {
             let esks = addressed_to(&pkesks, primary.public_key());
             if !esks.is_empty() {
                 let locked = primary.secret_params().is_encrypted();
-                let (res, sk) =
-                    self.try_decrypt(&esks, locked, |pw, esks| primary.decrypt_first(pw, esks));
+                let (res, sk) = self.try_decrypt(&esks, locked, |pw, esks| {
+                    primary.decrypt_first(pw, limits, esks)
+                });
                 *key_result = res;
                 candidates.extend(sk.map(|k| (Origin::SecretKey(i), k)));
             }
@@ -1079,8 +1124,9 @@ impl TheRing<'_> {
                     continue;
                 }
                 let locked = subkey.key.secret_params().is_encrypted();
-                let (res, sk) =
-                    self.try_decrypt(&esks, locked, |pw, esks| subkey.key.decrypt_first(pw, esks));
+                let (res, sk) = self.try_decrypt(&esks, locked, |pw, esks| {
+                    subkey.key.decrypt_first(pw, limits, esks)
+                });
                 *key_result = res;
                 candidates.extend(sk.map(|k| (Origin::SecretKey(i), k)));
             }
@@ -1121,6 +1167,11 @@ impl TheRing<'_> {
                 "SKESK must not use plaintext"
             );
             if !self.decrypt_options.gnupg_aead && skesk.version() == SkeskVersion::V5 {
+                continue;
+            }
+            if let (Some(limits), Some(s2k)) = (self.decrypt_options.argon2_limits, skesk.s2k())
+                && limits.check(s2k).is_err()
+            {
                 continue;
             }
             // Each runs the sender's S2K, which may be a 2 GiB Argon2.
@@ -1205,28 +1256,21 @@ fn is_forwardee(key: &crate::packet::SecretSubkey) -> bool {
 }
 
 /// How to armor output.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ArmorOptions<'a> {
     /// The headers.
     pub headers: Option<&'a armor::Headers>,
-    /// Whether to add the CRC-24 line; by default yes.
+    /// Requests a CRC-24 footer where RFC 9580 §6.1 permits it. Off by default;
+    /// GnuPG 2.4 exits with an error after some good cleartext signatures
+    /// without it.
     pub include_checksum: bool,
-}
-
-impl Default for ArmorOptions<'_> {
-    fn default() -> Self {
-        Self {
-            headers: None,
-            include_checksum: true,
-        }
-    }
 }
 
 impl<'a> From<Option<&'a armor::Headers>> for ArmorOptions<'a> {
     fn from(headers: Option<&'a armor::Headers>) -> Self {
         Self {
             headers,
-            include_checksum: true,
+            include_checksum: false,
         }
     }
 }

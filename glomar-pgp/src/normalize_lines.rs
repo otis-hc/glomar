@@ -56,6 +56,9 @@ impl<R: Read> NormalizedReader<R> {
 
 impl<R: Read> Read for NormalizedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         while self.pos >= self.out.len() {
             if self.done {
                 return Ok(0);

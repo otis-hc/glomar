@@ -144,10 +144,10 @@ impl<R: BufRead> BufRead for Inflater<R> {
                 .ok_or_else(|| invalid("invalid compressed data"))?;
             self.source.consume(step.consumed);
             self.pos = 0;
-            self.len = step.written;
+            self.len = 0;
             if step.end {
                 self.done = true;
-                if !self.source.fill_buf()?.is_empty() {
+                if crate::parsing::peek_byte(&mut self.source)?.is_some() {
                     return Err(invalid("data after the end of the compressed stream"));
                 }
             } else if eof && step.written == 0 {
@@ -156,6 +156,7 @@ impl<R: BufRead> BufRead for Inflater<R> {
                     "truncated compressed data",
                 ));
             }
+            self.len = step.written;
         }
         Ok(self.out.get(self.pos..self.len).unwrap_or_default())
     }
@@ -167,13 +168,7 @@ impl<R: BufRead> BufRead for Inflater<R> {
 
 impl<R: BufRead> Read for Inflater<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let available = self.fill_buf()?;
-        let n = available.len().min(buf.len());
-        buf.get_mut(..n)
-            .unwrap_or_default()
-            .copy_from_slice(available.get(..n).unwrap_or_default());
-        self.consume(n);
-        Ok(n)
+        crate::util::read_buffered(self, buf)
     }
 }
 

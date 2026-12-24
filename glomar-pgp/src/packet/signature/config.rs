@@ -2,6 +2,8 @@
 
 use std::io::{Read, Write};
 
+use glomar::zeroize::Zeroizing;
+
 use super::{
     Signature, SignatureType, SignatureVersion, Subpacket, SubpacketData, SubpacketType,
     serialize_for_hashing,
@@ -52,7 +54,7 @@ pub enum SignatureVersionSpecific {
     },
     /// Version 4.
     V4,
-    /// LibrePGP's version 5 (draft-koch-librepgp-05 §5.2.3), read only.
+    /// LibrePGP's version 5 (draft-koch-librepgp-05 §5.2.3).
     V5,
     /// Version 6.
     V6 {
@@ -118,15 +120,30 @@ impl SignatureConfig {
     ///
     /// # Errors
     ///
-    /// For keys other than v4 and v6.
+    /// For v2 and v3 keys.
     pub fn from_key<R: rand_core::CryptoRng + rand_core::RngCore, S: SigningKey>(
         rng: R,
         key: &S,
         typ: SignatureType,
     ) -> Result<Self> {
+        Self::matching(rng, key, typ, key.hash_alg())
+    }
+
+    /// A config of the signature version matching `key`'s version.
+    pub(crate) fn matching<R, S>(
+        rng: R,
+        key: &S,
+        typ: SignatureType,
+        hash_alg: HashAlgorithm,
+    ) -> Result<Self>
+    where
+        R: rand_core::CryptoRng + rand_core::RngCore,
+        S: SigningKey + ?Sized,
+    {
         match key.version() {
-            KeyVersion::V4 => Ok(Self::v4(typ, key.algorithm(), key.hash_alg())),
-            KeyVersion::V6 => Self::v6(rng, typ, key.algorithm(), key.hash_alg()),
+            KeyVersion::V4 => Ok(Self::v4(typ, key.algorithm(), hash_alg)),
+            KeyVersion::V5 => Ok(Self::v5(typ, key.algorithm(), hash_alg)),
+            KeyVersion::V6 => Self::v6(rng, typ, key.algorithm(), hash_alg),
             v => Err(unsupported_err!("unsupported key version: {v:?}")),
         }
     }
@@ -179,6 +196,16 @@ impl SignatureConfig {
         hash_alg: HashAlgorithm,
     ) -> Self {
         Self::with(typ, pub_alg, hash_alg, SignatureVersionSpecific::V4)
+    }
+
+    /// A v5 config without subpackets, for GnuPG's v5 keys.
+    #[must_use]
+    pub const fn v5(
+        typ: SignatureType,
+        pub_alg: PublicKeyAlgorithm,
+        hash_alg: HashAlgorithm,
+    ) -> Self {
+        Self::with(typ, pub_alg, hash_alg, SignatureVersionSpecific::V5)
     }
 
     /// A v6 config with a fresh salt from `rng`.
@@ -266,6 +293,8 @@ impl SignatureConfig {
     ///
     /// For an unsupported hash.
     pub fn into_hasher(self) -> Result<SignatureHasher> {
+        // Before any data is read, not at its end.
+        Signature::check_signature_hash_strength(&self)?;
         let salt = match &self.version_specific {
             SignatureVersionSpecific::V6 { salt } => Some(salt.as_slice()),
             _ => None,
@@ -332,12 +361,12 @@ impl SignatureConfig {
         self.finish_sign(hasher, signer, signer_pw)
     }
 
-    /// A subkey binding by `signer`, the secret half of the primary
-    /// `signer_pub`, over `subject`.
+    /// A subkey binding or revocation by `signer`, the secret half of the
+    /// primary `signer_pub`, over `subject`.
     ///
     /// # Errors
     ///
-    /// If signing fails.
+    /// For other types, or if signing fails.
     pub fn sign_subkey_binding<S, K1, K2>(
         self,
         signer: &S,
@@ -350,6 +379,13 @@ impl SignatureConfig {
         K1: KeyDetails + Serialize,
         K2: KeyDetails + Serialize,
     {
+        ensure!(
+            matches!(
+                self.typ,
+                SignatureType::SubkeyBinding | SignatureType::SubkeyRevocation
+            ),
+            "signature type must be a subkey binding or revocation"
+        );
         let mut hasher = self.prepare(signer)?;
         serialize_for_hashing(signer_pub, &mut hasher)?;
         serialize_for_hashing(subject, &mut hasher)?;
@@ -361,7 +397,7 @@ impl SignatureConfig {
     ///
     /// # Errors
     ///
-    /// If signing fails.
+    /// For other types, or if signing fails.
     pub fn sign_primary_key_binding<S, K1, K2>(
         self,
         signer: &S,
@@ -374,6 +410,10 @@ impl SignatureConfig {
         K1: KeyDetails + Serialize,
         K2: KeyDetails + Serialize,
     {
+        ensure!(
+            self.typ == SignatureType::KeyBinding,
+            "signature type must be a primary key binding"
+        );
         let mut hasher = self.prepare(signer)?;
         serialize_for_hashing(subject, &mut hasher)?;
         serialize_for_hashing(signer_pub, &mut hasher)?;
@@ -400,6 +440,52 @@ impl SignatureConfig {
         self.finish_sign(hasher, signing_key, key_pw)
     }
 
+    /// A standalone or timestamp signature by `key`, over the hashed
+    /// subpackets alone. Not in rPGP.
+    ///
+    /// # Errors
+    ///
+    /// For other types, or if signing fails.
+    pub fn sign_standalone(self, key: &impl SigningKey, key_pw: &Password) -> Result<Signature> {
+        self.check_standalone()?;
+        let hasher = self.prepare(key)?;
+        self.finish_sign(hasher, key, key_pw)
+    }
+
+    /// A third-party confirmation by `key` of the signature `target`: a
+    /// notary's seal on it. Not in rPGP.
+    ///
+    /// # Errors
+    ///
+    /// For other types, a `target` of an unknown version, or if signing
+    /// fails.
+    pub fn sign_confirmation(
+        self,
+        key: &impl SigningKey,
+        key_pw: &Password,
+        target: &Signature,
+    ) -> Result<Signature> {
+        ensure!(
+            self.typ == SignatureType::ThirdParty,
+            "signature type must be a third-party confirmation"
+        );
+        let mut hasher = self.prepare(key)?;
+        target.hash_as_target(&mut hasher)?;
+        self.finish_sign(hasher, key, key_pw)
+    }
+
+    /// RFC 9580 §5.2.1.3: v3 standalone signatures must be ignored.
+    pub(super) fn check_standalone(&self) -> Result<()> {
+        ensure!(
+            matches!(
+                self.typ,
+                SignatureType::Standalone | SignatureType::Timestamp
+            ) && !matches!(self.version(), SignatureVersion::V2 | SignatureVersion::V3),
+            "signature must be a v4 or later standalone or timestamp signature"
+        );
+        Ok(())
+    }
+
     fn prepare<S: SigningKey + ?Sized>(&self, signer: &S) -> Result<Hasher> {
         self.check_signer(signer)?;
         self.salted_hasher()
@@ -409,7 +495,9 @@ impl SignatureConfig {
         ensure!(
             matches!(
                 (self.version(), signer.version()),
-                (SignatureVersion::V4, KeyVersion::V4) | (SignatureVersion::V6, KeyVersion::V6)
+                (SignatureVersion::V4, KeyVersion::V4)
+                    | (SignatureVersion::V5, KeyVersion::V5)
+                    | (SignatureVersion::V6, KeyVersion::V6)
             ),
             "signature version {:?} not allowed for signer key version {:?}",
             self.version(),
@@ -493,7 +581,7 @@ impl SignatureConfig {
         }
     }
 
-    /// Hashes the signed `data`: all of it for documents, one octet for
+    /// Hashes the signed `data`: all of it for documents, none for
     /// standalone and timestamp signatures (glomar: into a [`Hasher`]).
     ///
     /// # Errors
@@ -504,12 +592,8 @@ impl SignatureConfig {
             SignatureType::Text | SignatureType::Binary => {
                 Ok(usize::try_from(std::io::copy(&mut data, hasher)?)?)
             }
-            SignatureType::Timestamp | SignatureType::Standalone => {
-                let mut octet = [0];
-                data.read_exact(&mut octet)?;
-                hasher.update(&octet);
-                Ok(1)
-            }
+            // RFC 9580 §5.2.1.3: as a zero-length document.
+            SignatureType::Timestamp | SignatureType::Standalone => Ok(0),
             other => Err(unimplemented_err!("{other:?}")),
         }
     }
@@ -704,11 +788,19 @@ pub(super) fn hash_id(
 
 /// Hashes signed data, normalizing text line endings, until the
 /// signature's fields close the hash.
-#[derive(Debug)]
 pub(crate) struct DataHasher {
     hasher: Hasher,
     /// For text signatures: whether a CR is pending.
     text: Option<bool>,
+    normalized: Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for DataHasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataHasher")
+            .field("hasher", &self.hasher)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DataHasher {
@@ -725,6 +817,7 @@ impl DataHasher {
         Ok(Self {
             hasher,
             text: text.then_some(false),
+            normalized: Zeroizing::new(Vec::new()),
         })
     }
 
@@ -732,14 +825,18 @@ impl DataHasher {
         match &mut self.text {
             None => self.hasher.update(buf),
             Some(pending_cr) => {
-                let mut out = Vec::with_capacity(buf.len().saturating_add(buf.len().div_ceil(32)));
-                crate::normalize_lines::normalize_into(
-                    buf,
-                    crate::line_writer::LineBreak::Crlf,
-                    pending_cr,
-                    &mut out,
-                );
-                self.hasher.update(&out);
+                for part in buf.chunks(8192) {
+                    self.normalized.clear();
+                    // Each LF can expand to CR LF.
+                    crate::util::reserve_wiped(&mut self.normalized, part.len().saturating_mul(2));
+                    crate::normalize_lines::normalize_into(
+                        part,
+                        crate::line_writer::LineBreak::Crlf,
+                        pending_cr,
+                        &mut self.normalized,
+                    );
+                    self.hasher.update(&self.normalized);
+                }
             }
         }
     }
@@ -775,13 +872,22 @@ impl SignatureHasher {
     /// If the versions disagree, the type is not a document, or signing
     /// fails.
     pub fn sign<S: SigningKey + ?Sized>(self, key: &S, key_pw: &Password) -> Result<Signature> {
+        self.sign_document(key, key_pw, V5Literal::Detached)
+    }
+
+    pub(crate) fn sign_document<S: SigningKey + ?Sized>(
+        self,
+        key: &S,
+        key_pw: &Password,
+        literal: V5Literal<'_>,
+    ) -> Result<Signature> {
         ensure!(
             matches!(self.config.typ, SignatureType::Binary | SignatureType::Text),
             "incompatible signature type {:?}",
             self.config.typ
         );
         self.config.check_signer(key)?;
-        let hash = self.hasher.finish(&self.config, V5Literal::Detached)?;
+        let hash = self.hasher.finish(&self.config, literal)?;
         let signed_hash_value = *hash
             .first_chunk::<2>()
             .ok_or_else(|| format_err!("digest is shorter than two bytes"))?;

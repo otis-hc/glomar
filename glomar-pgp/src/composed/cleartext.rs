@@ -9,8 +9,8 @@ use crate::armor::{self, BlockType, DearmorOptions, Headers};
 use crate::crypto::hash::HashAlgorithm;
 use crate::errors::{Error, Result, backtrace};
 use crate::packet::{
-    Packet, PacketParser, PacketTrait, Signature, SignatureConfig, SignatureType, Subpacket,
-    SubpacketData, V5Literal,
+    Packet, PacketParser, PacketTrait, Signature, SignatureConfig, SignatureType, SignatureVersion,
+    Subpacket, SubpacketData, V5Literal,
 };
 use crate::ser::Serialize;
 use crate::types::{KeyVersion, Password, SigningKey, Timestamp, VerifyingKey};
@@ -44,7 +44,9 @@ impl CleartextSignedMessage {
         let hash = config.hash_alg;
         let csf_encoded_text = dash_escape(text);
         let signed = signed_text(&csf_encoded_text);
-        let signature = config.sign(key, key_pw, signed.as_bytes())?;
+        let mut hasher = config.into_hasher()?;
+        hasher.update(signed.as_bytes());
+        let signature = hasher.sign_document(key, key_pw, V5Literal::Cleartext)?;
         Ok(Self {
             csf_encoded_text,
             hashes: vec![hash],
@@ -245,17 +247,30 @@ impl CleartextSignedMessage {
     /// If writing fails.
     pub fn to_armored_writer(&self, writer: &mut impl Write, opts: ArmorOptions<'_>) -> Result<()> {
         writeln!(writer, "{HEADER_LINE}")?;
-        for hash in &self.hashes {
-            writeln!(writer, "Hash: {hash}")?;
+        let legacy = self
+            .signatures
+            .iter()
+            .any(|s| matches!(s.version(), SignatureVersion::V4 | SignatureVersion::V5));
+        if legacy {
+            // GnuPG refuses names in lower case (RFC 9580 §9.5 has them in
+            // upper case), and signatures without the header.
+            for hash in &self.hashes {
+                writeln!(writer, "Hash: {}", hash.to_string().to_uppercase())?;
+            }
         }
         writeln!(writer)?;
-        writeln!(writer, "{}", self.csf_encoded_text)?;
+        writer.write_all(self.csf_encoded_text.as_bytes())?;
+        // Keep a final lone CR separate from the unsigned line ending.
+        if self.csf_encoded_text.ends_with('\r') {
+            writer.write_all(b"\r")?;
+        }
+        writer.write_all(b"\n")?;
         armor::write(
             &Signatures(&self.signatures),
             BlockType::Signature,
             writer,
             opts.headers,
-            opts.include_checksum,
+            opts.include_checksum && legacy,
         )
     }
 
@@ -302,11 +317,14 @@ fn validate_headers(headers: Headers) -> Result<Vec<HashAlgorithm>> {
     for (name, values) in headers {
         ensure!(name == "Hash", "unexpected header {name}");
         for value in values {
-            hashes.push(
-                value
-                    .parse()
-                    .map_err(|_| format_err!("unknown hash algorithm {value}"))?,
+            let hash = value
+                .parse::<HashAlgorithm>()
+                .map_err(|_| format_err!("unknown hash algorithm {value}"))?;
+            ensure!(
+                hash.digest_size().is_some(),
+                "invalid hash algorithm {value}"
             );
+            hashes.push(hash);
         }
     }
     Ok(hashes)
@@ -315,7 +333,7 @@ fn validate_headers(headers: Headers) -> Result<Vec<HashAlgorithm>> {
 fn dash_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        if line.starts_with('-') {
+        if line.starts_with('-') || line.starts_with("From ") {
             out.push_str("- ");
         }
         out.push_str(line);

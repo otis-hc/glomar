@@ -17,7 +17,7 @@ pub use session::{PlainSessionKey, RawSessionKey};
 pub use shared::Deserializable;
 pub use signature::{DetachedSignature, SignatureParser, SubpacketConfig};
 pub use signed_key::{
-    PubPrivIterator, PublicOrSecret, SignedKeyDetails, SignedPublicKey, SignedPublicKeyParser,
-    SignedPublicSubKey, SignedSecretKey, SignedSecretKeyParser, SignedSecretSubKey,
-    TryFromPublicOrSecretError,
+    KeyUsage, PubPrivIterator, PublicOrSecret, SignedKeyDetails, SignedPublicKey,
+    SignedPublicKeyParser, SignedPublicSubKey, SignedSecretKey, SignedSecretKeyParser,
+    SignedSecretSubKey, TryFromPublicOrSecretError, ValidCertificate,
 };

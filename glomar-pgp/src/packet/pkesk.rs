@@ -119,6 +119,7 @@ impl PublicKeyEncryptedSessionKey {
         R: rand_core::CryptoRng + rand_core::RngCore,
         E: EncryptionKey,
     {
+        alg.check_encryption()?;
         let data = prepare_session_key(Some(alg), session_key.as_ref(), enc.public_params());
         let values = enc.encrypt(rng, &data, EskType::V3_4)?;
         Self::V3 {
@@ -141,7 +142,10 @@ impl PublicKeyEncryptedSessionKey {
         E: EncryptionKey,
     {
         ensure!(
-            enc.algorithm() != PublicKeyAlgorithm::Elgamal,
+            !matches!(
+                enc.algorithm(),
+                PublicKeyAlgorithm::Elgamal | PublicKeyAlgorithm::ElgamalEncrypt
+            ),
             "ElGamal is not a legal encryption mechanism for v6 PKESK"
         );
         let data = prepare_session_key(None, session_key.as_ref(), enc.public_params());

@@ -2,10 +2,8 @@
 
 use std::io::{BufRead, BufReader, Read};
 
-use super::{
-    CleartextSignedMessage, Deserializable, DetachedSignature, Message, SignedPublicKey,
-    SignedSecretKey,
-};
+use super::shared::read_one;
+use super::{CleartextSignedMessage, DetachedSignature, Message, SignedPublicKey, SignedSecretKey};
 use crate::armor::{self, BlockType, Dearmor, DearmorOptions};
 use crate::errors::Result;
 
@@ -67,14 +65,13 @@ impl<'a> Any<'a> {
         opt: DearmorOptions,
     ) -> Result<(Self, armor::Headers)> {
         let dearmor = Dearmor::with_options(input, opt);
-        let limit = dearmor.max_buffer_limit();
         let (typ, headers, has_leading_data, rest) = dearmor.read_only_header()?;
-        let body = |rest| BufReader::new(Dearmor::after_header(typ, headers.clone(), rest, limit));
+        let body = |rest| Dearmor::after_header_with_options(typ, armor::Headers::new(), rest, opt);
         let any = match typ {
-            BlockType::PublicKey => Self::PublicKey(SignedPublicKey::from_bytes(body(rest))?),
-            BlockType::PrivateKey => Self::SecretKey(SignedSecretKey::from_bytes(body(rest))?),
-            BlockType::Message => Self::Message(Message::from_bytes(body(rest))?),
-            BlockType::Signature => Self::Signature(DetachedSignature::from_bytes(body(rest))?),
+            BlockType::PublicKey => Self::PublicKey(read_one(&mut body(rest))?),
+            BlockType::PrivateKey => Self::SecretKey(read_one(&mut body(rest))?),
+            BlockType::Message => Self::Message(Message::from_bytes(BufReader::new(body(rest)))?),
+            BlockType::Signature => Self::Signature(read_one(&mut body(rest))?),
             BlockType::CleartextMessage => {
                 ensure!(
                     !has_leading_data,

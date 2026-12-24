@@ -116,6 +116,7 @@ pub fn encrypt<R: rand_core::CryptoRng + rand_core::RngCore>(
     params: &ElgamalPublicParams,
     plaintext: &[u8],
 ) -> Result<PkeskBytes> {
+    super::require_legacy("ElGamal encryption")?;
     ensure!(
         params.encrypt_only,
         "refusing to encrypt to a sign-and-encrypt ElGamal key"

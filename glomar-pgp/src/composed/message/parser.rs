@@ -9,7 +9,7 @@ use super::reader::{
 use super::types::{Edata, Esk, Message, MessageReader};
 use crate::armor::{self, BlockType, DearmorOptions};
 use crate::composed::shared::is_binary;
-use crate::errors::Result;
+use crate::errors::{Error, Result};
 use crate::packet::{
     OnePassSignature, PacketParser, ProtectedDataConfig, Signature, SymEncryptedProtectedDataConfig,
 };
@@ -47,7 +47,7 @@ fn parse(source: MessageReader<'_>, is_nested: bool) -> Result<Option<Message<'_
             | Tag::PublicKeyEncryptedSessionKey
             | Tag::SymEncryptedData
             | Tag::SymEncryptedProtectedData
-            | Tag::GnupgAeadData => encrypted(tag, packet, is_nested_now)?,
+            | Tag::GnupgAeadData => encrypted(packet, is_nested_now)?,
             Tag::Signature | Tag::OnePassSignature if signatures.len() >= MAX_SIGNATURES => {
                 bail!("more than {MAX_SIGNATURES} signatures on one message")
             }
@@ -90,37 +90,30 @@ fn parse(source: MessageReader<'_>, is_nested: bool) -> Result<Option<Message<'_
     }
 }
 
+/// Reads a session key packet; none for a format this crate lacks, as
+/// another one may still open the message.
+fn session_key(packet: &mut PacketBodyReader<MessageReader<'_>>) -> Result<Option<Esk>> {
+    match Esk::try_from_reader(packet) {
+        Ok(esk) => Ok(Some(esk)),
+        Err(Error::Unsupported { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The session keys and encrypted data starting with `packet`, keeping
 /// only the session key versions the data's version pairs with.
 fn encrypted(
-    tag: Tag,
     mut packet: PacketBodyReader<MessageReader<'_>>,
     is_nested: bool,
 ) -> Result<Message<'_>> {
     let mut esks = Vec::new();
-    if !matches!(
-        tag,
-        Tag::SymKeyEncryptedSessionKey | Tag::PublicKeyEncryptedSessionKey
-    ) {
-        return Ok(Message::Encrypted {
-            esk: esks,
-            edata: Edata::try_from_reader(packet)?,
-            is_nested,
-        });
-    }
-    esks.push(Esk::try_from_reader(&mut packet)?);
-    let mut parser = PacketParser::new(packet.into_inner());
+    let mut count = 0usize;
     loop {
-        let mut packet = parser
-            .next_owned()
-            .ok_or_else(|| format_err!("missing encrypted data packet"))??;
         match packet.packet_header().tag() {
             Tag::SymKeyEncryptedSessionKey | Tag::PublicKeyEncryptedSessionKey => {
-                ensure!(
-                    esks.len() < MAX_ESKS,
-                    "more than {MAX_ESKS} session key packets"
-                );
-                esks.push(Esk::try_from_reader(&mut packet)?);
+                ensure!(count < MAX_ESKS, "more than {MAX_ESKS} session key packets");
+                count = count.saturating_add(1);
+                esks.extend(session_key(&mut packet)?);
             }
             Tag::SymEncryptedData | Tag::SymEncryptedProtectedData | Tag::GnupgAeadData => {
                 let edata = Edata::try_from_reader(packet)?;
@@ -156,10 +149,12 @@ fn encrypted(
                     is_nested,
                 });
             }
-            Tag::Padding | Tag::Marker => drain(&mut packet)?,
+            tag if is_skippable(tag) => drain(&mut packet)?,
             tag => bail!("unexpected tag in an encrypted message: {tag:?}"),
         }
-        parser = PacketParser::new(packet.into_inner());
+        packet = PacketParser::new(packet.into_inner())
+            .next_owned()
+            .ok_or_else(|| format_err!("missing encrypted data packet"))??;
     }
 }
 
@@ -259,7 +254,7 @@ impl<'a> Message<'a> {
             .ok_or_else(|| format_err!("dearmor failed to retrieve armor type"))?;
         match typ {
             BlockType::File | BlockType::Message | BlockType::MultiPartMessage(..) => {
-                let headers = dearmor.headers.clone();
+                let headers = std::mem::take(&mut dearmor.headers);
                 Ok((Self::from_bytes(BufReader::new(dearmor))?, headers))
             }
             _ => Err(unimplemented_err!("key format {typ:?}")),

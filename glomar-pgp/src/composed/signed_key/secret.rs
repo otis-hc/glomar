@@ -12,7 +12,7 @@ use crate::composed::{ArmorOptions, Deserializable, shared::Many};
 use crate::errors::Result;
 use crate::packet::{self, Packet, PacketTrait, Signature, SignatureType};
 use crate::ser::Serialize;
-use crate::types::{Imprint, Tag, VerifyingKey};
+use crate::types::{Imprint, KeyDetails, Tag, VerifyingKey};
 
 /// A secret key with its identities, signatures and subkeys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,7 @@ impl SignedSecretKey {
             BlockType::PrivateKey,
             writer,
             opts.headers,
-            opts.include_checksum,
+            opts.include_checksum && self.primary_key.version() != crate::types::KeyVersion::V6,
         )
     }
 

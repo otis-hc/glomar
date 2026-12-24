@@ -42,8 +42,7 @@ pub trait Deserializable: Sized {
     ///
     /// If there is none, or it does not parse.
     fn from_string(input: &str) -> Result<(Self, armor::Headers)> {
-        let (mut many, headers) = Self::from_string_many(input)?;
-        Ok((many.next().ok_or_else(no_match)??, headers))
+        Self::from_armor_single_buf(input.as_bytes())
     }
 
     /// The objects of armored `input`.
@@ -61,8 +60,7 @@ pub trait Deserializable: Sized {
     ///
     /// If there is none, or it does not parse.
     fn from_armor_single<R: Read>(input: R) -> Result<(Self, armor::Headers)> {
-        let (mut many, headers) = Self::from_armor_many(input)?;
-        Ok((many.next().ok_or_else(no_match)??, headers))
+        Self::from_armor_single_buf(BufReader::new(input))
     }
 
     /// The first object of armored `input`.
@@ -83,8 +81,9 @@ pub trait Deserializable: Sized {
         input: R,
         opt: DearmorOptions,
     ) -> Result<(Self, armor::Headers)> {
-        let (mut many, headers) = Self::from_armor_many_buf_with_options(input, opt)?;
-        Ok((many.next().ok_or_else(no_match)??, headers))
+        let mut dearmor = read_armor::<Self, _>(input, opt)?;
+        let object = read_one(&mut dearmor)?;
+        Ok((object, dearmor.headers))
     }
 
     /// The objects of armored `input`.
@@ -116,28 +115,9 @@ pub trait Deserializable: Sized {
         input: R,
         opt: DearmorOptions,
     ) -> Result<(Many<'a, Self>, armor::Headers)> {
-        let mut dearmor = armor::Dearmor::with_options(input, opt);
-        dearmor.read_header()?;
-        let typ = dearmor
-            .typ
-            .ok_or_else(|| format_err!("dearmor failed to retrieve armor type"))?;
-        match typ {
-            BlockType::PublicKey
-            | BlockType::PrivateKey
-            | BlockType::Message
-            | BlockType::MultiPartMessage(..)
-            | BlockType::Signature
-            | BlockType::CleartextMessage
-            | BlockType::File => {
-                ensure!(
-                    Self::matches_block_type(typ),
-                    "unexpected block type: {typ}"
-                );
-                let headers = dearmor.headers.clone();
-                Ok((Self::from_bytes_many(BufReader::new(dearmor))?, headers))
-            }
-            _ => Err(unimplemented_err!("key format {typ:?}")),
-        }
+        let mut dearmor = read_armor::<Self, _>(input, opt)?;
+        let headers = std::mem::take(&mut dearmor.headers);
+        Ok((Self::from_bytes_many(BufReader::new(dearmor))?, headers))
     }
 
     /// The objects of binary `bytes`.
@@ -167,8 +147,7 @@ pub trait Deserializable: Sized {
     ///
     /// If the file cannot be read, or holds no object.
     fn from_armor_file<P: AsRef<Path>>(path: P) -> Result<(Self, armor::Headers)> {
-        let (mut many, headers) = Self::from_armor_file_many(path)?;
-        Ok((many.next().ok_or_else(no_match)??, headers))
+        Self::from_armor_single(std::fs::File::open(path)?)
     }
 
     /// The objects of the armored file at `path`.
@@ -209,10 +188,9 @@ pub trait Deserializable: Sized {
         mut input: R,
     ) -> Result<(Self, Option<armor::Headers>)> {
         if is_binary(&mut input)? {
-            let (mut many, headers) = Self::from_reader_many_buf(input)?;
-            Ok((many.next().ok_or_else(no_match)??, headers))
+            Ok((Self::from_bytes(input)?, None))
         } else {
-            let (one, headers) = Self::from_armor_single(input)?;
+            let (one, headers) = Self::from_armor_single_buf(input)?;
             Ok((one, Some(headers)))
         }
     }
@@ -245,6 +223,24 @@ pub trait Deserializable: Sized {
     }
 }
 
+fn read_armor<T: Deserializable, R: BufRead>(
+    input: R,
+    opt: DearmorOptions,
+) -> Result<armor::Dearmor<R>> {
+    let mut dearmor = armor::Dearmor::with_options(input, opt);
+    dearmor.read_header()?;
+    let typ = dearmor.typ.ok_or_else(no_match)?;
+    ensure!(T::matches_block_type(typ), "unexpected block type: {typ}");
+    Ok(dearmor)
+}
+
+pub(super) fn read_one<T: Deserializable>(dearmor: &mut armor::Dearmor<impl BufRead>) -> Result<T> {
+    let object = T::from_bytes(BufReader::new(&mut *dearmor))?;
+    // A single packet can end before the checksum and footer.
+    std::io::copy(dearmor, &mut std::io::sink())?;
+    Ok(object)
+}
+
 /// Drops Marker and Padding packets and skippable errors: unsupported
 /// content, curves this crate lacks and truncated packets, as rPGP does.
 pub(crate) fn filter_parsed_packet_results(p: Result<Packet>) -> Option<Result<Packet>> {
@@ -265,9 +261,6 @@ pub(crate) fn filter_parsed_packet_results(p: Result<Packet>) -> Option<Result<P
 
 /// Whether `input` starts like a binary packet.
 pub(crate) fn is_binary<R: BufRead>(input: &mut R) -> Result<bool> {
-    let first = *input
-        .fill_buf()?
-        .first()
-        .ok_or_else(|| format_err!("empty input"))?;
+    let first = crate::parsing::peek_byte(input)?.ok_or_else(|| format_err!("empty input"))?;
     Ok(first & 0x80 != 0)
 }

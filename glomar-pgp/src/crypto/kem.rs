@@ -79,7 +79,7 @@ pub(crate) struct Composite {
     pub(crate) ml_kem: &'static kem::Algorithm,
 }
 
-fn kem_err(e: impl std::fmt::Debug) -> Error {
+pub(crate) fn kem_err(e: impl std::fmt::Debug) -> Error {
     format_err!("ML-KEM: {e:?}")
 }
 
@@ -105,7 +105,7 @@ impl Composite {
             ctx.update(part);
         }
         let mut kek = Zeroizing::new([0; 32]);
-        kek.copy_from_slice(ctx.finish().as_ref());
+        kek.copy_from_slice(Zeroizing::new(ctx.finish()).as_ref());
         kek
     }
 

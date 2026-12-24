@@ -96,12 +96,20 @@ enum State {
 
 /// A signed message's data, hashed as it is read (glomar: a struct, not
 /// rPGP's state enum).
-#[derive(Debug)]
 pub struct SignatureManyReader<'a> {
     state: State,
     source: Box<Message<'a>>,
-    buffer: Zeroizing<Vec<u8>>,
-    pos: usize,
+    buffer: Zeroizing<Box<[u8]>>,
+    available: std::ops::Range<usize>,
+}
+
+impl std::fmt::Debug for SignatureManyReader<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignatureManyReader")
+            .field("signatures", &self.num_signatures())
+            .field("done", &self.is_done())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> SignatureManyReader<'a> {
@@ -114,8 +122,8 @@ impl<'a> SignatureManyReader<'a> {
                 started: false,
             },
             source,
-            buffer: Zeroizing::new(Vec::new()),
-            pos: 0,
+            buffer: Zeroizing::new(vec![0; BUFFER_SIZE].into_boxed_slice()),
+            available: 0..0,
         }
     }
 
@@ -232,7 +240,7 @@ impl<'a> SignatureManyReader<'a> {
     }
 
     fn fill_inner(&mut self) -> io::Result<()> {
-        if self.pos < self.buffer.len() {
+        if !self.available.is_empty() {
             return Ok(());
         }
         let State::Reading {
@@ -242,12 +250,11 @@ impl<'a> SignatureManyReader<'a> {
             return Ok(());
         };
         *started = true;
-        self.buffer.resize(BUFFER_SIZE, 0);
-        self.pos = 0;
         let n = self.source.read(&mut self.buffer)?;
-        self.buffer.truncate(n);
+        self.available = 0..n;
+        let data = self.buffer.get(..n).unwrap_or_default();
         for hasher in hashers.iter_mut().flatten() {
-            hasher.update(&self.buffer);
+            hasher.update(data);
         }
         if n == 0 {
             self.finish().map_err(io::Error::other)?;
@@ -338,11 +345,15 @@ impl<'a> SignatureManyReader<'a> {
 impl BufRead for SignatureManyReader<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         self.fill_inner()?;
-        Ok(self.buffer.get(self.pos..).unwrap_or_default())
+        Ok(self.buffer.get(self.available.clone()).unwrap_or_default())
     }
 
     fn consume(&mut self, amt: usize) {
-        self.pos = self.pos.saturating_add(amt).min(self.buffer.len());
+        self.available.start = self
+            .available
+            .start
+            .saturating_add(amt)
+            .min(self.available.end);
     }
 }
 

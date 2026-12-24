@@ -172,7 +172,9 @@ impl SymKeyEncryptedSessionKey {
                 5 => {
                     let sym_algorithm = SymmetricKeyAlgorithm::from(r.u8("cipher")?);
                     let aead = AeadAlgorithm::from(r.u8("AEAD mode")?);
-                    ensure!(aead == AeadAlgorithm::Ocb, "Unsupported mode {aead:?}");
+                    if aead != AeadAlgorithm::Ocb {
+                        return Err(unsupported_err!("v5 SKESK mode {aead:?}"));
+                    }
                     let s2k = StringToKey::parse(r)?;
                     let aead_props = AeadProps::new(aead, &r.take(aead.iv_size(), "IV")?)?;
                     let len = sym_algorithm
@@ -359,24 +361,19 @@ impl SymKeyEncryptedSessionKey {
         s2k: StringToKey,
         alg: SymmetricKeyAlgorithm,
     ) -> Result<Self> {
+        alg.check_encryption()?;
         s2k.check_for_creation()?;
         let key = s2k.derive_key(&msg_pw.read(), alg.key_size())?;
         let mut encrypted_key = vec![alg.into()];
         encrypted_key.extend_from_slice(session_key.as_ref());
         alg.encrypt_with_iv_regular(key.as_ref(), &vec![0; alg.block_size()], &mut encrypted_key)?;
-        let encrypted_key = Bytes::from(encrypted_key);
-        let len = u32::try_from(
-            s2k.write_len()
-                .saturating_add(encrypted_key.len())
-                .saturating_add(2),
-        )?;
-        let packet_header = PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, len);
-        Ok(Self::V4 {
-            packet_header,
+        Self::V4 {
+            packet_header: PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, 0),
             sym_algorithm: alg,
             s2k,
-            encrypted_key,
-        })
+            encrypted_key: encrypted_key.into(),
+        }
+        .with_length()
     }
 
     /// Encrypts `session_key` with `msg_pw` in a v6 packet, the IV from
@@ -402,18 +399,64 @@ impl SymKeyEncryptedSessionKey {
         let aead_props = AeadProps::new(aead, &iv)?;
         let mut buf = BytesMut::from(session_key.as_ref());
         aead.encrypt_in_place(&sym_algorithm, &kek, &iv, &info, &mut buf)?;
-        let mut packet = Self::V6 {
+        Self::V6 {
             packet_header: PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, 0),
             sym_algorithm,
             s2k,
             aead: aead_props,
             encrypted_key: buf.freeze(),
-        };
-        let len = u32::try_from(packet.write_len())?;
-        if let Self::V6 { packet_header, .. } = &mut packet {
-            *packet_header = PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, len);
         }
-        Ok(packet)
+        .with_length()
+    }
+
+    /// Encrypts `session_key` with `msg_pw` in LibrePGP's v5 packet, with
+    /// OCB and the IV from `rng`.
+    ///
+    /// # Errors
+    ///
+    /// For an unsalted S2K, a weak S2K hash, or a 64-bit block cipher.
+    pub fn encrypt_v5<R: rand_core::CryptoRng + rand_core::RngCore>(
+        mut rng: R,
+        msg_pw: &Password,
+        session_key: &RawSessionKey,
+        s2k: StringToKey,
+        sym_algorithm: SymmetricKeyAlgorithm,
+    ) -> Result<Self> {
+        s2k.check_for_creation()?;
+        let alg = AeadAlgorithm::Ocb;
+        let key = s2k.derive_key(&msg_pw.read(), sym_algorithm.key_size())?;
+        let mut iv = [0; 15];
+        rng.fill_bytes(&mut iv);
+        let mut buf = BytesMut::from(session_key.as_ref());
+        alg.encrypt_in_place(
+            &sym_algorithm,
+            key.as_ref(),
+            &iv,
+            &info(5, sym_algorithm, alg),
+            &mut buf,
+        )?;
+        Self::V5 {
+            packet_header: PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, 0),
+            sym_algorithm,
+            s2k,
+            aead: AeadProps::Ocb { iv },
+            encrypted_key: buf.freeze(),
+        }
+        .with_length()
+    }
+
+    /// The packet, its header giving its length.
+    fn with_length(mut self) -> Result<Self> {
+        let len = u32::try_from(self.write_len())?;
+        match &mut self {
+            Self::V4 { packet_header, .. }
+            | Self::V5 { packet_header, .. }
+            | Self::V6 { packet_header, .. }
+            | Self::Other { packet_header, .. } => {
+                *packet_header = PacketHeader::new_fixed(Tag::SymKeyEncryptedSessionKey, len);
+            }
+        }
+        Ok(self)
     }
 }
 

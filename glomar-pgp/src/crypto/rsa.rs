@@ -317,6 +317,9 @@ pub fn encrypt<R: rand_core::CryptoRng + rand_core::RngCore>(
 ///
 /// [`Error::SignatureError`] unless it verifies.
 pub fn verify(key: &RsaPublicParams, hash: HashAlgorithm, hashed: &[u8], sig: &[u8]) -> Result<()> {
+    if key.n.bit_len() < 2048 || hash.is_legacy() {
+        super::require_legacy("RSA verification below 2048 bits or with a legacy hash")?;
+    }
     let der = public_der(key)?;
     let sig = left_pad(sig, key.n.len()).ok_or(Error::SignatureError {
         source: glomar::error::Unspecified,

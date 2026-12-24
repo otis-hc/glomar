@@ -701,13 +701,7 @@ impl<R: BufRead> StreamDecryptor<R> {
 
 impl<R: BufRead> Read for StreamDecryptor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let available = self.state.fill_buf(&mut self.source)?;
-        let n = available.len().min(buf.len());
-        buf.get_mut(..n)
-            .unwrap_or_default()
-            .copy_from_slice(available.get(..n).unwrap_or_default());
-        self.state.consume(n);
-        Ok(n)
+        crate::util::read_buffered(self, buf)
     }
 }
 
@@ -721,7 +715,8 @@ impl<R: BufRead> BufRead for StreamDecryptor<R> {
     }
 }
 
-/// A reader of the SEIPDv2 body (after its header) for a plaintext source.
+/// A reader of the chunked AEAD body (after its header) for a plaintext
+/// source.
 pub struct StreamEncryptor<R> {
     source: R,
     chunks: Chunks,
@@ -750,14 +745,31 @@ impl<R: Read> StreamEncryptor<R> {
         salt: [u8; 32],
         source: R,
     ) -> Result<Self, Error> {
-        Ok(Self {
+        let chunks = Chunks::new_rfc9580(sym, aead, chunk_size, &salt, session_key)?;
+        Ok(Self::with(chunks, source))
+    }
+
+    /// For LibrePGP's OCB Encrypted Data packet.
+    pub(crate) fn new_gnupg(
+        sym: SymmetricKeyAlgorithm,
+        chunk_size: ChunkSize,
+        session_key: &[u8],
+        iv: &[u8],
+        source: R,
+    ) -> Result<Self, Error> {
+        let chunks = Chunks::new_gnupg(sym, AeadAlgorithm::Ocb, chunk_size, iv, session_key)?;
+        Ok(Self::with(chunks, source))
+    }
+
+    const fn with(chunks: Chunks, source: R) -> Self {
+        Self {
             source,
-            chunks: Chunks::new_rfc9580(sym, aead, chunk_size, &salt, session_key)?,
+            chunks,
             buffer: Zeroizing::new(Vec::new()),
             pos: 0,
             end: 0,
             done: false,
-        })
+        }
     }
 
     /// Reads a chunk of plaintext to the start of the buffer, leaving room
@@ -821,6 +833,9 @@ impl<R: Read> StreamEncryptor<R> {
 
 impl<R: Read> Read for StreamEncryptor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         while self.pos >= self.end {
             if self.done {
                 return Ok(0);

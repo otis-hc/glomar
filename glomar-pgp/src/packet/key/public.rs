@@ -10,8 +10,8 @@ use crate::packet::simple::packet_trait;
 use crate::packet::{KeyFlags, PacketHeader, Signature, parse_body};
 use crate::ser::Serialize;
 use crate::types::{
-    EncryptionKey, EskType, KeyDetails, KeyVersion, Password, PkeskBytes, PublicParams,
-    SignatureBytes, SigningKey, Tag, Timestamp, VerifyingKey,
+    EncryptionKey, EskType, KeyDetails, KeyVersion, PacketHeaderVersion, PacketLength, Password,
+    PkeskBytes, PublicParams, SignatureBytes, SigningKey, Tag, Timestamp, VerifyingKey,
 };
 
 macro_rules! public_key_packet {
@@ -30,7 +30,11 @@ macro_rules! public_key_packet {
             ///
             /// If it is longer than 4 GiB.
             pub fn from_inner(inner: PubKeyInner) -> Result<Self> {
-                let packet_header = PacketHeader::new_fixed(Tag::$tag, u32::try_from(inner.write_len())?);
+                Self::from_inner_with_format(inner, PacketHeaderVersion::New)
+            }
+
+            pub(crate) fn from_inner_with_format(inner: PubKeyInner, format: PacketHeaderVersion) -> Result<Self> {
+                let packet_header = PacketHeader::from_parts(format, Tag::$tag, PacketLength::Fixed(u32::try_from(inner.write_len())?))?;
                 Ok(Self { packet_header, inner })
             }
 
@@ -156,6 +160,7 @@ impl PublicSubkey {
             primary_pub_key,
             key_pw,
             keyflags,
+            None,
             embedded,
             self,
         )

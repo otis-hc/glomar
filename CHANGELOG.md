@@ -12,6 +12,24 @@ compatible.
 
 ### Added
 
+- `glomar-pgp` checks a certificate against a trusted fingerprint and
+  time with `SignedPublicKey::validate_at`. Select a primary key or subkey
+  by `KeyUsage`. Decryption and key unlocks accept per-call Argon2 limits.
+  `Message::as_data_vec_with_limit` bounds plaintext output.
+- `glomar-pgp` writes what LibrePGP and GnuPG read, not only the reverse:
+  - v5 keys (`KeyVersion::V5`) and their signatures, with `Ed448Legacy`.
+  - Kyber subkeys, ML-KEM-768 or -1024 with ECDH over eight curves
+    (`KeyType::Kyber768`, `Kyber1024`), under v4 or v5 primaries. Opens
+    GnuPG's five sample messages.
+  - The OCB Encrypted Data packet with v5 SKESKs (`MessageBuilder::gnupg_ocb`).
+    `feature_librepgp` announces it in generated keys, off by default.
+- `glomar-pgp` edits certificates: `SignedSecretKey::add_subkey`,
+  `add_user_id`, `set_expiration`, `set_subkey_expiration`, `revoke`,
+  `revoke_subkey`, `revoke_user_id` and, for a revocation certificate to
+  store, `revocation`. The key builders take an `expiration`.
+- `glomar-pgp` pads SEIPDv2 messages with `MessageBuilder::padding` (RFC 9580
+  §5.14), and makes and verifies standalone, timestamp and third-party
+  confirmation signatures (`sign_standalone`, `sign_confirmation`).
 - `agreement::agree_point` gives the whole ECDH point, for protocols that
   hash more than its x-coordinate.
 - `signature`: UOV, the specification v3.0 (NIST additional signatures,
@@ -90,6 +108,24 @@ compatible.
 
 ### Changed
 
+- **Breaking:** `glomar-pgp` now requires the `legacy` feature for DSA,
+  ElGamal encryption, RSA verification below 2048 bits or with legacy
+  hashes, and encryption with IDEA, Triple DES, CAST5 or unauthenticated
+  SED. V4 key generation requires a primary User ID even when the version
+  is implicit. Subkeys must match the primary version, except LibrePGP v5
+  subkeys of a v4 key.
+- **Breaking:** `glomar-pgp` single-object armor readers now require a
+  matching footer and honor `DearmorOptions::enable_crc24_check` even
+  when the first object ends before the checksum. Supply a complete
+  armor block. Cleartext signatures reject `none` and `private10` in
+  `Hash` headers (RFC 9580 §6.2.2.3).
+- **Breaking:** `glomar-pgp`'s `KeyType`, `PublicParams`, `PlainSecretParams`
+  and `PkeskBytes` have Kyber variants. Add an arm to exhaustive matches.
+- `glomar-pgp` generates keys that prefer SHA-512, SHA-384 and SHA-256. The
+  list was empty, for which GnuPG signs messages to the key with SHA-1;
+  `glomar-pgp` then refuses the signature.
+- `glomar-pgp` generates keys advertising SEIPDv2 and AES-256 with OCB
+  by default. Armor omits CRC-24 by default.
 - The workspace uses `cpu-dispatch` 0.2.1 to share one version with
   `glomar-pgp`'s encoding and compression dependencies.
 - `glomar-pgp` uses `base64-turbo` for ASCII armor and CRC-24 encoding.
@@ -104,6 +140,8 @@ compatible.
 - `glomar-pgp` normalizes line endings by line and computes the armor
   CRC-24 four octets at a time, still without table lookups. Armoring and
   cleartext signing take about 60% less time, text signatures about 35%.
+- `glomar-pgp` reuses a bounded buffer for text signatures and writes
+  partial packet headers without a heap allocation per chunk.
 - `glomar-ssh` channel writers allocate a future only when they have to
   wait for window or queue room.
 
@@ -118,6 +156,9 @@ compatible.
   32-bit targets' constant-time substitutes, which promise nothing there.
   In Node 26, Argon2 runs 2.1 times as fast and software AES-256-GCM 23%
   faster.
+- `glomar-pgp` derives keys from iterated S2Ks faster: 26–32% less time for
+  SHA-256 and SHA-1 with an 8-octet passphrase and the count 65,536 to
+  16,777,216, 37–43% for SHA-512, and 13–23% with 64 octets (i7-8750H).
 - `glomar-pgp` generates RSA keys of 3072, 4096 or 8192 bits (RFC 9580
   §12.4). Existing 2048-bit keys still work. Standard MPIs with incorrect
   bit counts now fail to parse, including in legacy packets.
@@ -133,6 +174,37 @@ compatible.
 
 ### Fixed
 
+- `glomar-pgp` cleartext signatures verify in GnuPG: the `Hash` header names
+  the digest in upper case (RFC 9580 §9.5). GnuPG refused `sha256`.
+- `glomar-pgp` generates legacy Curve25519 ECDH secrets clamped, as RFC 9580
+  §5.5.5.6.1.1 requires.
+- `glomar-pgp` skips session key packets with an unsupported algorithm or
+  mode, and marker, padding and private packets between them, instead of
+  refusing the message.
+- `glomar-pgp` refuses a v6 PKESK to either ElGamal key type, a signature
+  config of another type than the binding it signs, and, before any output
+  instead of at the end, a digest too short for Ed25519, Ed448 or a
+  post-quantum key.
+- `glomar-pgp` hashes no data for standalone and timestamp signatures
+  (RFC 9580 §5.2.1.3) in `hash_data_to_sign`, not one octet.
+- `glomar-pgp` retries interrupted reads at packet boundaries and while
+  collecting messages. Signed messages could repeat a buffer of data
+  after an interruption.
+- `glomar-pgp` preserves a final lone carriage return in cleartext
+  signatures and dash-escapes lines starting with `From ` (RFC 9580 §7).
+- `glomar-pgp` uses partial lengths when the literal packet header
+  pushes a file's body past the four-octet length limit.
+- `glomar-pgp` refuses to switch to decompression after reading raw
+  compressed data. A failed end-of-stream check discards the last batch
+  of decompressed bytes.
+- `glomar-pgp` replaces an output file only after writing the complete
+  message, including when the source and destination are the same file.
+  On Unix the replacement is private to the owner.
+- `glomar-pgp` uses current self-signatures when copying identities,
+  preferences and key lifetimes. Password changes update packet lengths.
+  Key builders honor the selected packet header format.
+- `glomar-pgp` writes literal data for `Uncompressed` and omits prohibited
+  armor checksums and v6 cleartext hash headers.
 - `cmac::Context::sign` and `verify` wipe the context they consume. Its
   expanded key stayed in the caller's stack frame.
 - `glomar-pgp` keeps failing once SEIPDv1 decryption has failed. Reading

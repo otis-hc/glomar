@@ -30,9 +30,9 @@ impl<R: BufRead> PacketParser<R> {
     /// The next header; `None` only at a clean end of the stream, so a
     /// truncated header or a failing source is an error.
     fn header(&mut self) -> Option<io::Result<PacketHeader>> {
-        match self.reader.fill_buf() {
-            Ok([]) => None,
-            Ok(_) => Some(PacketHeader::try_from_reader(&mut self.reader)),
+        match crate::parsing::peek_byte(&mut self.reader) {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(PacketHeader::try_from_reader(&mut self.reader)),
             Err(e) => Some(Err(e)),
         }
     }

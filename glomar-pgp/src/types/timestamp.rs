@@ -56,6 +56,13 @@ impl From<Timestamp> for SystemTime {
 }
 
 impl Timestamp {
+    pub(crate) fn valid_at(self, lifetime: Option<Duration>, at: Self) -> bool {
+        self <= at
+            && lifetime.is_none_or(|d| {
+                d.as_secs() == 0 || at.as_secs().saturating_sub(self.as_secs()) < d.as_secs()
+            })
+    }
+
     /// The current time, or the latest representable time after 2106.
     #[must_use]
     pub fn now() -> Self {

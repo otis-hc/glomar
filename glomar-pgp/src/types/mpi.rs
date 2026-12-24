@@ -46,7 +46,7 @@ impl Mpi {
     }
 
     /// The bits in the integer.
-    fn bit_len(&self) -> usize {
+    pub(crate) fn bit_len(&self) -> usize {
         self.0.first().map_or(0, |&first| {
             let bits = match first {
                 0 => 8,

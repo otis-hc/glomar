@@ -171,6 +171,10 @@ bitfield! {
     pub struct KnownFeatures(u8) {
         /// Version 1 SEIPD (RFC 9580 §5.13.1).
         seipd_v1: bool [0, 1] => SEIPD_V1_OFFSET, SEIPD_V1_BITS, set_seipd_v1, checked_set_seipd_v1;
+        /// LibrePGP's OCB Encrypted Data packet (reserved in RFC 9580).
+        librepgp_ocb: bool [1, 1] => LIBREPGP_OCB_OFFSET, LIBREPGP_OCB_BITS, set_librepgp_ocb, checked_set_librepgp_ocb;
+        /// LibrePGP's version 5 public keys (reserved in RFC 9580).
+        librepgp_v5: bool [2, 1] => LIBREPGP_V5_OFFSET, LIBREPGP_V5_BITS, set_librepgp_v5, checked_set_librepgp_v5;
         /// Version 2 SEIPD (RFC 9580 §5.13.2).
         seipd_v2: bool [3, 1] => SEIPD_V2_OFFSET, SEIPD_V2_BITS, set_seipd_v2, checked_set_seipd_v2;
     }
@@ -252,6 +256,21 @@ impl Features {
         self.first
             .get_or_insert_with(KnownFeatures::default)
             .set_seipd_v1(val);
+    }
+
+    /// Whether LibrePGP's OCB Encrypted Data packet is supported. Not in
+    /// rPGP.
+    #[must_use]
+    pub fn librepgp_ocb(&self) -> bool {
+        self.first.is_some_and(|k| k.librepgp_ocb())
+    }
+
+    /// Sets support for LibrePGP's OCB packet and v5 keys, which GnuPG
+    /// announces together. Not in rPGP.
+    pub fn set_librepgp(&mut self, val: bool) {
+        let first = self.first.get_or_insert_with(KnownFeatures::default);
+        first.set_librepgp_ocb(val);
+        first.set_librepgp_v5(val);
     }
 
     /// Whether SEIPDv2 is supported.

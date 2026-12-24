@@ -1,6 +1,6 @@
 //! Reading OpenPGP fields from the front of a buffer.
 
-use std::io::{BufRead, Read};
+use std::io::{self, BufRead, Read};
 
 use bytes::{Buf, Bytes};
 
@@ -9,6 +9,15 @@ use crate::errors::{ParsingError, RemainingError, Result, backtrace};
 /// The longest packet body read into memory whole: everything but the
 /// streamed data packets.
 pub(crate) const MAX_BUFFERED_PACKET: u64 = 1 << 26;
+
+pub(crate) fn peek_byte(reader: &mut impl BufRead) -> io::Result<Option<u8>> {
+    loop {
+        match reader.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            result => return Ok(result?.first().copied()),
+        }
+    }
+}
 
 /// The kind of field a [`ParsingError::TooShort`] was reading.
 #[derive(Debug, Clone, PartialEq, Eq)]

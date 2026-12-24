@@ -50,6 +50,8 @@ OPENPGP_FORWARDING_SHA256=80504759a88214e6c1ad8f33893fdd1e6508464a7e7e956b542afe
 RPGP_COMMIT=56a40045e1d7516e5ec02244ea2884c92bece45f
 # A PGP 2.6.3i v3 RSA key (passphrase "password"), from RNP's test data.
 RNP_COMMIT=75190f6f16d11b8b804b03565ac577de3566403f
+# LibrePGP Kyber keys and messages from GnuPG's own test suite.
+GNUPG_COMMIT=a17cd7e9089bb4b89cb0edc5731778c4d1906a0f
 # The Twofish team's known answers from their AES submission (1998): variable
 # key, variable text and the table test. The Monte Carlo files are left out.
 TWOFISH_KAT_SHA256=b2d05566e5651585a45b06648b4bede3cd0703e05316db2c047f1e2d188875e5
@@ -495,6 +497,20 @@ fetch rnpgp/rnp "$RNP_COMMIT" rnp /src/tests/data/keyrings/4 /LICENSE.md
 mkdir -p "$out/vectors/rnp"
 cp "$work/src/rnp"/{src/tests/data/keyrings/4/rsav3-s.asc,src/tests/data/keyrings/4/info.txt,LICENSE.md} \
     "$out/vectors/rnp/"
+
+fetch gpg/gnupg "$GNUPG_COMMIT" gnupg /COPYING '/tests/openpgp/privkeys/*.key' \
+    '/tests/openpgp/samplekeys/pqc-sample-*' '/tests/openpgp/samplemsgs/pqc-sample-*'
+mkdir -p "$out/vectors/gnupg/kyber"
+cp "$work/src/gnupg"/{COPYING,tests/openpgp/samplekeys/pqc-sample-?.key.asc,tests/openpgp/samplemsgs/pqc-sample-?.enc.asc} \
+    "$out/vectors/gnupg/kyber/"
+for grip in \
+    19C87B74004E9839F3D56992B0A9943BF90B56F7 2F4CD0990D56D41A74456668469E3139A7960CD4 \
+    513906BEA5A40F25C9D6EBBCEF62D0784E7235A5 6EC551A7895031EE4543A1C789E16E6A6C229CFC \
+    7C31A4A632A49C4E8B1C8CBA53976ADFF714510F 8B2E1355C97C34E0AC1CBC9DFDF2526BFE8990A7 \
+    8F9ABF3E5BBFC50D168DD524EB8F7263E7B33859 A1598F57316F7FEC3F946895E35A7D2EAE8D3A13 \
+    D54E9B75C3541D95C45E430DAC9645E9FB62C668 EAD718DCE3D2F33A20BFC8BA617844DEF3FFAF3A; do
+    cp "$work/src/gnupg/tests/openpgp/privkeys/$grip.key" "$out/vectors/gnupg/kyber/"
+done
 
 fetch LoupVaillant/Monocypher "$MONOCYPHER_COMMIT" monocypher \
     /tests/gen/vectors/elligator_dir /tests/gen/vectors/elligator_inv /LICENCE.md

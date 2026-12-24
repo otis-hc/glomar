@@ -20,7 +20,7 @@ use crate::crypto::x448;
 use crate::errors::Result;
 use crate::ser::Serialize;
 
-use crate::types::{EcdhKdfType, EcdhPublicParams, Mpi, PkeskBytes, native_448};
+use crate::types::{EcdhKdfType, EcdhPublicParams, Mpi, PkeskBytes, native_or_prefixed};
 
 /// The 20 octets of "Anonymous Sender" padded with spaces.
 const ANONYMOUS_SENDER: &[u8; 20] = b"Anonymous Sender    ";
@@ -36,10 +36,10 @@ impl std::fmt::Debug for Curve25519Legacy {
 }
 
 impl Curve25519Legacy {
-    /// A fresh secret from `rng`.
+    /// A fresh secret from `rng`, clamped as RFC 9580 §5.5.5.6.1.1 requires.
     pub fn generate<R: rand_core::CryptoRng + rand_core::RngCore>(mut rng: R) -> Self {
         let mut secret = Zeroizing::new([0; 32]);
-        rng.fill_bytes(secret.as_mut());
+        secret.copy_from_slice(&Montgomery::X25519.generate(&mut rng));
         Self(secret.into())
     }
 
@@ -151,7 +151,7 @@ impl SecretKey {
         }
     }
 
-    fn scalar(&self) -> Option<(Prime, &[u8])> {
+    pub(crate) fn scalar(&self) -> Option<(Prime, &[u8])> {
         Some(match self {
             Self::P256 { secret } => (Prime::P256, secret.as_slice()),
             Self::P384 { secret } => (Prime::P384, secret.as_slice()),
@@ -192,15 +192,20 @@ impl SecretKey {
 
     /// The key from the MPI contents of `public`'s curve.
     pub(crate) fn from_mpi(public: &EcdhPublicParams, mpi: &[u8]) -> Result<Self> {
-        let curve = public.curve();
-        match public {
-            EcdhPublicParams::Curve25519Legacy { .. } => {
+        Self::from_native_or_mpi(&public.curve(), mpi)
+    }
+
+    /// The key on `curve` from its MPI contents: native for X448,
+    /// big-endian otherwise.
+    pub(crate) fn from_native_or_mpi(curve: &ECCCurve, mpi: &[u8]) -> Result<Self> {
+        match curve {
+            ECCCurve::Curve25519Legacy => {
                 return Ok(Self::Curve25519Legacy(
                     Curve25519Legacy::try_from_bytes_rev(mpi)?,
                 ));
             }
             // Unlike Curve25519's, GnuPG's X448 secret is native.
-            EcdhPublicParams::Curve448Legacy { .. } => {
+            ECCCurve::Curve448Legacy => {
                 let secret = crate::util::left_pad(mpi, x448::KEY_LEN)
                     .and_then(|s| <[u8; x448::KEY_LEN]>::try_from(s.as_slice()).ok())
                     .map(Zeroizing::new)
@@ -211,9 +216,9 @@ impl SecretKey {
             }
             _ => {}
         }
-        let Some(prime) = Prime::from_curve(&curve) else {
+        let Some(prime) = Prime::from_curve(curve) else {
             return Ok(Self::Unsupported {
-                curve,
+                curve: curve.clone(),
                 mpi_data: BytesMut::from(mpi),
             });
         };
@@ -252,16 +257,14 @@ impl SecretKey {
         Ok(EcdhPublicParams::from_point(prime, p, hash, alg_sym))
     }
 
-    /// The shared secret with the ephemeral point `point`.
-    fn agree(&self, point: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    /// The shared secret with the ephemeral point `point`, without the 0x40
+    /// prefix of Curve25519.
+    pub(crate) fn agree(&self, point: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if let Self::Curve25519Legacy(k) = self {
-            let Some((0x40, native)) = point.split_first() else {
-                bail!("invalid Curve25519 ephemeral point");
-            };
-            return Montgomery::X25519.agree(k.as_bytes(), native);
+            return Montgomery::X25519.agree(k.as_bytes(), point);
         }
         if let Self::Curve448Legacy(k) = self {
-            let point = native_448::<{ x448::KEY_LEN }>(&Mpi::from_slice(point))?;
+            let point = native_or_prefixed::<{ x448::KEY_LEN }>(&Mpi::from_slice(point))?;
             return k.agree(&point);
         }
         let (prime, secret) = self
@@ -319,7 +322,14 @@ impl Decryptor for SecretKey {
     type EncryptionFields<'a> = EncryptionFields<'a>;
 
     fn decrypt(&self, data: EncryptionFields<'_>) -> Result<zeroize::Zeroizing<Vec<u8>>> {
-        let shared = self.agree(data.public_point.as_bytes())?;
+        let point = data.public_point.as_bytes();
+        let point = match self {
+            Self::Curve25519Legacy(_) => point
+                .strip_prefix(&[0x40])
+                .ok_or_else(|| format_err!("invalid Curve25519 ephemeral point"))?,
+            _ => point,
+        };
+        let shared = self.agree(point)?;
         derive_session_key(
             &shared,
             data.encrypted_session_key,

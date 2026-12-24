@@ -11,6 +11,8 @@ pub enum PublicKeyAlgorithm {
     RSAEncrypt,
     /// RSA, sign only (deprecated): 3.
     RSASign,
+    /// LibrePGP's ML-KEM with ECDH (draft-koch-librepgp-05 §14.1): 8.
+    Kyber,
     /// ElGamal, encrypt only (deprecated): 16.
     ElgamalEncrypt,
     /// DSA (deprecated): 17.
@@ -119,6 +121,7 @@ codes! {
     RSA = 1,
     RSAEncrypt = 2,
     RSASign = 3,
+    Kyber = 8,
     ElgamalEncrypt = 16,
     DSA = 17,
     ECDH = 18,
@@ -190,6 +193,7 @@ impl PublicKeyAlgorithm {
             self,
             Self::RSA
                 | Self::RSAEncrypt
+                | Self::Kyber
                 | Self::ElgamalEncrypt
                 | Self::Elgamal
                 | Self::ECDH
@@ -214,6 +218,7 @@ impl PublicKeyAlgorithm {
                 | Self::SlhDsaShake128s
                 | Self::SlhDsaShake128f
                 | Self::SlhDsaShake256s
+                | Self::Kyber
                 | Self::MlKem768X25519
                 | Self::MlKem1024X448
                 | Self::MlKem768P384

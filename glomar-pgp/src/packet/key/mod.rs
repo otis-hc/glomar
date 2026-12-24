@@ -84,6 +84,11 @@ impl PubKeyInner {
                 "ML-KEM-768+X25519 needs a v4 or v6 key"
             );
         }
+        // The key derivation names a v5 fingerprint.
+        ensure!(
+            version == KeyVersion::V5 || !matches!(public_params, P::Kyber(_)),
+            "LibrePGP's Kyber needs a v5 key"
+        );
         if version != KeyVersion::V6 {
             ensure!(
                 !matches!(

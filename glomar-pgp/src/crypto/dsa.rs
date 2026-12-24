@@ -88,6 +88,7 @@ impl Serialize for SecretKey {
 impl Signer for SecretKey {
     /// Signs with a digest at least as long as `q` (RFC 9580 §5.2.3.1).
     fn sign(&self, hash: HashAlgorithm, digest: &[u8]) -> Result<SignatureBytes> {
+        super::require_legacy("DSA signing")?;
         let q_len = self.public.q.as_bytes().len();
         ensure!(
             digest.len() >= q_len,
@@ -122,6 +123,7 @@ pub fn verify(
     hashed: &[u8],
     sig: &[Mpi],
 ) -> Result<()> {
+    super::require_legacy("DSA verification")?;
     let [r, s] = sig else {
         bail!("a DSA signature has two MPIs, not {}", sig.len());
     };

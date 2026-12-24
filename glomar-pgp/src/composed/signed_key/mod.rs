@@ -1,23 +1,23 @@
 //! Transferable keys (RFC 9580 §10.1).
 
+mod edit;
 mod parser;
 mod public;
 mod secret;
+mod validity;
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::iter::Peekable;
 
 pub use public::{SignedPublicKey, SignedPublicKeyParser, SignedPublicSubKey};
 pub use secret::{SignedSecretKey, SignedSecretKeyParser, SignedSecretSubKey};
+pub use validity::{KeyUsage, ValidCertificate};
 
 use super::ArmorOptions;
-use super::key::KeyDetails;
 use super::shared::{Many, filter_parsed_packet_results, is_binary};
 use crate::armor::{self, BlockType, DearmorOptions};
 use crate::errors::Result;
-use crate::packet::{
-    Features, KeyFlags, Packet, PacketParser, PacketTrait, Signature, SignatureVersion,
-};
+use crate::packet::{Packet, PacketParser, PacketTrait, Signature};
 use crate::ser::Serialize;
 use crate::types::{SignedUser, SignedUserAttribute, Tag, VerifyingKey};
 
@@ -67,60 +67,6 @@ impl SignedKeyDetails {
             .iter()
             .chain(&self.direct_signatures)
             .try_for_each(|s| s.verify_key(key))
-    }
-
-    /// The unsigned details: preferences from the first direct key
-    /// signature of a v6 key, else from the primary User ID's first
-    /// certification.
-    #[must_use]
-    pub fn as_unsigned(&self) -> KeyDetails {
-        let primary_user = self
-            .users
-            .iter()
-            .find(|u| u.is_primary())
-            .or_else(|| self.users.first());
-        let others = self
-            .users
-            .iter()
-            .filter(|u| primary_user.is_none_or(|p| p.id != u.id))
-            .map(|u| u.id.clone())
-            .collect();
-        let attributes = self
-            .user_attributes
-            .iter()
-            .map(|a| a.attr.clone())
-            .collect();
-        let source = self
-            .direct_signatures
-            .first()
-            .filter(|s| s.version() == SignatureVersion::V6)
-            .or_else(|| primary_user.and_then(|u| u.signatures.first()));
-        let Some(sig) = source else {
-            let mut features = Features::new();
-            features.set_seipd_v1(true);
-            return KeyDetails::new(
-                None,
-                others,
-                attributes,
-                KeyFlags::default(),
-                features,
-                [],
-                [],
-                [],
-                [],
-            );
-        };
-        KeyDetails::new(
-            primary_user.map(|u| u.id.clone()),
-            others,
-            attributes,
-            sig.key_flags(),
-            sig.features().cloned().unwrap_or_default(),
-            sig.preferred_symmetric_algs().iter().copied(),
-            sig.preferred_hash_algs().iter().copied(),
-            sig.preferred_compression_algs().iter().copied(),
-            sig.preferred_aead_algs().iter().copied(),
-        )
     }
 }
 
@@ -341,7 +287,7 @@ impl PublicOrSecret {
             .ok_or_else(|| format_err!("dearmor failed to retrieve armor type"))?;
         match typ {
             BlockType::PublicKey | BlockType::PrivateKey | BlockType::File => {
-                let headers = dearmor.headers.clone();
+                let headers = std::mem::take(&mut dearmor.headers);
                 Ok((Self::from_bytes_many(BufReader::new(dearmor))?, headers))
             }
             BlockType::Message

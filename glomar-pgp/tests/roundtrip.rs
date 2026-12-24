@@ -82,8 +82,11 @@ fn message_round_trip(key: &SignedSecretKey, public: &SignedPublicKey) {
             SymmetricKeyAlgorithm::Camellia192,
             SymmetricKeyAlgorithm::Camellia256,
             SymmetricKeyAlgorithm::Twofish,
+            #[cfg(feature = "legacy")]
             SymmetricKeyAlgorithm::IDEA,
+            #[cfg(feature = "legacy")]
             SymmetricKeyAlgorithm::TripleDES,
+            #[cfg(feature = "legacy")]
             SymmetricKeyAlgorithm::CAST5,
             SymmetricKeyAlgorithm::Blowfish,
         ]);
@@ -302,5 +305,18 @@ fn x448_secrets_are_generated_clamped() {
         let secret = key.as_bytes();
         assert_eq!(secret[0] & 3, 0);
         assert_eq!(secret[55] & 0x80, 0x80);
+    }
+}
+
+/// RFC 9580 §5.5.5.6.1.1: a legacy Curve25519 secret is stored clamped, in big
+/// endian. GnuPG uses it as stored.
+#[test]
+fn legacy_curve25519_secrets_are_generated_clamped() {
+    for _ in 0..16 {
+        let key =
+            glomar_pgp::crypto::ecdh::SecretKey::generate(TestRng, &ECCCurve::Curve25519Legacy)
+                .expect("generates");
+        let secret = key.to_bytes();
+        assert_eq!((secret[31] & 7, secret[0] & 0xc0), (0, 0x40));
     }
 }

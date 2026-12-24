@@ -9,8 +9,8 @@ mod reader;
 mod types;
 
 pub use builder::{
-    DEFAULT_PARTIAL_CHUNK_SIZE, DummyReader, Encryption, EncryptionSeipdV1, EncryptionSeipdV2,
-    MessageBuilder, NoEncryption,
+    DEFAULT_PARTIAL_CHUNK_SIZE, DummyReader, Encryption, EncryptionGnupgOcb, EncryptionSeipdV1,
+    EncryptionSeipdV2, MessageBuilder, NoEncryption,
 };
 pub use decrypt::decrypt_session_key_with_password;
 pub use reader::{

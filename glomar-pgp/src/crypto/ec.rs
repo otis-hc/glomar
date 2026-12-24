@@ -177,6 +177,20 @@ impl Prime {
         Ok((ephemeral, agree(&key, self.agreement(), point)?))
     }
 
+    /// As [`Self::agree`], but the whole shared point.
+    pub(crate) fn agree_point(self, scalar: &[u8], point: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let key = PrivateKey::from_private_key(self.agreement(), scalar)
+            .map_err(|_| ec_err(Unspecified))?;
+        agree_point(&key, self.agreement(), point)
+    }
+
+    /// As [`Self::encapsulate`], but with the whole shared point.
+    pub(crate) fn encapsulate_point(self, point: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>)> {
+        let key = PrivateKey::generate(self.agreement()).map_err(ec_err)?;
+        let ephemeral = key.compute_public_key().map_err(ec_err)?.as_ref().to_vec();
+        Ok((ephemeral, agree_point(&key, self.agreement(), point)?))
+    }
+
     /// The fixed-length `r || s` ECDSA signature of `digest`.
     pub(crate) fn sign(self, scalar: &[u8], hash: HashAlgorithm, digest: &[u8]) -> Result<Vec<u8>> {
         let alg = self.signing(hash)?;
@@ -212,6 +226,15 @@ fn agree(
         Ok(Zeroizing::new(z.to_vec()))
     })
     .map_err(ec_err)
+}
+
+fn agree_point(
+    key: &PrivateKey,
+    alg: &'static agreement::Algorithm,
+    point: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let peer = AgreementPublic::new(alg, point);
+    agreement::agree_point(key, peer, |z| Zeroizing::new(z.to_vec())).map_err(ec_err)
 }
 
 /// X25519 or X448, by key length.

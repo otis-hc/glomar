@@ -249,17 +249,6 @@ impl Signature {
         signed_hash_value: [u8; 2],
         signature: SignatureBytes,
     ) -> Result<Self> {
-        ensure!(
-            matches!(
-                config.version(),
-                SignatureVersion::V2
-                    | SignatureVersion::V3
-                    | SignatureVersion::V4
-                    | SignatureVersion::V6
-            ),
-            "creating {:?} signatures",
-            config.version()
-        );
         let mut sig = Self::known(
             PacketHeader::new_fixed(Tag::Signature, 0),
             config,
@@ -513,20 +502,23 @@ impl Signature {
         Ok(())
     }
 
-    /// RFC 9980 §5.3 and §6.1: post-quantum signatures need at least a
-    /// 256-bit digest.
+    /// The least digest RFC 9580 §5.2.3.3 to §5.2.3.5 and RFC 9980 §5.3 and
+    /// §6.1 allow.
     pub(crate) fn check_signature_hash_strength(config: &SignatureConfig) -> Result<()> {
-        if config.pub_alg.is_pqc() {
-            let size = config
-                .hash_alg
-                .digest_size()
-                .ok_or_else(|| format_err!("Illegal hash_alg setting {}", config.hash_alg))?;
-            ensure!(
-                size >= 32,
-                "PQC signatures must use hash algorithms with digest size >= 256 bits, {} is insufficient",
-                config.hash_alg
-            );
-        }
+        use PublicKeyAlgorithm as A;
+        let least = match config.pub_alg {
+            A::Ed448 => 64,
+            A::Ed25519 | A::EdDSALegacy => 32,
+            alg if alg.is_pqc() => 32,
+            _ => return Ok(()),
+        };
+        ensure!(
+            config.hash_alg.digest_size().is_some_and(|n| n >= least),
+            "{:?} signatures must use hash algorithms with digest size >= {} bits, {} is insufficient",
+            config.pub_alg,
+            least.saturating_mul(8),
+            config.hash_alg
+        );
         Ok(())
     }
 
@@ -616,6 +608,49 @@ impl Signature {
             config.hash_data_to_sign(&mut hasher, data)?;
         }
         self.finish(key, hasher, literal)
+    }
+
+    /// Verifies this standalone or timestamp signature, which covers only
+    /// its own subpackets. Not in rPGP.
+    ///
+    /// # Errors
+    ///
+    /// Unless it verifies.
+    pub fn verify_standalone(&self, key: &impl VerifyingKey) -> Result<()> {
+        let (config, hasher) = self.begin(key, true)?;
+        config.check_standalone()?;
+        self.finish(key, hasher, V5Literal::Detached)
+    }
+
+    /// Verifies this third-party confirmation of the signature `target`,
+    /// whose own validity it does not check. Not in rPGP.
+    ///
+    /// # Errors
+    ///
+    /// Unless it verifies.
+    pub fn verify_confirmation(&self, key: &impl VerifyingKey, target: &Self) -> Result<()> {
+        let (config, mut hasher) = self.begin(key, true)?;
+        ensure!(
+            config.typ == SignatureType::ThirdParty,
+            "signature type must be a third-party confirmation"
+        );
+        target.hash_as_target(&mut hasher)?;
+        self.finish(key, hasher, V5Literal::Detached)
+    }
+
+    /// Hashes this signature for a confirmation (RFC 9580 §5.2.4), without
+    /// its unhashed subpackets.
+    fn hash_as_target(&self, hasher: &mut Hasher) -> Result<()> {
+        self.known_parts()?;
+        let mut target = self.clone();
+        if let InnerSignature::Known { config, .. } = &mut target.inner {
+            config.unhashed_subpackets.clear();
+        }
+        let body = target.to_bytes()?;
+        hasher.update(&[0x88]);
+        hasher.update(&u32::try_from(body.len())?.to_be_bytes());
+        hasher.update(&body);
+        Ok(())
     }
 
     /// Verifies this self-certification of `id` (tagged `tag`) on `key`.
@@ -750,6 +785,11 @@ impl Signature {
             SubpacketData::KeyExpirationTime(t) => Some(*t),
             _ => None,
         })
+    }
+
+    pub(crate) fn current_at(&self, at: Timestamp) -> bool {
+        self.created()
+            .is_some_and(|start| start.valid_at(self.signature_expiration_time(), at))
     }
 
     /// The signature's validity period.
@@ -1106,16 +1146,12 @@ pub(crate) fn serialize_for_hashing<K: KeyDetails + Serialize + ?Sized>(
 
 /// A config by `signer` with the creation time and issuer subpackets
 /// rPGP adds.
-fn config_for<R, S>(rng: R, signer: &S, typ: SignatureType) -> Result<SignatureConfig>
+pub(crate) fn config_for<R, S>(rng: R, signer: &S, typ: SignatureType) -> Result<SignatureConfig>
 where
     R: rand_core::CryptoRng + rand_core::RngCore,
     S: SigningKey + ?Sized,
 {
-    let mut config = match signer.version() {
-        KeyVersion::V4 => SignatureConfig::v4(typ, signer.algorithm(), signer.hash_alg()),
-        KeyVersion::V6 => SignatureConfig::v6(rng, typ, signer.algorithm(), signer.hash_alg())?,
-        v => bail!("unsupported key version: {v:?}"),
-    };
+    let mut config = SignatureConfig::matching(rng, signer, typ, signer.hash_alg())?;
     config.hashed_subpackets = vec![
         Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
         Subpacket::regular(SubpacketData::IssuerFingerprint(signer.fingerprint()))?,
@@ -1148,12 +1184,14 @@ where
 }
 
 /// A subkey binding of `subkey` by the primary `primary_sec`.
+#[allow(clippy::too_many_arguments, reason = "the fields of one signature")]
 pub(crate) fn bind_subkey<R, S, K, B>(
     rng: R,
     primary_sec: &S,
     primary_pub: &K,
     key_pw: &Password,
     keyflags: KeyFlags,
+    expiration: Option<Duration>,
     embedded: Option<Signature>,
     subkey: &B,
 ) -> Result<Signature>
@@ -1167,6 +1205,13 @@ where
     config
         .hashed_subpackets
         .insert(1, Subpacket::regular(SubpacketData::KeyFlags(keyflags))?);
+    if let Some(expiration) = expiration {
+        config
+            .hashed_subpackets
+            .push(Subpacket::regular(SubpacketData::KeyExpirationTime(
+                expiration,
+            ))?);
+    }
     if let Some(embedded) = embedded {
         config
             .hashed_subpackets

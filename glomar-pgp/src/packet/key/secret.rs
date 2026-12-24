@@ -7,11 +7,11 @@ use crate::composed::PlainSessionKey;
 use crate::crypto::hash::HashAlgorithm;
 use crate::errors::Result;
 use crate::packet::simple::packet_trait;
-use crate::packet::{KeyFlags, PacketHeader, Signature, parse_body};
+use crate::packet::{KeyFlags, PacketHeader, PacketTrait, Signature, parse_body};
 use crate::ser::Serialize;
 use crate::types::{
-    DecryptionKey, EskType, KeyDetails, Password, PkeskBytes, PlainSecretParams, PublicParams,
-    S2kParams, SecretParams, SignatureBytes, SigningKey, Tag,
+    Argon2Limits, DecryptionKey, EskType, KeyDetails, Password, PkeskBytes, PlainSecretParams,
+    PublicParams, S2kParams, SecretParams, SignatureBytes, SigningKey, Tag,
 };
 
 macro_rules! secret_key_packet {
@@ -25,15 +25,14 @@ macro_rules! secret_key_packet {
         }
 
         impl $name {
-            /// The packet for `details` and `secret_params`, with a
-            /// new-format header.
+            /// The packet for `details` and `secret_params`, in the public packet’s header format.
             ///
             /// # Errors
             ///
             /// If it is longer than 4 GiB.
             pub fn new(details: $public, secret_params: SecretParams) -> Result<Self> {
                 let len = details.write_len().saturating_add(secret_params.write_len(details.version()));
-                let packet_header = PacketHeader::new_fixed(Tag::$tag, u32::try_from(len)?);
+                let packet_header = PacketHeader::from_parts(details.packet_header_version(), Tag::$tag, crate::types::PacketLength::Fixed(u32::try_from(len)?))?;
                 Ok(Self { packet_header, details, secret_params })
             }
 
@@ -86,10 +85,27 @@ macro_rules! secret_key_packet {
             where
                 G: FnOnce(&PublicParams, &PlainSecretParams) -> Result<T>,
             {
+                self.unlock_with_limits(pw, Argon2Limits::get(), work)
+            }
+
+            /// Runs [`Self::unlock`] with an additional Argon2 budget for this call.
+            ///
+            /// # Errors
+            ///
+            /// If the key exceeds either budget or the password is incorrect.
+            pub fn unlock_with_limits<G, T>(&self, pw: &Password, limits: Argon2Limits, work: G) -> Result<Result<T>>
+            where
+                G: FnOnce(&PublicParams, &PlainSecretParams) -> Result<T>,
+            {
                 let public = self.details.public_params();
                 match &self.secret_params {
                     SecretParams::Plain(plain) => Ok(work(public, plain)),
                     SecretParams::Encrypted(enc) => {
+                        if let S2kParams::Aead { s2k, .. } | S2kParams::Cfb { s2k, .. }
+                            | S2kParams::MalleableCfb { s2k, .. } = enc.string_to_key_params()
+                        {
+                            limits.check(s2k)?;
+                        }
                         let plain = enc.unlock(pw, &self.details, Some(self.packet_header.tag()))?;
                         Ok(work(public, &plain))
                     }
@@ -101,13 +117,21 @@ macro_rules! secret_key_packet {
             pub(crate) fn decrypt_first(
                 &self,
                 key_pw: &Password,
+                limits: Argon2Limits,
                 esks: &[(&PkeskBytes, EskType)],
             ) -> Result<Option<PlainSessionKey>> {
-                self.unlock(key_pw, |public, plain| {
+                self.unlock_with_limits(key_pw, limits, |public, plain| {
                     Ok(esks
                         .iter()
                         .find_map(|(values, typ)| plain.decrypt(public, values, *typ, &self.details).ok()))
                 })?
+            }
+
+            fn replace_params(&mut self, params: SecretParams) -> Result<()> {
+                let len = self.details.write_len().saturating_add(params.write_len(self.version()));
+                self.packet_header = self.packet_header.with_len(len)?;
+                self.secret_params = params;
+                Ok(())
             }
 
             /// Removes the passphrase protection.
@@ -118,7 +142,7 @@ macro_rules! secret_key_packet {
             pub fn remove_password(&mut self, password: &Password) -> Result<()> {
                 if let SecretParams::Encrypted(enc) = &self.secret_params {
                     let plain = enc.unlock(password, &self.details, Some(self.packet_header.tag()))?;
-                    self.secret_params = SecretParams::Plain(plain);
+                    self.replace_params(SecretParams::Plain(plain))?;
                 }
                 Ok(())
             }
@@ -148,8 +172,7 @@ macro_rules! secret_key_packet {
                     bail!("Secret Key packet must be unlocked")
                 };
                 let sealed = plain.encrypt(&password.read(), s2k_params, &self.details, Some(self.packet_header.tag()))?;
-                self.secret_params = SecretParams::Encrypted(sealed);
-                Ok(())
+                self.replace_params(SecretParams::Encrypted(sealed))
             }
         }
 

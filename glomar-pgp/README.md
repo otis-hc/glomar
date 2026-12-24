@@ -15,9 +15,11 @@ no build script.
 - Drop-in for rPGP 0.21.
 - Post-quantum keys: ML-KEM and ML-DSA composites, SLH-DSA (RFC 9980).
 - Version 4 and 6 keys and messages, SEIPDv1 and SEIPDv2.
-- Reads LibrePGP (GnuPG) v5 keys, signatures and OCB Encrypted Data.
+- LibrePGP (GnuPG) v5 keys, signatures, Kyber and OCB Encrypted Data.
+- Certificate editing: add subkeys, set lifetimes, revoke.
 - Unlocks PGP 2 secret keys and decrypts PGP 2 passphrase-encrypted messages.
-- Bounded Argon2 cost (`Argon2Limits`) against hostile S2K parameters.
+- Certificate checks by fingerprint, time and intended key use.
+- Per-request limits for Argon2 and plaintext output.
 
 ## Install
 
@@ -30,7 +32,7 @@ Some rPGP APIs differ on purpose:
 
 ## Example
 
-Sign and encrypt with a v6 key:
+Sign and encrypt with a v6 key and its v6 encryption subkey.
 
 ```rust
 let key = SecretKeyParamsBuilder::default()
@@ -42,6 +44,8 @@ let key = SecretKeyParamsBuilder::default()
     .build()?
     .generate(&mut rng)?;
 
+let cert = key.to_public_key();
+let pw = Password::empty();
 let mut builder = MessageBuilder::from_bytes("", "Hello!")
     .seipd_v2(
         &mut rng,
@@ -50,7 +54,7 @@ let mut builder = MessageBuilder::from_bytes("", "Hello!")
         ChunkSize::default(),
     );
 builder
-    .sign(&key.primary_key, Password::empty(), HashAlgorithm::Sha512)
+    .sign(&key.primary_key, pw, HashAlgorithm::Sha512)
     .encrypt_to_key(&mut rng, &cert.public_subkeys[0].key)?;
 let encrypted = builder.to_vec(&mut rng)?;
 ```
@@ -71,8 +75,22 @@ also decrypts and verifies.
 | Passphrases | Argon2, iterated and salted S2K |
 | Compression | ZIP, ZLIB, BZip2 |
 
-Legacy DSA and ElGamal keys work but cannot be generated.
+Use the `legacy` feature only for historical interoperability. It enables
+DSA, ElGamal encryption, RSA verification below 2048 bits or with legacy
+hashes, and encryption with IDEA, Triple DES, CAST5 or unauthenticated
+SED. DSA and ElGamal key generation are unavailable.
 [Full list with curves, sizes and specs](https://docs.rs/glomar-pgp/latest/glomar_pgp/#supported-algorithms).
+
+## Imported keys and messages
+
+Call `SignedPublicKey::validate_at` on a current certificate with a trusted
+primary fingerprint. Select the primary key or a subkey for its intended
+`KeyUsage`. A valid revocation also passes `verify_bindings`.
+
+Allow for up to 2 GiB per Argon2 derivation by default. For a service,
+set `DecryptionOptions::set_argon2_limits`, cap concurrent work and read
+with `Message::as_data_vec_with_limit`. Release plaintext only after EOF
+and successful integrity and signature checks.
 
 ## Development
 

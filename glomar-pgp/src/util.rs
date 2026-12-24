@@ -1,6 +1,6 @@
 //! Small shared helpers.
 
-use std::io::Write;
+use std::io::{self, BufRead, Read, Write};
 
 use glomar::zeroize::Zeroizing;
 
@@ -43,6 +43,15 @@ macro_rules! code_enum {
 }
 
 pub(crate) use code_enum;
+
+pub(crate) fn read_buffered(reader: &mut impl BufRead, buf: &mut [u8]) -> io::Result<usize> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let n = reader.fill_buf()?.read(buf)?;
+    reader.consume(n);
+    Ok(n)
+}
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;

@@ -202,6 +202,24 @@ fn nesting_is_capped() {
     assert!(read_all(&nested(rand::random_range(9..2000))).is_err());
 }
 
+#[test]
+fn compressed_reader_commits_to_raw_reads() {
+    let alg = CompressionAlgorithm::ZIP;
+    let data = random_bytes(1024);
+    let bytes = compressed(alg, &stream(alg, &data));
+    let mut msg = Message::from_bytes(bytes.as_slice()).expect("parses");
+    assert_eq!(msg.read(&mut []).expect("empty read"), 0);
+    let mut plain = msg.decompress().expect("still unread");
+    assert_eq!(plain.as_data_vec().expect("decompresses"), data);
+
+    let msg = Message::from_bytes(bytes.as_slice()).expect("parses");
+    let Message::Compressed { mut reader, .. } = msg else {
+        panic!("expected compressed data");
+    };
+    reader.read_exact(&mut [0]).expect("reads the algorithm");
+    assert!(reader.decompress().is_err());
+}
+
 /// Packets or bytes hidden after the data, outside or inside a compressed
 /// layer, where a signature over the data would not cover them.
 #[test]
@@ -826,6 +844,7 @@ fn failed_decryption_releases_nothing_more() {
 }
 
 /// Hands out `data` a few octets at a time, interrupted in between.
+#[derive(Debug)]
 struct Interrupted<'a> {
     data: &'a [u8],
     ready: bool,
@@ -840,6 +859,25 @@ impl Read for Interrupted<'_> {
         let n = buf.len().min(rand::random_range(1..100));
         self.data.read(&mut buf[..n])
     }
+}
+
+#[test]
+fn interrupted_signed_message() {
+    let key = x25519_key();
+    let data = b"hello\r\nworld\n".repeat(1500);
+    let mut builder = MessageBuilder::from_reader("", data.as_slice());
+    builder
+        .sign_text()
+        .sign(&key.primary_key, Password::empty(), HashAlgorithm::Sha512);
+    let bytes = builder.to_vec(TestRng).expect("signs");
+    let input = Interrupted {
+        data: &bytes,
+        ready: false,
+    };
+    let (mut msg, _) = Message::from_reader(BufReader::new(input)).expect("parses");
+    let out = msg.as_data_vec_with_limit(data.len()).expect("reads");
+    assert_eq!(out, data);
+    msg.verify(key.primary_key.public_key()).expect("verifies");
 }
 
 #[test]
@@ -910,4 +948,121 @@ fn utf8_is_checked_across_reads() {
         assert!(build(&data).is_err(), "{bad:?}");
     }
     assert!(build(&[text.as_bytes(), b"\xe2\x82"].concat()).is_err());
+}
+
+/// RFC 9580 §5.1 and §5.3 and §4.3: session key packets of unknown versions,
+/// algorithms or modes, and marker, padding and private packets, do not hide
+/// the one that opens the message.
+#[test]
+fn unusable_session_key_packets_are_skipped() {
+    let key = x25519_key();
+    let data = random_bytes(rand::random_range(1..500));
+    let mut builder = MessageBuilder::from_bytes("", data.clone())
+        .seipd_v1(TestRng, SymmetricKeyAlgorithm::AES256);
+    builder
+        .encrypt_to_key(TestRng, &key.secret_subkeys[0].public_key())
+        .expect("encrypts");
+    let message = builder.to_vec(TestRng).expect("builds");
+    let eax_skesk = [&[5, 9, 1, 0, 8][..], &random_bytes(64)].concat();
+    let unusable = [
+        packet(3, &eax_skesk),
+        packet(3, &[9; 40]),
+        packet(1, &[9; 40]),
+        packet(10, b"PGP"),
+        packet(21, &random_bytes(30)),
+        packet(60, &random_bytes(30)),
+    ];
+    for extra in &unusable {
+        for before in [true, false] {
+            // The PKESK is the first packet: a two-octet header at most.
+            let first = PacketParser::new(&message[..])
+                .next()
+                .expect("PKESK")
+                .expect("parses");
+            let end = usize::try_from(
+                first
+                    .packet_header()
+                    .packet_length()
+                    .maybe_len()
+                    .expect("fixed"),
+            )
+            .expect("fits")
+                + 2;
+            let (esk, rest) = message.split_at(end);
+            let forged = if before {
+                [extra, esk, rest].concat()
+            } else {
+                [esk, extra, rest].concat()
+            };
+            let mut msg = Message::from_bytes(&forged[..])
+                .and_then(|msg| msg.decrypt(&Password::empty(), &key))
+                .unwrap_or_else(|e| panic!("tag {}, first: {before}: {e}", extra[0] & 0x3f));
+            assert_eq!(msg.as_data_vec().expect("reads"), data);
+        }
+    }
+}
+
+/// The iterated S2K hashes the salt and passphrase repeated to its count,
+/// the last time in part (RFC 9580 §3.7.1.3), for keys longer than a digest
+/// behind a zero octet.
+#[test]
+fn iterated_s2k_hashes_exactly_its_count() {
+    for _ in 0..64 {
+        let hash_alg = pick(&[HashAlgorithm::Sha256, HashAlgorithm::Sha512]);
+        let count = rand::random_range(0..=96u8);
+        let passphrase = random_bytes(pick(&[0, 1, 11, 100, 1500, 9000, 20000]));
+        let s2k = StringToKey::new_iterated(TestRng, hash_alg, count);
+        let StringToKey::IteratedAndSalted { salt, .. } = &s2k else {
+            panic!("iterated");
+        };
+        let unit = [&salt[..], &passphrase].concat();
+        let octets = (16 + usize::from(count & 15)) << ((count >> 4) + 6);
+        let mut input: Vec<u8> = unit
+            .iter()
+            .copied()
+            .cycle()
+            .take(octets.max(unit.len()))
+            .collect();
+        let mut expected = hash_alg.digest(&input).expect("hashes");
+        input.insert(0, 0);
+        expected.extend(hash_alg.digest(&input).expect("hashes"));
+        let size = pick(&[16, 24, 32]);
+        for size in [size, size + 32] {
+            let key = s2k.derive_key(&passphrase, size).expect("derives");
+            assert_eq!(
+                key.as_ref(),
+                &expected[..size],
+                "{hash_alg} {count} {}",
+                passphrase.len()
+            );
+        }
+    }
+}
+
+/// Padding hides the length inside the encryption, and is ignored.
+#[test]
+fn padding_is_encrypted_and_ignored() {
+    let key = x25519_key();
+    let data = random_bytes(rand::random_range(0..500));
+    let sealed = |padding| {
+        let mut builder = MessageBuilder::from_bytes("", data.clone()).seipd_v2(
+            TestRng,
+            SymmetricKeyAlgorithm::AES256,
+            AeadAlgorithm::Ocb,
+            ChunkSize::C4KiB,
+        );
+        builder.padding(padding);
+        builder
+            .encrypt_to_key(TestRng, &key.secret_subkeys[0].public_key())
+            .expect("encrypts");
+        builder.to_vec(TestRng).expect("builds")
+    };
+    let padding = rand::random_range(1..20_000);
+    let (short, long) = (sealed(0), sealed(padding));
+    assert!(long.len() >= short.len() + padding);
+    for sealed in [short, long] {
+        let msg = Message::from_bytes(&sealed[..]).expect("parses");
+        let mut msg = msg.decrypt(&Password::empty(), &key).expect("decrypts");
+        assert_eq!(msg.as_data_vec().expect("reads"), data);
+    }
 }

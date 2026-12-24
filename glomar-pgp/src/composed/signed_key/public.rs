@@ -87,6 +87,9 @@ impl SignedPublicKey {
 
     /// Verifies every self-signature and subkey binding.
     ///
+    /// A correctly signed revocation passes this check. Use
+    /// [`Self::validate_at`] to select a key for an operation.
+    ///
     /// # Errors
     ///
     /// If any fails.
@@ -112,7 +115,7 @@ impl SignedPublicKey {
             BlockType::PublicKey,
             writer,
             opts.headers,
-            opts.include_checksum,
+            opts.include_checksum && self.primary_key.version() != crate::types::KeyVersion::V6,
         )
     }
 

@@ -146,7 +146,16 @@ impl<R: BufRead> Dearmor<R> {
 
     /// Reads the body of a block whose header was read already.
     pub fn after_header(typ: BlockType, headers: Headers, input: R, limit: usize) -> Self {
-        let mut this = Self::with_options(input, DearmorOptions::default().set_limit(limit));
+        Self::after_header_with_options(typ, headers, input, DearmorOptions::new().set_limit(limit))
+    }
+
+    pub(crate) fn after_header_with_options(
+        typ: BlockType,
+        headers: Headers,
+        input: R,
+        opt: DearmorOptions,
+    ) -> Self {
+        let mut this = Self::with_options(input, opt);
         this.typ = Some(typ);
         this.headers = headers;
         this.state = State::Body;

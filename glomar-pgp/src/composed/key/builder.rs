@@ -8,7 +8,7 @@ use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::public_key::PublicKeyAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::crypto::{
-    ecdh, ecdsa, ed448, ed25519, eddsa_legacy, ml_dsa65_brainpool_p384, ml_dsa65_ed25519,
+    ecdh, ecdsa, ed448, ed25519, eddsa_legacy, kyber, ml_dsa65_brainpool_p384, ml_dsa65_ed25519,
     ml_dsa65_p384, ml_dsa87_brainpool_p512, ml_dsa87_ed448, ml_dsa87_p521,
     ml_kem768_brainpool_p384, ml_kem768_p384, ml_kem768_x25519, ml_kem1024_brainpool_p512,
     ml_kem1024_p521, ml_kem1024_x448, rsa, slh_dsa_shake128f, slh_dsa_shake128s, slh_dsa_shake256s,
@@ -17,8 +17,9 @@ use crate::crypto::{
 use crate::errors::Result;
 use crate::packet::{self, Features, KeyFlags, PubKeyInner, UserAttribute, UserId};
 use crate::types::{
-    CompressionAlgorithm, KeyVersion, PacketHeaderVersion, Password, PlainSecretParams,
-    PublicParams, S2kParams, SecretParams, Timestamp,
+    CompressionAlgorithm, Duration, Ed448PublicParams, EddsaLegacyPublicParams, KeyDetails as _,
+    KeyVersion, PacketHeaderVersion, Password, PlainSecretParams, PublicParams, S2kParams,
+    SecretParams, Timestamp,
 };
 
 /// What a key may encrypt.
@@ -56,6 +57,14 @@ pub enum KeyType {
     ECDH(ECCCurve),
     /// EdDSA over Curve25519 in the legacy format.
     Ed25519Legacy,
+    /// EdDSA over Ed448 as GnuPG's v5 keys use it. Not in rPGP.
+    Ed448Legacy,
+    /// LibrePGP's ML-KEM-768 with ECDH over a 256- or 384-bit curve, for v5
+    /// keys. Not in rPGP.
+    Kyber768(ECCCurve),
+    /// LibrePGP's ML-KEM-1024 with ECDH over a curve, for v5 keys. Not in
+    /// rPGP.
+    Kyber1024(ECCCurve),
     /// ECDSA over a curve.
     ECDSA(ECCCurve),
     /// Ed25519.
@@ -106,7 +115,8 @@ impl KeyType {
         match self {
             Self::Rsa(_) => A::RSA,
             Self::ECDH(_) => A::ECDH,
-            Self::Ed25519Legacy => A::EdDSALegacy,
+            Self::Ed25519Legacy | Self::Ed448Legacy => A::EdDSALegacy,
+            Self::Kyber768(_) | Self::Kyber1024(_) => A::Kyber,
             Self::ECDSA(_) => A::ECDSA,
             Self::Ed25519 => A::Ed25519,
             Self::Ed448 => A::Ed448,
@@ -136,6 +146,8 @@ impl KeyType {
         !matches!(
             self,
             Self::ECDH(_)
+                | Self::Kyber768(_)
+                | Self::Kyber1024(_)
                 | Self::X25519
                 | Self::X448
                 | Self::MlKem768X25519
@@ -154,6 +166,8 @@ impl KeyType {
             self,
             Self::Rsa(_)
                 | Self::ECDH(_)
+                | Self::Kyber768(_)
+                | Self::Kyber1024(_)
                 | Self::X25519
                 | Self::X448
                 | Self::MlKem768X25519
@@ -163,6 +177,25 @@ impl KeyType {
                 | Self::MlKem1024P521
                 | Self::MlKem1024BrainpoolP512
         )
+    }
+
+    /// Whether a key of `version` may use it.
+    fn check_version(&self, version: KeyVersion) -> std::result::Result<(), String> {
+        let v5_only = matches!(
+            self,
+            Self::Ed448Legacy | Self::Kyber768(_) | Self::Kyber1024(_)
+        );
+        let librepgp = v5_only
+            || matches!(
+                self,
+                Self::Rsa(_) | Self::ECDH(_) | Self::ECDSA(_) | Self::Ed25519Legacy
+            );
+        match version {
+            KeyVersion::V5 if librepgp => Ok(()),
+            KeyVersion::V5 => Err(format!("LibrePGP's V5 keys do not support {self:?}")),
+            _ if v5_only => Err(format!("{self:?} requires a V5 key")),
+            _ => Ok(()),
+        }
     }
 
     /// A fresh key; the seeds come from `rng` (RSA primes from glomar's
@@ -175,22 +208,24 @@ impl KeyType {
         &self,
         mut rng: R,
     ) -> Result<(PublicParams, SecretParams)> {
-        macro_rules! fixed {
-            ($module:ident, $variant:ident) => {{
-                let secret = $module::SecretKey::generate(&mut rng)?;
+        macro_rules! pair {
+            ($variant:ident, $secret:expr) => {{
+                let secret = $secret;
                 (
                     PublicParams::$variant((&secret).into()),
                     PlainSecretParams::$variant(secret),
                 )
             }};
         }
+        macro_rules! fixed {
+            ($module:ident, $variant:ident) => {
+                pair!($variant, $module::SecretKey::generate(&mut rng)?)
+            };
+        }
         let (public, secret) = match self {
             Self::Rsa(bits) => {
-                let secret = rsa::SecretKey::generate(&mut rng, usize::try_from(*bits)?)?;
-                (
-                    PublicParams::RSA((&secret).into()),
-                    PlainSecretParams::RSA(secret),
-                )
+                let bits = usize::try_from(*bits)?;
+                pair!(RSA, rsa::SecretKey::generate(&mut rng, bits)?)
             }
             Self::ECDH(curve) => {
                 let secret = ecdh::SecretKey::generate(&mut rng, curve)?;
@@ -207,6 +242,22 @@ impl KeyType {
                     PlainSecretParams::EdDSALegacy(eddsa_legacy::SecretKey::Ed25519(secret)),
                 )
             }
+            Self::Ed448Legacy => {
+                let secret = ed448::SecretKey::generate(&mut rng);
+                let public = Ed448PublicParams::from(&secret);
+                (
+                    PublicParams::EdDSALegacy(EddsaLegacyPublicParams::Ed448 { key: public.key }),
+                    PlainSecretParams::EdDSALegacy(eddsa_legacy::SecretKey::Ed448(secret)),
+                )
+            }
+            Self::Kyber768(curve) => {
+                let set = kyber::ParameterSet::MlKem768;
+                pair!(Kyber, kyber::SecretKey::generate(&mut rng, curve, set)?)
+            }
+            Self::Kyber1024(curve) => {
+                let set = kyber::ParameterSet::MlKem1024;
+                pair!(Kyber, kyber::SecretKey::generate(&mut rng, curve, set)?)
+            }
             Self::ECDSA(curve) => {
                 let secret = ecdsa::SecretKey::generate(&mut rng, curve)?;
                 (
@@ -215,33 +266,12 @@ impl KeyType {
                 )
             }
             Self::Ed25519 => {
-                let secret = ed25519::SecretKey::generate(&mut rng, ed25519::Mode::Ed25519);
-                (
-                    PublicParams::Ed25519((&secret).into()),
-                    PlainSecretParams::Ed25519(secret),
-                )
+                let mode = ed25519::Mode::Ed25519;
+                pair!(Ed25519, ed25519::SecretKey::generate(&mut rng, mode))
             }
-            Self::Ed448 => {
-                let secret = ed448::SecretKey::generate(&mut rng);
-                (
-                    PublicParams::Ed448((&secret).into()),
-                    PlainSecretParams::Ed448(secret),
-                )
-            }
-            Self::X25519 => {
-                let secret = x25519::SecretKey::generate(&mut rng);
-                (
-                    PublicParams::X25519((&secret).into()),
-                    PlainSecretParams::X25519(secret),
-                )
-            }
-            Self::X448 => {
-                let secret = x448::SecretKey::generate(&mut rng);
-                (
-                    PublicParams::X448((&secret).into()),
-                    PlainSecretParams::X448(secret),
-                )
-            }
+            Self::Ed448 => pair!(Ed448, ed448::SecretKey::generate(&mut rng)),
+            Self::X25519 => pair!(X25519, x25519::SecretKey::generate(&mut rng)),
+            Self::X448 => pair!(X448, x448::SecretKey::generate(&mut rng)),
             Self::MlKem768X25519 => fixed!(ml_kem768_x25519, MlKem768X25519),
             Self::MlKem1024X448 => fixed!(ml_kem1024_x448, MlKem1024X448),
             Self::MlKem768P384 => fixed!(ml_kem768_p384, MlKem768P384),
@@ -381,18 +411,26 @@ params! {
         can_authenticate: bool = false,
         /// The creation time, now by default.
         created_at: Timestamp = Timestamp::now(),
+        /// How long after its creation the key expires, by default never.
+        /// Not in rPGP.
+        expiration: Option<Duration> = None,
         /// Whether SEIPDv1 is announced, by default yes.
         feature_seipd_v1: bool = true,
-        /// Whether SEIPDv2 is announced.
-        feature_seipd_v2: bool = false,
+        /// Whether SEIPDv2 is announced, by default yes.
+        feature_seipd_v2: bool = true,
+        /// Whether LibrePGP's OCB packet and v5 keys are announced, by
+        /// default no: GnuPG then encrypts in a packet only LibrePGP
+        /// implementations read. Not in rPGP.
+        feature_librepgp: bool = false,
         /// The preferred ciphers.
-        preferred_symmetric_algorithms: Vec<SymmetricKeyAlgorithm> = Vec::new(),
-        /// The preferred hashes.
-        preferred_hash_algorithms: Vec<HashAlgorithm> = Vec::new(),
+        preferred_symmetric_algorithms: Vec<SymmetricKeyAlgorithm> = vec![SymmetricKeyAlgorithm::AES256],
+        /// The preferred hashes, SHA-512, SHA-384 and SHA-256 by default
+        /// (glomar: not empty, for which GnuPG signs with SHA-1).
+        preferred_hash_algorithms: Vec<HashAlgorithm> = vec![HashAlgorithm::Sha512, HashAlgorithm::Sha384, HashAlgorithm::Sha256],
         /// The preferred compression.
         preferred_compression_algorithms: Vec<CompressionAlgorithm> = Vec::new(),
         /// The preferred AEAD ciphersuites.
-        preferred_aead_algorithms: Vec<(SymmetricKeyAlgorithm, AeadAlgorithm)> = Vec::new(),
+        preferred_aead_algorithms: Vec<(SymmetricKeyAlgorithm, AeadAlgorithm)> = vec![(SymmetricKeyAlgorithm::AES256, AeadAlgorithm::Ocb)],
         /// The passphrase.
         passphrase: Option<String> = None,
         /// The passphrase protection, [`S2kParams::new_default`] by default.
@@ -431,6 +469,9 @@ params! {
         can_authenticate: bool = false,
         /// The creation time, now by default.
         created_at: Timestamp = Timestamp::now(),
+        /// How long after its creation the key expires, by default never.
+        /// Not in rPGP.
+        expiration: Option<Duration> = None,
         /// The passphrase.
         passphrase: Option<String> = None,
         /// The passphrase protection, [`S2kParams::new_default`] by default.
@@ -489,14 +530,13 @@ fn validate_keytype(
 
 impl SecretKeyParamsBuilder {
     fn validate(&self) -> std::result::Result<(), String> {
-        let v6 = self.version == Some(KeyVersion::V6);
+        let version = self.version.unwrap_or_default();
+        validate_version(version, self.packet_version, self.key_type.as_ref())?;
+        if self.key_type.as_ref().is_some_and(|k| !k.can_sign()) {
+            return Err("The primary key must be able to certify".into());
+        }
         for sub in self.subkeys.iter().flatten() {
-            if (sub.version == KeyVersion::V6) != v6 {
-                return Err(format!(
-                    "{:?} primary key may not be combined with {:?} subkey",
-                    self.version, sub.version
-                ));
-            }
+            sub.check_primary(version)?;
             validate_keytype(
                 Some(&sub.key_type),
                 sub.can_sign,
@@ -510,8 +550,8 @@ impl SecretKeyParamsBuilder {
             self.can_encrypt.unwrap_or_default(),
             self.can_authenticate.unwrap_or(false),
         )?;
-        if self.version == Some(KeyVersion::V4) && self.primary_user_id.is_none() {
-            return Err("V4 keys must have a primary User ID".into());
+        if version != KeyVersion::V6 && self.primary_user_id.is_none() {
+            return Err(format!("{version:?} keys must have a primary User ID"));
         }
         Ok(())
     }
@@ -537,8 +577,30 @@ impl SecretKeyParamsBuilder {
     }
 }
 
+fn validate_version(
+    version: KeyVersion,
+    format: Option<PacketHeaderVersion>,
+    key_type: Option<&KeyType>,
+) -> std::result::Result<(), String> {
+    if let Some(key_type) = key_type {
+        key_type.check_version(version)?;
+    }
+    match version {
+        KeyVersion::V6 if format == Some(PacketHeaderVersion::Old) => {
+            Err("V6 keys require OpenPGP packet headers".into())
+        }
+        KeyVersion::V4 | KeyVersion::V5 | KeyVersion::V6 => Ok(()),
+        _ => Err("Only V4, V5 and V6 keys can be generated".into()),
+    }
+}
+
 impl SubkeyParamsBuilder {
     fn validate(&self) -> std::result::Result<(), String> {
+        validate_version(
+            self.version.unwrap_or_default(),
+            self.packet_version,
+            self.key_type.as_ref(),
+        )?;
         validate_keytype(
             self.key_type.as_ref(),
             self.can_sign.unwrap_or(false),
@@ -576,16 +638,13 @@ impl SecretKeyParams {
             None,
             public_params,
         )?;
-        let primary_public = packet::PublicKey::from_inner(inner)?;
-        let mut primary_key = packet::SecretKey::new(primary_public.clone(), secret_params)?;
-        let key_pw = self
-            .passphrase
-            .clone()
-            .map_or_else(Password::empty, Password::from);
-        if self.passphrase.is_some() {
+        let primary_public = packet::PublicKey::from_inner_with_format(inner, self.packet_version)?;
+        let mut primary_key = packet::SecretKey::new(primary_public, secret_params)?;
+        let protect = self.passphrase.is_some();
+        let key_pw = self.passphrase.map_or_else(Password::empty, Password::from);
+        if protect {
             let s2k = self
                 .s2k
-                .clone()
                 .unwrap_or_else(|| S2kParams::new_default(&mut rng, self.version));
             primary_key.set_password_with_s2k(&key_pw, s2k)?;
         }
@@ -595,16 +654,17 @@ impl SecretKeyParams {
         let mut features = Features::default();
         features.set_seipd_v1(self.feature_seipd_v1);
         features.set_seipd_v2(self.feature_seipd_v2);
+        features.set_librepgp(self.feature_librepgp);
         let primary_user_id = self
             .primary_user_id
-            .map(|id| UserId::from_str(PacketHeaderVersion::default(), id))
+            .map(|id| UserId::from_str(self.packet_version, id))
             .transpose()?;
         let user_ids = self
             .user_ids
             .iter()
-            .map(|id| UserId::from_str(PacketHeaderVersion::default(), id))
+            .map(|id| UserId::from_str(self.packet_version, id))
             .collect::<Result<Vec<_>>>()?;
-        let details = KeyDetails::new(
+        let mut details = KeyDetails::new(
             primary_user_id,
             user_ids,
             self.user_attributes,
@@ -614,52 +674,14 @@ impl SecretKeyParams {
             self.preferred_hash_algorithms,
             self.preferred_compression_algorithms,
             self.preferred_aead_algorithms,
-        )
-        .sign(&mut rng, &primary_key, primary_key.public_key(), &key_pw)?;
+        );
+        details.expiration = self.expiration;
+        let details = details.sign(&mut rng, &primary_key, primary_key.public_key(), &key_pw)?;
 
         let secret_subkeys = self
             .subkeys
             .into_iter()
-            .map(|sub| {
-                let (public_params, secret_params) = sub.key_type.generate(&mut rng)?;
-                let inner = PubKeyInner::new(
-                    sub.version,
-                    sub.key_type.to_alg(),
-                    sub.created_at,
-                    None,
-                    public_params,
-                )?;
-                let mut key = packet::SecretSubkey::new(
-                    packet::PublicSubkey::from_inner(inner)?,
-                    secret_params,
-                )?;
-                let embedded = sub
-                    .can_sign
-                    .then(|| {
-                        key.sign_primary_key_binding(&mut rng, &primary_public, &Password::empty())
-                    })
-                    .transpose()?;
-                if let Some(passphrase) = &sub.passphrase {
-                    let s2k = sub
-                        .s2k
-                        .clone()
-                        .unwrap_or_else(|| S2kParams::new_default(&mut rng, sub.version));
-                    key.set_password_with_s2k(&passphrase.as_str().into(), s2k)?;
-                }
-                let keyflags = flags(sub.can_sign, sub.can_encrypt, sub.can_authenticate);
-                let binding = key.sign(
-                    &mut rng,
-                    &primary_key,
-                    primary_key.public_key(),
-                    &key_pw,
-                    keyflags,
-                    embedded,
-                )?;
-                Ok(SignedSecretSubKey {
-                    key,
-                    signatures: vec![binding],
-                })
-            })
+            .map(|sub| sub.generate(&mut rng, &primary_key, &key_pw))
             .collect::<Result<Vec<_>>>()?;
 
         Ok(SignedSecretKey {
@@ -667,6 +689,67 @@ impl SecretKeyParams {
             details,
             public_subkeys: Vec::<SignedPublicSubKey>::new(),
             secret_subkeys,
+        })
+    }
+}
+
+impl SubkeyParams {
+    fn check_primary(&self, primary: KeyVersion) -> std::result::Result<(), String> {
+        if self.version.fits_primary(primary) {
+            return Ok(());
+        }
+        Err(format!(
+            "{primary:?} primary key may not be combined with {:?} subkey",
+            self.version
+        ))
+    }
+
+    /// Generates the subkey and binds it to `primary`, unlocked by
+    /// `primary_pw`.
+    pub(crate) fn generate<R: rand_core::CryptoRng + rand_core::RngCore>(
+        self,
+        mut rng: R,
+        primary: &packet::SecretKey,
+        primary_pw: &Password,
+    ) -> Result<SignedSecretSubKey> {
+        self.check_primary(primary.version())
+            .map_err(|e| format_err!("{e}"))?;
+        let (public_params, secret_params) = self.key_type.generate(&mut rng)?;
+        let inner = PubKeyInner::new(
+            self.version,
+            self.key_type.to_alg(),
+            self.created_at,
+            None,
+            public_params,
+        )?;
+        let mut key = packet::SecretSubkey::new(
+            packet::PublicSubkey::from_inner_with_format(inner, self.packet_version)?,
+            secret_params,
+        )?;
+        let primary_public = primary.public_key();
+        let embedded = self
+            .can_sign
+            .then(|| key.sign_primary_key_binding(&mut rng, primary_public, &Password::empty()))
+            .transpose()?;
+        if let Some(passphrase) = self.passphrase {
+            let s2k = self
+                .s2k
+                .unwrap_or_else(|| S2kParams::new_default(&mut rng, self.version));
+            key.set_password_with_s2k(&passphrase.into(), s2k)?;
+        }
+        let binding = packet::bind_subkey(
+            &mut rng,
+            primary,
+            primary_public,
+            primary_pw,
+            flags(self.can_sign, self.can_encrypt, self.can_authenticate),
+            self.expiration,
+            embedded,
+            key.public_key(),
+        )?;
+        Ok(SignedSecretSubKey {
+            key,
+            signatures: vec![binding],
         })
     }
 }

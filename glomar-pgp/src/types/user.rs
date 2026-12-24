@@ -3,9 +3,9 @@
 use std::io::Write;
 
 use crate::errors::Result;
-use crate::packet::{PacketTrait, Signature, UserAttribute, UserId};
+use crate::packet::{PacketTrait, Signature, SignatureType, UserAttribute, UserId};
 use crate::ser::Serialize;
-use crate::types::{KeyDetails, Tag, VerifyingKey};
+use crate::types::{KeyDetails, Tag, Timestamp, VerifyingKey};
 
 macro_rules! signed_component {
     ($(#[$meta:meta])* $name:ident, $field:ident: $ty:ident, $tag:ident) => {
@@ -24,6 +24,18 @@ macro_rules! signed_component {
             pub fn new($field: $ty, signatures: Vec<Signature>) -> Self {
                 let signatures = signatures.into_iter().filter(Signature::is_certification).collect();
                 Self { $field, signatures }
+            }
+
+            pub(crate) fn current_certification(
+                &self,
+                at: Timestamp,
+                verify: impl Fn(&Signature) -> bool,
+            ) -> Option<&Signature> {
+                let revoked = |s: &Signature| s.typ() == Some(SignatureType::CertRevocation);
+                self.signatures.iter()
+                    .filter(|s| s.is_certification() && s.current_at(at) && verify(s))
+                    .max_by_key(|s| (s.created(), revoked(s)))
+                    .filter(|s| !revoked(s))
             }
 
             /// Verifies every signature as a self-certification by `key`.
@@ -80,9 +92,11 @@ signed_component! {
 }
 
 impl SignedUser {
-    /// Whether a certification marks it primary.
+    /// Whether the current certification marks it primary.
+    /// Assumes the self-certifications have already been verified.
     #[must_use]
     pub fn is_primary(&self) -> bool {
-        self.signatures.iter().any(Signature::is_primary)
+        self.current_certification(Timestamp::now(), |_| true)
+            .is_some_and(Signature::is_primary)
     }
 }

@@ -20,6 +20,7 @@ pub struct KeyDetails {
     user_attributes: Vec<UserAttribute>,
     keyflags: KeyFlags,
     features: Features,
+    pub(crate) expiration: Option<types::Duration>,
     preferred_symmetric_algorithms: Vec<SymmetricKeyAlgorithm>,
     preferred_hash_algorithms: Vec<HashAlgorithm>,
     preferred_compression_algorithms: Vec<CompressionAlgorithm>,
@@ -47,6 +48,7 @@ impl KeyDetails {
             user_attributes,
             keyflags,
             features,
+            expiration: None,
             preferred_symmetric_algorithms: preferred_symmetric_algorithms.into_iter().collect(),
             preferred_hash_algorithms: preferred_hash_algorithms.into_iter().collect(),
             preferred_compression_algorithms: preferred_compression_algorithms
@@ -56,8 +58,24 @@ impl KeyDetails {
         }
     }
 
+    /// Keeps, of the identities, only `id`, not as the primary.
+    pub(crate) fn only_user_id(&mut self, id: UserId) {
+        self.primary_user_id = None;
+        self.non_primary_user_ids = vec![id];
+        self.user_attributes.clear();
+    }
+
+    /// Drops the User Attributes and, if `and_user_ids`, the User IDs.
+    pub(crate) fn without_attributes(&mut self, and_user_ids: bool) {
+        self.user_attributes.clear();
+        if and_user_ids {
+            self.primary_user_id = None;
+            self.non_primary_user_ids.clear();
+        }
+    }
+
     fn metadata(&self, key: &impl SigningKey) -> Result<Vec<Subpacket>> {
-        Ok(vec![
+        let mut metadata = vec![
             Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
             Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))?,
             Subpacket::regular(SubpacketData::KeyFlags(self.keyflags.clone()))?,
@@ -74,7 +92,18 @@ impl KeyDetails {
             Subpacket::regular(SubpacketData::PreferredAeadAlgorithms(
                 self.preferred_aead_algorithms.clone(),
             ))?,
-        ])
+        ];
+        if self.features.librepgp_ocb() {
+            metadata.push(Subpacket::regular(
+                SubpacketData::PreferredEncryptionModes(vec![AeadAlgorithm::Ocb]),
+            )?);
+        }
+        if let Some(duration) = self.expiration {
+            metadata.push(Subpacket::regular(SubpacketData::KeyExpirationTime(
+                duration,
+            ))?);
+        }
+        Ok(metadata)
     }
 
     /// Signs the details with `key`, the secret half of `pub_key`: a direct
@@ -98,13 +127,8 @@ impl KeyDetails {
     {
         let v6 = key.version() == KeyVersion::V6;
         let mut direct_signatures = Vec::new();
-        if v6 {
-            let mut config = SignatureConfig::v6(
-                &mut rng,
-                SignatureType::Key,
-                key.algorithm(),
-                key.hash_alg(),
-            )?;
+        if v6 || (self.primary_user_id.is_none() && self.non_primary_user_ids.is_empty()) {
+            let mut config = SignatureConfig::from_key(&mut rng, key, SignatureType::Key)?;
             config.hashed_subpackets = self.metadata(key)?;
             direct_signatures.push(config.sign_key(key, key_pw, pub_key)?);
         }

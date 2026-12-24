@@ -342,6 +342,13 @@ impl PartialOrd for KeyVersion {
 }
 
 impl KeyVersion {
+    /// Whether a subkey of this version may belong to a `primary` key of
+    /// that one: the same, or LibrePGP's v5 under v4, as GnuPG adds Kyber
+    /// subkeys.
+    pub(crate) fn fits_primary(self, primary: Self) -> bool {
+        self == primary || (self == Self::V5 && primary == Self::V4)
+    }
+
     /// The length of a fingerprint of this version.
     #[must_use]
     pub const fn fingerprint_len(&self) -> Option<usize> {

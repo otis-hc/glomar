@@ -88,6 +88,13 @@ impl SymmetricKeyAlgorithm {
         }
     }
 
+    pub(crate) fn check_encryption(self) -> Result<()> {
+        if matches!(self, Self::IDEA | Self::TripleDES | Self::CAST5) {
+            super::require_legacy("IDEA, Triple DES and CAST5 encryption")?;
+        }
+        Ok(())
+    }
+
     /// glomar's cipher, for the supported ones.
     pub(crate) fn glomar(self) -> Result<&'static cipher::Algorithm> {
         match self {
@@ -162,6 +169,7 @@ impl SymmetricKeyAlgorithm {
     /// As [`Self::decrypt_with_iv_regular`], or for a `plaintext` shorter
     /// than its prefix.
     pub fn encrypt_with_iv_resync(self, key: &[u8], iv: &[u8], plaintext: &mut [u8]) -> Result<()> {
+        super::require_legacy("SED encryption")?;
         let bs = self.block_size();
         let split = bs.saturating_add(2);
         ensure!(
@@ -323,6 +331,7 @@ impl Cfb {
     }
 
     pub(crate) fn encrypting(alg: SymmetricKeyAlgorithm, key: &[u8], iv: &[u8]) -> Result<Self> {
+        alg.check_encryption()?;
         Self::new(alg, key, iv, true)
     }
 
@@ -643,13 +652,7 @@ impl<R: BufRead> StreamDecryptor<R> {
 
 impl<R: BufRead> Read for StreamDecryptor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let available = self.state.fill_buf(&mut self.source)?;
-        let n = available.len().min(buf.len());
-        buf.get_mut(..n)
-            .unwrap_or_default()
-            .copy_from_slice(available.get(..n).unwrap_or_default());
-        self.state.consume(n);
-        Ok(n)
+        crate::util::read_buffered(self, buf)
     }
 }
 
@@ -749,6 +752,9 @@ impl<R: Read> StreamEncryptor<R> {
 
 impl<R: Read> Read for StreamEncryptor<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         while self.pos >= self.end {
             if self.done {
                 return Ok(0);

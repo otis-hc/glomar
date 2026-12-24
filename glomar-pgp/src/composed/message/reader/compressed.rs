@@ -16,6 +16,7 @@ enum Source<R: DebugBufRead> {
 #[derive(Debug)]
 pub struct CompressedDataReader<R: DebugBufRead> {
     source: Source<R>,
+    started: bool,
     done: bool,
 }
 
@@ -33,6 +34,7 @@ impl<R: DebugBufRead> CompressedDataReader<R> {
         };
         Ok(Self {
             source,
+            started: false,
             done: false,
         })
     }
@@ -41,6 +43,7 @@ impl<R: DebugBufRead> CompressedDataReader<R> {
     pub const fn new_done(source: PacketBodyReader<R>) -> Self {
         Self {
             source: Source::Raw(source),
+            started: true,
             done: true,
         }
     }
@@ -80,17 +83,14 @@ impl<R: DebugBufRead> CompressedDataReader<R> {
     ///
     /// After reading started, or for an unsupported algorithm.
     pub fn decompress(self) -> io::Result<Self> {
-        if self.done {
+        if self.started {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "already finished",
+                "cannot decompress after starting to read",
             ));
         }
         match self.source {
-            Source::Raw(r) => Ok(Self {
-                source: Source::Decompress(Decompressor::from_reader(r)?),
-                done: false,
-            }),
+            Source::Raw(r) => Self::new(r, true),
             Source::Decompress(_) => Ok(self),
         }
     }
@@ -101,6 +101,7 @@ impl<R: DebugBufRead> BufRead for CompressedDataReader<R> {
         if self.done {
             return Ok(&[]);
         }
+        self.started = true;
         let buf = match &mut self.source {
             Source::Raw(r) => r.fill_buf()?,
             Source::Decompress(r) => r.fill_buf()?,

@@ -84,6 +84,13 @@ pub enum PkeskBytes {
         session_key: Bytes,
         sym_alg: Option<SymmetricKeyAlgorithm>,
     },
+    /// LibrePGP's, only in v3. Not in rPGP.
+    Kyber {
+        ecdh_ciphertext: Mpi,
+        ml_kem_ciphertext: Bytes,
+        sym_alg: SymmetricKeyAlgorithm,
+        session_key: Bytes,
+    },
     Other {
         key: Bytes,
     },
@@ -138,6 +145,19 @@ impl PkeskBytes {
 
     pub(crate) fn parse(alg: PublicKeyAlgorithm, version: u8, r: &mut Reader) -> Result<Self> {
         use PublicKeyAlgorithm as A;
+        macro_rules! composite {
+            ($variant:ident, $ecdh_ciphertext:expr) => {{
+                let ecdh_ciphertext = $ecdh_ciphertext;
+                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
+                let (session_key, sym_alg) = wrapped(r, version)?;
+                Self::$variant {
+                    ecdh_ciphertext,
+                    ml_kem_ciphertext,
+                    session_key,
+                    sym_alg,
+                }
+            }};
+        }
         Ok(match alg {
             A::RSA | A::RSAEncrypt | A::RSASign => Self::Rsa {
                 mpi: Mpi::parse(r)?,
@@ -168,70 +188,24 @@ impl PkeskBytes {
                     sym_alg,
                 }
             }
-            A::MlKem768X25519 => {
-                let ecdh_ciphertext = r.array("X25519 ciphertext")?;
-                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
-                let (session_key, sym_alg) = wrapped(r, version)?;
-                Self::MlKem768X25519 {
-                    ecdh_ciphertext,
-                    ml_kem_ciphertext,
-                    session_key,
-                    sym_alg,
-                }
-            }
-            A::MlKem1024X448 => {
-                let ecdh_ciphertext = r.array("X448 ciphertext")?;
-                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
-                let (session_key, sym_alg) = wrapped(r, version)?;
-                Self::MlKem1024X448 {
-                    ecdh_ciphertext,
-                    ml_kem_ciphertext,
-                    session_key,
-                    sym_alg,
-                }
-            }
-            A::MlKem768P384 => {
-                let ecdh_ciphertext = boxed(r, "ECDH ciphertext")?;
-                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
-                let (session_key, sym_alg) = wrapped(r, version)?;
-                Self::MlKem768P384 {
-                    ecdh_ciphertext,
-                    ml_kem_ciphertext,
-                    session_key,
-                    sym_alg,
-                }
-            }
+            A::MlKem768X25519 => composite!(MlKem768X25519, r.array("X25519 ciphertext")?),
+            A::MlKem1024X448 => composite!(MlKem1024X448, r.array("X448 ciphertext")?),
+            A::MlKem768P384 => composite!(MlKem768P384, boxed(r, "ECDH ciphertext")?),
             A::MlKem768BrainpoolP384 => {
-                let ecdh_ciphertext = boxed(r, "ECDH ciphertext")?;
-                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
-                let (session_key, sym_alg) = wrapped(r, version)?;
-                Self::MlKem768BrainpoolP384 {
-                    ecdh_ciphertext,
-                    ml_kem_ciphertext,
-                    session_key,
-                    sym_alg,
-                }
+                composite!(MlKem768BrainpoolP384, boxed(r, "ECDH ciphertext")?)
             }
-            A::MlKem1024P521 => {
-                let ecdh_ciphertext = boxed(r, "ECDH ciphertext")?;
-                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
-                let (session_key, sym_alg) = wrapped(r, version)?;
-                Self::MlKem1024P521 {
-                    ecdh_ciphertext,
-                    ml_kem_ciphertext,
-                    session_key,
-                    sym_alg,
-                }
-            }
+            A::MlKem1024P521 => composite!(MlKem1024P521, boxed(r, "ECDH ciphertext")?),
             A::MlKem1024BrainpoolP512 => {
-                let ecdh_ciphertext = boxed(r, "ECDH ciphertext")?;
-                let ml_kem_ciphertext = boxed(r, "ML-KEM ciphertext")?;
-                let (session_key, sym_alg) = wrapped(r, version)?;
-                Self::MlKem1024BrainpoolP512 {
+                composite!(MlKem1024BrainpoolP512, boxed(r, "ECDH ciphertext")?)
+            }
+            A::Kyber if version == 3 => {
+                let ecdh_ciphertext = Mpi::parse_with_sos(r, true)?;
+                let len = usize::try_from(r.be_u32("ML-KEM ciphertext length")?)?;
+                Self::Kyber {
                     ecdh_ciphertext,
-                    ml_kem_ciphertext,
-                    session_key,
-                    sym_alg,
+                    ml_kem_ciphertext: r.take(len, "ML-KEM ciphertext")?,
+                    sym_alg: SymmetricKeyAlgorithm::from(r.u8("session key cipher")?),
+                    session_key: r.u8_prefixed("wrapped session key")?,
                 }
             }
             _ => Self::Other { key: r.rest() },
@@ -326,6 +300,18 @@ impl Serialize for PkeskBytes {
                 w.write_all(ml_kem_ciphertext.as_slice())?;
                 write_wrapped(w, session_key, *sym_alg)
             }
+            Self::Kyber {
+                ecdh_ciphertext,
+                ml_kem_ciphertext,
+                sym_alg,
+                session_key,
+            } => {
+                ecdh_ciphertext.to_writer(w)?;
+                crate::util::write_be_u32(w, u32::try_from(ml_kem_ciphertext.len())?)?;
+                w.write_all(ml_kem_ciphertext)?;
+                write_u8(w, (*sym_alg).into())?;
+                crate::util::write_u8_prefixed(w, session_key)
+            }
             Self::Other { key } => Ok(w.write_all(key)?),
         }
     }
@@ -386,6 +372,16 @@ impl Serialize for PkeskBytes {
                 sym_alg,
                 ..
             } => wrapped(session_key, sym_alg).saturating_add(129 + 1568),
+            Self::Kyber {
+                ecdh_ciphertext,
+                ml_kem_ciphertext,
+                session_key,
+                ..
+            } => ecdh_ciphertext
+                .write_len()
+                .saturating_add(ml_kem_ciphertext.len())
+                .saturating_add(session_key.len())
+                .saturating_add(6),
             Self::Other { key } => key.len(),
         }
     }

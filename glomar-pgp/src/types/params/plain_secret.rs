@@ -11,7 +11,7 @@ use crate::crypto::hash::HashAlgorithm;
 use crate::crypto::public_key::PublicKeyAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::crypto::{
-    Decryptor, Signer, dsa, ecdh, ecdsa, ed448, ed25519, eddsa_legacy, elgamal,
+    Decryptor, Signer, dsa, ecdh, ecdsa, ed448, ed25519, eddsa_legacy, elgamal, kyber,
     ml_dsa65_brainpool_p384, ml_dsa65_ed25519, ml_dsa65_p384, ml_dsa87_brainpool_p512,
     ml_dsa87_ed448, ml_dsa87_p521, ml_kem768_brainpool_p384, ml_kem768_p384, ml_kem768_x25519,
     ml_kem1024_brainpool_p512, ml_kem1024_p521, ml_kem1024_x448, rsa, slh_dsa_shake128f,
@@ -44,6 +44,8 @@ pub enum PlainSecretParams {
     X25519(x25519::SecretKey),
     X448(x448::SecretKey),
     Ed448(ed448::SecretKey),
+    /// LibrePGP's. Not in rPGP.
+    Kyber(kyber::SecretKey),
     MlKem768X25519(ml_kem768_x25519::SecretKey),
     MlKem1024X448(ml_kem1024_x448::SecretKey),
     MlKem768P384(ml_kem768_p384::SecretKey),
@@ -248,6 +250,7 @@ impl PlainSecretParams {
             P::Ed448(_) => Self::Ed448(ed448::SecretKey::try_from_bytes(*array::<57>(r)?)?),
             P::X25519(_) => Self::X25519(x25519::SecretKey::try_from_bytes(*array::<32>(r)?)?),
             P::X448(_) => Self::X448(x448::SecretKey::try_from_bytes(*array::<56>(r)?)?),
+            P::Kyber(p) => Self::Kyber(kyber::SecretKey::parse(r, p)?),
             P::MlKem768X25519(_) => two!(MlKem768X25519, ml_kem768_x25519, 32, 64),
             P::MlKem1024X448(_) => two!(MlKem1024X448, ml_kem1024_x448, 56, 64),
             P::MlKem768P384(_) => two!(MlKem768P384, ml_kem768_p384, 48, 64),
@@ -343,6 +346,7 @@ impl PlainSecretParams {
             Self::X25519(k) => k.to_writer(w),
             Self::X448(k) => k.to_writer(w),
             Self::Ed448(k) => k.to_writer(w),
+            Self::Kyber(k) => k.to_writer(w),
             Self::MlKem768X25519(k) => k.to_writer(w),
             Self::MlKem1024X448(k) => k.to_writer(w),
             Self::MlKem768P384(k) => k.to_writer(w),
@@ -528,6 +532,26 @@ impl PlainSecretParams {
                     };
                     (k.decrypt(fields)?, *sym_alg)
                 }
+                (
+                    Self::Kyber(k),
+                    V::Kyber {
+                        ecdh_ciphertext,
+                        ml_kem_ciphertext,
+                        sym_alg,
+                        session_key,
+                    },
+                    _,
+                ) => {
+                    let fingerprint = recipient.fingerprint();
+                    let fields = kyber::EncryptionFields {
+                        ecdh_ciphertext,
+                        ml_kem_ciphertext,
+                        encrypted_session_key: session_key,
+                        sym_alg: *sym_alg,
+                        fingerprint: fingerprint.as_bytes(),
+                    };
+                    (k.decrypt(fields)?, Some(*sym_alg))
+                }
                 _ => self.decrypt_kem(values)?,
             };
             decode_session_key(&plain, typ, public, sym_alg)
@@ -545,6 +569,7 @@ impl PlainSecretParams {
             Self::X25519(k) => PublicParams::X25519(k.into()),
             Self::X448(k) => PublicParams::X448(k.into()),
             Self::Ed448(k) => PublicParams::Ed448(k.into()),
+            Self::Kyber(k) => PublicParams::Kyber(k.into()),
             Self::MlKem768X25519(k) => PublicParams::MlKem768X25519(k.into()),
             Self::MlKem1024X448(k) => PublicParams::MlKem1024X448(k.into()),
             Self::MlKem768P384(k) => PublicParams::MlKem768P384(k.into()),

@@ -12,7 +12,7 @@ use crate::crypto::public_key::PublicKeyAlgorithm;
 use crate::crypto::sym::SymmetricKeyAlgorithm;
 use crate::crypto::{dsa, elgamal};
 use crate::crypto::{
-    ecdh, ecdsa, ed448, ed25519, ml_dsa65_brainpool_p384, ml_dsa65_ed25519, ml_dsa65_p384,
+    ecdh, ecdsa, ed448, ed25519, kyber, ml_dsa65_brainpool_p384, ml_dsa65_ed25519, ml_dsa65_p384,
     ml_dsa87_brainpool_p512, ml_dsa87_ed448, ml_dsa87_p521, ml_kem768_brainpool_p384,
     ml_kem768_p384, ml_kem768_x25519, ml_kem1024_brainpool_p512, ml_kem1024_p521, ml_kem1024_x448,
     rsa, slh_dsa_shake128f, slh_dsa_shake128s, slh_dsa_shake256s, x448, x25519,
@@ -246,7 +246,8 @@ const fn params_name(params: &PublicParams) -> &'static str {
         PublicParams::ECDH(_) | PublicParams::X25519(_) | PublicParams::X448(_) => {
             "an encryption key"
         }
-        PublicParams::MlKem768X25519(_)
+        PublicParams::Kyber(_)
+        | PublicParams::MlKem768X25519(_)
         | PublicParams::MlKem1024X448(_)
         | PublicParams::MlKem768P384(_)
         | PublicParams::MlKem768BrainpoolP384(_)
@@ -314,6 +315,12 @@ pub(crate) fn encrypt<R: rand_core::CryptoRng + rand_core::RngCore>(
                 session_key: Bytes::from(wrapped),
                 sym_alg,
             }
+        }
+        PublicParams::Kyber(p) => {
+            let (sym_alg, session_key) = split_v3(plain, typ)?;
+            let sym_alg =
+                sym_alg.ok_or_else(|| format_err!("Kyber keys need a v3 session key packet"))?;
+            kyber::encrypt(p, key.fingerprint().as_bytes(), sym_alg, session_key)?
         }
         PublicParams::MlKem768X25519(p) => {
             let (sym_alg, key) = split_v3(plain, typ)?;
@@ -432,6 +439,7 @@ const fn wraps_bare_key(params: &PublicParams) -> bool {
         params,
         PublicParams::X25519(_)
             | PublicParams::X448(_)
+            | PublicParams::Kyber(_)
             | PublicParams::MlKem768X25519(_)
             | PublicParams::MlKem1024X448(_)
             | PublicParams::MlKem768P384(_)

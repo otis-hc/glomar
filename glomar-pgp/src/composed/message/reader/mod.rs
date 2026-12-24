@@ -14,15 +14,5 @@ pub use signed_many::{FullSignaturePacket, SignatureManyReader, SignaturePacket}
 pub use sym_encrypted::SymEncryptedDataReader;
 pub use sym_encrypted_protected::SymEncryptedProtectedDataReader;
 
-use std::io::{self, BufRead, Read};
-
 use super::types::{DebugBufRead, MessageReader};
-
-fn read_buffered(reader: &mut impl BufRead, buf: &mut [u8]) -> io::Result<usize> {
-    if buf.is_empty() {
-        return Ok(0);
-    }
-    let n = reader.fill_buf()?.read(buf)?;
-    reader.consume(n);
-    Ok(n)
-}
+use crate::util::read_buffered;

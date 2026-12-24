@@ -62,11 +62,7 @@ pub(crate) fn document_config<R: rand_core::CryptoRng + rand_core::RngCore>(
     hash_algorithm: HashAlgorithm,
     subpackets: &SubpacketConfig,
 ) -> Result<SignatureConfig> {
-    let mut config = match key.version() {
-        KeyVersion::V4 => SignatureConfig::v4(typ, key.algorithm(), hash_algorithm),
-        KeyVersion::V6 => SignatureConfig::v6(rng, typ, key.algorithm(), hash_algorithm)?,
-        v => bail!("unsupported key version: {v:?}"),
-    };
+    let mut config = SignatureConfig::matching(rng, key, typ, hash_algorithm)?;
     (config.hashed_subpackets, config.unhashed_subpackets) = subpackets.to_subpackets(key)?;
     Ok(config)
 }
@@ -140,7 +136,8 @@ impl DetachedSignature {
             BlockType::Signature,
             writer,
             opts.headers,
-            opts.include_checksum,
+            opts.include_checksum
+                && self.signature.version() != crate::packet::SignatureVersion::V6,
         )
     }
 

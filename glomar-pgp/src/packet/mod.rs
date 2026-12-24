@@ -31,7 +31,7 @@ pub use seipd::{
     ProtectedDataConfig, StreamDecryptor, SymEncryptedData, SymEncryptedProtectedData,
     SymEncryptedProtectedDataConfig,
 };
-pub(crate) use signature::{DataHasher, V5Literal};
+pub(crate) use signature::{DataHasher, V5Literal, bind_subkey, config_for};
 pub use signature::{
     Features, KeyFlags, KnownFeatures, KnownFeaturesBuilder, KnownKeyFlags, KnownKeyFlagsBuilder,
     Notation, RevocationCode, Signature, SignatureConfig, SignatureHasher, SignatureType,

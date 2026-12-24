@@ -22,6 +22,7 @@ pub mod eddsa_legacy;
 pub mod elgamal;
 pub mod hash;
 pub(crate) mod kem;
+pub mod kyber;
 pub mod ml_dsa65_brainpool_p384;
 pub mod ml_dsa65_ed25519;
 pub mod ml_dsa65_p384;
@@ -43,6 +44,14 @@ pub mod slh_dsa_shake256s;
 pub mod sym;
 pub mod x25519;
 pub mod x448;
+
+pub(crate) fn require_legacy(operation: &str) -> Result<()> {
+    if cfg!(feature = "legacy") {
+        Ok(())
+    } else {
+        Err(unsupported_err!("{operation} requires the legacy feature"))
+    }
+}
 
 /// A secret key that signs digests.
 pub trait Signer {

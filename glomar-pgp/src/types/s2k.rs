@@ -17,7 +17,7 @@ use crate::ser::Serialize;
 use crate::types::KeyVersion;
 use crate::util::{random_array, write_u8};
 
-/// rPGP's default iteration count octet: 65011712 bytes hashed.
+/// rPGP's default iteration count octet: 16,777,216 bytes hashed.
 const DEFAULT_ITER_SALTED_COUNT: u8 = 224;
 
 /// Process-wide [`Argon2Limits`], `max_m_enc` in the low octet.
@@ -68,6 +68,17 @@ impl Argon2Limits {
     pub fn get() -> Self {
         let [max_m_enc, max_t] = ARGON2_LIMITS.load(Ordering::Relaxed).to_le_bytes();
         Self { max_m_enc, max_t }
+    }
+
+    pub(crate) fn check(self, s2k: &StringToKey) -> Result<()> {
+        if let StringToKey::Argon2 { t, m_enc, .. } = *s2k
+            && (m_enc > self.max_m_enc.min(31) || t > self.max_t)
+        {
+            return Err(unsupported_err!(
+                "Argon2 with {t} passes over 2^{m_enc} KiB, over the limits {self:?}"
+            ));
+        }
+        Ok(())
     }
 
     const fn packed(self) -> u16 {
@@ -255,6 +266,7 @@ impl StringToKey {
     /// For an unsupported hash or specifier, or Argon2 parameters out of
     /// range.
     pub fn derive_key(&self, passphrase: &[u8], key_size: usize) -> Result<RawSessionKey> {
+        Argon2Limits::get().check(self)?;
         glomar::with_scrubbed_stack(|| {
             let mut key = Zeroizing::new(vec![0; key_size]);
             match self {
@@ -270,15 +282,14 @@ impl StringToKey {
                 } => {
                     let data_len = salt.len().saturating_add(passphrase.len());
                     let total = decode_count(*count).max(data_len);
+                    let repeated = repeated(salt, passphrase, total);
                     hashed(*hash_alg, &mut key, |h| {
                         let mut left = total;
-                        while left >= data_len {
-                            h.update(salt);
-                            h.update(passphrase);
-                            left = left.saturating_sub(data_len);
+                        while left > 0 {
+                            let part = repeated.get(..left).unwrap_or(&repeated);
+                            h.update(part);
+                            left = left.saturating_sub(part.len());
                         }
-                        let tail = [salt.as_slice(), passphrase].concat();
-                        h.update(tail.get(..left).unwrap_or_default());
                     })?;
                 }
                 Self::Argon2 { salt, t, p, m_enc } => {
@@ -289,6 +300,19 @@ impl StringToKey {
             Ok(RawSessionKey::from(core::mem::take(&mut *key)))
         })
     }
+}
+
+/// `salt || passphrase` repeated to about 8 KiB, but no more than `total`
+/// octets take: hashing it whole costs far less than its short halves.
+fn repeated(salt: &[u8], passphrase: &[u8], total: usize) -> Zeroizing<Vec<u8>> {
+    let len = salt.len().saturating_add(passphrase.len()).max(1);
+    let times = total.min(8 << 10).div_ceil(len);
+    let mut out = Zeroizing::new(Vec::with_capacity(len.saturating_mul(times)));
+    for _ in 0..times {
+        out.extend_from_slice(salt);
+        out.extend_from_slice(passphrase);
+    }
+    out
 }
 
 /// The octets an iterated count octet stands for (RFC 9580 §3.7.1.3).
@@ -321,12 +345,6 @@ fn hashed(
 
 fn argon2(salt: &[u8], t: u8, p: u8, m_enc: u8, passphrase: &[u8], out: &mut [u8]) -> Result<()> {
     use glomar::argon2::{ARGON2ID, Argon2, Block, Params};
-    let limits = Argon2Limits::get();
-    if m_enc > limits.max_m_enc.min(31) || t > limits.max_t {
-        return Err(unsupported_err!(
-            "Argon2 with {t} passes over 2^{m_enc} KiB, over the limits {limits:?}"
-        ));
-    }
     let err = |source| Error::Argon2 {
         source,
         backtrace: backtrace(),

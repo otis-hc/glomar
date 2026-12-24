@@ -18,15 +18,26 @@ use std::process::Command;
 
 use common::{TestRng, random_bytes};
 use glomar_pgp::composed::{
-    DecryptionOptions, Deserializable, DetachedSignature, Message, MessageBuilder, SignedPublicKey,
-    SignedSecretKey, TheRing,
+    ArmorOptions, CleartextSignedMessage, DecryptionOptions, Deserializable, DetachedSignature,
+    Edata, EncryptionCaps, KeyType, Message, MessageBuilder, SecretKeyParamsBuilder,
+    SignedPublicKey, SignedSecretKey, SubkeyParamsBuilder, TheRing,
 };
+#[cfg(feature = "legacy")]
+use glomar_pgp::crypto::aead::AeadAlgorithm;
+use glomar_pgp::crypto::aead::ChunkSize;
+use glomar_pgp::crypto::ecc_curve::ECCCurve;
 use glomar_pgp::crypto::hash::HashAlgorithm;
 use glomar_pgp::crypto::sym::SymmetricKeyAlgorithm;
-use glomar_pgp::types::{CompressionAlgorithm, Password, StringToKey};
+use glomar_pgp::packet::{RevocationCode, UserId};
+use glomar_pgp::ser::Serialize;
+use glomar_pgp::types::{
+    CompressionAlgorithm, Duration, KeyDetails, KeyVersion, PacketHeaderVersion, Password,
+    SigningKey, StringToKey,
+};
 
 const GPG: &str = "/usr/bin/gpg";
 
+#[cfg(feature = "legacy")]
 fn pick<T: Clone>(items: &[T]) -> T {
     items[rand::random_range(0..items.len())].clone()
 }
@@ -128,6 +139,7 @@ impl Drop for Gpg {
 /// Signed and encrypted messages both ways, with DSA and ElGamal or a
 /// Brainpool curve, in Camellia or Twofish; then GnuPG's OCB in the same
 /// cipher.
+#[cfg(feature = "legacy")]
 #[test]
 fn legacy_keys_both_ways() {
     let Some(gpg) = Gpg::new() else {
@@ -183,26 +195,14 @@ fn legacy_keys_both_ways() {
             .sign(&key.primary_key, Password::empty(), hash)
             .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
             .expect(primary);
-        let ours = gpg.file("ours.gpg", &builder.to_vec(TestRng).expect(primary));
-        let status = gpg.run(&[
-            "--status-fd",
-            "1",
-            "-o",
-            &gpg.file("out", b""),
-            "--decrypt",
-            &ours,
-        ]);
-        let status = String::from_utf8(status).expect("utf-8");
-        assert!(status.contains("[GNUPG:] GOODSIG"), "{primary}: {status}");
-        assert!(
-            status.contains("[GNUPG:] DECRYPTION_OKAY"),
-            "{primary}: {status}"
-        );
-        assert_eq!(
-            std::fs::read(gpg.0.join("out")).expect("reads"),
-            data,
-            "{primary}"
-        );
+        // RFC 9580 §5.1.4: no v6 PKESK to ElGamal.
+        let v6 = MessageBuilder::from_bytes("", data.clone())
+            .seipd_v2(TestRng, sym, AeadAlgorithm::Ocb, ChunkSize::default())
+            .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
+            .map(|_| ());
+        assert_eq!(v6.is_err(), primary == dsa, "{primary}: {v6:?}");
+        let ours = builder.to_vec(TestRng).expect(primary);
+        gpg_opens(&gpg, "", &ours, &data, true);
 
         // GnuPG's OCB Encrypted Data packet, in the same cipher.
         let theirs = gpg.run(&[
@@ -216,20 +216,7 @@ fn legacy_keys_both_ways() {
             "-",
             &path,
         ]);
-        let no_password = Password::empty();
-        let ring = TheRing {
-            secret_keys: vec![&key],
-            key_passwords: vec![&no_password],
-            decrypt_options: DecryptionOptions::new().enable_gnupg_aead(),
-            ..TheRing::default()
-        };
-        let (mut msg, _) = Message::from_bytes(&theirs[..])
-            .expect(primary)
-            .decrypt_the_ring(ring, true)
-            .expect(cipher);
-        if matches!(msg, Message::Compressed { .. }) {
-            msg = msg.decompress().expect(primary);
-        }
+        let mut msg = open_ocb(&theirs, &key);
         assert_eq!(msg.as_data_vec().expect(cipher), data, "{cipher} OCB");
     }
 }
@@ -257,7 +244,7 @@ fn legacy_digests() {
             &path,
         ]);
         let sig = DetachedSignature::from_bytes(&sig[..]).expect(digest);
-        sig.verify(&public, &data).expect(digest);
+        assert_eq!(sig.verify(&public, &data).is_ok(), cfg!(feature = "legacy"));
         assert!(sig.verify(&public, b"other").is_err(), "{digest}");
     }
 
@@ -353,6 +340,15 @@ fn legacy_64bit_ciphers_both_ways() {
         open(&to_pw, &key, Some(&password), None, &data);
 
         let mut builder = MessageBuilder::from_bytes("", data.clone()).seipd_v1(TestRng, sym);
+        if !cfg!(feature = "legacy") && sym != SymmetricKeyAlgorithm::Blowfish {
+            assert!(
+                builder
+                    .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
+                    .is_err()
+            );
+            assert!(builder.to_vec(TestRng).is_err());
+            continue;
+        }
         builder
             .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
             .expect(name);
@@ -432,9 +428,9 @@ fn gnupg_curves() {
     let Some(gpg) = Gpg::new() else {
         return;
     };
-    for (uid, curve, sub, ours_signs) in [
-        ("k1@example.org", "secp256k1", "secp256k1", true),
-        ("448@example.org", "ed448", "cv448", false),
+    for (uid, curve, sub) in [
+        ("k1@example.org", "secp256k1", "secp256k1"),
+        ("448@example.org", "ed448", "cv448"),
     ] {
         let key = gpg.generate(uid, curve, Some(sub));
         let public = SignedPublicKey::from(key.clone());
@@ -455,9 +451,18 @@ fn gnupg_curves() {
 
         let mut builder = MessageBuilder::from_bytes("", data.clone())
             .seipd_v1(TestRng, SymmetricKeyAlgorithm::AES256);
-        if ours_signs {
-            builder.sign(&key.primary_key, Password::empty(), HashAlgorithm::Sha256);
-        }
+        let hash = key.primary_key.hash_alg();
+        builder.sign(&key.primary_key, Password::empty(), hash);
+        let armor = ArmorOptions {
+            include_checksum: true,
+            ..ArmorOptions::default()
+        };
+        let text = "- dashed\r\nlast line";
+        let clear =
+            CleartextSignedMessage::sign(TestRng, text, &key.primary_key, &Password::empty())
+                .and_then(|msg| msg.to_armored_string(armor))
+                .expect(curve);
+        gpg.run(&["--verify", &gpg.file("clear", clear.as_bytes())]);
         builder
             .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
             .expect(curve);
@@ -466,14 +471,161 @@ fn gnupg_curves() {
             "",
             &builder.to_vec(TestRng).expect(curve),
             &data,
-            ours_signs,
+            true,
         );
     }
+}
+
+/// The status lines of a key and its subkeys and User IDs in GnuPG.
+fn listing(gpg: &Gpg, uid: &str) -> Vec<Vec<String>> {
+    let out = gpg.run(&["--with-colons", "--fixed-list-mode", "--list-keys", uid]);
+    let out = String::from_utf8(out).expect("utf-8");
+    out.lines()
+        .filter(|l| ["pub:", "sub:", "uid:"].iter().any(|p| l.starts_with(p)))
+        .map(|l| l.split(':').map(str::to_owned).collect())
+        .collect()
+}
+
+/// Opens GnuPG's OCB packet, up to the signed or literal data.
+fn open_ocb<'a>(message: &'a [u8], key: &SignedSecretKey) -> Message<'a> {
+    let no_password = Password::empty();
+    let ring = TheRing {
+        secret_keys: vec![key],
+        key_passwords: vec![&no_password],
+        decrypt_options: DecryptionOptions::new().enable_gnupg_aead(),
+        ..TheRing::default()
+    };
+    let msg = Message::from_bytes(message).expect("parses");
+    assert!(matches!(
+        &msg,
+        Message::Encrypted {
+            edata: Edata::GnupgAeadData { .. },
+            ..
+        }
+    ));
+    let (msg, _) = msg.decrypt_the_ring(ring, true).expect("decrypts");
+    if matches!(msg, Message::Compressed { .. }) {
+        return msg.decompress().expect("decompresses");
+    }
+    msg
+}
+
+/// GnuPG takes glomar's v5 key, with its lifetimes, and reads its
+/// signatures of every form; OCB opens both ways, to the key and to a
+/// passphrase; then GnuPG sees the key's subkey and User ID revoked.
+#[test]
+fn librepgp_v5_both_ways() {
+    let Some(gpg) = Gpg::new() else {
+        return;
+    };
+    let lifetime = Duration::from_secs(rand::random_range(100_000..1_000_000));
+    let subkey = SubkeyParamsBuilder::default()
+        .version(KeyVersion::V5)
+        .key_type(KeyType::ECDH(ECCCurve::Curve448Legacy))
+        .can_encrypt(EncryptionCaps::All)
+        .expiration(Some(lifetime))
+        .build()
+        .expect("subkey params");
+    let (uid, pw) = ("v5@example.org", Password::empty());
+    let mut key = SecretKeyParamsBuilder::default()
+        .version(KeyVersion::V5)
+        .key_type(KeyType::Ed448Legacy)
+        .can_certify(true)
+        .can_sign(true)
+        .feature_librepgp(true)
+        .expiration(Some(lifetime))
+        .primary_user_id(uid.into())
+        .subkeys(vec![subkey])
+        .build()
+        .expect("params")
+        .generate(TestRng)
+        .expect("generates");
+    let path = gpg.file("key", &key.to_bytes().expect("serializes"));
+    gpg.run(&["--import", &path]);
+    let expires = key.primary_key.created_at().as_secs() + lifetime.as_secs();
+    for line in listing(&gpg, uid) {
+        assert!(
+            line[0] == "uid" || line[6] == expires.to_string(),
+            "{line:?}"
+        );
+    }
+
+    let public = key.to_public_key();
+    let hash = key.primary_key.hash_alg();
+    let text = "- dashed\r\nlast line";
+    let plain = gpg.file("plain", text.as_bytes());
+    let detached =
+        DetachedSignature::sign_binary_data(TestRng, &key.primary_key, &pw, hash, text.as_bytes())
+            .expect("detached");
+    let detached = gpg.file("sig", &detached.to_bytes().expect("serializes"));
+    gpg.run(&["--verify", &detached, &plain]);
+
+    // The literal packet and signature around multiples of the chunk size.
+    let sym = SymmetricKeyAlgorithm::AES256;
+    for len in [0, 1, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 5000] {
+        let data = random_bytes(len);
+        let mut builder =
+            MessageBuilder::from_bytes("", data.clone()).gnupg_ocb(TestRng, sym, ChunkSize::C64B);
+        let password = format!("pw {:x}", rand::random::<u64>());
+        let signed = len == 5000;
+        if signed {
+            builder.sign(&key.primary_key, Password::empty(), hash);
+            builder
+                .encrypt_to_key(TestRng, &public.public_subkeys[0].key)
+                .expect("to key");
+        } else {
+            let s2k = StringToKey::new_iterated(TestRng, HashAlgorithm::Sha256, 96);
+            builder
+                .encrypt_with_password(TestRng, s2k, &password.as_str().into())
+                .expect("to password");
+        }
+        let ours = builder.to_vec(TestRng).expect("builds");
+        gpg_opens(&gpg, &password, &ours, &data, signed);
+    }
+
+    let data = random_bytes(rand::random_range(1..5000));
+    let plain = gpg.file("plain", &data);
+    // Debian's GnuPG defaults to no OCB.
+    let theirs = gpg.run(&[
+        "--compliance",
+        "gnupg",
+        "-u",
+        uid,
+        "-r",
+        uid,
+        "--sign",
+        "--encrypt",
+        "-o",
+        "-",
+        &plain,
+    ]);
+    // The features `feature_librepgp` announces make GnuPG choose OCB.
+    let mut msg = open_ocb(&theirs, &key);
+    assert_eq!(msg.as_data_vec().expect("reads"), data);
+    msg.verify(&public).expect("verifies");
+
+    let second = UserId::from_str(PacketHeaderVersion::New, "second@example.org").expect("id");
+    let subkey = public.public_subkeys[0].key.fingerprint();
+    key.add_user_id(TestRng, &pw, second.clone()).expect("adds");
+    key.revoke_user_id(TestRng, &pw, &second, "left")
+        .expect("revokes");
+    key.revoke_subkey(TestRng, &pw, &subkey, RevocationCode::KeyRetired, "old")
+        .expect("revokes");
+    let path = gpg.file("key", &key.to_public_key().to_bytes().expect("serializes"));
+    gpg.run(&["--import", &path]);
+    let lines = listing(&gpg, uid);
+    let revoked = |kind: &str| lines.iter().filter(|l| l[0] == kind && l[1] == "r").count();
+    assert_eq!(
+        (revoked("sub"), revoked("uid"), revoked("pub")),
+        (1, 1, 0),
+        "{lines:?}"
+    );
 }
 
 /// 1024-bit RSA, DSA and ElGamal keys, the GnuPG 1.x defaults: RSA
 /// signatures over every hash verify, and DSA-signed messages to ElGamal
 /// decrypt. glomar's RSA decrypts with 2048 bits or more only.
+#[cfg(feature = "legacy")]
 #[test]
 fn small_legacy_keys() {
     let Some(gpg) = Gpg::new() else {
@@ -550,23 +702,25 @@ fn pgp2_conventional_encryption() {
         msg.as_data_vec().expect("reads")
     };
 
-    let key = StringToKey::Simple {
-        hash_alg: HashAlgorithm::Md5,
+    #[cfg(feature = "legacy")]
+    {
+        let key = StringToKey::Simple {
+            hash_alg: HashAlgorithm::Md5,
+        }
+        .derive_key(password.as_bytes(), 16)
+        .expect("MD5");
+        // A binary literal data packet, unnamed and undated, in the old format.
+        let mut literal = vec![0xac, u8::try_from(data.len() + 6).expect("short"), b'b', 0];
+        literal.extend_from_slice(&[0; 4]);
+        literal.extend_from_slice(&data);
+        let body = SymmetricKeyAlgorithm::IDEA
+            .encrypt(TestRng, key.as_ref(), &literal)
+            .expect("encrypts");
+        let mut sed = vec![0xa4 | 1, 0, 0];
+        sed[1..3].copy_from_slice(&u16::try_from(body.len()).expect("short").to_be_bytes());
+        sed.extend_from_slice(&body);
+        assert_eq!(open(&sed), data);
     }
-    .derive_key(password.as_bytes(), 16)
-    .expect("MD5");
-    // A binary literal data packet, unnamed and undated, in the old format.
-    let mut literal = vec![0xac, u8::try_from(data.len() + 6).expect("short"), b'b', 0];
-    literal.extend_from_slice(&[0; 4]);
-    literal.extend_from_slice(&data);
-    let body = SymmetricKeyAlgorithm::IDEA
-        .encrypt(TestRng, key.as_ref(), &literal)
-        .expect("encrypts");
-    let mut sed = vec![0xa4 | 1, 0, 0];
-    sed[1..3].copy_from_slice(&u16::try_from(body.len()).expect("short").to_be_bytes());
-    sed.extend_from_slice(&body);
-    assert_eq!(open(&sed), data);
-
     let path = gpg.file("plain", &data);
     let theirs = gpg.run_with(
         &password,
