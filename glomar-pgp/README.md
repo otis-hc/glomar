@@ -106,9 +106,11 @@ and successful integrity and signature checks.
 
 ## License
 
-[0BSD](https://opensource.org/license/0bsd) or
-[Apache-2.0](https://opensource.org/license/apache-2-0), at your option.
-Contributions are accepted under the same terms.
+Licensed under either [0BSD](https://opensource.org/license/0bsd) or
+[Apache-2.0](https://opensource.org/license/apache-2-0), at your option. Unless
+you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this crate shall be licensed as above, without any additional
+terms or conditions.
 
 [rPGP]: https://github.com/rpgp/rpgp
 [glomar]: https://crates.io/crates/glomar

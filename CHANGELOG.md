@@ -171,6 +171,7 @@ compatible.
   instead of getting only the target's own features. On AArch64 UEFI,
   detection now gets only the target's own features until the program
   calls `cpu_dispatch::detect_bare_metal`.
+- The READMEs use the standard license wording. The license itself is unchanged.
 
 ### Fixed
 
@@ -1010,7 +1011,7 @@ compatible.
   didn't load, and `learn_known_hosts` created `~/.ssh` with the umask's
   mode rather than 0700.
 
-## [0.4.0] - 2026-11-17
+## [0.4.0] - 2026-11-18
 
 ### Added
 
@@ -1600,3 +1601,14 @@ All in `ALL_*` only, never in `default_provider`.
 ## [0.1.0] - 2026-11-02
 
 Initial release of `glomar` and `glomar-rustls`.
+
+[0.6.0]: https://crates.io/crates/glomar/0.6.0
+[0.5.0]: https://crates.io/crates/glomar/0.5.0
+[0.4.4]: https://crates.io/crates/glomar/0.4.4
+[0.4.3]: https://crates.io/crates/glomar/0.4.3
+[0.4.2]: https://crates.io/crates/glomar/0.4.2
+[0.4.1]: https://crates.io/crates/glomar/0.4.1
+[0.4.0]: https://crates.io/crates/glomar/0.4.0
+[0.3.0]: https://crates.io/crates/glomar/0.3.0
+[0.2.0]: https://crates.io/crates/glomar/0.2.0
+[0.1.0]: https://crates.io/crates/glomar/0.1.0
