@@ -172,6 +172,16 @@ compatible.
 - The stack wipe on targets without `asm!` (WebAssembly, PowerPC, MIPS,
   SPARC) no longer zeroes its region twice: a `memset` ran before the
   volatile stores.
+- On Apple platforms a barrier (`DSB NSH; ISB`) follows setting
+  `PSTATE.DIT`. Without one the CPU may start an operation on secrets
+  before data-independent timing is on.
+- `cpu`: the docs name every platform with runtime detection. With `std`,
+  AArch64 Windows, Apple platforms, FreeBSD and OpenBSD have had it since
+  the move to cpu-dispatch 0.2.
+- Gates: `panic-scan` follows function pointers in public statics
+  (`Algorithm` tables) and calls into another codegen unit's copy of a
+  generic function; a panic behind either passed. `asm-audit` rejects a
+  jump table with a proven entry outside its function.
 
 ## [0.6.0] - 2026-12-15
 

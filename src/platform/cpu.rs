@@ -8,9 +8,9 @@
 //!
 //! - A feature the target enables (e.g. `-C target-cpu=native`) is used
 //!   unconditionally.
-//! - Any other is detected once at runtime: with CPUID on x86, and on
-//!   `AArch64` Linux and Android with the kernel's `AT_HWCAP`. Elsewhere
-//!   (e.g. macOS, whose targets enable every feature used here) only target
+//! - Any other is detected once at runtime: with CPUID on x86, on `AArch64`
+//!   Linux and Android with the kernel's `AT_HWCAP`, and on `AArch64` Windows,
+//!   Apple platforms, FreeBSD and OpenBSD with `std`. Elsewhere only target
 //!   features count.
 //! - `--cfg glomar_static_dispatch` disables runtime tier selection: only what
 //!   the target enables is used.

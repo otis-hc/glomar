@@ -32,6 +32,7 @@ src/platform/asm/aarch64.rs clear_vector_registers 1 vector and SVE predicate re
 src/platform/asm/aarch64.rs wipe_stack 1 the stack wipe
 src/platform/asm/aarch64.rs read 1 reads PSTATE.DIT
 src/platform/asm/aarch64.rs write 1 writes PSTATE.DIT
+src/platform/asm/aarch64.rs synchronize 1 DSB and ISB after setting PSTATE.DIT (Apple)
 src/platform/asm/aarch64.rs counter 1 CNTVCT_EL0
 src/platform/asm/aarch64.rs ops! 2 the SM3 and SM4 instructions, whose intrinsics are unstable
 

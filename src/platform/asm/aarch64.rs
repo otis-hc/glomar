@@ -103,6 +103,17 @@ pub(crate) mod dit {
             asm!("msr s3_3_c4_c2_5, {0}", in(reg) value, options(nostack, preserves_flags));
         }
     }
+
+    /// Holds later instructions until a [`write`] took effect: Apple's
+    /// sequence for CPUs that may lack `FEAT_SB`, as `aws-lc` issues it.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn synchronize() {
+        #[allow(unsafe_code, reason = "waits for the PSTATE.DIT write")]
+        // SAFETY: barriers, which change no register, memory, stack or flags.
+        unsafe {
+            asm!("dsb nsh", "isb", options(nostack, preserves_flags));
+        }
+    }
 }
 
 /// The virtual counter: readable at EL0 on Linux, Windows and Apple

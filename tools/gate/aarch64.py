@@ -643,6 +643,13 @@ def events(audit, f):
     }
     sizes = tables(f, entered)
     pointers = code_pointers(f, audit, lambda table: table_targets(audit, f, table, sizes.get(table)))
+
+    def whole(table):
+        """Whether every proven entry lands in `f`: one outside would end
+        `table_targets` early."""
+        targets, info = table_targets(audit, f, table, sizes.get(table)), sizes.get(table)
+        return bool(targets) and info.count in (None, len(targets))
+
     for address in sorted(references(audit, f)):
         yield "reference", address
     for i, (_, mnemonic, operands, _) in enumerate(f.instructions):
@@ -656,7 +663,7 @@ def events(audit, f):
             values = pointers.get(i)
             if values and all(not isinstance(v, tuple) for v in values):
                 yield "pointers", values
-            elif mnemonic == "br" and values and all(v[0] == "table" for v in values):
+            elif mnemonic == "br" and values and all(v[0] == "table" and whole(v[1]) for v in values):
                 yield "table", operands
             else:
                 yield "unresolved", mnemonic, operands

@@ -9,10 +9,15 @@ glomar compiled, called by the harness or not, and any feature set. It
 cannot see generic functions, which their callers instantiate: those are
 the harness's.
 
-A function only counts as an entry if glomar defines it: an instantiation
-of a `core` generic is reached from another crate through glomar's own
+A global static is an entry too: its function pointers (an `Algorithm`'s)
+are called through it, with no relocation from the caller. A reference to a
+symbol another object of the scan defines (another codegen unit's) leads
+there.
+
+A symbol only counts as an entry if glomar defines it: an instantiation of
+a `core` generic is reached from another crate through glomar's own
 functions, or is that crate's own `copy_from_slice`. `--any` counts every
-global function, for scanning another crate's object.
+global symbol, for scanning another crate's object.
 
 A panic is a reference to an outside function whose name says it panics
 (`core::panicking`, `*_fail`, `unwrap_failed`, ...). Debug info and unwind
@@ -54,10 +59,9 @@ def defined_in_glomar(name):
     return "glomar" in (root(self_ty), trait and root(trait))
 
 
-
-
-def scan(obj, edges, defined, entries):
-    """Adds `obj`'s graph: nodes are (obj, section) or outside names."""
+def scan(obj, edges, functions, statics, exports, entries):
+    """Adds `obj`'s graph: nodes are (obj, section) or outside names.
+    `exports` gets the nodes of each global name."""
     sections = {}
     for line in run("readelf", "-SW", obj).splitlines():
         m = re.match(r"^\s*\[\s*(\d+)\]\s+(\S+)", line)
@@ -75,10 +79,10 @@ def scan(obj, edges, defined, entries):
         node = (obj, sections[ndx])
         by_name[name] = node
         symbol_count[node] += 1
-        if kind == "FUNC":
-            defined.setdefault(node, name)
+        (functions if kind == "FUNC" else statics).setdefault(node, name)
         if bind in ("GLOBAL", "WEAK"):
             entries.add(node)
+            exports[name].add(node)
     current = None
     for line in run("readelf", "-rW", obj).splitlines():
         m = RELOC_SECTION.match(line)
@@ -104,12 +108,16 @@ def main(args):
     parser.add_argument("--any", action="store_true", help="count every global function")
     parser.add_argument("files", nargs="+", metavar="FILE")
     args = parser.parse_args(args)
-    edges, defined, entries = defaultdict(set), {}, set()
+    edges, functions, statics, exports = defaultdict(set), {}, {}, defaultdict(set)
+    entries = set()
     with tempfile.TemporaryDirectory() as scratch:
         for path in args.files:
             for obj in objects(path, scratch):
-                scan(obj, edges, defined, entries)
+                scan(obj, edges, functions, statics, exports, entries)
+    for node, targets in edges.items():
+        edges[node] = {n for t in targets for n in exports.get(t, (t,))}
     outside = {t for ts in edges.values() for t in ts if isinstance(t, str)}
+    defined = statics | functions
     mangled = sorted(outside | set(defined.values()))
     names = dict(zip(mangled, demangle(mangled)))
     panics = {t for t in outside if PANIC.search(names[t]) and not QUERY.search(names[t])}
@@ -140,5 +148,5 @@ def main(args):
         print("panic-scan: " + "\n    -> ".join(path), file=sys.stderr)
     if failing:
         return 1
-    print(f"panic-scan: ok ({len(defined)} functions)")
+    print(f"panic-scan: ok ({len(functions)} functions)")
     return 0

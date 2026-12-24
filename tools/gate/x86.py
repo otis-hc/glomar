@@ -16,7 +16,7 @@ DOIT = re.compile(
       | rorx|sar|sbb|set[a-z]+|shl|shld|shlx|shr|shrd|shrx|sub|test|xor
       | movaps|movups|movss|xorps | v?mov(d|q|dqa|dqu)
       | v?pack(ss|us)(wb|dw) | v?(pand|pandn|por|pxor|pmovmskb|palignr|ptest)
-      | v?p(add|sub)[bwdq] | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
+      | v?p(add|sub)[bwdq] | v?paddusb | v?pshuf(b|d|hw|lw) | v?punpck[hl](bw|wd|dq|qdq)
       | v?ps(ll|rl|ra)[wdq] | v?ps(ll|rl)dq | v?pcmp(eq|gt)[bwdq]
       | v?pmul(udq|dq|ld|lw|hw|huw) | v?pmaddwd | v?phadd[wd] | v?phsub[wd] | v?pblend(w|d|vb) | v?pinsr[bwdq] | v?pextr[bwdq]
       | vperm(q|d|2i128) | vinserti128 | vextracti128 | vbroadcasti128
@@ -30,6 +30,7 @@ DOIT = re.compile(
       | k(add|and|andn|mov|not|or|ortest|shiftl|shiftr|test|xnor|xor)[bwdq] | kunpck(bw|wd|dq)
       | vpcmp(eq|lt|le|neq|nlt|nle)(u?[bwq]|ud) | vpm(ax|in)u[wq] | vpmullq | valignq
       | vperm(i2|t2)[wdq] | vpermw | vpblendm[bwdq] | vpsh[lr]dv?[wdq] | vpmadd52[lh]uq | vgf2p8affineqb | v?gf2p8affineinvqb
+      | v?gf2p8mulb
       | vptestn?m[bwdq]
       | vpmov(db|dw|qb|qd|qw|wb|[bwdq]2m|m2[bwdq]) | vpmovu?s(db|dw|qb|qd|qw|wb)
       | vbroadcastf(128|32x4|64x2) | vinsertf(128|64x4) | vextractf(128|32x4|64x4)
@@ -509,6 +510,12 @@ def table_targets(audit, function, table, count):
     return targets
 
 
+def whole(targets, count):
+    """Whether a jump table's `targets` are all of its `count` entries: a
+    proven entry that lands outside the function would end them early."""
+    return bool(targets) and count in (None, len(targets))
+
+
 def events(audit, f):
     """What the audit checks in `f`, instruction by instruction."""
     # Every possible table target, from tables read to their ends, can
@@ -534,7 +541,9 @@ def events(audit, f):
             yield "pointers", [audit.slots[address]]
         elif (values := pointers.get(i)) and all(not isinstance(v, tuple) for v in values):
             yield "pointers", values
-        elif mnemonic == "jmp" and values and all(v[0] == "table" for v in values):
+        elif mnemonic == "jmp" and values and all(
+                v[0] == "table" and whole(table_targets(audit, f, v[1], sizes.get(v[1])), sizes.get(v[1]))
+                for v in values):
             yield "table", operands
         else:
             yield "unresolved", mnemonic, operands

@@ -30,10 +30,10 @@
 //!
 //! 1. A feature the target enables (`-C target-cpu`, `-C target-feature`) is
 //!    used unconditionally, and lower tiers are never chosen.
-//! 2. Otherwise features are detected once at runtime, without `std`: CPUID
-//!    on x86, `AT_HWCAP` on `AArch64` Linux and Android. Elsewhere (macOS,
-//!    Windows, the BSDs) only target features count; Apple's `AArch64` targets
-//!    enable all of the above.
+//! 2. Otherwise features are detected once at runtime: with CPUID on x86,
+//!    with `AT_HWCAP` on `AArch64` Linux and Android, and with the `std`
+//!    feature on `AArch64` Windows, macOS, iOS, FreeBSD and OpenBSD. Elsewhere
+//!    only target features count.
 //! 3. `--cfg glomar_static_dispatch` selects algorithm backends at compile time.
 //!    Use it when the build targets exactly the machine it runs on.
 //!

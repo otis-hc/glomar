@@ -29,6 +29,10 @@ mod imp {
         let restore = supported() && !read();
         if restore {
             write(true);
+            // Apple's CPUs may otherwise run what follows without DIT; the
+            // architecture needs no barrier elsewhere.
+            #[cfg(target_vendor = "apple")]
+            crate::platform::asm::dit::synchronize();
         }
         Guard {
             restore,

@@ -927,7 +927,9 @@ machine code as on x86-64. Hardware tiers are tested by `scripts/check.sh`
 and `scripts/ct.sh` on `c8g` hardware (Graviton4), and under QEMU.
 `PSTATE.DIT` is set for every operation on secrets where the CPU has `FEAT_DIT` (Linux and Android:
 `HWCAP_DIT`; Apple: `hw.optional.arm.FEAT_DIT`, every Apple silicon Mac), and
-the caller's value is restored. It's not set on Windows or the BSDs.
+the caller's value is restored. On Apple platforms `DSB NSH; ISB` follows
+setting it, so no operation starts before it takes effect. It's not set on
+Windows or the BSDs.
 
 ### Other targets
 
