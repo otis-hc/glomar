@@ -77,6 +77,7 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_kem();
     asymmetric::exercise_hpke();
     asymmetric::exercise_pqdsa();
+    asymmetric::exercise_fn_dsa();
     asymmetric::exercise_uov();
     symmetric::exercise_kdf();
     aead_keys::exercise_tls_records();

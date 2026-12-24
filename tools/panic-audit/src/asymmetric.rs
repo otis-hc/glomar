@@ -927,6 +927,52 @@ fn pqdsa_context(
     );
 }
 
+pub(super) fn exercise_fn_dsa() {
+    use glomar::encoding::{AsRawBytes, PqdsaPrivateKeyRaw};
+    use glomar::signature::FnDsaKeyPair;
+    let junk = [0x5au8; 300];
+    let mut sig = [0u8; signature::FN_DSA_1024_SIGNING.signature_len()];
+    for (alg, verification) in [
+        (&signature::FN_DSA_512_SIGNING, &signature::FN_DSA_512),
+        (&signature::FN_DSA_1024_SIGNING, &signature::FN_DSA_1024),
+    ] {
+        let (alg, verification) = (black_box(alg), black_box(verification));
+        black_box((alg.signature_len(), alg.public_key_len()));
+        black_box((alg.private_key_len(), alg.seed_len()));
+        debug(alg);
+        debug(verification);
+        let _ = black_box(FnDsaKeyPair::from_seed(alg, black_box(&junk[..])).is_ok());
+        let _ = black_box(FnDsaKeyPair::from_private_key(alg, black_box(&junk[..])).is_ok());
+        let bad = signature::UnparsedPublicKey::new(verification, black_box(&junk[..]));
+        let _ = black_box(bad.verify(black_box(b"msg"), black_box(&junk[..])).is_ok());
+        let Ok(key_pair) = FnDsaKeyPair::generate(alg) else {
+            continue;
+        };
+        black_box(key_pair.algorithm());
+        debug(&key_pair);
+        debug(key_pair.public_key());
+        let private = key_pair.private_key();
+        debug(&private);
+        encoded::<PqdsaPrivateKeyRaw<'_>>(private.as_raw_bytes());
+        let _ = black_box(
+            key_pair
+                .sign(black_box(b"msg"), black_box(&mut sig[..]))
+                .is_ok(),
+        );
+        let ctx = black_box(&junk[..32]);
+        let Ok(len) = key_pair.sign_with_context(black_box(b"msg"), ctx, black_box(&mut sig[..]))
+        else {
+            continue;
+        };
+        let (public_key, sig) = (key_pair.public_key().as_ref(), sig.get(..len));
+        let _ = black_box(
+            verification
+                .verify_with_context(public_key, b"msg", ctx, sig.unwrap_or_default())
+                .is_ok(),
+        );
+    }
+}
+
 #[expect(clippy::large_stack_arrays, reason = "uov-Is's public key")]
 pub(super) fn exercise_uov() {
     use glomar::encoding::{AsRawBytes, PqdsaSeedRaw};

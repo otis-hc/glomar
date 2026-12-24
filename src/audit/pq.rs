@@ -1,10 +1,14 @@
-//! ML-KEM, NTRU Prime, HQC, `FrodoKEM`, ML-DSA, SLH-DSA and UOV.
+//! ML-KEM, NTRU Prime, HQC, `FrodoKEM`, ML-DSA, SLH-DSA, FN-DSA and UOV.
 
 use super::{cycled, fold};
 use crate::curve25519::ed25519::halves;
+use crate::encoding::AsRawBytes;
 use crate::platform::ct::declassify;
 use crate::platform::dit;
-use crate::signature::{UOV_IP_SIGNING, UOV_IS_SIGNING, UovKeyPair};
+use crate::signature::{
+    FN_DSA_512_SIGNING, FN_DSA_1024_SIGNING, FnDsaKeyPair, KeyPair, UOV_IP_SIGNING, UOV_IS_SIGNING,
+    UovKeyPair,
+};
 use crate::{frodo, hqc, mldsa, mlkem, ntruprime, slhdsa, uov};
 
 /// ML-KEM key generation from secret seeds, encapsulation of a secret
@@ -202,6 +206,30 @@ pub(super) fn op_slh_dsa(
     let addrnd = secret.get(32..32usize.wrapping_add(n)).unwrap_or_default();
     set.sign(sk, &[&[0, 0], public], addrnd, sig, &dit::enable());
     fold(&mut out, sig);
+    out
+}
+
+/// FN-DSA key generation from a secret seed, hedged signing of a public
+/// message, and loading of the private key, through [`FnDsaKeyPair`], on
+/// both parameter sets.
+#[inline(never)]
+pub(super) fn op_fn_dsa(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let (seed, rnd) = (&secret[..32], cycled::<40>(&secret[32..]));
+    let mut out = [0; 32];
+    for alg in [&FN_DSA_512_SIGNING, &FN_DSA_1024_SIGNING] {
+        let Ok(key) = FnDsaKeyPair::from_seed(alg, seed) else {
+            continue;
+        };
+        fold(&mut out, key.public_key().as_ref());
+        let mut sig = [0; FN_DSA_1024_SIGNING.signature_len()];
+        let signed = key.sign_with(public, &[], &rnd, &mut sig).is_ok();
+        fold(&mut out, &sig);
+        let loaded = key
+            .private_key()
+            .as_raw_bytes()
+            .is_ok_and(|raw| FnDsaKeyPair::from_private_key(alg, raw.as_ref()).is_ok());
+        fold(&mut out, &[u8::from(signed), u8::from(loaded)]);
+    }
     out
 }
 

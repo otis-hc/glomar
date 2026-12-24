@@ -156,8 +156,10 @@ a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499  ./blake2/COPYI
 57af959ad79fa6c981c907c9c1b8b7dfa9c0ef6f46364bcfa9030623f07132dd  ./composite-sigs/vectors.txt
 939f2b077b75c0fba8da45d576242e2670639b8979354e1f4bec58a0a1b88d77  ./concrete-hybrid-kems/draft-irtf-cfrg-concrete-hybrid-kems-03-appendix-a.txt
 c1df29dfde7f009273577f98f2a47a1ab303c5c6e547e2fe2485385cf1c1c1e4  ./concrete-hybrid-kems/NOTICE.md
-27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0  ./frodokem/LICENSE
-60ecb3670b420405d8b4e70ae12a26329037fc0f8e3f2ce712d5516c5557f627  ./frodokem/NOTICE.md
+6d330cf528a5bbddca5e56646e58fb8a476c2c6183434b6cfb0229abf44fda00  ./fn-dsa/kat.txt
+c82cacf0000ab365f30505d32487e19c0a9dbdd7515a847fb4329b8acb67d791  ./fn-dsa/keygen.txt
+9c62e818724d14d0c50a16c2e2b1312192e963430bf3db61f94ad4238c28e3cf  ./fn-dsa/NOTICE.md
+181cb544b689b1423f18ebac7e31196fa37de750905f92da48d5b0e70fbe5a5d  ./fn-dsa/verify.txt
 f3895b954240c768102e632ab33ff0d18a33d0f35279a311d9bd73ed8eee4d0b  ./frodokem/efrodokem-1344-aes.rsp
 2d0c562370b74c5996fbb13db7d78dbaff9b4db2b0eca0a732aad7e92d69f4ec  ./frodokem/efrodokem-1344-shake.rsp
 a2232c9978a2b6e2234d31e8cb227ef652c9141f140957e31a0521ac19d6cbd4  ./frodokem/efrodokem-640-aes.rsp
@@ -170,6 +172,8 @@ fc1e48bb56b6db6b95fa3fc20d3127666a865adbea1f78a9f100765cce736507  ./frodokem/fro
 996519820faa2c47c0b0e30588f01a4a3f2eb7f37f984f1a28dab37dddadedbc  ./frodokem/frodokem-640-shake.rsp
 54bdcb155d6f7b45dd462072b8a7404ea5c4d7d0ec20c2390b00b6d6a51a00c2  ./frodokem/frodokem-976-aes.rsp
 542d09280cdcbe10251c6c47426e1b6a7b7b7181a035a77ede740c0bdd0c5722  ./frodokem/frodokem-976-shake.rsp
+27ebda9d51f0a56b7e281ccd8230a27236dcb51c05f64b07869ecf6e965d68b0  ./frodokem/LICENSE
+60ecb3670b420405d8b4e70ae12a26329037fc0f8e3f2ce712d5516c5557f627  ./frodokem/NOTICE.md
 98039cc249a34967d904516ea4210539c062bf6248534544e4e7127461618ee1  ./gnupg/ed448-sos.gpg
 a15383cf63fbe78a9c48ae771c8caceacfdc514a1e10395a5881106f82e4c456  ./gnupg/info.txt
 54ef68a779b6cda5b9853ca90355999a17a6157bf2eb8cb79f8c6f1fd1c120d7  ./hpke-pq/CONTRIBUTING.md

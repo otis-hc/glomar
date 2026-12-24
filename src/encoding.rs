@@ -137,8 +137,8 @@ encodings! {
     EcPublicKeyCompressedBin: 1 + field::MAX_LEN, public;
     /// An EC public key in SEC 1 §2.3.3 uncompressed form, `04 || X || Y`.
     EcPublicKeyUncompressedBin: MAX_POINT_LEN, public;
-    /// An expanded ML-DSA private key (FIPS 204 `skEncode`), or an SLH-DSA
-    /// one (FIPS 205 `SK`).
+    /// An expanded ML-DSA private key (FIPS 204 `skEncode`), an SLH-DSA
+    /// one (FIPS 205 `SK`), or an encoded FN-DSA one.
     PqdsaPrivateKeyRaw: crate::mldsa::MAX_SK_LEN, secret;
     /// The seed a post-quantum key pair was generated from: ML-DSA's `ξ`
     /// (FIPS 204 §6.1), SLH-DSA's `SK.seed || SK.prf || PK.seed`, or UOV's

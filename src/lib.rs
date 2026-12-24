@@ -327,6 +327,7 @@ mod des;
 mod ffc;
 mod fiat;
 mod field;
+mod fndsa;
 mod frodo;
 mod hqc;
 mod idea;

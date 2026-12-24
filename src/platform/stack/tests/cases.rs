@@ -13,9 +13,10 @@ use crate::rsa::{
 use crate::signature::{
     DsaKeyPair, DsaParameters, DsaPublicKey, DsaSignatureFormat, ECDSA_P256_SHA256_FIXED_SIGNING,
     ECDSA_P384_SHA384_FIXED_SIGNING, ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, Ed448KeyPair,
-    Ed25519ExpandedKeyPair, Ed25519KeyPair, KeyPair, ML_DSA_44_SIGNING, ML_DSA_87_SIGNING,
-    PqdsaKeyPair, RSA_PSS_SHA256, SLH_DSA_SHA2_128F_SIGNING, SM2_SM3_FIXED_SIGNING,
-    UOV_III_SIGNING, UOV_IP_SIGNING, UOV_IS_SIGNING, UOV_V_SIGNING, UovKeyPair,
+    Ed25519ExpandedKeyPair, Ed25519KeyPair, FN_DSA_512_SIGNING, FN_DSA_1024_SIGNING, FnDsaKeyPair,
+    KeyPair, ML_DSA_44_SIGNING, ML_DSA_87_SIGNING, PqdsaKeyPair, RSA_PSS_SHA256,
+    SLH_DSA_SHA2_128F_SIGNING, SM2_SM3_FIXED_SIGNING, UOV_III_SIGNING, UOV_IP_SIGNING,
+    UOV_IS_SIGNING, UOV_V_SIGNING, UovKeyPair,
 };
 use crate::test_vectors::hex;
 use crate::{
@@ -282,6 +283,40 @@ pub(super) fn pq_signature_cases(scan: &mut Scan) {
         scan.check(&format!("{alg:?} public_key"), &secrets, || {
             black_box(&key.public_key(&mut public_key));
         });
+        scan.check(&format!("{alg:?} sign"), &secrets, || {
+            black_box(&key.sign(b"stack residue", &mut signature));
+        });
+    }
+    for alg in [&FN_DSA_512_SIGNING, &FN_DSA_1024_SIGNING] {
+        let seed = random_bytes(alg.seed_len());
+        let key = Box::new(FnDsaKeyPair::from_seed(alg, &seed).unwrap());
+        let raw: PqdsaPrivateKeyRaw<'_> = key.private_key().as_raw_bytes().unwrap();
+        let raw = raw.as_ref().to_vec();
+        // The header byte is public.
+        let secrets = [("seed", &seed[..]), ("private key", &raw[1..])];
+        let mut signature = vec![0; alg.signature_len()];
+        scan.check(&format!("{alg:?} from_seed"), &secrets, || {
+            black_box(&FnDsaKeyPair::from_seed(alg, &seed));
+        });
+        scan.check(&format!("{alg:?} from_private_key"), &secrets, || {
+            black_box(&FnDsaKeyPair::from_private_key(alg, &raw));
+        });
+        scan.check(&format!("{alg:?} as_raw_bytes"), &secrets, || {
+            let raw: Result<PqdsaPrivateKeyRaw<'_>, _> = key.private_key().as_raw_bytes();
+            black_box(&raw);
+        });
+        let mut fresh = Vec::new();
+        let memory = scan.left_behind(|| {
+            let key = FnDsaKeyPair::generate(alg);
+            let raw = black_box(&key).as_ref().unwrap().private_key();
+            let raw: Result<PqdsaPrivateKeyRaw<'_>, _> = raw.as_raw_bytes();
+            fresh = copy_out(black_box(&raw).as_ref().unwrap().as_ref());
+        });
+        scan.report(
+            &format!("{alg:?} generate"),
+            &memory,
+            &[("private key", &fresh[1..])],
+        );
         scan.check(&format!("{alg:?} sign"), &secrets, || {
             black_box(&key.sign(b"stack residue", &mut signature));
         });

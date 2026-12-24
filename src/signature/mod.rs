@@ -14,6 +14,7 @@
 //! | RSA PKCS#1 v1.5, PSS | RFC 8017 | PKCS#8, PKCS#1, components | See [`crate::rsa`] |
 //! | ML-DSA-44, -65, -87 | FIPS 204 | PKCS#8 seed, expanded or both (RFC 9881) | [`PqdsaKeyPair`] |
 //! | SLH-DSA, all 12 sets | FIPS 205 | RFC 9909 | SHA2 and SHAKE, 128/192/256, `s` and `f` |
+//! | FN-DSA-512, -1024 | `fn-dsa` 0.4's guess at the FIPS 206 draft, ahead of the standard | Raw private key, raw 32-byte seed | [`FnDsaKeyPair`]; keys and signatures may change with FIPS 206 |
 //! | UOV uov-Ip, -Is, -III, -V | UOV v3.0 (NIST additional signatures, round 3), ahead of any standard | Raw 32-byte seed, raw public key | [`UovKeyPair`]; `pkc+skc`, public keys of 46 to 447 KB in the caller's buffer |
 //!
 //! Ed25519, Ed448, ECDSA and GOST signing hedges the nonce with fresh randomness
@@ -59,6 +60,7 @@ pub(crate) mod dsa;
 mod ecdsa;
 mod ed25519_expanded;
 mod eddsa;
+mod fndsa;
 mod gost;
 mod pqdsa;
 mod red25519;
@@ -90,6 +92,10 @@ pub use ed25519_expanded::Ed25519ExpandedKeyPair;
 pub use eddsa::{
     ED448, ED25519, ED25519_PUBLIC_KEY_LEN, Ed448KeyPair, Ed25519KeyPair, Ed25519Seed,
     EdDSAParameters,
+};
+pub use fndsa::{
+    FN_DSA_512, FN_DSA_512_SIGNING, FN_DSA_1024, FN_DSA_1024_SIGNING, FnDsaKeyPair,
+    FnDsaPrivateKey, FnDsaPublicKey, FnDsaSigningAlgorithm, FnDsaVerificationAlgorithm,
 };
 pub use gost::{
     GOST_GC256A, GOST_GC256B, GOST_GC256C, GOST_GC256D, GOST_GC512A, GOST_GC512B, GOST_GC512C,
