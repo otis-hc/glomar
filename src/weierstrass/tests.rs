@@ -274,7 +274,7 @@ fn wycheproof_ecdh<C: Curve>(file: &str, spki_prefix: &str) {
         }
         let d = fixed(t["private"].as_str().unwrap(), C::Scalar::LEN);
         let mut shared = std::vec![0; C::Fe::LEN];
-        let ok = ecdh::<C>(&d, &public, &mut shared, &dit::enable()).is_ok();
+        let ok = ecdh::<C>(&d, &public, &dit::enable(), |s| s.x.write_be(&mut shared)).is_ok();
         let expected = hex(t["shared"].as_str().unwrap());
         match t["result"].as_str().unwrap() {
             "valid" => {

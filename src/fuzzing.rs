@@ -73,7 +73,8 @@ macro_rules! on_curve {
 #[must_use]
 pub fn ecdh(curve: Curve, d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
     fn on<C: crate::weierstrass::Curve>(d: &[u8], peer: &[u8], out: &mut [u8]) -> bool {
-        crate::weierstrass::ecdh::<C>(d, peer, out, &dit::enable()).is_ok()
+        use crate::field::Field;
+        crate::weierstrass::ecdh::<C>(d, peer, &dit::enable(), |s| s.x.write_be(out)).is_ok()
     }
     on_curve!(curve, on(d, peer, out))
 }

@@ -119,7 +119,7 @@ impl MlKemEcdh {
     /// `ElementToSharedSecret(Exp(peer, d))` into `out`. Fails if `peer` is
     /// not a valid uncompressed point.
     fn ecdh(self, d: &[u8], peer: &[u8], out: &mut [u8], dit: &Guard) -> Result<(), Unspecified> {
-        with_curve!(self, C => weierstrass::ecdh::<C>(d, peer, out, dit))
+        with_curve!(self, C => weierstrass::ecdh::<C>(d, peer, dit, |s| s.x.write_be(out)))
     }
 
     /// `C2PRICombiner(ss_PQ, ss_T, ct_T, ek_T, Label)`. Wipes `ss_pq` and

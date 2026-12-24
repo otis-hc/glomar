@@ -549,6 +549,13 @@ pub(super) fn agreement_cases(scan: &mut Scan) {
         scan.check(&format!("{name} agree"), &secrets, || {
             black_box(&agreement::agree(&key, &peer, Unspecified, |_| Ok(())));
         });
+        if let Ok(point) = agreement::agree_point(&key, &peer, <[u8]>::to_vec) {
+            let (x, y) = point[1..].split_at(shared.len());
+            let secrets = [("scalar", &scalar[..]), ("x", x), ("y", y)];
+            scan.check(&format!("{name} agree_point"), &secrets, || {
+                black_box(&agreement::agree_point(&key, &peer, |_| ()));
+            });
+        }
         scan.check(&format!("{name} compute_public_key"), &secrets, || {
             black_box(&key.compute_public_key());
         });

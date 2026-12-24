@@ -341,18 +341,18 @@ pub(crate) fn public_key<C: Curve>(d: &[u8], out: &mut [u8], _: &Guard) -> Resul
     point.encode(out).ok_or(Unspecified)
 }
 
-/// The SEC 1 §3.3.1 ECDH primitive: the x-coordinate of `[d]Q`, into the
-/// first `LEN` bytes of `out`, for a valid private key `d` and a peer key
-/// `Q` that [`Affine::decode`] accepts.
+/// The SEC 1 §3.3.1 ECDH primitive: gives `write` the point `[d]Q`, whose
+/// x-coordinate is the shared secret, for a valid private key `d` and a peer
+/// key `Q` that [`Affine::decode`] accepts.
 ///
 /// # Errors
 ///
-/// [`Unspecified`] if `peer` is not a valid public key.
+/// [`Unspecified`] if `peer` is not a valid public key, or `write` fails.
 pub(crate) fn ecdh<C: Curve>(
     d: &[u8],
     peer: &[u8],
-    out: &mut [u8],
     dit: &Guard,
+    write: impl FnOnce(&Affine<C>) -> Option<()>,
 ) -> Result<(), Unspecified> {
     let q = Affine::<C>::decode(peer).ok_or(Unspecified)?;
     let (mut shared, identity) = shared_point::<C>(d, &q, dit);
@@ -361,7 +361,7 @@ pub(crate) fn ecdh<C: Curve>(
     if identity.declassify() {
         return Err(Unspecified);
     }
-    let written = shared.x.write_be(out);
+    let written = write(&shared);
     shared.x.zeroize();
     shared.y.zeroize();
     written.ok_or(Unspecified)

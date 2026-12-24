@@ -530,6 +530,35 @@ impl PrivateKey {
         )
     }
 
+    /// The whole ECDH point, SEC 1 uncompressed, passed to `kdf`, then wiped.
+    fn agree_point_with<R>(
+        &self,
+        peer: &[u8],
+        kdf: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, Unspecified> {
+        scrubbed::<{ stack::KEY }, _>(|| {
+            let dit = &crate::platform::dit::enable();
+            let (d, point) = (&self.scalar, &mut [0; MAX_POINT_LEN]);
+            let result = match self.algorithm.id {
+                Id::P256 => ecdh_point::<P256>(d, peer, point, dit),
+                Id::P384 => ecdh_point::<P384>(d, peer, point, dit),
+                Id::P521 => ecdh_point::<P521>(d, peer, point, dit),
+                Id::P256K1 => ecdh_point::<Secp256k1>(d, peer, point, dit),
+                Id::BrainpoolP256R1 => ecdh_point::<BrainpoolP256R1>(d, peer, point, dit),
+                Id::BrainpoolP384R1 => ecdh_point::<BrainpoolP384R1>(d, peer, point, dit),
+                Id::BrainpoolP512R1 => ecdh_point::<BrainpoolP512R1>(d, peer, point, dit),
+                Id::Sm2 => ecdh_point::<Sm2>(d, peer, point, dit),
+                Id::X25519 | Id::X448 | Id::Gost(_) => Err(Unspecified),
+            }
+            .and_then(|()| {
+                let len = self.algorithm.id.public_key_len();
+                point.get(..len).map(kdf).ok_or(Unspecified)
+            });
+            point.zeroize();
+            result
+        })
+    }
+
     pub(crate) const fn gost_curve(&self) -> Option<CurveId> {
         match self.algorithm.id {
             Id::Gost(curve) => Some(curve),
@@ -937,6 +966,29 @@ where
         .unwrap_or(Err(error_value))
 }
 
+/// Performs an ECDH as [`agree`] does, but passes `kdf` the whole shared
+/// point, uncompressed, for a protocol that hashes more than its
+/// x-coordinate, such as GnuPG's Kyber encryption.
+///
+/// The point is wiped (best effort) after `kdf` returns.
+///
+/// # Errors
+///
+/// [`Unspecified`] if the peer key does not parse or is for another
+/// algorithm, or the algorithm is not ECDH over a NIST, Brainpool, secp256k1
+/// or SM2 curve.
+pub fn agree_point<B: TryInto<ParsedPublicKey>, R>(
+    my_private_key: &PrivateKey,
+    peer_public_key: B,
+    kdf: impl FnOnce(&[u8]) -> R,
+) -> Result<R, Unspecified> {
+    let peer = peer_public_key.try_into().map_err(|_| Unspecified)?;
+    if peer.alg() != my_private_key.algorithm {
+        return Err(Unspecified);
+    }
+    my_private_key.agree_point_with(peer.key(), kdf)
+}
+
 /// X25519 or X448 into `shared`, rejecting peer keys of the wrong length
 /// and all-zero secrets.
 fn x_agree<const N: usize>(
@@ -959,7 +1011,19 @@ fn ecdh<C: Curve>(
     dit: &Guard,
 ) -> Result<(), Unspecified> {
     let len = C::Scalar::LEN;
-    weierstrass::ecdh::<C>(d.get(..len).ok_or(Unspecified)?, peer, shared, dit)
+    let d = d.get(..len).ok_or(Unspecified)?;
+    weierstrass::ecdh::<C>(d, peer, dit, |s| s.x.write_be(shared))
+}
+
+fn ecdh_point<C: Curve>(
+    d: &[u8; MAX_LEN],
+    peer: &[u8],
+    point: &mut [u8; MAX_POINT_LEN],
+    dit: &Guard,
+) -> Result<(), Unspecified> {
+    let len = C::Scalar::LEN;
+    let d = d.get(..len).ok_or(Unspecified)?;
+    weierstrass::ecdh::<C>(d, peer, dit, |s| s.encode(point))
 }
 
 #[cfg(test)]

@@ -262,6 +262,16 @@ fn wycheproof_agree() {
             let key = PrivateKey::from_private_key(algorithm, &d).unwrap();
             let peer = UnparsedPublicKey::new(algorithm, hex(t["public"].as_str().unwrap()));
             let secret = agree(&key, &peer, Unspecified, |s| Ok(s.to_vec())).ok();
+            // The whole point: its x-coordinate is the secret, and it is on
+            // the curve.
+            let point = agree_point(&key, &peer, <[u8]>::to_vec).ok();
+            assert_eq!(point.is_some(), secret.is_some());
+            if let (Some(point), Some(secret)) = (point, &secret) {
+                assert_eq!(point.get(1..=secret.len()), Some(&secret[..]));
+                assert!(
+                    ParsedPublicKey::try_from(&UnparsedPublicKey::new(algorithm, point)).is_ok()
+                );
+            }
             let expected = Some(hex(t["shared"].as_str().unwrap()));
             let id = &t["tcId"];
             let compressed = t["flags"]

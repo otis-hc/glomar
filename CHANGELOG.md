@@ -12,6 +12,8 @@ compatible.
 
 ### Added
 
+- `agreement::agree_point` gives the whole ECDH point, for protocols that
+  hash more than its x-coordinate.
 - `signature`: UOV, the specification v3.0 (NIST additional signatures,
   round 3), ahead of any standard: uov-Ip, uov-Is, uov-III and uov-V
   (`UOV_IP` to `UOV_V`, `UovKeyPair`), in the `pkc+skc` variant. Matches

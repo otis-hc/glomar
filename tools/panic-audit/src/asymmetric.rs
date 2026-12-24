@@ -95,6 +95,7 @@ fn reusable_agreement(algorithm: &'static agreement::Algorithm, junk: &[u8; 140]
         let _ = black_box((parsed.format(), parsed.alg(), parsed.as_ref().len()));
         let _ = black_box(agreement::agree(&key, parsed, (), |s| Ok(s.len())));
     }
+    let _ = black_box(agreement::agree_point(&key, peer, <[u8]>::len));
     let _ = black_box(agreement::agree(&key, peer, (), |s| Ok(s.len())));
 }
 

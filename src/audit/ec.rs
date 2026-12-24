@@ -277,15 +277,12 @@ pub(super) fn op_agree(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
         let Ok(peer) = peer.compute_public_key() else {
             continue;
         };
-        let _ = agreement::agree(
-            &mine,
-            UnparsedPublicKey::new(alg, peer.as_ref()),
-            Unspecified,
-            |shared| {
-                fold(&mut out, shared);
-                Ok(())
-            },
-        );
+        let peer = UnparsedPublicKey::new(alg, peer.as_ref());
+        let _ = agreement::agree(&mine, &peer, Unspecified, |shared| {
+            fold(&mut out, shared);
+            Ok(())
+        });
+        let _ = agreement::agree_point(&mine, &peer, |point| fold(&mut out, point));
     }
     out
 }
