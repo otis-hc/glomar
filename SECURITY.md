@@ -313,8 +313,8 @@ on an i7-8750H); the same harness flags an injected Lucky Thirteen leak at
 
 #### Post-quantum
 
-ML-KEM, NTRU Prime, HQC, FrodoKEM, ML-DSA and SLH-DSA are in `scripts/ct.sh`'s
-matrix.
+ML-KEM, NTRU Prime, HQC, FrodoKEM, ML-DSA, SLH-DSA and UOV are in
+`scripts/ct.sh`'s matrix.
 
 Arithmetic is Barrett (ML-KEM) or Montgomery (ML-DSA) reduction by
 multiplication, or NTRU Prime's division by a reciprocal (its AVX2 kernels add
@@ -344,6 +344,17 @@ re-encrypted ciphertext's difference into one word, selects the
 implicit-rejection secret on a mask from it, and rounds with shifts. `A` is
 public; its rows come from AES (AES-NI or the bitsliced fallback) or SHAKE128.
 
+UOV's secrets are the oil space `O` and, while signing, the vinegar values and
+the linear system they give. Field products in GF(16) and GF(256) are shifts
+and masks; the SSSE3, AVX2 and Advanced SIMD tiers multiply by 16-entry tables
+of the coefficient's nibble products, looked up in registers (PSHUFB, TBL),
+never in memory. Inverses are fixed exponentiations. The system is solved by
+Gauss-Jordan elimination with no branch: each pivot is made nonzero by adding
+every row below it under a mask, then scaled and cleared from all rows.
+Whether the system was singular is made public, which draws the next vinegar
+values, as in the specification; the discarded draw is in no signature. `P1`
+and `P2` are public AES-128-CTR output.
+
 Values the algorithm makes public mid-operation are declassified inside the
 library with `platform::ct::declassify`: a compiler barrier in every build, so
 LLVM can't turn the masks behind the value into a branch, and also a Valgrind
@@ -358,7 +369,7 @@ request in audit builds, so what ships is what the audit saw:
 | Which SHAKE256 bytes ML-DSA's `SampleInBall` rejected | Independent of the kept ones: an accepted `j` is uniform in `[0, i]` whatever came before it |
 | Pass-or-fail verdicts: tags, MACs, padding, key wrap integrity, consistency of imported keys | The caller gets them anyway, as `Ok` or `Err` |
 | Streaming CBC and ECB decryption's unpadded length, once the padding is valid | The caller gets it as the plaintext's length |
-| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g`, a batch of HQC key generation's fixed-weight candidates that fell short | Independent of the draw that's kept |
+| Whether a random draw was discarded: ECDSA nonces, RSA primes and blinding, Streamlined NTRU Prime's non-invertible `g`, a batch of HQC key generation's fixed-weight candidates that fell short, a UOV vinegar draw that gave a singular system | Independent of the draw that's kept |
 
 Every call site is listed, per function and by the expression it declassifies,
 in `tools/allow/declassify.allow`, and `scripts/ct.sh` fails if they change. Those `tools/ct-audit` runs are marked:
@@ -602,7 +613,7 @@ Blowfish, DSA, brainpoolP256r1 and P384r1, SM2, SM3 and SM4 vs RustCrypto).
 ARIA, SEED and GOST have no RustCrypto oracle in the fuzz targets and are
 fuzzed for round trips across their batch widths.
 X448, Ed448, ElGamal, DHE, brainpoolP512r1, UMAC, KMAC, HQC, FrodoKEM, NTRU
-Prime and SLH-DSA have no audited independent implementation and are fuzzed for
+Prime, SLH-DSA and UOV have no audited independent implementation and are fuzzed for
 consistency and by their algebra; AEGIS's AES-instruction tier is fuzzed
 against its bitsliced one. glomar-pgp's and glomar-ssh's parsers are fuzzed
 on untrusted input.
@@ -801,7 +812,7 @@ where the OS doesn't say (UEFI, bare metal); the depths:
 | ML-DSA and SLH-DSA key generation and loading | 256 KiB |
 | RSA and DSA key generation and loading; ElGamal and DHE keys, encryption, decryption and agreement | 163 KiB |
 | FrodoKEM key generation, loading, encapsulation and decapsulation | 152 KiB |
-| HQC key generation, loading, encapsulation and decapsulation | 128 KiB |
+| HQC key generation, loading, encapsulation and decapsulation; UOV public keys and signing | 128 KiB |
 | Other KEMs' key generation and loading | 104 KiB |
 | NTRU Prime encapsulation and decapsulation, HPKE setup, SLH-DSA signing | 70 KiB |
 | RSA private-key operations, DSA parameters, signing and verification | 53 KiB |

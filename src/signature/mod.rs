@@ -14,6 +14,7 @@
 //! | RSA PKCS#1 v1.5, PSS | RFC 8017 | PKCS#8, PKCS#1, components | See [`crate::rsa`] |
 //! | ML-DSA-44, -65, -87 | FIPS 204 | PKCS#8 seed, expanded or both (RFC 9881) | [`PqdsaKeyPair`] |
 //! | SLH-DSA, all 12 sets | FIPS 205 | RFC 9909 | SHA2 and SHAKE, 128/192/256, `s` and `f` |
+//! | UOV uov-Ip, -Is, -III, -V | UOV v3.0 (NIST additional signatures, round 3), ahead of any standard | Raw 32-byte seed, raw public key | [`UovKeyPair`]; `pkc+skc`, public keys of 46 to 447 KB in the caller's buffer |
 //!
 //! Ed25519, Ed448, ECDSA and GOST signing hedges the nonce with fresh randomness
 //! (draft-irtf-cfrg-det-sigs-with-noise), against fault and side-channel
@@ -61,6 +62,7 @@ mod eddsa;
 mod gost;
 mod pqdsa;
 mod red25519;
+mod uov;
 
 pub use crate::rsa::{
     PublicKey as RsaSubjectPublicKey, PublicKeyComponents as RsaPublicKeyComponents,
@@ -105,6 +107,10 @@ pub use pqdsa::{
     SLH_DSA_SHAKE_256S_SIGNING,
 };
 pub use red25519::Red25519KeyPair;
+pub use uov::{
+    UOV_III, UOV_III_SIGNING, UOV_IP, UOV_IP_SIGNING, UOV_IS, UOV_IS_SIGNING, UOV_V, UOV_V_SIGNING,
+    UovKeyPair, UovPrivateKey, UovSigningAlgorithm, UovVerificationAlgorithm,
+};
 
 /// An RSA key pair, for signing.
 pub type RsaKeyPair = crate::rsa::KeyPair;

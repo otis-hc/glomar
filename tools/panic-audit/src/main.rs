@@ -77,6 +77,7 @@ extern "C" fn main() -> i32 {
     asymmetric::exercise_kem();
     asymmetric::exercise_hpke();
     asymmetric::exercise_pqdsa();
+    asymmetric::exercise_uov();
     symmetric::exercise_kdf();
     aead_keys::exercise_tls_records();
     exercise_zeroize();
@@ -297,7 +298,7 @@ fn exercise_cpu() {
     black_box((cpu::sm3(), cpu::sm4(), cpu::curves(), cpu::twofish()));
     black_box((cpu::threefish_1024(), cpu::hqc(), cpu::frodo()));
     black_box((cpu::aria(), cpu::seed(), cpu::sha2_lanes(), cpu::bignum()));
-    black_box((cpu::kuznyechik(), cpu::magma(), cpu::streebog()));
+    black_box((cpu::kuznyechik(), cpu::magma(), cpu::streebog(), cpu::uov()));
 }
 
 fn exercise_zeroize() {

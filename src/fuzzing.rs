@@ -193,6 +193,18 @@ pub fn pqdsa_sign(
     key_pair.sign_with(msg, &[], rnd, signature)
 }
 
+/// UOV signing with the given 16-byte salt, which the public API draws
+/// itself. `signature` must hold at least `signature_len` bytes.
+#[must_use]
+pub fn uov_sign(
+    key_pair: &crate::signature::UovKeyPair,
+    msg: &[u8],
+    salt: &[u8; 16],
+    signature: &mut [u8],
+) -> bool {
+    key_pair.sign_with(msg, salt, signature).is_ok()
+}
+
 /// AEGIS-128L (16-byte key and nonce) or AEGIS-256 (32-byte) on bitsliced
 /// AES rounds, whatever the CPU has: the public API's tier is the other
 /// side of the differential. Encrypts `data` in place and returns the tag.

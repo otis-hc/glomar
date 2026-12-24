@@ -65,7 +65,7 @@ assert_eq!(rx.open_in_place(b"aad", &mut msg)?, b"hello");
   byte-for-byte differential fuzzing against `ring`, `aws-lc-rs`, dalek and
   RustCrypto.
 - **Post-quantum.** ML-KEM, ML-DSA, SLH-DSA, hybrid KEMs, HPKE, FrodoKEM, HQC,
-  NTRU Prime.
+  NTRU Prime, UOV.
 - **Legacy too.** The old algorithms that OpenPGP, SSH and TLS 1.2 still need,
   each marked with how weak it is.
 
@@ -86,7 +86,7 @@ scope.
 - **Key agreement:** X25519, X448, ECDH (NIST, secp256k1, Brainpool, SM2,
   GOST), GOST VKO, finite-field DH
 - **Public-key encryption:** HPKE, RSA-OAEP, NaCl `crypto_box`, SM2
-- **Signatures:** Ed25519, Ed448, ECDSA, RSA, ML-DSA, SLH-DSA, SM2,
+- **Signatures:** Ed25519, Ed448, ECDSA, RSA, ML-DSA, SLH-DSA, UOV, SM2,
   GOST R 34.10-2012
 - **KEMs:** ML-KEM, X-Wing, ML-KEM + ECDH hybrids, NTRU Prime, HQC, FrodoKEM
 - **Legacy:** SHA-1, MD5, RIPEMD-160, DES, 3DES, CAST5, IDEA, Blowfish,

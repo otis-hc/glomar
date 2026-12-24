@@ -1,10 +1,11 @@
-//! ML-KEM, NTRU Prime, HQC, `FrodoKEM`, ML-DSA and SLH-DSA.
+//! ML-KEM, NTRU Prime, HQC, `FrodoKEM`, ML-DSA, SLH-DSA and UOV.
 
 use super::{cycled, fold};
 use crate::curve25519::ed25519::halves;
 use crate::platform::ct::declassify;
 use crate::platform::dit;
-use crate::{frodo, hqc, mldsa, mlkem, ntruprime, slhdsa};
+use crate::signature::{UOV_IP_SIGNING, UOV_IS_SIGNING, UovKeyPair};
+use crate::{frodo, hqc, mldsa, mlkem, ntruprime, slhdsa, uov};
 
 /// ML-KEM key generation from secret seeds, encapsulation of a secret
 /// message, and decapsulation of that ciphertext and of a forged one
@@ -201,5 +202,32 @@ pub(super) fn op_slh_dsa(
     let addrnd = secret.get(32..32usize.wrapping_add(n)).unwrap_or_default();
     set.sign(sk, &[&[0, 0], public], addrnd, sig, &dit::enable());
     fold(&mut out, sig);
+    out
+}
+
+/// UOV key generation from secret `seed_sk` and signing of a public message
+/// with a public salt, through [`UovKeyPair`], on uov-Ip (GF(256)) and
+/// uov-Is (GF(16)): uov-III and uov-V run the same code, slower under
+/// Valgrind. Keys and signatures are public.
+#[inline(never)]
+#[expect(clippy::large_stack_arrays, reason = "uov-Is's public key")]
+pub(super) fn op_uov(secret: &[u8; 64], public: &[u8; 32]) -> [u8; 32] {
+    let [seed, _] = halves(secret);
+    let salt = cycled::<{ uov::SALT_LEN }>(public);
+    let mut out = [0; 32];
+    for alg in [&UOV_IP_SIGNING, &UOV_IS_SIGNING] {
+        let Ok(key) = UovKeyPair::from_seed(alg, &seed) else {
+            continue;
+        };
+        let mut pk = [0; UOV_IS_SIGNING.public_key_len()];
+        let pk = pk.get_mut(..alg.public_key_len()).unwrap_or_default();
+        let generated = key.public_key(pk).is_ok();
+        declassify(pk);
+        fold(&mut out, pk);
+        let mut sig = [0; UOV_IP_SIGNING.signature_len()];
+        let signed = key.sign_with(public, &salt, &mut sig).is_ok();
+        fold(&mut out, &sig);
+        fold(&mut out, &[u8::from(generated), u8::from(signed)]);
+    }
     out
 }

@@ -926,3 +926,45 @@ fn pqdsa_context(
             .is_ok(),
     );
 }
+
+#[expect(clippy::large_stack_arrays, reason = "uov-Is's public key")]
+pub(super) fn exercise_uov() {
+    use glomar::encoding::{AsRawBytes, PqdsaSeedRaw};
+    use glomar::signature::UovKeyPair;
+    let junk = [0x5au8; 300];
+    // Every set runs the same code: those whose keys fit `public_key` cover it.
+    let mut public_key = [0u8; signature::UOV_IS_SIGNING.public_key_len()];
+    let mut sig = [0u8; 300];
+    for (alg, verification) in [
+        (&signature::UOV_IP_SIGNING, &signature::UOV_IP),
+        (&signature::UOV_IS_SIGNING, &signature::UOV_IS),
+        (&signature::UOV_III_SIGNING, &signature::UOV_III),
+        (&signature::UOV_V_SIGNING, &signature::UOV_V),
+    ] {
+        let (alg, verification) = (black_box(alg), black_box(verification));
+        black_box((alg.signature_len(), alg.public_key_len(), alg.seed_len()));
+        debug(alg);
+        debug(verification);
+        let _ = black_box(UovKeyPair::from_seed(alg, black_box(&junk[..])).is_ok());
+        let bad = signature::UnparsedPublicKey::new(verification, black_box(&junk[..]));
+        let _ = black_box(bad.verify(black_box(b"msg"), black_box(&junk[..])).is_ok());
+        let Ok(key_pair) = UovKeyPair::generate(alg, black_box(&mut public_key[..])) else {
+            continue;
+        };
+        black_box(key_pair.algorithm());
+        debug(&key_pair);
+        let private = key_pair.private_key();
+        debug(&private);
+        encoded::<PqdsaSeedRaw<'_>>(private.as_raw_bytes());
+        let _ = black_box(key_pair.public_key(black_box(&mut public_key[..])).is_ok());
+        let Ok(len) = key_pair.sign(black_box(b"msg"), black_box(&mut sig[..])) else {
+            continue;
+        };
+        let public_key = public_key.get(..alg.public_key_len()).unwrap_or_default();
+        let peer = signature::UnparsedPublicKey::new(verification, public_key);
+        let _ = black_box(
+            peer.verify(b"msg", sig.get(..len).unwrap_or_default())
+                .is_ok(),
+        );
+    }
+}

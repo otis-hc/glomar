@@ -317,6 +317,10 @@ name = "hqc"
 harness = false
 
 [[bench]]
+name = "uov"
+harness = false
+
+[[bench]]
 name = "frodokem"
 harness = false
 

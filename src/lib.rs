@@ -78,7 +78,7 @@
 //!   AES-CBC-HMAC-SHA2, libsodium secretstream, cSHAKE, `TurboSHAKE`, parallel
 //!   SHAKE, SHA-1 with collision detection, X448, Ed448, Red25519, secp256k1
 //!   ECDH, Brainpool ECDSA/ECDH, SM2/SM3/SM4, GOST R 34.10, 34.11 and 34.12
-//!   (see [`gost`]), SLH-DSA, hybrid KEMs, NTRU Prime, and the [legacy algorithms](#legacy-algorithms).
+//!   (see [`gost`]), SLH-DSA, UOV, hybrid KEMs, NTRU Prime, and the [legacy algorithms](#legacy-algorithms).
 //!
 //! ## Signatures
 //!
@@ -347,6 +347,7 @@ mod slhdsa;
 mod sm3;
 mod sm4;
 mod twofish;
+mod uov;
 mod weierstrass;
 
 /// Does nothing: glomar needs no initialization. As in `aws-lc-rs`.

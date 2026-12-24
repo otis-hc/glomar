@@ -70,6 +70,8 @@ pub(crate) const HQC: usize = 128 << 10;
 pub(crate) const FRODO: usize = 152 << 10;
 /// KEM key generation and loading.
 pub(crate) const KEM_KEY: usize = 104 << 10;
+/// UOV key generation and signing.
+pub(crate) const UOV: usize = 128 << 10;
 /// ML-DSA and SLH-DSA key generation and loading.
 pub(crate) const DSA_KEY: usize = 256 << 10;
 /// ML-DSA signing.

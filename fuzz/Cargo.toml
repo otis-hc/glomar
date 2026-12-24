@@ -199,6 +199,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "uov"
+path = "fuzz_targets/uov.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "legacy_ciphers"
 path = "fuzz_targets/legacy_ciphers.rs"
 test = false

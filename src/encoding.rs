@@ -141,7 +141,8 @@ encodings! {
     /// one (FIPS 205 `SK`).
     PqdsaPrivateKeyRaw: crate::mldsa::MAX_SK_LEN, secret;
     /// The seed a post-quantum key pair was generated from: ML-DSA's `ξ`
-    /// (FIPS 204 §6.1), or SLH-DSA's `SK.seed || SK.prf || PK.seed`.
+    /// (FIPS 204 §6.1), SLH-DSA's `SK.seed || SK.prf || PK.seed`, or UOV's
+    /// `seed_sk`.
     PqdsaSeedRaw: crate::slhdsa::MAX_SEED_LEN, secret;
     /// An encapsulation key: ML-KEM's `ek` (FIPS 203), or a hybrid's
     /// `ek_PQ || ek_T`.

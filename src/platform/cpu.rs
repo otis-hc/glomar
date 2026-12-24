@@ -723,6 +723,18 @@ families!($
         _ => SoftFrodo "portable";
     }
 
+    /// UOV's products of GF(16) and GF(256) vectors by scalars.
+    UovTier uov "UOV" {
+        /// 32 bytes per register, PSHUFB tables built from the scalar.
+        UovAvx2: x86 ["avx2"] "AVX2" Extension;
+        /// 16 bytes per register, PSHUFB tables.
+        UovSsse3: x86 ["ssse3"] "SSSE3" Extension;
+        /// 16 bytes per register, TBL tables.
+        UovNeon: arm ["neon"] "Advanced SIMD" Extension;
+        // Bitsliced over 64-bit words.
+        _ => SoftUov "portable";
+    }
+
     /// Scalar multiplication on P-256, P-384, P-521, X25519 and Ed25519.
     ///
     /// ECDH, ECDSA signing, verification and key generation on the NIST

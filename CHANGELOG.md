@@ -12,6 +12,14 @@ compatible.
 
 ### Added
 
+- `signature`: UOV, the specification v3.0 (NIST additional signatures,
+  round 3), ahead of any standard: uov-Ip, uov-Is, uov-III and uov-V
+  (`UOV_IP` to `UOV_V`, `UovKeyPair`), in the `pkc+skc` variant. Matches
+  liboqs's published hashes of all 100 KAT entries per set. The private
+  key is the 32-byte seed. Public keys take 46 to 447 KB, so key
+  generation writes them to the caller's buffer and the key pair keeps
+  only the seed. Field arithmetic has SSSE3, AVX2 and Advanced SIMD
+  tiers.
 - The GOST standards Russia uses now, through the existing modules. Each
   algorithm has SSSE3, AVX2 and Advanced SIMD code besides the portable;
   Streebog and Kuznyechik also GFNI with AVX-512 VBMI, and Magma AVX-512
