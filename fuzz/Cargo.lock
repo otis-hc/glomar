@@ -148,11 +148,11 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64-turbo"
-version = "0.6.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07c1f457c4ffdb3a983987686579eb112f1172fc80dd1198d2594aeddbcb787c"
+checksum = "20c988da010512f700c834a1394f134e363e5e156e5a25f8d2e83a2273a05ce5"
 dependencies = [
- "cpu-dispatch 0.2.0",
+ "cpu-dispatch",
 ]
 
 [[package]]
@@ -238,9 +238,9 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "bzip2-turbo-rs"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c3371d01b5928370f08741477915e6b171ad91956abd74eb01efd814ecff38"
+checksum = "b2e886c1bc12ffb586fafdef696cafd27989249f7a6c6820edc349507cca197c"
 dependencies = [
  "crc-turbo-rs",
 ]
@@ -370,21 +370,9 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "cpu-dispatch"
-version = "0.1.5"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aacabce4f77ae93ab2c7775fc0bfbdc7acd6e9121eced826d813c0c9116da85b"
-
-[[package]]
-name = "cpu-dispatch"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b328d07c8b78d83aa6a4dfb32a5b077546c41e9e33317c10fd8ead4e09d92f2"
-
-[[package]]
-name = "cpu-dispatch"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb73bb7c38702f9240b25ef5ce8c9ae72554a8cf835f72a73865795a343f1335"
+checksum = "4e557f3d1b9b7321c5062300413559a28c916c05d61af4013308619899e7f7c7"
 
 [[package]]
 name = "cpubits"
@@ -403,11 +391,11 @@ dependencies = [
 
 [[package]]
 name = "crc-turbo-rs"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d79bb598fdeb9b48ec153baae4eaaa58933e26be4673b807cfd82558d3ff91b"
+checksum = "f9e4ee6e31862ca7cd18b6512c25ba517c616b16701f30531186cae1b321bd74"
 dependencies = [
- "cpu-dispatch 0.1.5",
+ "cpu-dispatch",
 ]
 
 [[package]]
@@ -504,9 +492,9 @@ dependencies = [
 
 [[package]]
 name = "deflate-turbo"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0d9ef849ca89bb5843bb7d749aa46f71f32c894f8fe588416261ae04084c46f"
+checksum = "46742ea09825eaebe88772bd24737f8ee6ac46b750c85b53e80d549c9c8e6c82"
 dependencies = [
  "crc-turbo-rs",
 ]
@@ -674,7 +662,7 @@ dependencies = [
 name = "glomar"
 version = "0.6.0"
 dependencies = [
- "cpu-dispatch 0.3.0",
+ "cpu-dispatch",
  "getrandom 0.4.3",
 ]
 

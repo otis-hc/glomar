@@ -22,10 +22,10 @@ authors = ["Hacer-Bark <hacer.bark@proton.me>"]
 repository = "https://tee-git.com/hacer-bark/glomar"
 
 [workspace.dependencies]
-base64-turbo = "0.6.3"
+base64-turbo = "0.7"
 bytes = "1.9"
-bzip2-turbo-rs = "0.2"
-deflate-turbo = "0.3"
+bzip2-turbo-rs = "0.3"
+deflate-turbo = "0.4"
 futures-core = { version = "0.3", default-features = false }
 getrandom = { version = "0.4", default-features = false }
 glomar = { path = ".", version = "0.6" }

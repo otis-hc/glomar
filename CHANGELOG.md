@@ -69,6 +69,8 @@ compatible.
 
 ### Changed
 
+- The workspace uses `cpu-dispatch` 0.2.1 to share one version with
+  `glomar-pgp`'s encoding and compression dependencies.
 - `glomar-pgp` uses `base64-turbo` for ASCII armor and CRC-24 encoding.
   It streams fixed-length packet bodies directly and reuses
   buffers for partial packets and ASCII armor. Large chunk settings no

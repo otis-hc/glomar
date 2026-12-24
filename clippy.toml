@@ -8,7 +8,8 @@ arithmetic-side-effects-allowed = [
 
 # Dev-only: criterion's serde_derive uses syn 3; dalek/zerocopy/zeroize derives use syn 2.
 # glomar-pgp: rPGP's API takes rand 0.8's RNGs, whose traits are rand_core 0.6's.
-allowed-duplicate-crates = ["syn", "rand_core"]
+# Windows only: tokio 1.55 needs windows-link 0.101, windows-sys 0.61 (mio, socket2) 0.2.
+allowed-duplicate-crates = ["syn", "rand_core", "windows-link"]
 
 # OpenPGP names, as the RFCs spell them.
 doc-valid-idents = ["OpenPGP", "LibrePGP", "GnuPG", "SEIPDv1", "SEIPDv2", "ElGamal", "EdDSA", "BZip2", "TripleDES", "RustCrypto", ".."]
